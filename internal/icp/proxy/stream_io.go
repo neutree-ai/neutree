@@ -1,0 +1,109 @@
+package proxy
+
+import (
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/neutree-ai/neutree/internal/icp/protocol"
+)
+
+type streamHeartbeat struct {
+	interval time.Duration
+	timer    *time.Timer
+	tick     <-chan time.Time
+}
+
+func (h *streamHeartbeat) reset() {
+	if h.interval == 0 {
+		return
+	}
+
+	if h.timer == nil {
+		h.timer = time.NewTimer(h.interval)
+		h.tick = h.timer.C
+	} else {
+		h.timer.Reset(h.interval)
+	}
+}
+func (h *streamHeartbeat) stop() {
+	if h.timer != nil {
+		h.timer.Stop()
+		h.tick = nil
+	}
+}
+
+// Only the handler writes or touches stream state. Next returns owned bytes.
+func (h *streamHeartbeat) scan(w http.ResponseWriter, reader *protocol.FrameReader, body *idleReader, consume func(protocol.Frame) error) (exitErr error) {
+	if h.interval == 0 {
+		for {
+			f, err := reader.Next()
+			if err != nil {
+				return err
+			}
+
+			if err = consume(f); err != nil {
+				return err
+			}
+		}
+	}
+	type result struct {
+		frame protocol.Frame
+		err   error
+	}
+	frames := make(chan result)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		for {
+			f, err := reader.Next()
+			select {
+			case frames <- result{f, err}:
+			case <-stop:
+				return
+			}
+
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	readerFinished := false
+	defer func() {
+		close(stop)
+
+		if !readerFinished {
+			body.cancel(exitErr)
+		}
+
+		<-done
+	}()
+
+	for {
+		select {
+		case r := <-frames:
+			if r.err != nil {
+				readerFinished = true
+				return r.err
+			}
+
+			if err := consume(r.frame); err != nil {
+				return err
+			}
+		case <-h.tick:
+			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+				return err
+			}
+
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				return err
+			}
+
+			h.reset()
+		}
+	}
+}
