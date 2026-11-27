@@ -231,8 +231,8 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 		}
 
 		reader = frames.Reader
-	case x.managed && resp.StatusCode/100 != 2 && (x.clientCodec != nil || x.Wire == protocol.AnthropicMessages):
-		b, err := io.ReadAll(io.LimitReader(body, traceLimit))
+	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode/100 != 2:
+		b, err := readBounded(body, 16<<20)
 		if err != nil {
 			return err
 		}
@@ -240,7 +240,7 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 		resp.Header.Del("Content-Length")
 		resp.Header.Set("Content-Type", jsonMediaType)
 
-		return deliver(protocol.UpstreamErrorEnvelope(x.Wire, resp.StatusCode, b), false)
+		return deliver(protocol.UpstreamErrorEnvelope(x.Wire, resp.StatusCode, b, x.clientCodec == nil), false)
 	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode == 200:
 		decode, encode := x.responseCodecs(len(x.responseHooks) > 0, s.Codecs[x.Wire])
 		b, err := x.jsonResponse(body, decode, encode)

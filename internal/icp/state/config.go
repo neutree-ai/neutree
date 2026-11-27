@@ -46,21 +46,8 @@ func (r Route) ProtocolsFor(model string) []string {
 	return r.SupportedProtocols
 }
 
-type ConfigSnapshot struct {
-	Kong   string           `json:"kong"`
-	Routes map[string]Route `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
-}
-
-type Store struct {
-	snapshot atomic.Pointer[ConfigSnapshot]
-}
-
-func (s *Store) Config() *ConfigSnapshot { return s.snapshot.Load() }
-func normalizeRoute(r Route) (Route, error) {
-	if r.RoutingLogic == "" {
-		r.RoutingLogic = "roundrobin"
-	}
-
+// ValidateProtocols checks the route and model protocol declarations before publication.
+func (r Route) ValidateProtocols() error {
 	valid := func(s string) bool {
 		return s != "" && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
 	}
@@ -79,17 +66,40 @@ func normalizeRoute(r Route) (Route, error) {
 		return nil
 	}
 	if err := validate(r.SupportedProtocols); err != nil {
-		return r, err
+		return err
 	}
 
 	for model, ids := range r.ModelProtocols {
 		if !valid(model) || len(ids) == 0 {
-			return r, fmt.Errorf("invalid model protocol declaration for %q", model)
+			return fmt.Errorf("invalid model protocol declaration for %q", model)
 		}
 
 		if err := validate(ids); err != nil {
-			return r, fmt.Errorf("model %q: %w", model, err)
+			return fmt.Errorf("model %q: %w", model, err)
 		}
+	}
+
+	return nil
+}
+
+type ConfigSnapshot struct {
+	Kong   string           `json:"kong"`
+	Routes map[string]Route `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
+
+}
+
+type Store struct {
+	snapshot atomic.Pointer[ConfigSnapshot]
+}
+
+func (s *Store) Config() *ConfigSnapshot { return s.snapshot.Load() }
+func normalizeRoute(r Route) (Route, error) {
+	if r.RoutingLogic == "" {
+		r.RoutingLogic = "roundrobin"
+	}
+
+	if err := r.ValidateProtocols(); err != nil {
+		return r, err
 	}
 
 	for model, params := range r.ModelDefaults {
