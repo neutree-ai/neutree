@@ -55,7 +55,7 @@ func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
 
 	return &Server{
 		Options: o, Store: s, Runtime: t, spillSlots: make(chan struct{}, o.MultipartSpillSlots),
-		Observers: protocol.Observers(), Pickers: router.NewRegistry(), Codecs: make(map[protocol.ID]protocol.Codec),
+		Observers: protocol.Observers(), Pickers: router.NewRegistry(), Codecs: protocol.Codecs(),
 		transport: &http.Transport{
 			DialContext: dialer.DialContext, ResponseHeaderTimeout: o.First, DisableCompression: true,
 			MaxIdleConnsPerHost: 100, IdleConnTimeout: 90 * time.Second,
@@ -74,6 +74,11 @@ type HTTPError struct {
 
 func (f *HTTPError) Error() string { return f.Message }
 func bad(err error) error {
+	var unsupported *protocol.UnsupportedError
+	if errors.As(err, &unsupported) {
+		return &HTTPError{Status: 400, Code: "unsupported_feature", Message: err.Error()}
+	}
+
 	return &HTTPError{Status: 400, Code: "invalid_request_error", Message: err.Error()}
 }
 func (x *exchange) fail(w http.ResponseWriter, err error) {

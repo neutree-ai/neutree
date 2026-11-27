@@ -428,6 +428,7 @@ func TestFrontInterruptedFrame(t *testing.T) {
 			rec := httptest.NewRecorder()
 			s := appFor(t, Front, kong.URL)
 			if tc.name == "withheld" {
+				delete(s.Codecs, protocol.OpenAIChat) // Exercise the native frame window.
 				s.Plugins = []Plugin{func(*RequestContext) any { return &windowHook{} }}
 			}
 			records := make(recordSink, 1)

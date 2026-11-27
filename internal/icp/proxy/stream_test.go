@@ -76,10 +76,19 @@ func (textEncoder) Push(ev protocol.Event, emit func(protocol.Frame) error) erro
 	return emit(protocol.Frame{Raw: []byte("data: " + ev.Block.Text + "\n\n"), GeneratedBytes: len(ev.Block.Text)})
 }
 
+type responseHookFunc func(*protocol.Response) error
+
+func (f responseHookFunc) OnCanonicalResponse(r *protocol.Response) error { return f(r) }
+
 func TestResponseTransforms(t *testing.T) {
 	const frame = "id: 1\ndata: {\"choices\":[{\"text\":\"original\"}]}\n\n"
 	const end = "data: [DONE]\n\n"
 	const native = "{ \"model\": \"original\" }"
+	var observed string
+	observe := responseHookFunc(func(r *protocol.Response) error {
+		observed, r.Model = r.Model, "edited"
+		return nil
+	})
 	for _, tc := range []struct {
 		name, media, body, want string
 		hook                    any
@@ -87,6 +96,7 @@ func TestResponseTransforms(t *testing.T) {
 	}{
 		{"native json", "application/json", native, native, nil, true},
 		{"edited json", "application/json", native, "edited", editHook{}, true},
+		{"observed json without codec", "application/json", native, native, observe, false},
 		{"native stream", "text/event-stream", frame + end, frame + end, nil, true},
 		{"encoded stream", "text/event-stream", frame + end, "data: edited\n\n" + end, editHook{}, true},
 		{"native window", "text/event-stream", strings.Repeat(frame, 3) + end, strings.Repeat(strings.ReplaceAll(frame, "original", "edited"), 3) + end, &windowHook{}, false},
@@ -103,6 +113,8 @@ func TestResponseTransforms(t *testing.T) {
 			s := appFor(t, Front, kong.URL)
 			if tc.codec {
 				s.Codecs[protocol.OpenAIChat] = textCodec{}
+			} else {
+				delete(s.Codecs, protocol.OpenAIChat)
 			}
 			s.Plugins = []Plugin{func(*RequestContext) any { return tc.hook }}
 			rec := httptest.NewRecorder()
@@ -111,6 +123,9 @@ func TestResponseTransforms(t *testing.T) {
 				t.Fatal(rec.Code, rec.Body.String())
 			}
 		})
+	}
+	if observed != "original" {
+		t.Errorf("native response hook observed model %q", observed)
 	}
 }
 

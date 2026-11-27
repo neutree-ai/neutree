@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"time"
@@ -66,7 +67,7 @@ func (x *exchange) jsonResponse(body io.Reader, decode, encode protocol.Codec) (
 	x.metadata(r.ID, r.Model, r.FinishReason, r.Usage)
 
 	if encode != nil {
-		return encode.EncodeResponse(r, protocol.EncodeOpts{ID: x.ID, Model: x.Model})
+		return encode.EncodeResponse(r, protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model})
 	}
 
 	return raw, nil
@@ -103,7 +104,7 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 
 	if decode != nil {
 		decoder = decode.NewStreamDecoder()
-		encoder = encode.NewStreamEncoder(protocol.EncodeOpts{ID: x.ID, Model: x.Model, IncludeUsage: x.Envelope.ClientUsage})
+		encoder = encode.NewStreamEncoder(protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model, IncludeUsage: x.Envelope.ClientUsage})
 		finish = decoder.Finish
 	} else {
 		observer = x.observer.NewStreamObserver(protocol.StreamOptions{IncludeUsage: x.Envelope.ClientUsage})
@@ -120,7 +121,10 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 		}
 
 		x.outputBytes += int64(f.GeneratedBytes)
-		sequence++
+
+		if encoder != nil {
+			sequence++
+		}
 
 		ioState.reset()
 
@@ -202,6 +206,9 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 			})
 			if err == nil && forward {
 				err = route(raw)
+				if err == nil {
+					sequence = nextNativeSequence(x.Wire, f, sequence)
+				}
 			}
 		}
 
@@ -255,4 +262,20 @@ func (x *exchange) nativeFrame(ev protocol.Event) (protocol.Frame, error) {
 	}
 
 	return protocol.Frame{Raw: ev.Raw, GeneratedBytes: ev.GeneratedBytes}, nil
+}
+
+func nextNativeSequence(wire protocol.ID, f protocol.Frame, current int) int {
+	if wire != protocol.OpenAIResponses || !f.HasData {
+		return current
+	}
+
+	var frame struct {
+		Sequence *int `json:"sequence_number"`
+	}
+
+	if json.Unmarshal(f.Data, &frame) == nil && frame.Sequence != nil {
+		return *frame.Sequence + 1
+	}
+
+	return current
 }

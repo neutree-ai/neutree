@@ -29,6 +29,7 @@ type openAIObserver ID
 
 func Observers() map[ID]Observer {
 	return map[ID]Observer{
+		AnthropicMessages: wireCodec(AnthropicMessages), OpenAIResponses: wireCodec(OpenAIResponses),
 		OpenAIChat: openAIObserver(OpenAIChat), OpenAICompletions: openAIObserver(OpenAICompletions),
 		OpenAIEmbeddings: openAIObserver(OpenAIEmbeddings), OpenAIRerank: openAIObserver(OpenAIRerank),
 	}
