@@ -6,20 +6,25 @@ import (
 	"strings"
 )
 
+const permissionError = "permission_error"
+
 // UpstreamErrorEnvelope preserves the upstream diagnostic with the client's error envelope.
 // Kong may supply just a message on authentication or quota rejection.
-func UpstreamErrorEnvelope(client ID, status int, raw []byte) []byte {
+func UpstreamErrorEnvelope(client ID, status int, raw []byte, sameWire bool) []byte {
 	var upstream struct {
 		Type, Message string
 		Error         struct {
-			Type, Code string
-			Message    *string
+			Type    string
+			Code    json.RawMessage
+			Message *string
 		}
 	}
 
 	err := json.Unmarshal(raw, &upstream)
-	if err == nil && client == AnthropicMessages && upstream.Type == "error" && upstream.Error.Type != "" && upstream.Error.Message != nil {
-		return raw
+	if err == nil && sameWire && upstream.Error.Message != nil {
+		if client != AnthropicMessages || (upstream.Type == "error" && upstream.Error.Type != "") {
+			return raw
+		}
 	}
 
 	var message string
@@ -47,7 +52,7 @@ func UpstreamErrorEnvelope(client ID, status int, raw []byte) []byte {
 		case http.StatusUnauthorized:
 			kind = "authentication_error"
 		case http.StatusForbidden:
-			kind = "permission_error"
+			kind = permissionError
 		case http.StatusNotFound:
 			kind = "not_found_error"
 		case http.StatusTooManyRequests:
@@ -62,8 +67,11 @@ func UpstreamErrorEnvelope(client ID, status int, raw []byte) []byte {
 	body := map[string]any{"error": detail}
 	if client == AnthropicMessages {
 		body["type"] = "error"
-	} else if upstream.Error.Code != "" {
-		detail["code"] = upstream.Error.Code
+	} else if !isNull(upstream.Error.Code) {
+		var code string
+		if json.Unmarshal(upstream.Error.Code, &code) == nil {
+			detail["code"] = code
+		}
 	}
 
 	b, _ := json.Marshal(body)

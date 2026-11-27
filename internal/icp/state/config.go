@@ -55,6 +55,22 @@ func (r Route) ProtocolFor(model string) string {
 	return r.UpstreamProtocol
 }
 
+// ValidateProtocols checks the route and model protocol declarations before publication.
+func (r Route) ValidateProtocols() error {
+	valid := func(s string) bool { return strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0 }
+	if !valid(r.UpstreamProtocol) {
+		return fmt.Errorf("invalid upstream protocol %q", r.UpstreamProtocol)
+	}
+
+	for model, id := range r.ModelProtocols {
+		if model == "" || !valid(model) || id == "" || !valid(id) {
+			return fmt.Errorf("invalid model protocol %q: %q", model, id)
+		}
+	}
+
+	return nil
+}
+
 type ConfigSnapshot struct {
 	Kong   string           `json:"kong"`
 	Routes map[string]Route `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
@@ -71,15 +87,8 @@ func normalizeRoute(r Route) (Route, error) {
 		r.RoutingLogic = "roundrobin"
 	}
 
-	valid := func(s string) bool { return strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0 }
-	if !valid(r.UpstreamProtocol) {
-		return r, fmt.Errorf("invalid upstream protocol %q", r.UpstreamProtocol)
-	}
-
-	for model, id := range r.ModelProtocols {
-		if model == "" || !valid(model) || id == "" || !valid(id) {
-			return r, fmt.Errorf("invalid model protocol %q: %q", model, id)
-		}
+	if err := r.ValidateProtocols(); err != nil {
+		return r, err
 	}
 
 	for model, params := range r.ModelDefaults {
