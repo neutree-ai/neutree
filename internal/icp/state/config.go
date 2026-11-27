@@ -89,7 +89,7 @@ func normalizeRoute(r Route) (Route, error) {
 
 		for key, v := range params {
 			switch strings.ToLower(key) {
-			case "model", "stream", "messages", "input", "stream_options":
+			case "model", "stream", "messages", "input", "stream_options", "conversation", "previous_response_id", "background", "store", "tools":
 				return r, fmt.Errorf("reserved model default %q", key)
 			}
 
