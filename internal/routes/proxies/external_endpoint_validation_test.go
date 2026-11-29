@@ -10,7 +10,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/pkg/storage"
+	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
 
 // runExternalEndpointValidation sends one request through the validation
@@ -18,6 +23,16 @@ import (
 // handler saw of the body -- the middleware reads the body, so restoring it is
 // part of the contract.
 func runExternalEndpointValidation(t *testing.T, method, body string) (*httptest.ResponseRecorder, bool, string) {
+	t.Helper()
+
+	return runExternalEndpointValidationWith(t, nil, method, "", body)
+}
+
+func runExternalEndpointValidationWith(
+	t *testing.T,
+	store storage.Storage,
+	method, query, body string,
+) (*httptest.ResponseRecorder, bool, string) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -27,7 +42,7 @@ func runExternalEndpointValidation(t *testing.T, method, body string) (*httptest
 	)
 
 	engine := gin.New()
-	engine.Handle(method, "/api/v1/external_endpoints", validateExternalEndpoint(), func(c *gin.Context) {
+	engine.Handle(method, "/api/v1/external_endpoints", validateExternalEndpoint(store), func(c *gin.Context) {
 		reached = true
 
 		raw, err := io.ReadAll(c.Request.Body)
@@ -38,7 +53,12 @@ func runExternalEndpointValidation(t *testing.T, method, body string) (*httptest
 		c.Status(http.StatusCreated)
 	})
 
-	req := httptest.NewRequest(method, "/api/v1/external_endpoints", strings.NewReader(body))
+	target := "/api/v1/external_endpoints"
+	if query != "" {
+		target += "?" + query
+	}
+
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
 	recorder := httptest.NewRecorder()
@@ -175,6 +195,12 @@ func TestValidateExternalEndpointPatch(t *testing.T) {
 		assert.True(t, reached)
 	})
 
+	t.Run("rejects an explicit null name", func(t *testing.T) {
+		recorder, reached, _ := runExternalEndpointValidation(t, http.MethodPatch, `{"metadata":{"name":null}}`)
+
+		assertExternalEndpointNameRejected(t, recorder, reached)
+	})
+
 	// A resource named before this check existed still has to be deletable.
 	t.Run("allows a soft delete regardless of the name it carries", func(t *testing.T) {
 		_, reached, _ := runExternalEndpointValidation(t, http.MethodPatch,
@@ -219,5 +245,275 @@ func TestValidateExternalEndpointPassesThroughOtherRequests(t *testing.T) {
 		recorder, reached, _ := runExternalEndpointValidation(t, http.MethodPost, `"not-an-object"`)
 
 		assertExternalEndpointPayloadRejected(t, recorder, reached)
+	})
+}
+
+func decodeExternalEndpointRejection(t *testing.T, recorder *httptest.ResponseRecorder, reached bool) validationError {
+	t.Helper()
+
+	assert.False(t, reached, "request must not reach the storage proxy")
+	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+
+	var payload validationError
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &payload))
+
+	return payload
+}
+
+func TestValidateExternalEndpointUpstreamURL(t *testing.T) {
+	accepted := []string{
+		"https://api.openai.com/v1",
+		"http://10.0.0.1:8000/v1",
+		"https://example.com",
+	}
+	for _, raw := range accepted {
+		t.Run("accepts "+raw, func(t *testing.T) {
+			body := `{"metadata":{"name":"ee"},"spec":{"upstreams":[{"upstream":{"url":"` + raw + `"},"model_mapping":{}}]}}`
+			recorder, reached, _ := runExternalEndpointValidation(t, http.MethodPost, body)
+			assert.True(t, reached, recorder.Body.String())
+		})
+	}
+
+	rejected := map[string]string{
+		"missing scheme":     "api.openai.com/v1",
+		"unsupported scheme": "ftp://user:s3cr3t@files.example.com/v1",
+		"missing host":       "https:///v1",
+		"empty":              "",
+		"bad port":           "https://user:s3cr3t@example.com:abc/v1",
+		"unparsable":         "http://user:s3cr3t@exa mple.com/%zz",
+	}
+	for name, raw := range rejected {
+		t.Run("rejects "+name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{
+				"metadata": map[string]any{"name": "ee"},
+				"spec": map[string]any{"upstreams": []any{
+					map[string]any{"upstream": map[string]any{"url": "https://ok.example.com/v1"}},
+					map[string]any{"upstream": map[string]any{"url": raw}},
+				}},
+			})
+			require.NoError(t, err)
+
+			recorder, reached, _ := runExternalEndpointValidation(t, http.MethodPost, string(body))
+			payload := decodeExternalEndpointRejection(t, recorder, reached)
+
+			assert.Equal(t, externalEndpointInvalidURLCode, payload.Code)
+			assert.Contains(t, payload.Hint, "spec.upstreams[1].upstream.url")
+			assert.NotContains(t, recorder.Body.String(), "s3cr3t")
+
+			if raw != "" {
+				assert.NotContains(t, recorder.Body.String(), raw)
+			}
+		})
+	}
+
+	cases := []struct {
+		name     string
+		method   string
+		body     string
+		accepted bool
+	}{
+		{
+			name: "patch carrying a bad url is rejected", method: http.MethodPatch,
+			body: `{"spec":{"upstreams":[{"upstream":{"url":"not-a-url"}}]}}`,
+		},
+		{
+			name: "soft delete skips spec checks", method: http.MethodPatch, accepted: true,
+			body: `{"metadata":{"deletion_timestamp":"2026-01-01T00:00:00Z"},"spec":{"timeout":0,"upstreams":[{"upstream":{"url":"bad"}}]}}`,
+		},
+		{
+			name: "patch without spec is not checked", method: http.MethodPatch, accepted: true,
+			body: `{"metadata":{"display_name":"x"}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder, reached, _ := runExternalEndpointValidation(t, tc.method, tc.body)
+			if tc.accepted {
+				assert.True(t, reached, recorder.Body.String())
+
+				return
+			}
+
+			payload := decodeExternalEndpointRejection(t, recorder, reached)
+			assert.Equal(t, externalEndpointInvalidURLCode, payload.Code)
+		})
+	}
+}
+
+func TestValidateExternalEndpointTimeout(t *testing.T) {
+	for _, timeout := range []string{"null", "1", "300000", "2147483647"} {
+		t.Run("accepts "+timeout, func(t *testing.T) {
+			for _, method := range []string{http.MethodPost, http.MethodPatch} {
+				recorder, reached, _ := runExternalEndpointValidation(t, method,
+					`{"metadata":{"name":"ee"},"spec":{"timeout":`+timeout+`}}`)
+				assert.True(t, reached, recorder.Body.String())
+			}
+		})
+	}
+
+	t.Run("accepts omitted timeout", func(t *testing.T) {
+		_, reached, _ := runExternalEndpointValidation(t, http.MethodPost, `{"metadata":{"name":"ee"},"spec":{"upstreams":[]}}`)
+		assert.True(t, reached)
+	})
+
+	for _, timeout := range []string{"0", "-1", "2147483648", "99999999999999999999", "1.5", "1e3", `"300000"`, "true"} {
+		t.Run("rejects "+timeout, func(t *testing.T) {
+			for _, method := range []string{http.MethodPost, http.MethodPatch} {
+				recorder, reached, _ := runExternalEndpointValidation(t, method,
+					`{"metadata":{"name":"ee"},"spec":{"timeout":`+timeout+`}}`)
+				payload := decodeExternalEndpointRejection(t, recorder, reached)
+				assert.Equal(t, externalEndpointInvalidTimeoutCode, payload.Code)
+				assert.Contains(t, payload.Hint, "spec.timeout")
+			}
+		})
+	}
+}
+
+func expectEndpointRef(
+	t *testing.T,
+	store *storagemocks.MockStorage,
+	wantWorkspace string,
+	endpoints []v1.Endpoint,
+	err error,
+) *storagemocks.MockStorage_ListEndpoint_Call {
+	call := store.EXPECT().ListEndpoint(mock.Anything).RunAndReturn(func(option storage.ListOption) ([]v1.Endpoint, error) {
+		assert.Contains(t, option.Filters, storage.Filter{Column: "metadata->workspace", Operator: "eq", Value: `"` + wantWorkspace + `"`})
+
+		return endpoints, err
+	})
+
+	return call
+}
+
+func TestValidateExternalEndpointRef(t *testing.T) {
+	live := v1.Endpoint{Metadata: &v1.Metadata{Name: "qwen", Workspace: "team-a"}}
+	deleted := v1.Endpoint{Metadata: &v1.Metadata{Name: "qwen", Workspace: "team-a", DeletionTimestamp: "2026-01-01T00:00:00Z"}}
+	owner := v1.ExternalEndpoint{ID: 7, Metadata: &v1.Metadata{Name: "ee", Workspace: "team-a"}}
+
+	createBody := `{"metadata":{"name":"ee","workspace":"team-a"},"spec":{"upstreams":[{"endpoint_ref":"qwen","model_mapping":{}}]}}`
+	patchBody := `{"spec":{"upstreams":[{"endpoint_ref":"qwen"}]}}`
+
+	cases := []struct {
+		name   string
+		method string
+		query  string
+		body   string
+		// setup registers the storage expectations; nil means the store must not be called.
+		setup func(t *testing.T, store *storagemocks.MockStorage)
+		// wantStatus is 0 when the request must reach the proxy.
+		wantStatus int
+		wantCode   string
+		wantHint   []string
+	}{
+		{
+			name: "create accepts an existing endpoint", method: http.MethodPost, body: createBody,
+			setup: func(t *testing.T, store *storagemocks.MockStorage) {
+				expectEndpointRef(t, store, "team-a", []v1.Endpoint{live}, nil)
+			},
+		},
+		{
+			name: "create rejects a missing endpoint", method: http.MethodPost, body: createBody,
+			setup:      func(t *testing.T, store *storagemocks.MockStorage) { expectEndpointRef(t, store, "team-a", nil, nil) },
+			wantStatus: http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
+			wantHint: []string{"spec.upstreams[0].endpoint_ref", "team-a/qwen"},
+		},
+		{
+			name: "create rejects a soft-deleted endpoint", method: http.MethodPost, body: createBody,
+			setup: func(t *testing.T, store *storagemocks.MockStorage) {
+				expectEndpointRef(t, store, "team-a", []v1.Endpoint{deleted}, nil)
+			},
+			wantStatus: http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
+		},
+		{
+			name: "create without workspace uses the default workspace", method: http.MethodPost,
+			body: `{"metadata":{"name":"ee"},"spec":{"upstreams":[{"endpoint_ref":"qwen"}]}}`,
+			setup: func(t *testing.T, store *storagemocks.MockStorage) {
+				expectEndpointRef(t, store, defaultWorkspace, []v1.Endpoint{live}, nil)
+			},
+		},
+		{
+			name: "empty endpoint_ref is rejected without a lookup", method: http.MethodPost,
+			body:       `{"metadata":{"name":"ee"},"spec":{"upstreams":[{"endpoint_ref":""}]}}`,
+			wantStatus: http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
+		},
+		{
+			name: "a repeated ref is looked up once", method: http.MethodPost,
+			body: `{"metadata":{"name":"ee","workspace":"team-a"},"spec":{"upstreams":[{"endpoint_ref":"qwen"},{"endpoint_ref":"qwen"}]}}`,
+			setup: func(t *testing.T, store *storagemocks.MockStorage) {
+				expectEndpointRef(t, store, "team-a", []v1.Endpoint{live}, nil).Once()
+			},
+		},
+		{
+			name: "storage failure is an internal error", method: http.MethodPost, body: createBody,
+			setup: func(t *testing.T, store *storagemocks.MockStorage) {
+				expectEndpointRef(t, store, "team-a", nil, assert.AnError)
+			},
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name: "patch resolves the workspace from its row filters", method: http.MethodPatch, query: "id=eq.7", body: patchBody,
+			setup: func(t *testing.T, store *storagemocks.MockStorage) {
+				expectOwners(t, store, owner)
+				expectEndpointRef(t, store, "team-a", nil, nil)
+			},
+			wantStatus: http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
+		},
+		{
+			name: "patch with an existing endpoint passes", method: http.MethodPatch, query: "id=eq.7", body: patchBody,
+			setup: func(t *testing.T, store *storagemocks.MockStorage) {
+				expectOwners(t, store, owner)
+				expectEndpointRef(t, store, "team-a", []v1.Endpoint{live}, nil)
+			},
+		},
+		{
+			name: "patch with endpoint_ref but no row filter is rejected", method: http.MethodPatch, body: patchBody,
+			wantStatus: http.StatusBadRequest, wantCode: externalEndpointInvalidPayloadCode,
+		},
+		{
+			name: "patch with only url upstreams does no lookup", method: http.MethodPatch, query: "id=eq.7",
+			body: `{"spec":{"upstreams":[{"upstream":{"url":"https://api.example.com/v1"}}]}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storagemocks.NewMockStorage(t)
+			if tc.setup != nil {
+				tc.setup(t, store)
+			}
+
+			recorder, reached, _ := runExternalEndpointValidationWith(t, store, tc.method, tc.query, tc.body)
+
+			if tc.wantStatus == 0 {
+				assert.True(t, reached, recorder.Body.String())
+
+				return
+			}
+
+			assert.False(t, reached, "request must not reach the storage proxy")
+			assert.Equal(t, tc.wantStatus, recorder.Code)
+
+			if tc.wantCode == "" {
+				assert.NotContains(t, recorder.Body.String(), assert.AnError.Error())
+
+				return
+			}
+
+			var payload validationError
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &payload))
+			assert.Equal(t, tc.wantCode, payload.Code)
+
+			for _, hint := range tc.wantHint {
+				assert.Contains(t, payload.Hint, hint)
+			}
+		})
+	}
+}
+
+func expectOwners(t *testing.T, store *storagemocks.MockStorage, owners ...v1.ExternalEndpoint) {
+	store.EXPECT().ListExternalEndpoint(mock.Anything).RunAndReturn(func(option storage.ListOption) ([]v1.ExternalEndpoint, error) {
+		assert.Equal(t, []storage.Filter{{Column: "id", Operator: "eq", Value: "7"}}, option.Filters)
+
+		return owners, nil
 	})
 }

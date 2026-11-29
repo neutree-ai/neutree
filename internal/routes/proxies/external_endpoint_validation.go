@@ -3,6 +3,7 @@ package proxies
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -10,6 +11,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/util"
+	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
 const (
@@ -17,6 +20,9 @@ const (
 
 	externalEndpointInvalidPayloadCode = "10231"
 	externalEndpointInvalidNameCode    = "10232"
+	externalEndpointInvalidURLCode     = "10235"
+	externalEndpointInvalidTimeoutCode = "10236"
+	externalEndpointRefNotFoundCode    = "10237"
 )
 
 // validateExternalEndpoint enforces the metadata.name contract at the API
@@ -33,7 +39,11 @@ const (
 //
 // A human-readable name belongs in metadata.display_name, which this leaves
 // alone.
-func validateExternalEndpoint() gin.HandlerFunc {
+//
+// It also checks spec.upstreams[*].upstream.url, spec.upstreams[*].endpoint_ref
+// and spec.timeout, which would otherwise only fail later in the gateway sync
+// or as a raw database error (NEU-856).
+func validateExternalEndpoint(store storage.Storage) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost && c.Request.Method != http.MethodPatch {
 			c.Next()
@@ -64,7 +74,16 @@ func validateExternalEndpoint() gin.HandlerFunc {
 		}
 
 		for _, payload := range payloads {
-			if validationErr := validateExternalEndpointName(payload, c.Request.Method); validationErr != nil {
+			metadata, validationErr := decodeExternalEndpointMetadata(payload)
+			if validationErr == nil {
+				validationErr = validateExternalEndpointName(metadata, c.Request.Method)
+			}
+
+			if validationErr == nil {
+				validationErr = validateExternalEndpointSpec(store, metadata, payload, c.Request)
+			}
+
+			if validationErr != nil {
 				rejectValidation(c, validationErr)
 
 				return
@@ -75,6 +94,26 @@ func validateExternalEndpoint() gin.HandlerFunc {
 	}
 }
 
+// externalEndpointMetadata is the metadata a write carries. Name stays raw so a
+// PATCH can tell an absent name from an explicit empty or null one.
+type externalEndpointMetadata struct {
+	v1.Metadata
+
+	Name json.RawMessage `json:"name"`
+}
+
+func decodeExternalEndpointMetadata(payload map[string]json.RawMessage) (externalEndpointMetadata, *validationError) {
+	var metadata externalEndpointMetadata
+
+	if raw, ok := payload["metadata"]; ok {
+		if err := json.Unmarshal(raw, &metadata); err != nil {
+			return metadata, invalidExternalEndpointPayloadError(err.Error())
+		}
+	}
+
+	return metadata, nil
+}
+
 // validateExternalEndpointName checks the name a single payload carries.
 //
 // A POST must name the resource it creates. A PATCH is judged only on what it
@@ -82,31 +121,14 @@ func validateExternalEndpoint() gin.HandlerFunc {
 // alone, and a soft delete has to keep working even for a resource whose name
 // predates this check -- otherwise a bad name would be undeletable through the
 // API.
-func validateExternalEndpointName(payload map[string]json.RawMessage, method string) *validationError {
-	metadataRaw, hasMetadata := payload["metadata"]
-
-	var metadata map[string]json.RawMessage
-
-	if hasMetadata {
-		if err := json.Unmarshal(metadataRaw, &metadata); err != nil {
-			return invalidExternalEndpointPayloadError(err.Error())
-		}
-	}
-
-	if method == http.MethodPatch {
-		if !hasMetadata || isSoftDeleteMetadata(metadata) {
-			return nil
-		}
-
-		if _, ok := metadata["name"]; !ok {
-			return nil
-		}
+func validateExternalEndpointName(metadata externalEndpointMetadata, method string) *validationError {
+	if method == http.MethodPatch && (metadata.Name == nil || metadata.DeletionTimestamp != "") {
+		return nil
 	}
 
 	var name string
-
-	if nameRaw, ok := metadata["name"]; ok {
-		if err := json.Unmarshal(nameRaw, &name); err != nil {
+	if metadata.Name != nil {
+		if err := json.Unmarshal(metadata.Name, &name); err != nil {
 			return invalidExternalEndpointPayloadError(err.Error())
 		}
 	}
@@ -118,18 +140,181 @@ func validateExternalEndpointName(payload map[string]json.RawMessage, method str
 	return nil
 }
 
-func isSoftDeleteMetadata(metadata map[string]json.RawMessage) bool {
-	raw, ok := metadata["deletion_timestamp"]
-	if !ok {
-		return false
+// validateExternalEndpointSpec checks the spec fields the payload carries. A
+// PATCH without spec, or a soft delete, is left alone so that a resource
+// stored before these checks can still be renamed or deleted.
+func validateExternalEndpointSpec(
+	store storage.Storage,
+	metadata externalEndpointMetadata,
+	payload map[string]json.RawMessage,
+	r *http.Request,
+) *validationError {
+	if r.Method == http.MethodPatch && metadata.DeletionTimestamp != "" {
+		return nil
 	}
 
-	var deletionTimestamp string
-	if err := json.Unmarshal(raw, &deletionTimestamp); err != nil {
-		return false
+	specRaw, ok := payload["spec"]
+	if !ok || isJSONNull(specRaw) {
+		return nil
 	}
 
-	return deletionTimestamp != ""
+	var spec map[string]json.RawMessage
+	if err := json.Unmarshal(specRaw, &spec); err != nil {
+		return invalidExternalEndpointPayloadError(err.Error())
+	}
+
+	if validationErr := validateExternalEndpointTimeout(spec["timeout"]); validationErr != nil {
+		return validationErr
+	}
+
+	upstreamsRaw, ok := spec["upstreams"]
+	if !ok || isJSONNull(upstreamsRaw) {
+		return nil
+	}
+
+	var upstreams []v1.ExternalEndpointUpstreamEntry
+	if err := json.Unmarshal(upstreamsRaw, &upstreams); err != nil {
+		return invalidExternalEndpointPayloadError(err.Error())
+	}
+
+	type endpointRef struct {
+		index int
+		name  string
+	}
+
+	var refs []endpointRef
+
+	for i := range upstreams {
+		entry := &upstreams[i]
+
+		if entry.EndpointRef != nil {
+			if *entry.EndpointRef == "" {
+				return externalEndpointRefNotFoundError(fmt.Sprintf("spec.upstreams[%d].endpoint_ref must name an endpoint", i))
+			}
+
+			refs = append(refs, endpointRef{index: i, name: *entry.EndpointRef})
+
+			continue
+		}
+
+		if entry.Upstream == nil {
+			continue
+		}
+
+		// The parse error echoes the URL, which may embed a credential (NEU-653).
+		if _, err := util.ParseURLComponents(entry.Upstream.URL); err != nil {
+			return invalidExternalEndpointURLError(i)
+		}
+	}
+
+	if len(refs) == 0 {
+		return nil
+	}
+
+	if store == nil {
+		return internalServerValidationError()
+	}
+
+	workspaces, validationErr := externalEndpointWriteWorkspaces(store, metadata.Workspace, r)
+	if validationErr != nil {
+		return validationErr
+	}
+
+	checked := make(map[[2]string]bool)
+
+	for _, ref := range refs {
+		for _, workspace := range workspaces {
+			key := [2]string{workspace, ref.name}
+			if checked[key] {
+				continue
+			}
+
+			checked[key] = true
+
+			if validationErr := validateExternalEndpointRef(store, ref.index, ref.name, workspace); validationErr != nil {
+				return validationErr
+			}
+		}
+	}
+
+	return nil
+}
+
+// validateExternalEndpointTimeout accepts an omitted or null timeout (the
+// gateway default) or an integer that fits the INTEGER column. It refuses
+// rather than clamps, so the stored value is always the one the caller sent.
+func validateExternalEndpointTimeout(raw json.RawMessage) *validationError {
+	if raw == nil || isJSONNull(raw) {
+		return nil
+	}
+
+	value, err := strconv.ParseInt(string(bytes.TrimSpace(raw)), 10, 64)
+	if err != nil || value < 1 || value > v1.MaxExternalEndpointTimeoutMs {
+		return invalidExternalEndpointTimeoutError()
+	}
+
+	return nil
+}
+
+// externalEndpointWriteWorkspaces returns the workspaces whose endpoints an
+// endpoint_ref in this write must resolve against. A PATCH that does not name
+// the workspace is resolved through its row filters, the same way PostgREST
+// selects the rows it will update.
+func externalEndpointWriteWorkspaces(store storage.Storage, workspace string, r *http.Request) ([]string, *validationError) {
+	if workspace != "" {
+		return []string{workspace}, nil
+	}
+
+	if r.Method != http.MethodPatch {
+		return []string{defaultWorkspace}, nil
+	}
+
+	targets, validationErr := listPatchTargets(store, r.URL.Query(), storage.Storage.ListExternalEndpoint,
+		func() *validationError {
+			return invalidExternalEndpointPayloadError("external endpoint lookup filters are required for PATCH")
+		})
+	if validationErr != nil {
+		return nil, validationErr
+	}
+
+	seen := make(map[string]bool)
+	workspaces := make([]string, 0, len(targets))
+
+	for i := range targets {
+		workspace := targets[i].GetWorkspace()
+		if workspace == "" {
+			workspace = defaultWorkspace
+		}
+
+		if !seen[workspace] {
+			seen[workspace] = true
+			workspaces = append(workspaces, workspace)
+		}
+	}
+
+	return workspaces, nil
+}
+
+// validateExternalEndpointRef requires the referenced internal endpoint to
+// exist in the workspace and not be soft-deleted. A reference that breaks
+// later is reported by the controller in the external endpoint status.
+func validateExternalEndpointRef(store storage.Storage, index int, ref, workspace string) *validationError {
+	endpoints, err := store.ListEndpoint(storage.ListOption{
+		Filters: endpointClusterLookupFilters(ref, workspace),
+	})
+	if err != nil {
+		return internalServerValidationError()
+	}
+
+	for i := range endpoints {
+		if endpoints[i].GetDeletionTimestamp() == "" {
+			return nil
+		}
+	}
+
+	return externalEndpointRefNotFoundError(
+		fmt.Sprintf("spec.upstreams[%d].endpoint_ref: endpoint %s/%s not found", index, workspace, ref),
+	)
 }
 
 // decodeResourcePayloads accepts both shapes PostgREST takes: a single resource
@@ -185,5 +370,30 @@ func invalidExternalEndpointNameError(hint string) *validationError {
 		Code:    externalEndpointInvalidNameCode,
 		Message: "invalid external endpoint name",
 		Hint:    hint + "; use metadata.display_name for a human-readable name",
+	}
+}
+
+func invalidExternalEndpointURLError(index int) *validationError {
+	return &validationError{
+		Code:    externalEndpointInvalidURLCode,
+		Message: "invalid external endpoint upstream url",
+		Hint:    fmt.Sprintf("spec.upstreams[%d].upstream.url must be an absolute http or https URL with a host", index),
+	}
+}
+
+func invalidExternalEndpointTimeoutError() *validationError {
+	return &validationError{
+		Code:    externalEndpointInvalidTimeoutCode,
+		Message: "invalid external endpoint timeout",
+		Hint: fmt.Sprintf("spec.timeout must be an integer number of milliseconds from 1 to %d; omit it to use the default of %d",
+			v1.MaxExternalEndpointTimeoutMs, v1.DefaultExternalEndpointTimeoutMs),
+	}
+}
+
+func externalEndpointRefNotFoundError(hint string) *validationError {
+	return &validationError{
+		Code:    externalEndpointRefNotFoundCode,
+		Message: "external endpoint endpoint_ref not found",
+		Hint:    hint,
 	}
 }

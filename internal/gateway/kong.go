@@ -1333,6 +1333,16 @@ func modelRouteModelsForUpstream(routes []v1.ExternalEndpointModelRoute, upstrea
 	return models
 }
 
+// externalEndpointReadTimeout falls back to the default for a non-positive
+// timeout too, since rows stored before the API refused them may carry one.
+func externalEndpointReadTimeout(ee *v1.ExternalEndpoint) int {
+	if ee.Spec != nil && ee.Spec.Timeout != nil && *ee.Spec.Timeout > 0 {
+		return *ee.Spec.Timeout
+	}
+
+	return v1.DefaultExternalEndpointTimeoutMs
+}
+
 func (k *Kong) syncExternalEndpointService(ee *v1.ExternalEndpoint, target resolvedUpstream) (*kong.Service, error) {
 	// The plugin selects the actual upstream per request. An empty target set
 	// uses a non-serving address and is rejected by the plugin with 503.
@@ -1341,10 +1351,7 @@ func (k *Kong) syncExternalEndpointService(ee *v1.ExternalEndpoint, target resol
 	servicePort := target.port
 	servicePath := target.path
 
-	timeout := 60000
-	if ee.Spec.Timeout != nil && *ee.Spec.Timeout > 0 {
-		timeout = *ee.Spec.Timeout
-	}
+	timeout := externalEndpointReadTimeout(ee)
 
 	gwServiceName := "neutree-external-endpoint-" + util.HashString(ee.Key())
 	gwService := &kong.Service{
