@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -83,13 +84,24 @@ func (e *targetLookupError) validationError() *validationError {
 // limits it to rows the caller can see. It returns at most two rows, enough to
 // tell one match from several. Errors are *targetLookupError.
 func lookupAsCaller[T any](c *gin.Context, storageURL, table, selectCols string, filters url.Values) ([]T, error) {
+	return lookupAsCallerLimit[T](c, storageURL, table, selectCols, filters, 2)
+}
+
+// lookupAsCallerLimit is lookupAsCaller with a row limit; limit <= 0 returns
+// every matching row.
+func lookupAsCallerLimit[T any](
+	c *gin.Context, storageURL, table, selectCols string, filters url.Values, limit int,
+) ([]T, error) {
 	query := url.Values{}
 	for key, values := range filters {
 		query[key] = values
 	}
 
 	query.Set("select", selectCols)
-	query.Set("limit", "2")
+
+	if limit > 0 {
+		query.Set("limit", strconv.Itoa(limit))
+	}
 
 	req, err := http.NewRequestWithContext(
 		c.Request.Context(), http.MethodGet, fmt.Sprintf("%s/%s?%s", storageURL, table, query.Encode()), nil,

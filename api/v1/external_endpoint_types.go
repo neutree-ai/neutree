@@ -197,8 +197,8 @@ type ExternalEndpointSpec struct {
 const (
 	// DefaultExternalEndpointTimeoutMs matches the default the UI form offers.
 	DefaultExternalEndpointTimeoutMs = 300000
-	// MaxExternalEndpointTimeoutMs is the largest value the INTEGER column holds.
-	MaxExternalEndpointTimeoutMs = math.MaxInt32
+	// MaxExternalEndpointTimeoutMs is Kong's services.read_timeout upper bound (2^31-2).
+	MaxExternalEndpointTimeoutMs = math.MaxInt32 - 1
 )
 
 type ExternalEndpointPhase string

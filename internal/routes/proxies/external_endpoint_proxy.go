@@ -29,7 +29,7 @@ func RegisterExternalEndpointRoutes(group *gin.RouterGroup, middlewares []gin.Ha
 	proxyGroup.Use(middlewares...)
 
 	handler := CreateStructProxyHandler[v1.ExternalEndpoint](proxyGroup, deps, storage.EXTERNAL_ENDPOINT_TABLE)
-	externalEndpointValidation := validateExternalEndpoint(deps.Storage)
+	externalEndpointValidation := validateExternalEndpoint(deps.StorageAccessURL)
 
 	// Only register allowed methods
 	proxyGroup.GET("", handler)

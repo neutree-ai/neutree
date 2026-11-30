@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/pkg/errors"
+	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/util"
@@ -43,7 +46,7 @@ const (
 // It also checks spec.upstreams[*].upstream.url, spec.upstreams[*].endpoint_ref
 // and spec.timeout, which would otherwise only fail later in the gateway sync
 // or as a raw database error (NEU-856).
-func validateExternalEndpoint(store storage.Storage) gin.HandlerFunc {
+func validateExternalEndpoint(storageURL string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost && c.Request.Method != http.MethodPatch {
 			c.Next()
@@ -80,7 +83,7 @@ func validateExternalEndpoint(store storage.Storage) gin.HandlerFunc {
 			}
 
 			if validationErr == nil {
-				validationErr = validateExternalEndpointSpec(store, metadata, payload, c.Request)
+				validationErr = validateExternalEndpointSpec(c, storageURL, metadata, payload)
 			}
 
 			if validationErr != nil {
@@ -144,11 +147,13 @@ func validateExternalEndpointName(metadata externalEndpointMetadata, method stri
 // PATCH without spec, or a soft delete, is left alone so that a resource
 // stored before these checks can still be renamed or deleted.
 func validateExternalEndpointSpec(
-	store storage.Storage,
+	c *gin.Context,
+	storageURL string,
 	metadata externalEndpointMetadata,
 	payload map[string]json.RawMessage,
-	r *http.Request,
 ) *validationError {
+	r := c.Request
+
 	if r.Method == http.MethodPatch && metadata.DeletionTimestamp != "" {
 		return nil
 	}
@@ -211,11 +216,7 @@ func validateExternalEndpointSpec(
 		return nil
 	}
 
-	if store == nil {
-		return internalServerValidationError()
-	}
-
-	workspaces, validationErr := externalEndpointWriteWorkspaces(store, metadata.Workspace, r)
+	workspaces, validationErr := externalEndpointWriteWorkspaces(c, storageURL, metadata.Workspace)
 	if validationErr != nil {
 		return validationErr
 	}
@@ -231,7 +232,7 @@ func validateExternalEndpointSpec(
 
 			checked[key] = true
 
-			if validationErr := validateExternalEndpointRef(store, ref.index, ref.name, workspace); validationErr != nil {
+			if validationErr := validateExternalEndpointRef(c, storageURL, ref.index, ref.name, workspace); validationErr != nil {
 				return validationErr
 			}
 		}
@@ -258,23 +259,26 @@ func validateExternalEndpointTimeout(raw json.RawMessage) *validationError {
 
 // externalEndpointWriteWorkspaces returns the workspaces whose endpoints an
 // endpoint_ref in this write must resolve against. A PATCH that does not name
-// the workspace is resolved through its row filters, the same way PostgREST
-// selects the rows it will update.
-func externalEndpointWriteWorkspaces(store storage.Storage, workspace string, r *http.Request) ([]string, *validationError) {
+// the workspace is resolved through its row filters, read as the caller so a
+// row the caller cannot see does not count.
+func externalEndpointWriteWorkspaces(c *gin.Context, storageURL, workspace string) ([]string, *validationError) {
 	if workspace != "" {
 		return []string{workspace}, nil
 	}
 
-	if r.Method != http.MethodPatch {
+	if c.Request.Method != http.MethodPatch {
 		return []string{defaultWorkspace}, nil
 	}
 
-	targets, validationErr := listPatchTargets(store, r.URL.Query(), storage.Storage.ListExternalEndpoint,
-		func() *validationError {
-			return invalidExternalEndpointPayloadError("external endpoint lookup filters are required for PATCH")
-		})
-	if validationErr != nil {
-		return nil, validationErr
+	filters := rowFilters(c.Request.URL.Query())
+	if len(filters) == 0 {
+		return nil, invalidExternalEndpointPayloadError("external endpoint lookup filters are required for PATCH")
+	}
+
+	targets, err := lookupAsCallerLimit[v1.ExternalEndpoint](
+		c, storageURL, storage.EXTERNAL_ENDPOINT_TABLE, "metadata", filters, 0)
+	if err != nil {
+		return nil, externalEndpointLookupError(err)
 	}
 
 	seen := make(map[string]bool)
@@ -296,15 +300,30 @@ func externalEndpointWriteWorkspaces(store storage.Storage, workspace string, r 
 	return workspaces, nil
 }
 
-// validateExternalEndpointRef requires the referenced internal endpoint to
-// exist in the workspace and not be soft-deleted. A reference that breaks
-// later is reported by the controller in the external endpoint status.
-func validateExternalEndpointRef(store storage.Storage, index int, ref, workspace string) *validationError {
-	endpoints, err := store.ListEndpoint(storage.ListOption{
-		Filters: endpointClusterLookupFilters(ref, workspace),
-	})
+func externalEndpointLookupError(err error) *validationError {
+	var lookupErr *targetLookupError
+	if errors.As(err, &lookupErr) {
+		klog.Warningf("Failed to read the rows an external endpoint write depends on: %v", err)
+
+		return lookupErr.validationError()
+	}
+
+	return internalServerValidationError()
+}
+
+// validateExternalEndpointRef requires the referenced internal endpoint to be
+// visible to the caller in the workspace and not be soft-deleted. A reference
+// that breaks later is reported by the controller in the external endpoint
+// status.
+func validateExternalEndpointRef(c *gin.Context, storageURL string, index int, ref, workspace string) *validationError {
+	filters := url.Values{
+		"metadata->>name":      {"eq." + ref},
+		"metadata->>workspace": {"eq." + workspace},
+	}
+
+	endpoints, err := lookupAsCallerLimit[v1.Endpoint](c, storageURL, storage.ENDPOINT_TABLE, "metadata", filters, 0)
 	if err != nil {
-		return internalServerValidationError()
+		return externalEndpointLookupError(err)
 	}
 
 	for i := range endpoints {

@@ -39,6 +39,21 @@ func TestParseURLComponents(t *testing.T) {
 			want:   &URLComponents{Scheme: "https", Host: "api.example.com", Port: 443, Path: "/"},
 		},
 		{
+			name:   "max port",
+			rawURL: "https://example.com:65535",
+			want:   &URLComponents{Scheme: "https", Host: "example.com", Port: 65535, Path: "/"},
+		},
+		{
+			name:    "port above range",
+			rawURL:  "https://example.com:65536",
+			wantErr: true,
+		},
+		{
+			name:    "port zero",
+			rawURL:  "https://example.com:0",
+			wantErr: true,
+		},
+		{
 			name:    "missing scheme",
 			rawURL:  "api.openai.com",
 			wantErr: true,

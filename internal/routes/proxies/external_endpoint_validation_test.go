@@ -5,17 +5,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
-	"github.com/neutree-ai/neutree/pkg/storage"
-	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
 
 // runExternalEndpointValidation sends one request through the validation
@@ -25,12 +23,12 @@ import (
 func runExternalEndpointValidation(t *testing.T, method, body string) (*httptest.ResponseRecorder, bool, string) {
 	t.Helper()
 
-	return runExternalEndpointValidationWith(t, nil, method, "", body)
+	return runExternalEndpointValidationWith(t, "", method, "", body)
 }
 
 func runExternalEndpointValidationWith(
 	t *testing.T,
-	store storage.Storage,
+	storageURL string,
 	method, query, body string,
 ) (*httptest.ResponseRecorder, bool, string) {
 	t.Helper()
@@ -42,7 +40,7 @@ func runExternalEndpointValidationWith(
 	)
 
 	engine := gin.New()
-	engine.Handle(method, "/api/v1/external_endpoints", validateExternalEndpoint(store), func(c *gin.Context) {
+	engine.Handle(method, "/api/v1/external_endpoints", validateExternalEndpoint(storageURL), func(c *gin.Context) {
 		reached = true
 
 		raw, err := io.ReadAll(c.Request.Body)
@@ -60,6 +58,7 @@ func runExternalEndpointValidationWith(
 
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+sessionJWT)
 
 	recorder := httptest.NewRecorder()
 	engine.ServeHTTP(recorder, req)
@@ -280,6 +279,7 @@ func TestValidateExternalEndpointUpstreamURL(t *testing.T) {
 		"missing host":       "https:///v1",
 		"empty":              "",
 		"bad port":           "https://user:s3cr3t@example.com:abc/v1",
+		"port above range":   "https://user:s3cr3t@example.com:65536/v1",
 		"unparsable":         "http://user:s3cr3t@exa mple.com/%zz",
 	}
 	for name, raw := range rejected {
@@ -341,7 +341,7 @@ func TestValidateExternalEndpointUpstreamURL(t *testing.T) {
 }
 
 func TestValidateExternalEndpointTimeout(t *testing.T) {
-	for _, timeout := range []string{"null", "1", "300000", "2147483647"} {
+	for _, timeout := range []string{"null", "1", "300000", "2147483646"} {
 		t.Run("accepts "+timeout, func(t *testing.T) {
 			for _, method := range []string{http.MethodPost, http.MethodPatch} {
 				recorder, reached, _ := runExternalEndpointValidation(t, method,
@@ -356,7 +356,7 @@ func TestValidateExternalEndpointTimeout(t *testing.T) {
 		assert.True(t, reached)
 	})
 
-	for _, timeout := range []string{"0", "-1", "2147483648", "99999999999999999999", "1.5", "1e3", `"300000"`, "true"} {
+	for _, timeout := range []string{"0", "-1", "2147483647", "2147483648", "99999999999999999999", "1.5", "1e3", `"300000"`, "true"} {
 		t.Run("rejects "+timeout, func(t *testing.T) {
 			for _, method := range []string{http.MethodPost, http.MethodPatch} {
 				recorder, reached, _ := runExternalEndpointValidation(t, method,
@@ -369,20 +369,46 @@ func TestValidateExternalEndpointTimeout(t *testing.T) {
 	}
 }
 
-func expectEndpointRef(
-	t *testing.T,
-	store *storagemocks.MockStorage,
-	wantWorkspace string,
-	endpoints []v1.Endpoint,
-	err error,
-) *storagemocks.MockStorage_ListEndpoint_Call {
-	call := store.EXPECT().ListEndpoint(mock.Anything).RunAndReturn(func(option storage.ListOption) ([]v1.Endpoint, error) {
-		assert.Contains(t, option.Filters, storage.Filter{Column: "metadata->workspace", Operator: "eq", Value: `"` + wantWorkspace + `"`})
+// callerPostgrest stands in for PostgREST with the caller's row-level security
+// already applied: it returns only the rows the caller may see, whatever the
+// filters say, and records each lookup.
+type callerPostgrest struct {
+	endpoints []v1.Endpoint
+	owners    []v1.ExternalEndpoint
+	// status makes every lookup answer with this status when non-zero.
+	status int
 
-		return endpoints, err
-	})
+	lookups []string
+	auths   []string
+}
 
-	return call
+func (f *callerPostgrest) serve(t *testing.T) string {
+	t.Helper()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.lookups = append(f.lookups, r.URL.Path+"?"+r.URL.Query().Encode())
+		f.auths = append(f.auths, r.Header.Get("Authorization"))
+
+		if f.status != 0 {
+			w.WriteHeader(f.status)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/endpoints":
+			_ = json.NewEncoder(w).Encode(f.endpoints)
+		case "/external_endpoints":
+			_ = json.NewEncoder(w).Encode(f.owners)
+		default:
+			t.Errorf("unexpected lookup %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	return server.URL
 }
 
 func TestValidateExternalEndpointRef(t *testing.T) {
@@ -398,38 +424,33 @@ func TestValidateExternalEndpointRef(t *testing.T) {
 		method string
 		query  string
 		body   string
-		// setup registers the storage expectations; nil means the store must not be called.
-		setup func(t *testing.T, store *storagemocks.MockStorage)
+		stub   callerPostgrest
+		// wantLookups is the number of PostgREST reads; the last is the endpoint lookup.
+		wantLookups int
 		// wantStatus is 0 when the request must reach the proxy.
 		wantStatus int
 		wantCode   string
 		wantHint   []string
 	}{
 		{
-			name: "create accepts an existing endpoint", method: http.MethodPost, body: createBody,
-			setup: func(t *testing.T, store *storagemocks.MockStorage) {
-				expectEndpointRef(t, store, "team-a", []v1.Endpoint{live}, nil)
-			},
+			name: "create accepts a visible endpoint", method: http.MethodPost, body: createBody,
+			stub: callerPostgrest{endpoints: []v1.Endpoint{live}}, wantLookups: 1,
 		},
 		{
-			name: "create rejects a missing endpoint", method: http.MethodPost, body: createBody,
-			setup:      func(t *testing.T, store *storagemocks.MockStorage) { expectEndpointRef(t, store, "team-a", nil, nil) },
-			wantStatus: http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
+			name: "create rejects an endpoint the caller cannot see", method: http.MethodPost, body: createBody,
+			wantLookups: 1,
+			wantStatus:  http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
 			wantHint: []string{"spec.upstreams[0].endpoint_ref", "team-a/qwen"},
 		},
 		{
 			name: "create rejects a soft-deleted endpoint", method: http.MethodPost, body: createBody,
-			setup: func(t *testing.T, store *storagemocks.MockStorage) {
-				expectEndpointRef(t, store, "team-a", []v1.Endpoint{deleted}, nil)
-			},
+			stub: callerPostgrest{endpoints: []v1.Endpoint{deleted}}, wantLookups: 1,
 			wantStatus: http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
 		},
 		{
 			name: "create without workspace uses the default workspace", method: http.MethodPost,
 			body: `{"metadata":{"name":"ee"},"spec":{"upstreams":[{"endpoint_ref":"qwen"}]}}`,
-			setup: func(t *testing.T, store *storagemocks.MockStorage) {
-				expectEndpointRef(t, store, defaultWorkspace, []v1.Endpoint{live}, nil)
-			},
+			stub: callerPostgrest{endpoints: []v1.Endpoint{live}}, wantLookups: 1,
 		},
 		{
 			name: "empty endpoint_ref is rejected without a lookup", method: http.MethodPost,
@@ -439,31 +460,38 @@ func TestValidateExternalEndpointRef(t *testing.T) {
 		{
 			name: "a repeated ref is looked up once", method: http.MethodPost,
 			body: `{"metadata":{"name":"ee","workspace":"team-a"},"spec":{"upstreams":[{"endpoint_ref":"qwen"},{"endpoint_ref":"qwen"}]}}`,
-			setup: func(t *testing.T, store *storagemocks.MockStorage) {
-				expectEndpointRef(t, store, "team-a", []v1.Endpoint{live}, nil).Once()
-			},
+			stub: callerPostgrest{endpoints: []v1.Endpoint{live}}, wantLookups: 1,
 		},
 		{
-			name: "storage failure is an internal error", method: http.MethodPost, body: createBody,
-			setup: func(t *testing.T, store *storagemocks.MockStorage) {
-				expectEndpointRef(t, store, "team-a", nil, assert.AnError)
-			},
-			wantStatus: http.StatusInternalServerError,
+			name: "lookup failure is not an accepted ref", method: http.MethodPost, body: createBody,
+			stub: callerPostgrest{status: http.StatusServiceUnavailable}, wantLookups: 1,
+			wantStatus: http.StatusBadGateway, wantCode: targetLookupFailedCode,
 		},
 		{
-			name: "patch resolves the workspace from its row filters", method: http.MethodPatch, query: "id=eq.7", body: patchBody,
-			setup: func(t *testing.T, store *storagemocks.MockStorage) {
-				expectOwners(t, store, owner)
-				expectEndpointRef(t, store, "team-a", nil, nil)
-			},
-			wantStatus: http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
+			name: "expired caller token is reported as is", method: http.MethodPost, body: createBody,
+			stub: callerPostgrest{status: http.StatusUnauthorized}, wantLookups: 1,
+			wantStatus: http.StatusUnauthorized, wantCode: targetLookupFailedCode,
+		},
+		{
+			name: "patch resolves the workspace from the rows the caller sees", method: http.MethodPatch, query: "id=eq.7", body: patchBody,
+			stub:        callerPostgrest{owners: []v1.ExternalEndpoint{owner}},
+			wantLookups: 2,
+			wantStatus:  http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
+			wantHint: []string{"team-a/qwen"},
 		},
 		{
 			name: "patch with an existing endpoint passes", method: http.MethodPatch, query: "id=eq.7", body: patchBody,
-			setup: func(t *testing.T, store *storagemocks.MockStorage) {
-				expectOwners(t, store, owner)
-				expectEndpointRef(t, store, "team-a", []v1.Endpoint{live}, nil)
-			},
+			stub:        callerPostgrest{owners: []v1.ExternalEndpoint{owner}, endpoints: []v1.Endpoint{live}},
+			wantLookups: 2,
+		},
+		{
+			name: "patch target hidden from the caller is not considered", method: http.MethodPatch, query: "id=eq.7", body: patchBody,
+			stub: callerPostgrest{endpoints: []v1.Endpoint{live}}, wantLookups: 1,
+		},
+		{
+			name: "patch target lookup failure is surfaced", method: http.MethodPatch, query: "id=eq.7", body: patchBody,
+			stub: callerPostgrest{status: http.StatusInternalServerError}, wantLookups: 1,
+			wantStatus: http.StatusBadGateway, wantCode: targetLookupFailedCode,
 		},
 		{
 			name: "patch with endpoint_ref but no row filter is rejected", method: http.MethodPatch, body: patchBody,
@@ -477,12 +505,15 @@ func TestValidateExternalEndpointRef(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			store := storagemocks.NewMockStorage(t)
-			if tc.setup != nil {
-				tc.setup(t, store)
-			}
+			storageURL := tc.stub.serve(t)
 
-			recorder, reached, _ := runExternalEndpointValidationWith(t, store, tc.method, tc.query, tc.body)
+			recorder, reached, _ := runExternalEndpointValidationWith(t, storageURL, tc.method, tc.query, tc.body)
+
+			assert.Len(t, tc.stub.lookups, tc.wantLookups)
+
+			for _, auth := range tc.stub.auths {
+				assert.Equal(t, "Bearer "+sessionJWT, auth, "lookups must use the caller's credentials")
+			}
 
 			if tc.wantStatus == 0 {
 				assert.True(t, reached, recorder.Body.String())
@@ -492,12 +523,6 @@ func TestValidateExternalEndpointRef(t *testing.T) {
 
 			assert.False(t, reached, "request must not reach the storage proxy")
 			assert.Equal(t, tc.wantStatus, recorder.Code)
-
-			if tc.wantCode == "" {
-				assert.NotContains(t, recorder.Body.String(), assert.AnError.Error())
-
-				return
-			}
 
 			var payload validationError
 			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &payload))
@@ -510,10 +535,28 @@ func TestValidateExternalEndpointRef(t *testing.T) {
 	}
 }
 
-func expectOwners(t *testing.T, store *storagemocks.MockStorage, owners ...v1.ExternalEndpoint) {
-	store.EXPECT().ListExternalEndpoint(mock.Anything).RunAndReturn(func(option storage.ListOption) ([]v1.ExternalEndpoint, error) {
-		assert.Equal(t, []storage.Filter{{Column: "id", Operator: "eq", Value: "7"}}, option.Filters)
+func TestValidateExternalEndpointRefLookupQueries(t *testing.T) {
+	stub := callerPostgrest{
+		owners:    []v1.ExternalEndpoint{{ID: 7, Metadata: &v1.Metadata{Name: "ee", Workspace: "team-a"}}},
+		endpoints: []v1.Endpoint{{Metadata: &v1.Metadata{Name: "qwen", Workspace: "team-a"}}},
+	}
 
-		return owners, nil
-	})
+	recorder, reached, _ := runExternalEndpointValidationWith(t, stub.serve(t), http.MethodPatch, "id=eq.7",
+		`{"spec":{"upstreams":[{"endpoint_ref":"qwen"}]}}`)
+	require.True(t, reached, recorder.Body.String())
+	require.Len(t, stub.lookups, 2)
+
+	owners, err := url.Parse("http://x" + stub.lookups[0])
+	require.NoError(t, err)
+	assert.Equal(t, "/external_endpoints", owners.Path)
+	assert.Equal(t, "eq.7", owners.Query().Get("id"))
+	assert.Equal(t, "metadata", owners.Query().Get("select"))
+	assert.False(t, owners.Query().Has("limit"), "every matching target is needed")
+
+	endpoints, err := url.Parse("http://x" + stub.lookups[1])
+	require.NoError(t, err)
+	assert.Equal(t, "/endpoints", endpoints.Path)
+	assert.Equal(t, "eq.qwen", endpoints.Query().Get("metadata->>name"))
+	assert.Equal(t, "eq.team-a", endpoints.Query().Get("metadata->>workspace"))
+	assert.False(t, endpoints.Query().Has("limit"))
 }
