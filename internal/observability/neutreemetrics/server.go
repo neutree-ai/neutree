@@ -399,7 +399,7 @@ func (s *Server) evaluateAdapterHardwareHealth(
 		evidence.ExporterUp = exporter.Up
 	}
 
-	// Static clusters currently use model-based NVLink-down filtering only.
+	// Static clusters currently use model-based NVLink health filtering only.
 	// Node-level overrides are planned for cluster version v1.4.0.
 	if s.config.ClusterType == v1.KubernetesClusterType && evidence.ExporterUp {
 		evidence.NodeAnnotationsUnavailable = true
@@ -413,7 +413,7 @@ func (s *Server) evaluateAdapterHardwareHealth(
 			if err := writer.Client.Get(readCtx, client.ObjectKey{Name: writer.NodeName}, node); err != nil {
 				klog.ErrorS(err, "Failed to read local node health annotations", "node", writer.NodeName)
 			} else {
-				evidence.NodeAnnotations = adapter.CloneStringMap(node.Annotations)
+				evidence.NodeAnnotations = node.Annotations
 				evidence.NodeAnnotationsUnavailable = false
 			}
 		}
