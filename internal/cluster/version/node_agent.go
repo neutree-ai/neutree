@@ -64,8 +64,13 @@ var nodeAgentTiers = []nodeAgentTier{
 		image:      nodeAgentImage(component.NeutreeNodeAgentV121),
 	},
 	{
+		maxVersion: "v1.4.0-0",
+		contract:   NodeAgentContractProfile,
+		image:      nodeAgentImage(component.NeutreeNodeAgentV130),
+	},
+	{
 		contract: NodeAgentContractProfile,
-		image:    nodeAgentImage(component.NeutreeNodeAgentV130),
+		image:    nodeAgentImage(component.NeutreeNodeAgentV140),
 	},
 }
 
