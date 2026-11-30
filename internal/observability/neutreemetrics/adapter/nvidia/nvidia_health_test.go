@@ -141,7 +141,7 @@ DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-abc",health_watch="POWER"} 0`,
 	}
 }
 
-func TestNewNVLinkDownSkipMetricsHealthCheck(t *testing.T) {
+func TestNewNVLinkSkipMetricsHealthCheck(t *testing.T) {
 	ignore := map[string]string{nvidiaIgnoreNVLinkDownAnnotation: "true"}
 	strict := map[string]string{nvidiaIgnoreNVLinkDownAnnotation: "false"}
 	cases := []struct {
@@ -162,9 +162,11 @@ func TestNewNVLinkDownSkipMetricsHealthCheck(t *testing.T) {
 		{name: "explicit false overrides model default", product: "NVIDIA A800-PCIE-80GB", annotations: strict},
 		{name: "invalid annotation keeps strict checks", product: "NVIDIA TITAN RTX", annotations: map[string]string{nvidiaIgnoreNVLinkDownAnnotation: "1"}},
 		{name: "other watch remains checked", product: "NVIDIA TITAN RTX", annotations: ignore, labels: prommodel.Metric{"health_watch": "ALL"}},
-		{name: "other NVLink error remains checked", product: "NVIDIA TITAN RTX", annotations: ignore,
+		{name: "optional bridge ignores fabric probe failure", product: "NVIDIA RTX A6000", wantSkip: true,
+			labels: prommodel.Metric{"health_error_code": "DCGM_FR_FABRIC_PROBE_STATE"}},
+		{name: "explicit true ignores other NVLink errors", product: "NVIDIA TITAN RTX", annotations: ignore, wantSkip: true,
 			labels: prommodel.Metric{"health_error_code": "DCGM_FR_NVLINK_CRC_ERROR"}},
-		{name: "missing error code remains checked", product: "NVIDIA TITAN RTX", labels: prommodel.Metric{"health_error_code": ""}},
+		{name: "missing error code uses model default", product: "NVIDIA TITAN RTX", wantSkip: true, labels: prommodel.Metric{"health_error_code": ""}},
 	}
 
 	for _, tc := range cases {
@@ -178,7 +180,7 @@ func TestNewNVLinkDownSkipMetricsHealthCheck(t *testing.T) {
 				sample.Metric[name] = value
 			}
 
-			skipCheck := newNVLinkDownSkipMetricsHealthCheck(tc.annotations)
+			skipCheck := newNVLinkSkipMetricsHealthCheck(tc.annotations)
 			assert.Equal(t, tc.wantSkip, skipCheck != nil && skipCheck(sample))
 		})
 	}

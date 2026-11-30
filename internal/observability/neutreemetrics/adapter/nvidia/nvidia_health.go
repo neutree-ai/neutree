@@ -26,12 +26,12 @@ func (*accelerator) EvaluateHardwareHealth(hardware adapter.HardwareSnapshot, ev
 	var HealthStatusByUUID map[string]bool
 
 	if evidence.ExporterUp {
-		var skipNVLinkDown SkipMetricsHealthCheck
+		var skipNVLink SkipMetricsHealthCheck
 		if !evidence.NodeAnnotationsUnavailable {
-			skipNVLinkDown = newNVLinkDownSkipMetricsHealthCheck(evidence.NodeAnnotations)
+			skipNVLink = newNVLinkSkipMetricsHealthCheck(evidence.NodeAnnotations)
 		}
 
-		HealthStatusByUUID = nvidiaHealthByUUID(evidence.ExporterText, skipNVLinkDown)
+		HealthStatusByUUID = nvidiaHealthByUUID(evidence.ExporterText, skipNVLink)
 	}
 
 	result := hardware.Clone()
@@ -44,32 +44,30 @@ func (*accelerator) EvaluateHardwareHealth(hardware adapter.HardwareSnapshot, ev
 	return result
 }
 
-func newNVLinkDownSkipMetricsHealthCheck(annotations map[string]string) SkipMetricsHealthCheck {
+func newNVLinkSkipMetricsHealthCheck(annotations map[string]string) SkipMetricsHealthCheck {
 	var (
-		ignoreNVLinkDown string
-		configured       bool
+		ignoreNVLink string
+		configured   bool
 	)
 
 	if annotations != nil {
-		ignoreNVLinkDown, configured = annotations[nvidiaIgnoreNVLinkDownAnnotation]
+		ignoreNVLink, configured = annotations[nvidiaIgnoreNVLinkDownAnnotation]
 	}
 
-	if configured && ignoreNVLinkDown != "true" {
-		if ignoreNVLinkDown != "false" {
-			klog.Warningf("Invalid %s annotation %q; retaining strict DCGM health checks", nvidiaIgnoreNVLinkDownAnnotation, ignoreNVLinkDown)
+	if configured && ignoreNVLink != "true" {
+		if ignoreNVLink != "false" {
+			klog.Warningf("Invalid %s annotation %q; retaining strict DCGM health checks", nvidiaIgnoreNVLinkDownAnnotation, ignoreNVLink)
 		}
 
 		return nil
 	}
 
 	return func(sample *prommodel.Sample) bool {
-		if promtext.Value(sample) != nvidiaDCGMDeviceHealthFail ||
-			promtext.LabelValue(sample, "health_watch") != "NVLINK" ||
-			promtext.LabelValue(sample, "health_error_code") != "DCGM_FR_NVLINK_DOWN" {
+		if promtext.LabelValue(sample, "health_watch") != "NVLINK" {
 			return false
 		}
 
-		return ignoreNVLinkDown == "true" || nvidiaOptionalNVLinkBridgeProduct(promtext.LabelValue(sample, "modelName", "model"))
+		return ignoreNVLink == "true" || nvidiaOptionalNVLinkBridgeProduct(promtext.LabelValue(sample, "modelName", "model"))
 	}
 }
 
