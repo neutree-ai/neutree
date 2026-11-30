@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 
 	"github.com/pkg/errors"
 	"k8s.io/client-go/kubernetes"
@@ -47,25 +46,7 @@ func ParseKubernetesClusterConfig(c *v1.Cluster) (*v1.KubernetesClusterConfig, e
 }
 
 func GetKubeConfigFromCluster(cluster *v1.Cluster) (string, error) {
-	config, err := ParseKubernetesClusterConfig(cluster)
-	if err != nil {
-		return "", errors.Wrap(err, "failed to parse kubernetes cluster config")
-	}
-
-	if config.Kubeconfig == "" {
-		return "", errors.New("kubeconfig is empty")
-	}
-
-	kubeconfigContent, err := base64.StdEncoding.DecodeString(config.Kubeconfig)
-	if err != nil {
-		return "", errors.Wrap(err, "failed to decode kubeconfig")
-	}
-
-	if strings.TrimSpace(string(kubeconfigContent)) == "" {
-		return "", errors.New("kubeconfig is empty")
-	}
-
-	return string(kubeconfigContent), nil
+	return pkgutil.KubeconfigFromCluster(cluster)
 }
 
 func GetClientSetFromCluster(cluster *v1.Cluster) (*kubernetes.Clientset, error) {

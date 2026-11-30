@@ -601,6 +601,13 @@ func validateClusterConfigurationUpdateInput(input *ValidationInput[v1.Cluster])
 		return clusterPatchValidationResolutionError(errors.New("cluster validation objects are required"))
 	}
 
+	if configurationUpdate.kubeconfigSet && configurationUpdate.kubeconfig != "" &&
+		input.Current.Spec != nil && input.Current.Spec.Type == v1.KubernetesClusterType {
+		if validationErr := validateClusterKubeconfig(input.New); validationErr != nil {
+			return validationErr
+		}
+	}
+
 	if err := validateInitializedClusterConfigurationUpdate(input.Current, input.New, configurationUpdate); err != nil {
 		return clusterConfigurationUpdateError(err)
 	}
@@ -633,7 +640,11 @@ func validateClusterKubeconfigCreateInput(input *ValidationInput[v1.Cluster]) *v
 		return nil
 	}
 
-	if _, err := parseClusterKubeconfigAPIServer(input.New); err != nil {
+	return validateClusterKubeconfig(input.New)
+}
+
+func validateClusterKubeconfig(cluster *v1.Cluster) *validationError {
+	if _, err := parseClusterKubeconfigAPIServer(cluster); err != nil {
 		return &validationError{
 			Code:    "10209",
 			Message: "invalid kubeconfig",
