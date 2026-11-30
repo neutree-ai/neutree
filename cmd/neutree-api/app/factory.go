@@ -12,6 +12,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/registry"
 	"github.com/neutree-ai/neutree/internal/routes/auth"
+	"github.com/neutree-ai/neutree/internal/routes/billing"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
 	"github.com/neutree-ai/neutree/internal/routes/images"
@@ -164,6 +165,19 @@ func LogsRouteFactory(register LogsRegisterFunc) RouteFactory {
 			HTTPClient:      &util.DefaultHTTPClient{},
 			K8sClient:       &util.DefaultK8sClient{},
 			AITraceStoreURL: deps.Config.AITraceStoreURL,
+		})
+
+		return nil
+	}
+}
+
+type BillingRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *billing.Dependencies)
+
+func BillingRouteFactory(register BillingRegisterFunc) RouteFactory {
+	return func(deps *RouteOptions) error {
+		register(deps.Group, deps.Middlewares, &billing.Dependencies{
+			Storage:          deps.Config.Storage,
+			StorageAccessURL: deps.Config.StorageAccessURL,
 		})
 
 		return nil

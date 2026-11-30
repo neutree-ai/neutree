@@ -26,6 +26,7 @@ const (
 
 // Target is the finest pricing unit.
 type Target struct {
+	Workspace    string
 	EndpointType string // "endpoint" or "external-endpoint"
 	EndpointName string
 	Model        string
