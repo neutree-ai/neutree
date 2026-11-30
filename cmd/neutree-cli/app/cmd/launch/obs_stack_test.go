@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/constants"
+	"github.com/neutree-ai/neutree/internal/component"
 	"github.com/neutree-ai/neutree/pkg/command/mocks"
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
@@ -138,6 +139,13 @@ func TestPrepareObsStackDeployConfig(t *testing.T) {
 				// Verify files were created/modified
 				assert.FileExists(t, filepath.Join(tempDir, "obs-stack", "docker-compose.yml"))
 				assert.FileExists(t, filepath.Join(tempDir, "obs-stack", "grafana", "provisioning", "datasources", "cluster.yml"))
+				compose, err := os.ReadFile(filepath.Join(tempDir, "obs-stack", "docker-compose.yml"))
+				require.NoError(t, err)
+				image := "neutree/grafana:" + component.Grafana
+				if tt.options.mirrorRegistry != "" {
+					image = tt.options.mirrorRegistry + "/" + image
+				}
+				assert.Contains(t, string(compose), "image: "+image)
 			}
 		})
 	}

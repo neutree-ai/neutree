@@ -1,0 +1,71 @@
+--- a/packages/grafana-runtime/src/utils/DataSourceWithBackend.ts
++++ b/packages/grafana-runtime/src/utils/DataSourceWithBackend.ts
+@@ -7,6 +7,7 @@
+   DataQuery,
+   DataQueryRequest,
+   DataQueryResponse,
++  LoadingState,
+   TestDataSourceResponse,
+   DataSourceApi,
+   DataSourceInstanceSettings,
+@@ -33,6 +34,7 @@
+ 
+ import { publicDashboardQueryHandler } from './publicDashboardQueryHandler';
+ import { BackendDataSourceResponse, toDataQueryResponse } from './queryResponse';
++import { toDataQueryError } from './toDataQueryError';
+ 
+ /**
+  * @internal
+@@ -264,7 +266,11 @@
+           return of(rsp);
+         }),
+         catchError((err) => {
+-          return of(toDataQueryResponse(err));
++          const rsp = toDataQueryResponse(err);
++          // Transport errors have no HTTP status and must not become successful empty results.
++          rsp.state = LoadingState.Error;
++          rsp.error ??= toDataQueryError(err);
++          return of(rsp);
+         })
+       );
+   }
+--- a/packages/grafana-runtime/src/utils/DataSourceWithBackend.test.ts
++++ b/packages/grafana-runtime/src/utils/DataSourceWithBackend.test.ts
+@@ -1,10 +1,11 @@
+-import { of } from 'rxjs';
++import { lastValueFrom, of, throwError } from 'rxjs';
+ import { BackendSrv, BackendSrvRequest, FetchResponse } from 'src/services';
+ 
+ import {
+   DataQuery,
+   DataQueryRequest,
+   DataQueryResponseData,
++  LoadingState,
+   DataSourceInstanceSettings,
+   DataSourceJsonData,
+   DataSourceRef,
+@@ -68,7 +69,24 @@
+   });
+ 
+   afterEach(() => {
++    jest.restoreAllMocks();
+     jest.useRealTimers();
++  });
++
++  test('preserves transport errors without an HTTP status', async () => {
++    const { ds } = createMockDatasource();
++    const error = new TypeError('Failed to fetch');
++    jest.spyOn(backendSrv, 'fetch').mockReturnValueOnce(throwError(() => error));
++
++    const response = await lastValueFrom(
++      ds.query({ targets: [{ refId: 'A' }], range: getDefaultTimeRange() } as DataQueryRequest)
++    );
++
++    expect(response).toMatchObject({
++      state: LoadingState.Error,
++      data: [],
++      error: { message: 'Failed to fetch' },
++    });
+   });
+ 
+   test('check the executed queries', () => {
