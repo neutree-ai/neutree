@@ -12,6 +12,7 @@ import (
 	"helm.sh/helm/v3/pkg/engine"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/neutree-ai/neutree/internal/component"
 	"github.com/neutree-ai/neutree/internal/util"
 )
 
@@ -32,6 +33,13 @@ func TestGrafanaDashboardConfigMaps(t *testing.T) {
 	projectedConfigMaps := projectedDashboardConfigMaps(t, *grafana)
 	require.Equal(t, dashboardConfigMaps, projectedConfigMaps)
 	assertDashboardVolumeMount(t, *grafana)
+	var grafanaImage string
+	for _, container := range podContainers(t, resources, "Deployment", grafanaDeploymentName) {
+		if container.Name == "grafana" {
+			grafanaImage = container.Image
+		}
+	}
+	require.Equal(t, "docker.io/neutree/grafana:"+component.Grafana, grafanaImage)
 }
 
 func TestGrafanaDashboardRejectsLegacyMount(t *testing.T) {

@@ -32,8 +32,8 @@ const NeutreeNodeAgentV121 = "v1.2.1-rc.1"
 // Later release cycles must use new versioned constants.
 const NeutreeNodeAgentV130 = "v1.3.0-rc.2"
 
-// Grafana image version.
-const Grafana = "11.5.3"
+// Grafana image version, including the backend-query transport error fix.
+const Grafana = "11.5.3-neutree.1"
 
 // Vector image version.
 const Vector = "0.47.0-debian"
