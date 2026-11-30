@@ -1,0 +1,2 @@
+-- PostgreSQL cannot remove an enum value; billing:manage stays in the type.
+-- 150's down removes it from every role.
