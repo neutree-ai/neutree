@@ -288,6 +288,7 @@ func externalEndpointWriteWorkspaces(store storage.Storage, workspace string, r 
 
 		if !seen[workspace] {
 			seen[workspace] = true
+
 			workspaces = append(workspaces, workspace)
 		}
 	}
