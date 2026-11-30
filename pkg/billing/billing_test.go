@@ -8,9 +8,9 @@ import (
 var rat = MustRat
 
 var (
-	tDeepSeek = Target{"external-endpoint", "ds", "deepseek"}
-	tGLM      = Target{"external-endpoint", "glm", "glm"}
-	tQwen     = Target{"endpoint", "qwen", "qwen3.6-27b"}
+	tDeepSeek = Target{"ws", "external-endpoint", "ds", "deepseek"}
+	tGLM      = Target{"ws", "external-endpoint", "glm", "glm"}
+	tQwen     = Target{"ws", "endpoint", "qwen", "qwen3.6-27b"}
 	d1        = time.Date(2026, 4, 12, 0, 0, 0, 0, time.UTC)
 )
 
@@ -105,8 +105,8 @@ func TestDisabledLatestVersionIsUnpriced(t *testing.T) {
 
 // Same model on two endpoints, different prices.
 func TestSameModelDifferentEndpoints(t *testing.T) {
-	a := Target{"endpoint", "a", "m"}
-	b := Target{"endpoint", "b", "m"}
+	a := Target{"ws", "endpoint", "a", "m"}
+	b := Target{"ws", "endpoint", "b", "m"}
 	m := Meter{a: true, b: true}
 	pa := Price{Target: a, Currency: "CNY", Mode: ModeUnified, Unified: rat("1"), EffectiveFrom: d1, Enabled: true}
 	pb := Price{Target: b, Currency: "CNY", Mode: ModeUnified, Unified: rat("3"), EffectiveFrom: d1, Enabled: true}
@@ -163,7 +163,7 @@ func TestSummarizeByCurrencyAndCounts(t *testing.T) {
 
 func TestComputeParts(t *testing.T) {
 	d := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	ds := Target{"endpoint", "ds", "deepseek"}
+	ds := Target{"ws", "endpoint", "ds", "deepseek"}
 	prices := []Price{{Target: ds, Currency: "CNY", Mode: ModeSplit, Enabled: true, Input: rat("4"), Output: rat("12"), CacheRead: rat("1"), EffectiveFrom: d, Version: 1}}
 	hit := int64(700_000)
 	c := Compute(Meter{ds: true}, prices, Usage{Date: d, Target: ds, TotalTokens: 1_600_000, PromptTokens: 1_000_000, CompletionTokens: 600_000, CacheReadTokens: &hit})
@@ -182,7 +182,7 @@ func TestComputeParts(t *testing.T) {
 		t.Fatalf("degraded = %+v", c.Parts)
 	}
 	// unified has no parts
-	gl := Target{"endpoint", "g", "glm"}
+	gl := Target{"ws", "endpoint", "g", "glm"}
 	c = Compute(Meter{gl: true}, []Price{{Target: gl, Currency: "CNY", Mode: ModeUnified, Enabled: true, Unified: rat("8"), EffectiveFrom: d}}, Usage{Date: d, Target: gl, TotalTokens: 2_000_000})
 	if c.Parts != nil || c.Amount.Cmp(rat("16")) != 0 {
 		t.Fatal("unified must not split")
