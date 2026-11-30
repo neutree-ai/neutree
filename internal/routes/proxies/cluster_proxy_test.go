@@ -3372,3 +3372,52 @@ func TestValidateClusterKubeconfigOnCreate(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateClusterKubeconfigOnPatch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name       string
+		kubeconfig string
+		wantStatus int
+		wantHint   string
+	}{
+		{name: "valid kubeconfig", kubeconfig: testEncodedKubeconfig("https://api.example.test:6443", "token"), wantStatus: http.StatusNoContent},
+		{name: "spaces only", kubeconfig: "ICAg", wantStatus: http.StatusBadRequest, wantHint: "kubeconfig is empty"},
+		{name: "newline only", kubeconfig: "Cg==", wantStatus: http.StatusBadRequest, wantHint: "kubeconfig is empty"},
+		{name: "invalid base64", kubeconfig: "not-base64!", wantStatus: http.StatusBadRequest, wantHint: "failed to decode kubeconfig"},
+		{name: "decodes to non-kubeconfig text", kubeconfig: base64.StdEncoding.EncodeToString([]byte("hello")), wantStatus: http.StatusBadRequest, wantHint: "failed to create REST config"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockStorage := storageMocks.NewMockStorage(t)
+			// The target has never been initialized, so the initialized-cluster checks do not apply.
+			lookupURL := clusterLookupServer(t, url.Values{"id": []string{"eq.8"}}, []v1.Cluster{{
+				Metadata: &v1.Metadata{Workspace: "default", Name: "uninitialized"},
+				Spec: &v1.ClusterSpec{Type: v1.KubernetesClusterType, Version: "v1.1.0", Config: &v1.ClusterConfig{
+					KubernetesConfig: &v1.KubernetesClusterConfig{Kubeconfig: testEncodedKubeconfig("https://old.example.test:6443", "token")},
+				}},
+			}}, nil)
+
+			proxyCalled := false
+			router := gin.New()
+			router.PATCH("/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, lookupURL), func(c *gin.Context) {
+				proxyCalled = true
+				c.Status(http.StatusNoContent)
+			})
+
+			body := fmt.Sprintf(`{"spec":{"type":"kubernetes","version":"v1.1.0","config":{"kubernetes_config":{"kubeconfig":%q}}}}`, tt.kubeconfig)
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPatch, "/clusters?id=eq.8", strings.NewReader(body)))
+
+			assert.Equal(t, tt.wantStatus, recorder.Code, recorder.Body.String())
+			assert.Equal(t, tt.wantStatus == http.StatusNoContent, proxyCalled)
+
+			if tt.wantHint != "" {
+				assert.Contains(t, recorder.Body.String(), `"code":"10209"`)
+				assert.Contains(t, recorder.Body.String(), tt.wantHint)
+			}
+		})
+	}
+}

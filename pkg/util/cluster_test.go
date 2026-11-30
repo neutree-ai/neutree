@@ -93,6 +93,11 @@ func TestGetClientFromClusterRejectsInvalidConfig(t *testing.T) {
 			expectedErr: "failed to get kubeconfig from cluster: kubeconfig is empty",
 		},
 		{
+			name:        "whitespace-only kubeconfig",
+			cluster:     newKubernetesCluster(base64.StdEncoding.EncodeToString([]byte("   "))),
+			expectedErr: "failed to get kubeconfig from cluster: kubeconfig is empty",
+		},
+		{
 			name:        "invalid base64 kubeconfig",
 			cluster:     newKubernetesCluster("not-base64"),
 			expectedErr: "failed to get kubeconfig from cluster: failed to decode kubeconfig: illegal base64 data at input byte 3",
