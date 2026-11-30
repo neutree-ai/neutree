@@ -38,7 +38,7 @@ func labeledMetric(name, expr string) string {
 	return fmt.Sprintf(`label_replace((%s), "metric", %s, "", "")`, expr, strconv.Quote(name))
 }
 
-func buildPerformanceQuery(workspace, cluster, endpoint, window string) string {
+func buildPerformanceQuery(workspace, cluster, endpoint, window string, prefixFallback bool) string {
 	sel := fmt.Sprintf("workspace=%s,neutree_cluster=%s,application=%s",
 		strconv.Quote(workspace), strconv.Quote(cluster), strconv.Quote(endpoint))
 
@@ -54,14 +54,17 @@ func buildPerformanceQuery(workspace, cluster, endpoint, window string) string {
 	srcKinds := "local_cache_hit|external_kv_transfer|local_compute"
 	srcTotalWin := fmt.Sprintf("sum(increase(vllm:prompt_tokens_by_source_total{%s,source=~%q}[%s])) > 0",
 		sel, srcKinds, window)
-	l0BySourceWin := fmt.Sprintf(
+	l0HitRate := fmt.Sprintf(
 		"((sum(increase(vllm:prompt_tokens_by_source_total{%s,source=\"local_cache_hit\"}[%s])) or (0 * (%s))) / (%s))",
 		sel, window, srcTotalWin, srcTotalWin)
-	l0PrefixWin := fmt.Sprintf(
-		"(sum(increase(vllm:prefix_cache_hits_total{%s}[%s]) or increase(vllm:gpu_prefix_cache_hits_total{%s}[%s])) / "+
-			"((sum(increase(vllm:prefix_cache_queries_total{%s}[%s]) or "+
-			"increase(vllm:gpu_prefix_cache_queries_total{%s}[%s]))) > 0))",
-		sel, window, sel, window, sel, window, sel, window)
+
+	if prefixFallback {
+		l0HitRate += " or " + fmt.Sprintf(
+			"(sum(increase(vllm:prefix_cache_hits_total{%s}[%s]) or increase(vllm:gpu_prefix_cache_hits_total{%s}[%s])) / "+
+				"((sum(increase(vllm:prefix_cache_queries_total{%s}[%s]) or "+
+				"increase(vllm:gpu_prefix_cache_queries_total{%s}[%s]))) > 0))",
+			sel, window, sel, window, sel, window, sel, window)
+	}
 
 	parts := []string{
 		labeledMetric("ttft_p95_seconds", fmt.Sprintf(
@@ -90,7 +93,7 @@ func buildPerformanceQuery(workspace, cluster, endpoint, window string) string {
 			"sum(rate(vllm:generation_tokens_total{%s}[%s])) or "+
 				"sum(rate(sglang:generation_tokens_total{%s}[%s])) or sum(sglang:gen_throughput{%s})",
 			sel, window, sel, window, sel)),
-		labeledMetric("l0_hit_rate", fmt.Sprintf("%s or %s", l0BySourceWin, l0PrefixWin)),
+		labeledMetric("l0_hit_rate", l0HitRate),
 	}
 
 	return strings.Join(parts, " or ")

@@ -22,6 +22,7 @@ import (
 const (
 	monitoringNoData = "no_data"
 	monitoringMatrix = "matrix"
+	monitoringVector = "vector"
 )
 
 type performancePoint struct {
@@ -121,7 +122,7 @@ func performanceTrendsHandler(deps *Dependencies) gin.HandlerFunc {
 
 		// Summary metrics (such as latency and cache hit rate) aggregate over the full selected range.
 		span := strconv.FormatInt(max(int64(60), result.End-result.Start), 10) + "s"
-		summaryBounds := performanceTrends{Start: result.End, End: result.End, Step: result.Step}
+		summaryBounds := performanceTrends{Start: result.End, End: result.End}
 
 		summarySeries, err := queryPerformanceTrends(ctx, deps, performanceQueries(deps, workspace, name, span, endpoint), summaryBounds)
 		if err != nil {
@@ -146,34 +147,43 @@ func performanceTrendsHandler(deps *Dependencies) gin.HandlerFunc {
 }
 
 func performanceQueries(deps *Dependencies, workspace, name, window string, endpoint v1.Endpoint) string {
-	queries := []string{buildPerformanceQuery(workspace, endpoint.Spec.Cluster, name, window)}
+	var observer cacheobservations.PerformanceProvider
 
 	if cache := endpoint.Spec.KVCache; cache != nil {
 		provider, _ := deps.KVCacheProviders.Get(cache.Provider)
-		if observer, ok := provider.(cacheobservations.PerformanceProvider); ok {
-			queries = append(queries, observer.PerformanceQueries(cacheobservations.Scope{
-				Workspace: workspace, Cluster: endpoint.Spec.Cluster, Endpoint: name, Window: window, Nodes: collectEndpointNodes(endpoint.Status),
-			})...)
-		}
+		observer, _ = provider.(cacheobservations.PerformanceProvider)
+	}
+
+	queries := []string{buildPerformanceQuery(workspace, endpoint.Spec.Cluster, name, window, observer == nil)}
+	if observer != nil {
+		queries = append(queries, observer.PerformanceQueries(cacheobservations.Scope{
+			Workspace: workspace, Cluster: endpoint.Spec.Cluster, Endpoint: name, Window: window, Nodes: collectEndpointNodes(endpoint.Status),
+		})...)
 	}
 
 	return strings.Join(queries, " or ")
 }
 
 func queryPerformanceTrends(ctx context.Context, deps *Dependencies, query string, bounds performanceTrends) ([]performanceSeries, error) {
-	u, err := url.Parse(strings.TrimRight(deps.MetricsURL, "/") + "/api/v1/query_range")
-	if err != nil {
-		return nil, err
+	path, resultType := "/api/v1/query_range", monitoringMatrix
+	params := url.Values{"query": {query}}
+	end := strconv.FormatInt(bounds.End, 10)
+
+	if bounds.Start == bounds.End {
+		path, resultType = "/api/v1/query", monitoringVector
+
+		params.Set("time", end)
+		// Evaluate at the selected end even inside VictoriaMetrics' latency offset.
+		params.Set("nocache", "1")
+	} else {
+		params.Set("start", strconv.FormatInt(bounds.Start, 10))
+		params.Set("end", end)
+		params.Set("step", strconv.FormatInt(bounds.Step, 10))
 	}
 
-	params := u.Query()
-	params.Set("query", query)
-	params.Set("start", strconv.FormatInt(bounds.Start, 10))
-	params.Set("end", strconv.FormatInt(bounds.End, 10))
-	params.Set("step", strconv.FormatInt(bounds.Step, 10))
-	u.RawQuery = params.Encode()
+	u := strings.TrimRight(deps.MetricsURL, "/") + path + "?" + params.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -194,10 +204,10 @@ func queryPerformanceTrends(ctx context.Context, deps *Dependencies, query strin
 		return nil, fmt.Errorf("invalid monitoring response")
 	}
 
-	return decodePerformanceTrends(body, bounds)
+	return decodePerformanceTrends(body, bounds, resultType)
 }
 
-func decodePerformanceTrends(body []byte, bounds performanceTrends) ([]performanceSeries, error) {
+func decodePerformanceTrends(body []byte, bounds performanceTrends, resultType string) ([]performanceSeries, error) {
 	var response struct {
 		Status    string
 		IsPartial bool
@@ -205,6 +215,7 @@ func decodePerformanceTrends(body []byte, bounds performanceTrends) ([]performan
 			ResultType string
 			Result     []struct {
 				Metric map[string]string
+				Value  [2]json.RawMessage
 				Values [][2]json.RawMessage
 			}
 		}
@@ -214,7 +225,7 @@ func decodePerformanceTrends(body []byte, bounds performanceTrends) ([]performan
 		return nil, err
 	}
 
-	if response.Status != monitoringSuccess || response.IsPartial || response.Data.ResultType != monitoringMatrix {
+	if response.Status != monitoringSuccess || response.IsPartial || response.Data.ResultType != resultType {
 		return nil, fmt.Errorf("invalid monitoring response")
 	}
 
@@ -235,6 +246,10 @@ func decodePerformanceTrends(body []byte, bounds performanceTrends) ([]performan
 		}
 
 		entry := performanceSeries{Metric: name, Unit: unit, Points: []performancePoint{}}
+
+		if resultType == monitoringVector {
+			item.Values = [][2]json.RawMessage{item.Value}
+		}
 
 		for _, pair := range item.Values {
 			var timestamp float64
