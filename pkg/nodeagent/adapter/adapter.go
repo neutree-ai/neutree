@@ -84,6 +84,9 @@ type CommonEvidence struct {
 	ExporterUp                       bool
 	EndpointReplicaAcceleratorUsages []EndpointReplicaAcceleratorUsage
 	Labels                           CanonicalLabels
+	NodeAnnotations                  map[string]string
+	// NodeAnnotationsUnavailable distinguishes a failed read from absent keys.
+	NodeAnnotationsUnavailable bool
 }
 
 // EndpointReplicaAcceleratorUsage is a raw per-replica accelerator usage
@@ -271,9 +274,11 @@ func (s HardwareSnapshot) Clone() HardwareSnapshot {
 // Clone returns a deep copy of common evidence.
 func (e CommonEvidence) Clone() CommonEvidence {
 	result := CommonEvidence{
-		ExporterText: e.ExporterText,
-		ExporterUp:   e.ExporterUp,
-		Labels:       e.Labels,
+		ExporterText:               e.ExporterText,
+		ExporterUp:                 e.ExporterUp,
+		Labels:                     e.Labels,
+		NodeAnnotations:            CloneStringMap(e.NodeAnnotations),
+		NodeAnnotationsUnavailable: e.NodeAnnotationsUnavailable,
 	}
 	result.EndpointReplicaAcceleratorUsages = cloneEndpointReplicaAcceleratorUsages(
 		e.EndpointReplicaAcceleratorUsages,
