@@ -399,8 +399,9 @@ func (s *Server) evaluateAdapterHardwareHealth(
 		evidence.ExporterUp = exporter.Up
 	}
 
-	// Static clusters currently use model-based NVLink health filtering only.
-	// Node-level overrides are planned for cluster version v1.4.0.
+	// Static clusters currently support only the fallback filtering policy by GPU product.
+	// Filtering policies configured through annotations, as on Kubernetes, are planned
+	// for static clusters during the v1.4 release cycle.
 	if s.config.ClusterType == v1.KubernetesClusterType && evidence.ExporterUp {
 		evidence.NodeAnnotationsUnavailable = true
 
