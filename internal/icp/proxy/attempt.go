@@ -247,6 +247,13 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 	var reader io.Reader = body
 
 	switch {
+	case x.access != nil && x.access.listPath != "" && resp.StatusCode/100 == 2:
+		b, err := x.access.filterList(resp, body, x.APIKey)
+		if err != nil {
+			return err
+		}
+
+		return deliver(b, false)
 	case stream:
 		resp.Header.Del("Content-Length")
 

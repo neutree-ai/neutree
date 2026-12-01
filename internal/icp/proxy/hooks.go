@@ -12,6 +12,7 @@ import (
 )
 
 type RequestContext struct {
+	APIKey                                        *state.APIKey
 	Request                                       *http.Request
 	Config                                        *state.ConfigSnapshot
 	Signals                                       router.RouteSignals
@@ -76,6 +77,7 @@ type StreamHook interface {
 }
 
 type exchange struct {
+	access *modelAccessPlugin
 	RequestContext
 	downstream                   context.Context
 	streamHooks                  []StreamHook
@@ -205,7 +207,7 @@ func (x *exchange) complete(sink UsageSink) {
 		}
 	}
 
-	if x.managed && sink != nil {
+	if (x.managed || x.access != nil) && sink != nil {
 		sink.Enqueue(x.record())
 	}
 }

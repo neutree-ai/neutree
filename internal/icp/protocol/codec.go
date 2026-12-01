@@ -145,7 +145,7 @@ func ErrorEnvelope(wire ID, status int, code, message string) []byte {
 		body["type"] = evError
 
 		detail["type"] = kind
-		if code != "unsupported_feature" {
+		if code != "unsupported_feature" && code != "model_not_permitted" && code != "key_disabled" {
 			delete(detail, "code")
 		}
 	}

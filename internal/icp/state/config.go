@@ -118,9 +118,10 @@ func (r Route) ValidateProtocols() error {
 }
 
 type ConfigSnapshot struct {
-	Kong   string           `json:"kong"`
-	Routes map[string]Route `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
-
+	APIKeys map[string]APIKey `json:"api_keys,omitempty"`
+	byHash  map[string]*APIKey
+	Kong    string           `json:"kong"`
+	Routes  map[string]Route `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
 }
 
 type Store struct {
@@ -247,6 +248,11 @@ func (s *Store) Apply(e event.Event) error {
 			}
 
 			cfg.Routes[k] = r
+		}
+
+		cfg.APIKeys = maps.Clone(cfg.APIKeys)
+		if err := cfg.indexKeys(); err != nil {
+			return err
 		}
 
 		next = cfg
