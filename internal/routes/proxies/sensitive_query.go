@@ -2,10 +2,12 @@ package proxies
 
 import (
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -48,7 +50,78 @@ func (g *sensitiveQueryGuard) middleware(c *gin.Context) {
 		return
 	}
 
+	if err := narrowAcceptToJSON(c.Request); err != nil {
+		rejectValidation(c, err)
+		return
+	}
+
 	c.Next()
+}
+
+// maskableMediaTypes are the Accept media types PostgREST answers with JSON,
+// the only body response masking can filter.
+var maskableMediaTypes = map[string]struct{}{
+	"*/*":                               {},
+	"application/json":                  {},
+	"application/vnd.pgrst.object+json": {},
+	"application/vnd.pgrst.array+json":  {},
+}
+
+// narrowAcceptToJSON replaces Accept with the most preferred JSON media type it
+// allows, so PostgREST cannot pick another format from the list, and refuses a
+// request that allows none.
+func narrowAcceptToJSON(r *http.Request) *validationError {
+	accept := strings.TrimSpace(strings.Join(r.Header.Values("Accept"), ","))
+	if accept == "" {
+		return nil
+	}
+
+	chosen, chosenQ := "", 0.0
+
+	for _, item := range strings.Split(accept, ",") {
+		mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+		if err != nil {
+			continue
+		}
+
+		if _, ok := maskableMediaTypes[mediaType]; !ok {
+			continue
+		}
+
+		q := 1.0
+		if raw, ok := params["q"]; ok {
+			if q, err = strconv.ParseFloat(raw, 64); err != nil {
+				continue
+			}
+
+			delete(params, "q")
+		}
+
+		if q <= chosenQ {
+			continue
+		}
+
+		chosenQ = q
+		if mediaType == "*/*" {
+			chosen = "application/json"
+		} else {
+			chosen = mime.FormatMediaType(mediaType, params)
+		}
+	}
+
+	if chosen == "" {
+		return &validationError{
+			Code:    sensitiveQueryRejectedCode,
+			Message: "response format not available on a resource with masked fields",
+			Hint: "accept application/json, application/vnd.pgrst.object+json or " +
+				"application/vnd.pgrst.array+json",
+			HTTPStatus: http.StatusNotAcceptable,
+		}
+	}
+
+	r.Header.Set("Accept", chosen)
+
+	return nil
 }
 
 func (g *sensitiveQueryGuard) check(rawQuery string) *validationError {

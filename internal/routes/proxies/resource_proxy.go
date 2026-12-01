@@ -712,6 +712,9 @@ func proxyWithMaskedResponse(c *gin.Context, proxyHandler gin.HandlerFunc, exclu
 
 	filteredBody, err := filterResponseBody(io.NopCloser(responseWriter.body), excludeFields)
 	if err != nil {
+		// Both still describe the upstream body; gin keeps an existing Content-Type.
+		c.Writer.Header().Del("Content-Length")
+		c.Writer.Header().Del("Content-Type")
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": fmt.Sprintf("Failed to filter response: %v", err),
 		})
