@@ -1,0 +1,11 @@
+FROM golang:1.23 AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/neutree-gateway ./cmd/neutree-gateway
+COPY internal/icp ./internal/icp
+RUN CGO_ENABLED=0 go build -trimpath -o /neutree-gateway ./cmd/neutree-gateway
+
+FROM scratch
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=builder /neutree-gateway /neutree-gateway
+ENTRYPOINT ["/neutree-gateway"]
