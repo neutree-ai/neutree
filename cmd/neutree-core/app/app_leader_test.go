@@ -84,9 +84,6 @@ func TestAppRunStartsBackgroundWorkOnlyOnLeader(t *testing.T) {
 }
 
 func TestAppRunRetriesGatewayInitWithoutExiting(t *testing.T) {
-	gatewayInitBackoffMin = 10 * time.Millisecond
-	t.Cleanup(func() { gatewayInitBackoffMin = 2 * time.Second })
-
 	cfg := newTestCoreConfig(t, freePort(t))
 	cfg.LeaderElector = fakeElector{lead: true}
 
@@ -115,7 +112,7 @@ func TestAppRunRetriesGatewayInitWithoutExiting(t *testing.T) {
 		t.Fatal("controllers did not start while gateway init was failing")
 	}
 
-	require.Eventually(t, func() bool { return calls.Load() >= 3 }, time.Second, 10*time.Millisecond,
+	require.Eventually(t, func() bool { return calls.Load() >= 3 }, 4*gatewayInitBackoffMin, 10*time.Millisecond,
 		"gateway init was not retried until it succeeded")
 
 	select {
