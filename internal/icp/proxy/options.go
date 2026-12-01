@@ -17,7 +17,7 @@ type Options struct {
 	MultipartPrefixLimit                                                  int64
 	MultipartSpillSlots                                                   int
 	MultipartModelTimeout                                                 time.Duration
-	PGDSN                                                                 string
+	PGDSN, BackendMode                                                    string
 	Mode, Host, Namespace, Selector, SessionKey, ConfigFile, Kong, Vector string
 	Port, Connections                                                     int
 	Connect, Dial, First, Idle, Total, KeepAlive                          time.Duration
@@ -45,6 +45,7 @@ func ParseOptions(args []string) (Options, error) {
 	f.Int64Var(&o.MultipartPrefixLimit, "multipart-prefix-limit-bytes", 64<<20, "maximum bytes to scan for the multipart model")
 	f.IntVar(&o.MultipartSpillSlots, "multipart-spill-slots", 16, "maximum concurrent multipart prefix files")
 	f.Float64Var(&multipartTimeout, "multipart-model-timeout-seconds", 60, "time limit in seconds for finding the multipart model")
+	f.StringVar(&o.BackendMode, "backend-mode", "kong", "front proxy backend: kong or direct")
 	f.StringVar(&o.Kong, "kong-url", "http://kong:8000", "Kong URL")
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
 	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration")
@@ -60,6 +61,10 @@ func ParseOptions(args []string) (Options, error) {
 
 	if !set["mode"] && (sd == "k8s" || set["k8s-namespace"]) {
 		o.Mode = Cluster
+	}
+
+	if o.BackendMode != "kong" && (o.BackendMode != "direct" || o.Mode != Front) {
+		return o, fmt.Errorf("invalid backend mode %q for %s", o.BackendMode, o.Mode)
 	}
 
 	if f.NArg() > 0 {

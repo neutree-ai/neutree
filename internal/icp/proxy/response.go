@@ -184,7 +184,7 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 			return err
 		}
 
-		ok, err := x.acceptFrame(f, a.CanRetry, stopFirst)
+		ok, err := x.acceptFrame(f, a, stopFirst)
 		if !ok || err != nil {
 			return err
 		}

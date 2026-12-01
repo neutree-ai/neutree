@@ -9,6 +9,7 @@ import (
 
 	"github.com/kong/go-kong/kong"
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 	"github.com/neutree-ai/neutree/internal/utils"
 	"github.com/neutree-ai/neutree/pkg/storage"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
@@ -104,7 +105,7 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 			require.NoError(t, err)
 			k := &Kong{storage: store, kongClient: client}
 
-			target, err := k.resolveEndpointTarget(endpoint)
+			target, err := resolveEndpointTarget(store, endpoint)
 			require.NoError(t, err)
 			_, err = k.syncEndpointService(endpoint, target.address)
 			require.NoError(t, err)
@@ -113,7 +114,7 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 			assert.Equal(t, tc.port, *pushed.Port)
 			assert.Equal(t, "/team%2Fa/model%3Fname", *pushed.Path)
 
-			ref, err := k.resolveEndpointRef("team/a", "model?name")
+			ref, err := resolveEndpointRef(store, "team/a", "model?name")
 			require.NoError(t, err)
 			want := []string{v1.ProtocolOpenAIChat}
 			if tc.kind == v1.KubernetesClusterType {
@@ -128,6 +129,13 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 			serveURL, err := utils.FormatServiceURL(&cluster, endpoint)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantURL, serveURL)
+			writer := &recordingDeltas{}
+			icp := &icpGateway{store: store, writer: writer}
+			require.NoError(t, icp.SyncEndpoint(endpoint))
+			require.Equal(t, tc.wantURL, writer.events[0].Value.(state.Route).TargetURL)
+			endpoint.Status.Phase = v1.EndpointPhasePAUSED
+			require.NoError(t, icp.SyncEndpoint(endpoint))
+			require.Empty(t, writer.events[1].Value.(state.Route).TargetURL)
 			store.AssertExpectations(t)
 		})
 	}
