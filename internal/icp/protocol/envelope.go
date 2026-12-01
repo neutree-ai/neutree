@@ -260,11 +260,21 @@ func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage) (b
 }
 
 func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]byte, error) {
+	return RewriteModel(wire, e, defaults, e.Model)
+}
+
+// RewriteModel applies route defaults and the selected upstream model to a native request.
+func RewriteModel(wire ID, e Envelope, defaults map[string]json.RawMessage, model string) ([]byte, error) {
 	e.Fields = maps.Clone(e.Fields)
 
 	changed, err := applyModelDefaults(wire, e.Fields, defaults)
 	if err != nil {
 		return nil, err
+	}
+
+	if model != e.Model {
+		e.Fields["model"], _ = json.Marshal(model)
+		changed = true
 	}
 
 	if wire.Path() != "" {

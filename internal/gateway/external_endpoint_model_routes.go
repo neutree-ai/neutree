@@ -5,12 +5,13 @@ import (
 	"sort"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 // compileExternalEndpointModelRoutes resolves the provider references in the
 // control-plane model route spec into the self-contained target records the
 // gateway plugin needs at request time.
-func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []resolvedUpstream) ([]map[string]interface{}, error) {
+func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []resolvedUpstream) ([]state.ModelRoute, error) {
 	modelRoutes := ee.Spec.ModelRoutes
 	if len(modelRoutes) == 0 {
 		// Preserve the accepted model_mapping input and its first-available
@@ -45,7 +46,7 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 	}
 
 	seenModels := make(map[string]struct{}, len(modelRoutes))
-	routes := make([]map[string]interface{}, 0, len(modelRoutes))
+	routes := make([]state.ModelRoute, 0, len(modelRoutes))
 
 	for _, route := range modelRoutes {
 		if route.Model == "" {
@@ -66,7 +67,15 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 			return nil, fmt.Errorf("model route %q max_attempts must not be negative", route.Model)
 		}
 
-		targets := make([]map[string]interface{}, 0, len(route.Targets))
+		for _, condition := range route.RetryableConditions {
+			switch condition {
+			case "timeout", "http_429", "http_502", "http_503", "http_504":
+			default:
+				return nil, fmt.Errorf("model route %q has unknown retry condition %q", route.Model, condition)
+			}
+		}
+
+		targets := make([]state.ModelTarget, 0, len(route.Targets))
 		hasPositiveOrDefaultWeight := false
 
 		for _, target := range route.Targets {
@@ -84,10 +93,6 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 				hasPositiveOrDefaultWeight = true
 			}
 
-			if provider.err != nil {
-				continue
-			}
-
 			if target.UpstreamModel == "" {
 				return nil, fmt.Errorf("model route %q target upstream_model must not be empty", route.Model)
 			}
@@ -102,17 +107,12 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 				weight = *target.Weight
 			}
 
-			if weight == 0 {
+			if weight == 0 || provider.err != nil {
 				continue
 			}
 
-			compiled := map[string]interface{}{
-				"upstream":              target.Upstream,
-				"upstream_model":        target.UpstreamModel,
-				"priority":              target.Priority,
-				"weight":                weight,
-				"max_inflight_requests": target.MaxInflightRequests,
-			}
+			compiled := state.ModelTarget{Upstream: target.Upstream, UpstreamModel: target.UpstreamModel,
+				Priority: target.Priority, Weight: weight, MaxInflightRequests: target.MaxInflightRequests}
 
 			targets = append(targets, compiled)
 		}
@@ -121,12 +121,7 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 			return nil, fmt.Errorf("model route %q must have at least one target with a positive weight", route.Model)
 		}
 
-		routes = append(routes, map[string]interface{}{
-			"model":                route.Model,
-			"retryable_conditions": route.RetryableConditions,
-			"max_attempts":         route.MaxAttempts,
-			"targets":              targets,
-		})
+		routes = append(routes, state.ModelRoute{Model: route.Model, RetryableConditions: route.RetryableConditions, MaxAttempts: route.MaxAttempts, Targets: targets})
 	}
 
 	return routes, nil

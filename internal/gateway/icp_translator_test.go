@@ -83,7 +83,7 @@ func TestExternalEndpointProtocolAnnotations(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, events, 1)
 			if tc.annotations == nil {
-				require.Equal(t, state.RouteUpsertEvent(key, state.Route{}), events[0])
+				require.Equal(t, state.RouteUpsertEvent(key, state.Route{Workspace: "ws", EndpointName: "ee", EndpointType: "external"}), events[0])
 			}
 			var store state.Store
 			require.NoError(t, store.Apply(state.ConfigReplaceEvent(state.ConfigSnapshot{})))
@@ -94,4 +94,51 @@ func TestExternalEndpointProtocolAnnotations(t *testing.T) {
 			require.Equal(t, tc.wantModel, route.ProtocolFor(tc.model))
 		})
 	}
+}
+
+func TestICPGatewayPublishesCompiledProviders(t *testing.T) {
+	constructed, err := GetGateway("icp", GatewayOptions{PGDSN: "dbname=unused", AdminUrl: ":invalid"})
+	require.NoError(t, err)
+	require.NoError(t, constructed.Init())
+	g := constructed.(*icpGateway)
+	require.NoError(t, g.Close())
+	writer := &recordingDeltas{}
+	g.writer = writer
+	g.proxyURL = "http://front"
+	first := externalUpstream("https://external.example/v1", nil)
+	first.Name = "primary"
+	first.Auth = &v1.ExternalEndpointAuthSpec{Type: v1.ExternalEndpointAuthTypeBearer, Credential: "provider-token"}
+	broken := externalUpstream("unsupported://user:secret@invalid?key=private", nil)
+	broken.Name = "offline"
+	ee := testExternalEndpoint(first, broken)
+	ee.Spec.ModelRoutes = []v1.ExternalEndpointModelRoute{{Model: "alias", Targets: []v1.ExternalEndpointModelRouteTarget{{Upstream: "primary", UpstreamModel: "engine"}, {Upstream: "offline", UpstreamModel: "other"}}}}
+	ee.Metadata.Annotations = map[string]string{"neutree.ai/upstream-protocols": `{"primary":"anthropic.messages"}`}
+	statuses, err := g.SyncExternalEndpoint(ee)
+	require.NoError(t, err)
+	require.Len(t, statuses, 2)
+	require.Equal(t, v1.ExternalEndpointUpstreamPhaseFailed, statuses[1].Phase)
+	require.NotContains(t, statuses[1].ErrorMessage, "secret")
+	require.NotContains(t, statuses[1].ErrorMessage, "private")
+	var store state.Store
+	require.NoError(t, store.Apply(state.ConfigReplaceEvent(state.ConfigSnapshot{})))
+	require.NoError(t, store.Apply(writer.events[0]))
+	key := getExternalEndpointRoutePath(ee)
+	route := store.Config().Routes[key]
+	require.Equal(t, "external", route.EndpointType)
+	require.Equal(t, ee.Metadata.Workspace, route.Workspace)
+	require.Len(t, route.ModelRoutes[0].Targets, 1)
+	require.Equal(t, "anthropic.messages", route.Upstreams["primary"].UpstreamProtocol)
+	require.Equal(t, "Bearer provider-token", route.Upstreams["primary"].AuthHeader)
+	serve, err := g.GetExternalEndpointServeUrl(ee)
+	require.NoError(t, err)
+	require.Equal(t, "http://front"+key, serve)
+	for _, invalid := range []string{`{"absent":"openai.chat"}`, `{"primary":" bad "}`, `null`} {
+		ee.Metadata.Annotations["neutree.ai/upstream-protocols"] = invalid
+		_, err = g.SyncExternalEndpoint(ee)
+		require.Error(t, err)
+		require.Len(t, writer.events, 1)
+	}
+	require.NoError(t, g.DeleteExternalEndpoint(ee))
+	require.NoError(t, store.Apply(writer.events[1]))
+	require.NotContains(t, store.Config().Routes, key)
 }

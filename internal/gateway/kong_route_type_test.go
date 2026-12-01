@@ -8,6 +8,7 @@ import (
 
 	"github.com/kong/go-kong/kong"
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 	"github.com/neutree-ai/neutree/internal/utils"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 	"github.com/stretchr/testify/assert"
@@ -90,14 +91,16 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 			require.NoError(t, err)
 			k := &Kong{storage: store, kongClient: client}
 
-			_, err = k.syncEndpointService(endpoint)
+			address, err := endpointAddress(k.storage, endpoint)
+			require.NoError(t, err)
+			_, err = k.syncEndpointService(endpoint, address)
 			require.NoError(t, err)
 			assert.Equal(t, "http", *pushed.Protocol)
 			assert.Equal(t, tc.host, *pushed.Host)
 			assert.Equal(t, tc.port, *pushed.Port)
 			assert.Equal(t, "/team%2Fa/model%3Fname", *pushed.Path)
 
-			scheme, host, port, path, err := k.resolveEndpointRef("team/a", "model?name")
+			scheme, host, port, path, err := resolveEndpointRef(k.storage, "team/a", "model?name")
 			require.NoError(t, err)
 			assert.Equal(t, "http", scheme)
 			assert.Equal(t, tc.host, host)
@@ -106,6 +109,13 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 			serveURL, err := utils.FormatServiceURL(&cluster, endpoint)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantURL, serveURL)
+			writer := &recordingDeltas{}
+			icp := &icpGateway{store: store, writer: writer}
+			require.NoError(t, icp.SyncEndpoint(endpoint))
+			require.Equal(t, tc.wantURL, writer.events[0].Value.(state.Route).TargetURL)
+			endpoint.Status.Phase = v1.EndpointPhasePAUSED
+			require.NoError(t, icp.SyncEndpoint(endpoint))
+			require.Empty(t, writer.events[1].Value.(state.Route).TargetURL)
 			store.AssertExpectations(t)
 		})
 	}

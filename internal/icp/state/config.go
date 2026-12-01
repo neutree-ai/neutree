@@ -40,7 +40,36 @@ func QuotaLevelEvent(key string, level int64) event.Event {
 	return event.Event{Lane: event.LaneQuota, Kind: QuotaLevel, Key: key, Value: level}
 }
 
+type Upstream struct {
+	Name             string `json:"name"`
+	URL              string `json:"url"`
+	Internal         bool   `json:"internal,omitempty"`
+	AuthHeader       string `json:"auth_header,omitempty"`
+	UpstreamProtocol string `json:"upstream_protocol,omitempty"`
+}
+
+type ModelTarget struct {
+	Upstream            string `json:"upstream"`
+	UpstreamModel       string `json:"upstream_model"`
+	Priority            int    `json:"priority"`
+	Weight              int    `json:"weight"` // resolved by the compiler, missing spec weight becomes 1
+	MaxInflightRequests int    `json:"max_inflight_requests"`
+}
+
+type ModelRoute struct {
+	Model               string        `json:"model"`
+	MaxAttempts         int           `json:"max_attempts"`
+	RetryableConditions []string      `json:"retryable_conditions"`
+	Targets             []ModelTarget `json:"targets"`
+}
+
 type Route struct {
+	Workspace        string                                `json:"workspace,omitempty"`
+	EndpointType     string                                `json:"endpoint_type,omitempty"`
+	EndpointName     string                                `json:"endpoint_name,omitempty"`
+	TargetURL        string                                `json:"target_url,omitempty"`
+	Upstreams        map[string]Upstream                   `json:"upstreams,omitempty"`
+	ModelRoutes      []ModelRoute                          `json:"model_routes,omitempty"`
 	UpstreamProtocol string                                `json:"upstream_protocol,omitempty"`
 	ModelProtocols   map[string]string                     `json:"model_protocols,omitempty"`
 	RoutingLogic     string                                `json:"routing_logic"`
@@ -91,6 +120,24 @@ func normalizeRoute(r Route) (Route, error) {
 		return r, err
 	}
 
+	if r.TargetURL != "" && !validBackendURL(r.TargetURL) {
+		return r, errors.New("invalid internal endpoint URL")
+	}
+
+	for name, p := range r.Upstreams {
+		if !validBackendURL(p.URL) {
+			return r, fmt.Errorf("invalid URL for upstream %q", name)
+		}
+	}
+
+	for _, model := range r.ModelRoutes {
+		for _, target := range model.Targets {
+			if _, ok := r.Upstreams[target.Upstream]; !ok {
+				return r, fmt.Errorf("model %q references unknown upstream %q", model.Model, target.Upstream)
+			}
+		}
+	}
+
 	for model, params := range r.ModelDefaults {
 		if model == "" {
 			return r, errors.New("empty default model key")
@@ -109,6 +156,11 @@ func normalizeRoute(r Route) (Route, error) {
 	}
 
 	return r, nil
+}
+
+func validBackendURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
 }
 
 // Apply takes ownership of config payloads. A rejected event never replaces the live snapshot.
