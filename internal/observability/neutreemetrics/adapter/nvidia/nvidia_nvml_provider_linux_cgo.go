@@ -157,7 +157,7 @@ func (d realNvidiaNVMLHardwareDevice) MemoryTotalBytes() (uint64, bool) {
 }
 
 func (d realNvidiaNVMLHardwareDevice) NUMANode() (int, bool) {
-	const operation = "nvmlDeviceGetNumaNodeId"
+	operation := "nvmlDeviceGetNumaNodeId"
 
 	// Older drivers omit this optional symbol; calling it would terminate the process before NVML returns an error.
 	if err := d.symbols.LookupSymbol(operation); err != nil {
