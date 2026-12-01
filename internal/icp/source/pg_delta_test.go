@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -30,16 +31,21 @@ func deltaRows() *sqlmock.Rows {
 }
 
 func TestPublishSnapshot(t *testing.T) {
+	key := state.APIKey{ID: "live", SecretHash: state.HashSecret("rotated"), AllowedModels: []state.AllowedModel{}}
+	payload, err := json.Marshal(key)
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		name string
 		rev  int64
 		rows *sqlmock.Rows
 	}{
 		{"empty", 0, deltaRows()},
-		{"folded", 7, deltaRows().
+		{"folded", 9, deltaRows().
 			AddRow(4, "config", "route.delete", "old", nil).
 			AddRow(6, "config", "route.upsert", "new", []byte(`{"routing_logic":"custom"}`)).
-			AddRow(7, "quota", "quota.level", "team", []byte("42"))},
+			AddRow(7, "quota", "quota.level", "team", []byte("42")).
+			AddRow(8, "config", "apikey.upsert", "live", payload).
+			AddRow(9, "config", "apikey.delete", "gone", nil)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := deltaDB(t)
@@ -49,6 +55,7 @@ func TestPublishSnapshot(t *testing.T) {
 			mock.ExpectCommit()
 
 			base := state.ConfigSnapshot{Kong: "http://base:8000", Routes: map[string]state.Route{"old": {}, "static": {}}}
+			base.APIKeys = map[string]state.APIKey{"gone": {ID: "gone", SecretHash: state.HashSecret("old")}}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			ready := make(chan struct{})
@@ -72,6 +79,9 @@ func TestPublishSnapshot(t *testing.T) {
 				require.ErrorIs(t, err, context.Canceled)
 				return
 			}
+			require.Nil(t, cfg.LookupAPIKey("old"))
+			require.NotNil(t, cfg.LookupAPIKey("rotated"))
+			require.NotNil(t, cfg.LookupAPIKey("rotated").AllowedModels)
 			require.NotContains(t, cfg.Routes, "old")
 			require.Equal(t, "custom", cfg.Routes["new"].RoutingLogic)
 			require.Equal(t, int64(42), cfg.Quotas["team"])

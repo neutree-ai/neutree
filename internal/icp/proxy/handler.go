@@ -143,11 +143,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		readAffinity(out.Header, &x.Signals)
 	}
 
+	path := r.URL.EscapedPath()
+	suffix, key, endpoint, pathErr := requestRoute(s.Options.Mode, path)
+
+	s.bindModelAccess(&x, key, suffix)
+
 	cleanHop(out.Header)
 	cleanInternal(out.Header)
 
-	path := r.URL.EscapedPath()
-	suffix, key, endpoint, pathErr := requestRoute(s.Options.Mode, path)
 	x.Wire = protocol.Detect(suffix)
 	x.Signals.Endpoint = endpoint
 	media, params, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
@@ -257,7 +260,7 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 	passthrough := false
 
 	route, known := x.Config.Routes[routeKey]
-	direct := s.Options.Mode == Front && s.Options.BackendMode == backendDirect
+	direct := x.access != nil
 
 	if direct && (!known || routeKey == "") {
 		x.fail(w, &HTTPError{Status: 404, Code: "not_found", Message: "unknown inference route"})

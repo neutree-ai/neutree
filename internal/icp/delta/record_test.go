@@ -13,6 +13,8 @@ func TestRecordRoundTrip(t *testing.T) {
 	for _, e := range []event.Event{
 		state.RouteUpsertEvent("ee", state.Route{ModelProtocols: map[string]string{"model": "openai.responses"}}),
 		state.RouteDeleteEvent("ee"),
+		state.APIKeyUpsertEvent("k", state.APIKey{ID: "k", SecretHash: state.HashSecret("secret"), AllowedModels: []state.AllowedModel{}}),
+		state.APIKeyDeleteEvent("k"),
 		state.QuotaLevelEvent("team", 1<<54+1),
 	} {
 		r, err := FromEvent(e)
@@ -28,6 +30,7 @@ func TestRecordRoundTrip(t *testing.T) {
 func TestInvalidRecord(t *testing.T) {
 	for _, e := range []event.Event{
 		state.ConfigReplaceEvent(state.ConfigSnapshot{}),
+		state.APIKeyUpsertEvent("k", state.APIKey{ID: "k", SecretHash: "unhashed"}),
 		{Lane: event.LaneConfig, Kind: state.QuotaLevel, Value: int64(1)},
 		{Lane: event.LaneQuota, Kind: state.QuotaLevel, Value: "1"},
 	} {
