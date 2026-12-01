@@ -82,25 +82,3 @@ func ExtractFilterValue(filter string) string {
 	// If no dot found, return the whole string (shouldn't happen with PostgREST)
 	return filter
 }
-
-// ExtractResourceIdentifiers extracts workspace and name from request body metadata
-// Returns (workspace, name, error)
-// workspace may be empty for non-workspaced resources
-func ExtractResourceIdentifiers(bodyMap map[string]interface{}) (workspace, name string, err error) {
-	// Extract metadata from body
-	metadata, ok := bodyMap["metadata"].(map[string]interface{})
-	if !ok {
-		return "", "", fmt.Errorf("metadata not found in request body")
-	}
-
-	// Extract name (required)
-	name, ok = metadata["name"].(string)
-	if !ok || name == "" {
-		return "", "", fmt.Errorf("name not found in metadata")
-	}
-
-	// Extract workspace (optional, may be empty for non-workspaced resources)
-	workspace, _ = metadata["workspace"].(string)
-
-	return workspace, name, nil
-}

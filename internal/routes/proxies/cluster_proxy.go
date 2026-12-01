@@ -82,7 +82,12 @@ func validateClusterRequest(s storage.Storage, cacheProviders *clustercache.Prov
 		}
 
 		if input.Operation == clusterValidationSoftDelete {
-			if err := validateClusterSoftDelete(s, input); err != nil {
+			workspace, name, ok := deletionTarget(storageURL, storage.CLUSTERS_TABLE, "cluster")(c)
+			if !ok {
+				return
+			}
+
+			if err := validateClusterDeletion(s)(workspace, name); err != nil {
 				writeClusterDeletionError(c, err)
 
 				return
@@ -302,14 +307,6 @@ func buildPostgrestClusterPatchValidationNew(current *v1.Cluster, body []byte) (
 	}
 
 	return &next, nil
-}
-
-func validateClusterSoftDelete(s storage.Storage, input *ValidationInput[v1.Cluster]) error {
-	if input.Patch.Metadata == nil || input.Patch.Metadata.Name == "" {
-		return nil
-	}
-
-	return validateClusterDeletion(s)(input.Patch.Metadata.Workspace, input.Patch.Metadata.Name)
 }
 
 func writeClusterDeletionError(c *gin.Context, err error) {

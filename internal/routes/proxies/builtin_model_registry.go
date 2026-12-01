@@ -3,7 +3,6 @@ package proxies
 import (
 	"fmt"
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"k8s.io/klog/v2"
@@ -57,26 +56,23 @@ func builtinModelRegistryGuard(deps *Dependencies) gin.HandlerFunc {
 
 		request.RestoreBody(c, bodyCtx.BodyBytes)
 
-		workspace, name, err := request.ExtractResourceIdentifiers(bodyCtx.BodyMap)
-		if err != nil {
-			// Same fallthrough as the deletion validation: a body this cannot identify is
-			// one PostgREST will reject or apply on its own terms.
-			klog.V(4).Infof("Could not extract model registry identifiers: %v, skipping built-in checks", err)
+		// The filters, read as the caller, name the target: the body may omit
+		// metadata or name a registry in a workspace the caller cannot see.
+		stored, validationErr := resolveSingleTarget[v1.ModelRegistry](
+			c, deps.StorageAccessURL, storage.MODEL_REGISTRY_TABLE, "model registry", "metadata,spec")
+		if validationErr != nil {
+			rejectValidation(c, validationErr)
+			return
+		}
+
+		// PostgREST updates nothing the caller cannot see.
+		if stored == nil || stored.Metadata == nil {
 			c.Next()
 
 			return
 		}
 
-		stored, err := findStoredModelRegistry(deps.Storage, workspace, name)
-		if err != nil {
-			klog.Errorf("Failed to look up model registry %s/%s: %v", workspace, name, err)
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"message": fmt.Sprintf("failed to look up model registry: %v", err),
-			})
-			c.Abort()
-
-			return
-		}
+		workspace, name := stored.Metadata.Workspace, stored.Metadata.Name
 
 		if builtinAnnotationChanged(bodyCtx.BodyMap, stored) {
 			abortBuiltinRegistry(c, workspace, name,
@@ -86,7 +82,7 @@ func builtinModelRegistryGuard(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
-		if stored == nil || stored.Metadata == nil || !v1.IsBuiltin(stored.Metadata.Annotations) {
+		if !v1.IsBuiltin(stored.Metadata.Annotations) {
 			c.Next()
 
 			return
@@ -203,26 +199,6 @@ func abortBuiltinRegistry(c *gin.Context, workspace, name, hint string) {
 		"hint":    hint,
 	})
 	c.Abort()
-}
-
-// findStoredModelRegistry returns the registry a patch is aimed at, or nil when
-// there is none.
-func findStoredModelRegistry(s storage.Storage, workspace, name string) (*v1.ModelRegistry, error) {
-	registries, err := s.ListModelRegistry(storage.ListOption{
-		Filters: []storage.Filter{
-			{Column: "metadata->workspace", Operator: "eq", Value: strconv.Quote(workspace)},
-			{Column: "metadata->name", Operator: "eq", Value: strconv.Quote(name)},
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	if len(registries) == 0 {
-		return nil, nil
-	}
-
-	return &registries[0], nil
 }
 
 // builtinRegistryURLRefusal explains where a built-in registry's address is

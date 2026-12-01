@@ -46,25 +46,40 @@ func builtinModelScopeRegistryRow() v1.ModelRegistry {
 	return row
 }
 
-// runGuard drives the middleware over one PATCH body and reports whether the
-// request was allowed through.
-func runGuard(t *testing.T, storage *storagemocks.MockStorage, body map[string]interface{},
+// runGuard drives the middleware over one PATCH body, with rows as what the
+// caller's lookup of the target returns, and reports whether the request was
+// allowed through.
+func runGuard(t *testing.T, storage *storagemocks.MockStorage, rows []v1.ModelRegistry, body map[string]interface{},
 	userID string) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
+
+	lookup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+sessionJWT {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "eq.4", r.URL.Query().Get("id"))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rows)
+	}))
+	defer lookup.Close()
 
 	raw, err := json.Marshal(body)
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodPatch, "/api/v1/model_registries", bytes.NewReader(raw))
+	c.Request = httptest.NewRequest(http.MethodPatch, "/api/v1/model_registries?id=eq.4", bytes.NewReader(raw))
 	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("Authorization", "Bearer "+sessionJWT)
 	c.Set("user_id", userID)
 
 	passed := false
 
-	builtinModelRegistryGuard(&Dependencies{Storage: storage})(c)
+	builtinModelRegistryGuard(&Dependencies{Storage: storage, StorageAccessURL: lookup.URL})(c)
 
 	// gin's Next() is a no-op on a context built this way, so "was it allowed
 	// through" is read off the abort flag rather than by chaining a handler.
@@ -93,9 +108,9 @@ func patchBody(spec map[string]interface{}, deletionTimestamp string) map[string
 // delete would make it flicker rather than remove it.
 func TestBuiltinModelRegistryGuard_RefusesDeletion(t *testing.T) {
 	storage := &storagemocks.MockStorage{}
-	storage.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{builtinRegistryRow(true)}, nil)
+	rows := []v1.ModelRegistry{builtinRegistryRow(true)}
 
-	w, passed := runGuard(t, storage, patchBody(nil, "2026-08-05T00:00:00Z"), "user-1")
+	w, passed := runGuard(t, storage, rows, patchBody(nil, "2026-08-05T00:00:00Z"), "user-1")
 
 	assert.False(t, passed)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -106,9 +121,9 @@ func TestBuiltinModelRegistryGuard_RefusesDeletion(t *testing.T) {
 // reconcile.
 func TestBuiltinModelRegistryGuard_RefusesTypeChange(t *testing.T) {
 	storage := &storagemocks.MockStorage{}
-	storage.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{builtinRegistryRow(true)}, nil)
+	rows := []v1.ModelRegistry{builtinRegistryRow(true)}
 
-	w, passed := runGuard(t, storage, patchBody(map[string]interface{}{
+	w, passed := runGuard(t, storage, rows, patchBody(map[string]interface{}{
 		"type": string(v1.BentoMLModelRegistryType),
 	}, ""), "user-1")
 
@@ -121,9 +136,9 @@ func TestBuiltinModelRegistryGuard_RefusesTypeChange(t *testing.T) {
 // API is refused outright rather than accepted and reconciled away.
 func TestBuiltinModelRegistryGuard_RefusesAddressChange(t *testing.T) {
 	storage := &storagemocks.MockStorage{}
-	storage.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{builtinRegistryRow(true)}, nil)
+	rows := []v1.ModelRegistry{builtinRegistryRow(true)}
 
-	w, passed := runGuard(t, storage, patchBody(map[string]interface{}{
+	w, passed := runGuard(t, storage, rows, patchBody(map[string]interface{}{
 		"url": "https://hf-mirror.example",
 	}, ""), "admin")
 
@@ -151,9 +166,9 @@ func TestBuiltinModelRegistryGuard_AddressRefusalNamesThisRegistrysSetting(t *te
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			storage := &storagemocks.MockStorage{}
-			storage.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{tt.row}, nil)
+			rows := []v1.ModelRegistry{tt.row}
 
-			w, passed := runGuard(t, storage, patchBody(map[string]interface{}{
+			w, passed := runGuard(t, storage, rows, patchBody(map[string]interface{}{
 				"url": "https://mirror.example",
 			}, ""), "admin")
 
@@ -186,10 +201,9 @@ func TestBuiltinModelRegistryGuard_CoversEveryBuiltinKind(t *testing.T) {
 	for _, refusal := range refusals {
 		t.Run(refusal.name, func(t *testing.T) {
 			storage := &storagemocks.MockStorage{}
-			storage.On("ListModelRegistry", mock.Anything).
-				Return([]v1.ModelRegistry{builtinModelScopeRegistryRow()}, nil)
+			rows := []v1.ModelRegistry{builtinModelScopeRegistryRow()}
 
-			w, passed := runGuard(t, storage, refusal.body, "admin")
+			w, passed := runGuard(t, storage, rows, refusal.body, "admin")
 
 			assert.False(t, passed)
 			assert.Contains(t, w.Body.String(), refusal.want)
@@ -202,10 +216,9 @@ func TestBuiltinModelRegistryGuard_CoversEveryBuiltinKind(t *testing.T) {
 // not self-service in either direction.
 func TestBuiltinModelRegistryGuard_ModelScopeAnnotationIsNotSelfService(t *testing.T) {
 	storage := &storagemocks.MockStorage{}
-	storage.On("ListModelRegistry", mock.Anything).
-		Return([]v1.ModelRegistry{builtinModelScopeRegistryRow()}, nil)
+	rows := []v1.ModelRegistry{builtinModelScopeRegistryRow()}
 
-	w, passed := runGuard(t, storage, map[string]interface{}{
+	w, passed := runGuard(t, storage, rows, map[string]interface{}{
 		"metadata": map[string]interface{}{
 			"workspace":   "default",
 			"name":        "public-model-scope",
@@ -230,8 +243,7 @@ func TestBuiltinModelRegistryGuard_CredentialsNeedThePermission(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name+" refused without it", func(t *testing.T) {
 			storage := &storagemocks.MockStorage{}
-			storage.On("ListModelRegistry", mock.Anything).
-				Return([]v1.ModelRegistry{builtinRegistryRow(true)}, nil)
+			rows := []v1.ModelRegistry{builtinRegistryRow(true)}
 			storage.On("CallDatabaseFunction", "has_permission", mock.Anything, mock.Anything).
 				Run(func(args mock.Arguments) {
 					result, ok := args.Get(2).(*bool)
@@ -240,7 +252,7 @@ func TestBuiltinModelRegistryGuard_CredentialsNeedThePermission(t *testing.T) {
 					}
 				}).Return(nil)
 
-			w, passed := runGuard(t, storage, patchBody(tt.spec, ""), "user-1")
+			w, passed := runGuard(t, storage, rows, patchBody(tt.spec, ""), "user-1")
 
 			assert.False(t, passed)
 			assert.Equal(t, http.StatusForbidden, w.Code)
@@ -249,8 +261,7 @@ func TestBuiltinModelRegistryGuard_CredentialsNeedThePermission(t *testing.T) {
 
 		t.Run(tt.name+" allowed with it", func(t *testing.T) {
 			storage := &storagemocks.MockStorage{}
-			storage.On("ListModelRegistry", mock.Anything).
-				Return([]v1.ModelRegistry{builtinRegistryRow(true)}, nil)
+			rows := []v1.ModelRegistry{builtinRegistryRow(true)}
 			storage.On("CallDatabaseFunction", "has_permission", mock.Anything, mock.Anything).
 				Run(func(args mock.Arguments) {
 					result, ok := args.Get(2).(*bool)
@@ -259,7 +270,7 @@ func TestBuiltinModelRegistryGuard_CredentialsNeedThePermission(t *testing.T) {
 					}
 				}).Return(nil)
 
-			_, passed := runGuard(t, storage, patchBody(tt.spec, ""), "admin")
+			_, passed := runGuard(t, storage, rows, patchBody(tt.spec, ""), "admin")
 
 			assert.True(t, passed)
 		})
@@ -296,10 +307,9 @@ func TestBuiltinModelRegistryGuard_LetsUnchangedAndUnrelatedEditsThrough(t *test
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			storage := &storagemocks.MockStorage{}
-			storage.On("ListModelRegistry", mock.Anything).
-				Return([]v1.ModelRegistry{builtinRegistryRow(true)}, nil)
+			rows := []v1.ModelRegistry{builtinRegistryRow(true)}
 
-			_, passed := runGuard(t, storage, tt.body, "user-1")
+			_, passed := runGuard(t, storage, rows, tt.body, "user-1")
 
 			assert.True(t, passed)
 			storage.AssertNotCalled(t, "CallDatabaseFunction", mock.Anything, mock.Anything, mock.Anything)
@@ -310,9 +320,9 @@ func TestBuiltinModelRegistryGuard_LetsUnchangedAndUnrelatedEditsThrough(t *test
 // None of this applies to a registry a user created, whatever it is called.
 func TestBuiltinModelRegistryGuard_IgnoresUserRegistries(t *testing.T) {
 	storage := &storagemocks.MockStorage{}
-	storage.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{builtinRegistryRow(false)}, nil)
+	rows := []v1.ModelRegistry{builtinRegistryRow(false)}
 
-	_, passed := runGuard(t, storage, patchBody(map[string]interface{}{
+	_, passed := runGuard(t, storage, rows, patchBody(map[string]interface{}{
 		"type": string(v1.BentoMLModelRegistryType),
 		"url":  "nfs://server/models",
 	}, "2026-08-05T00:00:00Z"), "user-1")
@@ -343,14 +353,13 @@ func TestBuiltinModelRegistryGuard_RefusesAnnotationChanges(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			storage := &storagemocks.MockStorage{}
-			storage.On("ListModelRegistry", mock.Anything).
-				Return([]v1.ModelRegistry{builtinRegistryRow(tt.builtin)}, nil)
+			rows := []v1.ModelRegistry{builtinRegistryRow(tt.builtin)}
 
 			body := patchBody(nil, "")
 			metadata, _ := body["metadata"].(map[string]interface{})
 			metadata["annotations"] = tt.set
 
-			w, passed := runGuard(t, storage, body, "admin")
+			w, passed := runGuard(t, storage, rows, body, "admin")
 
 			assert.False(t, passed)
 			assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -364,7 +373,7 @@ func TestBuiltinModelRegistryGuard_RefusesAnnotationChanges(t *testing.T) {
 // every such write.
 func TestBuiltinModelRegistryGuard_AllowsResendingTheAnnotationUnchanged(t *testing.T) {
 	storage := &storagemocks.MockStorage{}
-	storage.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{builtinRegistryRow(true)}, nil)
+	rows := []v1.ModelRegistry{builtinRegistryRow(true)}
 
 	body := patchBody(nil, "")
 	metadata, _ := body["metadata"].(map[string]interface{})
@@ -373,7 +382,7 @@ func TestBuiltinModelRegistryGuard_AllowsResendingTheAnnotationUnchanged(t *test
 		"team":                  "platform",
 	}
 
-	_, passed := runGuard(t, storage, body, "user-1")
+	_, passed := runGuard(t, storage, rows, body, "user-1")
 
 	assert.True(t, passed)
 }
