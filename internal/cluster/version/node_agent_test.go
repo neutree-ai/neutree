@@ -13,7 +13,7 @@ func TestSelectNodeAgent(t *testing.T) {
 		pinnedImage       = "neutree/neutree-node-agent:v1.2.0-rc.1"
 		intermediateImage = "neutree/neutree-node-agent:v1.2.1-rc.1"
 		releasedImage     = "neutree/neutree-node-agent:v1.3.0-rc.2"
-		currentImage      = "neutree/neutree-node-agent:v1.4.0-alpha.2"
+		currentImage      = "neutree/neutree-node-agent:v1.4.0-alpha.3"
 	)
 
 	tests := []struct {

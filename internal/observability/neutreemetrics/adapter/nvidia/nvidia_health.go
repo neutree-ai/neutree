@@ -17,7 +17,7 @@ import (
 // See https://docs.nvidia.com/datacenter/dcgm/latest/reference/dcgm-exporter-metrics.html#gpu-health-status.
 const nvidiaDCGMDeviceHealthMetric = "DCGM_EXP_GPU_HEALTH_STATUS"
 const nvidiaDCGMDeviceHealthFail = 20
-const nvidiaIgnoreNVLinkDownAnnotation = "neutree.ai/ignore-nvlink-down"
+const nvidiaIgnoreNVLinkHealthCheckAnnotation = "neutree.ai/ignore-nvlink-health-check"
 
 // SkipMetricsHealthCheck returns true for a metric excluded from health aggregation.
 type SkipMetricsHealthCheck func(*prommodel.Sample) bool
@@ -26,12 +26,12 @@ func (*accelerator) EvaluateHardwareHealth(hardware adapter.HardwareSnapshot, ev
 	var HealthStatusByUUID map[string]bool
 
 	if evidence.ExporterUp {
-		var skipNVLink SkipMetricsHealthCheck
+		var skipNVLinkHealthCheck SkipMetricsHealthCheck
 		if !evidence.NodeAnnotationsUnavailable {
-			skipNVLink = newNVLinkSkipMetricsHealthCheck(evidence.NodeAnnotations)
+			skipNVLinkHealthCheck = newNVLinkSkipMetricsHealthCheck(evidence.NodeAnnotations)
 		}
 
-		HealthStatusByUUID = nvidiaHealthByUUID(evidence.ExporterText, skipNVLink)
+		HealthStatusByUUID = nvidiaHealthByUUID(evidence.ExporterText, skipNVLinkHealthCheck)
 	}
 
 	result := hardware.Clone()
@@ -46,17 +46,17 @@ func (*accelerator) EvaluateHardwareHealth(hardware adapter.HardwareSnapshot, ev
 
 func newNVLinkSkipMetricsHealthCheck(annotations map[string]string) SkipMetricsHealthCheck {
 	var (
-		ignoreNVLink string
-		configured   bool
+		ignoreNVLinkHealthCheck string
+		configured              bool
 	)
 
 	if annotations != nil {
-		ignoreNVLink, configured = annotations[nvidiaIgnoreNVLinkDownAnnotation]
+		ignoreNVLinkHealthCheck, configured = annotations[nvidiaIgnoreNVLinkHealthCheckAnnotation]
 	}
 
-	if configured && ignoreNVLink != "true" {
-		if ignoreNVLink != "false" {
-			klog.Warningf("Invalid %s annotation %q; retaining strict DCGM health checks", nvidiaIgnoreNVLinkDownAnnotation, ignoreNVLink)
+	if configured && ignoreNVLinkHealthCheck != "true" {
+		if ignoreNVLinkHealthCheck != "false" {
+			klog.Warningf("Invalid %s annotation %q; retaining strict DCGM health checks", nvidiaIgnoreNVLinkHealthCheckAnnotation, ignoreNVLinkHealthCheck)
 		}
 
 		return nil
@@ -67,7 +67,7 @@ func newNVLinkSkipMetricsHealthCheck(annotations map[string]string) SkipMetricsH
 			return false
 		}
 
-		return ignoreNVLink == "true" || nvidiaOptionalNVLinkBridgeProduct(promtext.LabelValue(sample, "modelName", "model"))
+		return ignoreNVLinkHealthCheck == "true" || nvidiaOptionalNVLinkBridgeProduct(promtext.LabelValue(sample, "modelName", "model"))
 	}
 }
 

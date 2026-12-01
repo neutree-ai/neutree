@@ -142,8 +142,9 @@ DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-abc",health_watch="POWER"} 0`,
 }
 
 func TestNewNVLinkSkipMetricsHealthCheck(t *testing.T) {
-	ignore := map[string]string{nvidiaIgnoreNVLinkDownAnnotation: "true"}
-	strict := map[string]string{nvidiaIgnoreNVLinkDownAnnotation: "false"}
+	const annotationKey = "neutree.ai/ignore-nvlink-health-check"
+	ignore := map[string]string{annotationKey: "true"}
+	strict := map[string]string{annotationKey: "false"}
 	cases := []struct {
 		name        string
 		product     string
@@ -160,7 +161,7 @@ func TestNewNVLinkSkipMetricsHealthCheck(t *testing.T) {
 		{name: "missing model keeps strict default"},
 		{name: "explicit true overrides model default", product: "NVIDIA H100 SXM5", annotations: ignore, wantSkip: true},
 		{name: "explicit false overrides model default", product: "NVIDIA A800-PCIE-80GB", annotations: strict},
-		{name: "invalid annotation keeps strict checks", product: "NVIDIA TITAN RTX", annotations: map[string]string{nvidiaIgnoreNVLinkDownAnnotation: "1"}},
+		{name: "invalid annotation keeps strict checks", product: "NVIDIA TITAN RTX", annotations: map[string]string{annotationKey: "1"}},
 		{name: "other watch remains checked", product: "NVIDIA TITAN RTX", annotations: ignore, labels: prommodel.Metric{"health_watch": "ALL"}},
 		{name: "optional bridge ignores fabric probe failure", product: "NVIDIA RTX A6000", wantSkip: true,
 			labels: prommodel.Metric{"health_error_code": "DCGM_FR_FABRIC_PROBE_STATE"}},

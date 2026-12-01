@@ -407,11 +407,8 @@ func (s *Server) evaluateAdapterHardwareHealth(
 
 		writer := s.config.KubernetesWriter
 		if writer != nil && writer.Client != nil && writer.NodeName != "" {
-			readCtx, cancel := context.WithTimeout(ctx, s.allocationTimeout())
-			defer cancel()
-
 			node := &corev1.Node{}
-			if err := writer.Client.Get(readCtx, client.ObjectKey{Name: writer.NodeName}, node); err != nil {
+			if err := writer.Client.Get(ctx, client.ObjectKey{Name: writer.NodeName}, node); err != nil {
 				klog.ErrorS(err, "Failed to read local node health annotations", "node", writer.NodeName)
 			} else {
 				evidence.NodeAnnotations = node.Annotations
