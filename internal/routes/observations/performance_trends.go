@@ -232,7 +232,7 @@ func decodePerformanceTrends(body []byte, bounds performanceTrends, resultType s
 	units := map[string]string{
 		"ttft_p95_seconds": "seconds", "ttft_avg_seconds": "seconds", "tpot_p95_seconds": "seconds", "tpot_avg_seconds": "seconds",
 		"prompt_tokens_per_second": "tokens_per_second", "generation_tokens_per_second": "tokens_per_second",
-		"l0_hit_rate": "ratio", "l1_hit_rate": "ratio", "l1_read_bytes_per_second": "bytes_per_second", "l1_write_bytes_per_second": "bytes_per_second",
+		"l0_hit_rate": "ratio", "l1_hit_rate": "ratio",
 	}
 	series := []performanceSeries{}
 	totals := map[float64]float64{}
