@@ -41,6 +41,11 @@ func ParseURLComponents(rawURL string) (*URLComponents, error) {
 			return nil, errors.Wrapf(err, "invalid port in URL: %s", rawURL)
 		}
 
+		// Kong's port type stops at 65535.
+		if p < 1 || p > 65535 {
+			return nil, errors.Errorf("port out of range in URL: %s", rawURL)
+		}
+
 		port = p
 	} else if scheme == SchemeHTTP {
 		port = 80

@@ -530,3 +530,21 @@ func TestResolveEndpointRefAvailability(t *testing.T) {
 		})
 	}
 }
+
+func TestExternalEndpointReadTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout *int
+		want    int
+	}{
+		{name: "unset uses default", timeout: nil, want: 300000},
+		{name: "zero uses default", timeout: pointy.Int(0), want: 300000},
+		{name: "negative uses default", timeout: pointy.Int(-5), want: 300000},
+		{name: "explicit value is kept", timeout: pointy.Int(1500), want: 1500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ee := &v1.ExternalEndpoint{Spec: &v1.ExternalEndpointSpec{Timeout: tc.timeout}}
+			assert.Equal(t, tc.want, externalEndpointReadTimeout(ee))
+		})
+	}
+}

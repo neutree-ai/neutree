@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"math"
 	"net/url"
 	"sort"
 	"strconv"
@@ -188,9 +189,17 @@ type ExternalEndpointSpec struct {
 	// A missing entry means "unspecified", which the UI shows as its own group.
 	ModelSources map[string]string `json:"model_sources,omitempty"`
 
-	// Timeout is the request timeout in milliseconds, default 60000
+	// Timeout is the request timeout in milliseconds, from 1 to
+	// MaxExternalEndpointTimeoutMs; DefaultExternalEndpointTimeoutMs when unset.
 	Timeout *int `json:"timeout,omitempty"`
 }
+
+const (
+	// DefaultExternalEndpointTimeoutMs matches the default the UI form offers.
+	DefaultExternalEndpointTimeoutMs = 300000
+	// MaxExternalEndpointTimeoutMs is Kong's services.read_timeout upper bound (2^31-2).
+	MaxExternalEndpointTimeoutMs = math.MaxInt32 - 1
+)
 
 type ExternalEndpointPhase string
 

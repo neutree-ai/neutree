@@ -779,18 +779,11 @@ func resolveEndpointPatch(
 	store storage.Storage,
 	queryParams url.Values,
 ) (*v1.Endpoint, *validationError) {
-	if store == nil {
-		return nil, internalServerValidationError()
-	}
-
-	filters := queryParamsToFilters(queryParams)
-	if len(filters) == 0 {
-		return nil, endpointPatchTargetError("endpoint lookup filters are required for endpoint PATCH")
-	}
-
-	endpoints, err := store.ListEndpoint(storage.ListOption{Filters: filters})
-	if err != nil {
-		return nil, internalServerValidationError()
+	endpoints, validationErr := listPatchTargets(store, queryParams, storage.Storage.ListEndpoint, func() *validationError {
+		return endpointPatchTargetError("endpoint lookup filters are required for endpoint PATCH")
+	})
+	if validationErr != nil {
+		return nil, validationErr
 	}
 
 	if len(endpoints) == 0 {
@@ -802,6 +795,31 @@ func resolveEndpointPatch(
 	}
 
 	return &endpoints[0], nil
+}
+
+// listPatchTargets lists the rows a PATCH's query filters select. A PATCH with
+// no filters would target every row, so it is refused with noFilterErr.
+func listPatchTargets[T any](
+	store storage.Storage,
+	queryParams url.Values,
+	list func(storage.Storage, storage.ListOption) ([]T, error),
+	noFilterErr func() *validationError,
+) ([]T, *validationError) {
+	if store == nil {
+		return nil, internalServerValidationError()
+	}
+
+	filters := queryParamsToFilters(queryParams)
+	if len(filters) == 0 {
+		return nil, noFilterErr()
+	}
+
+	targets, err := list(store, storage.ListOption{Filters: filters})
+	if err != nil {
+		return nil, internalServerValidationError()
+	}
+
+	return targets, nil
 }
 
 // resolveEndpointCluster resolves the endpoint's target cluster for resource
