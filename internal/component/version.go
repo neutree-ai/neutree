@@ -27,10 +27,14 @@ const NeutreeNodeAgentV120 = "v1.2.0-rc.1"
 // up to, but excluding, v1.3.0.
 const NeutreeNodeAgentV121 = "v1.2.1-rc.1"
 
-// NeutreeNodeAgentV130 is the NodeAgent image pinned for v1.3 clusters.
-const NeutreeNodeAgentV130 = "v1.4.0-alpha.2"
+// NeutreeNodeAgentV130 is the image pin for the v1.3.0 cluster release cycle.
+// It can change during development and is frozen once v1.3.0 is released.
+// Later release cycles must use new versioned constants.
+const NeutreeNodeAgentV130 = "v1.3.0-rc.2"
 
-// NeutreeNodeAgentV140 is the image pin for the v1.4.0 development cycle.
+// NeutreeNodeAgentV140 is the image pin for the v1.4.0 cluster release cycle.
+// It can change during development and is frozen once v1.4.0 is released.
+// Later release cycles must use new versioned constants.
 const NeutreeNodeAgentV140 = "v1.4.0-alpha.2"
 
 // Grafana image version.
