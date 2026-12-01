@@ -93,9 +93,6 @@ must not silently upgrade clusters from an earlier released cycle.
    released cycle and the new cycle's prerelease/release boundaries. Check the
    static planner and Kubernetes metrics renderer expectations as well.
 
-Temporary test overrides must not become shipping defaults for older releases.
-Record the tested override separately from the final release mapping in the PR.
-
 ## Vendor Plugin Pairs
 
 `internal/accelerator/plugin/gpu.go` (NVIDIA) and `internal/accelerator/plugin/amd_gpu.go` implement the same accelerator interface with vendor-specific details. The orchestrators consume this interface to discover and request GPU resources during reconcile. A change to one vendor implementation must be evaluated against:
