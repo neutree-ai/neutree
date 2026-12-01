@@ -14,6 +14,7 @@ const (
 )
 
 type Options struct {
+	PGDSN                                                                 string
 	Mode, Host, Namespace, Selector, SessionKey, ConfigFile, Kong, Vector string
 	Port, Connections                                                     int
 	Connect, Dial, First, Idle, Total, KeepAlive                          time.Duration
@@ -40,6 +41,7 @@ func ParseOptions(args []string) (Options, error) {
 	f.Float64Var(&keepAlive, "sse-keepalive-seconds", 0, "front proxy SSE heartbeat interval (default 15s; 0 disables)")
 	f.StringVar(&o.Kong, "kong-url", "http://kong:8000", "Kong URL")
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
+	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration")
 	f.StringVar(&o.ConfigFile, "config", "", "optional route config JSON")
 
 	if err := f.Parse(args); err != nil {
