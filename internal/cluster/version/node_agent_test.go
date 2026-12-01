@@ -12,7 +12,8 @@ func TestSelectNodeAgent(t *testing.T) {
 		legacyImage       = "neutree/neutree-node-agent:v1.1.0-rc.1"
 		pinnedImage       = "neutree/neutree-node-agent:v1.2.0-rc.1"
 		intermediateImage = "neutree/neutree-node-agent:v1.2.1-rc.1"
-		currentImage      = "neutree/neutree-node-agent:v1.3.0-rc.2"
+		releasedImage     = "neutree/neutree-node-agent:v1.3.0-rc.2"
+		currentImage      = "neutree/neutree-node-agent:v1.4.0-alpha.3"
 	)
 
 	tests := []struct {
@@ -76,20 +77,44 @@ func TestSelectNodeAgent(t *testing.T) {
 			image:    intermediateImage,
 		},
 		{
-			name:     "current alpha",
+			name:     "released series alpha",
 			version:  "v1.3.0-alpha.1",
+			contract: NodeAgentContractProfile,
+			image:    releasedImage,
+		},
+		{
+			name:     "released series nightly",
+			version:  "v1.3.0-nightly-20261103",
+			contract: NodeAgentContractProfile,
+			image:    releasedImage,
+		},
+		{
+			name:     "released series release",
+			version:  "v1.3.0",
+			contract: NodeAgentContractProfile,
+			image:    releasedImage,
+		},
+		{
+			name:     "released series later patch",
+			version:  "v1.3.99",
+			contract: NodeAgentContractProfile,
+			image:    releasedImage,
+		},
+		{
+			name:     "current alpha",
+			version:  "v1.4.0-alpha.1",
 			contract: NodeAgentContractProfile,
 			image:    currentImage,
 		},
 		{
 			name:     "current nightly",
-			version:  "v1.3.0-nightly-20261103",
+			version:  "v1.4.0-nightly-20261130",
 			contract: NodeAgentContractProfile,
 			image:    currentImage,
 		},
 		{
 			name:     "current release",
-			version:  "v1.3.0",
+			version:  "v1.4.0",
 			contract: NodeAgentContractProfile,
 			image:    currentImage,
 		},

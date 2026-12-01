@@ -4,11 +4,13 @@ import (
 	"context"
 	"testing"
 
+	prommodel "github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/observability/neutreemetrics/model"
+	"github.com/neutree-ai/neutree/internal/observability/neutreemetrics/promtext"
 	"github.com/neutree-ai/neutree/pkg/nodeagent/adapter"
 )
 
@@ -135,6 +137,84 @@ DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-abc",health_watch="POWER"} 0`,
 				assert.Equal(t, original.Accelerator.Type, result.Accelerator.Type)
 				assert.Equal(t, original.Accelerator.Devices[0].MemoryMiB, result.Accelerator.Devices[0].MemoryMiB)
 			}
+		})
+	}
+}
+
+func TestNewNVLinkSkipMetricsHealthCheck(t *testing.T) {
+	const annotationKey = "neutree.ai/ignore-nvlink-health-check"
+	ignore := map[string]string{annotationKey: "true"}
+	strict := map[string]string{annotationKey: "false"}
+	cases := []struct {
+		name        string
+		product     string
+		annotations map[string]string
+		labels      prommodel.Metric
+		wantSkip    bool
+	}{
+		{name: "nil annotations use defaults", product: "NVIDIA TITAN RTX", wantSkip: true},
+		{name: "unrelated annotations use defaults", product: "NVIDIA TITAN RTX", annotations: map[string]string{"other": "value"}, wantSkip: true},
+		{name: "PCIe name variation", product: "NVIDIA A800-PCIE-80GB", wantSkip: true},
+		{name: "PCIe name is case insensitive", product: "NVIDIA H100 pcie", wantSkip: true},
+		{name: "NVL optional bridge model", product: "NVIDIA H100 NVL", wantSkip: true},
+		{name: "fixed fabric keeps strict default", product: "NVIDIA A100-SXM4-40GB"},
+		{name: "missing model keeps strict default"},
+		{name: "explicit true overrides model default", product: "NVIDIA H100 SXM5", annotations: ignore, wantSkip: true},
+		{name: "explicit false overrides model default", product: "NVIDIA A800-PCIE-80GB", annotations: strict},
+		{name: "invalid annotation keeps strict checks", product: "NVIDIA TITAN RTX", annotations: map[string]string{annotationKey: "1"}},
+		{name: "other watch remains checked", product: "NVIDIA TITAN RTX", annotations: ignore, labels: prommodel.Metric{"health_watch": "ALL"}},
+		{name: "optional bridge ignores fabric probe failure", product: "NVIDIA RTX A6000", wantSkip: true,
+			labels: prommodel.Metric{"health_error_code": "DCGM_FR_FABRIC_PROBE_STATE"}},
+		{name: "explicit true ignores other NVLink errors", product: "NVIDIA TITAN RTX", annotations: ignore, wantSkip: true,
+			labels: prommodel.Metric{"health_error_code": "DCGM_FR_NVLINK_CRC_ERROR"}},
+		{name: "missing error code uses model default", product: "NVIDIA TITAN RTX", wantSkip: true, labels: prommodel.Metric{"health_error_code": ""}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sample := &prommodel.Sample{Value: nvidiaDCGMDeviceHealthFail, Metric: prommodel.Metric{
+				prommodel.MetricNameLabel: nvidiaDCGMDeviceHealthMetric,
+				"UUID":                    "GPU-abc", "modelName": prommodel.LabelValue(tc.product),
+				"health_watch": "NVLINK", "health_error_code": "DCGM_FR_NVLINK_DOWN",
+			}}
+			for name, value := range tc.labels {
+				sample.Metric[name] = value
+			}
+
+			skipCheck := newNVLinkSkipMetricsHealthCheck(tc.annotations)
+			assert.Equal(t, tc.wantSkip, skipCheck != nil && skipCheck(sample))
+		})
+	}
+}
+
+func TestNvidiaHealthByUUIDCombinesIncidentFilters(t *testing.T) {
+	first := func(sample *prommodel.Sample) bool {
+		return promtext.LabelValue(sample, "UUID") == "GPU-abc" && promtext.Value(sample) == nvidiaDCGMDeviceHealthFail
+	}
+	second := func(sample *prommodel.Sample) bool {
+		return promtext.LabelValue(sample, "UUID") == "GPU-def" && promtext.Value(sample) == nvidiaDCGMDeviceHealthFail
+	}
+	const raw = `DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-abc",health_watch="NVLINK",health_error_code="DCGM_FR_NVLINK_DOWN"} 20
+DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-abc",health_watch="ALL"} 0
+DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-def",health_watch="NVLINK",health_error_code="DCGM_FR_NVLINK_DOWN"} 20
+DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-def",health_watch="ALL"} 0
+DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-other",health_watch="MEM",health_error_code="DCGM_FR_VOLATILE_DBE_DETECTED"} 20`
+
+	for _, tc := range []struct {
+		name    string
+		filters []SkipMetricsHealthCheck
+		first   bool
+		second  bool
+	}{
+		{name: "no filters retains all failures"},
+		{name: "first filter", filters: []SkipMetricsHealthCheck{first}, first: true},
+		{name: "second filter", filters: []SkipMetricsHealthCheck{second}, second: true},
+		{name: "any matching filter excludes the incident", filters: []SkipMetricsHealthCheck{nil, first, second}, first: true, second: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, map[string]bool{
+				"GPU-abc": tc.first, "GPU-def": tc.second, "GPU-other": false,
+			}, nvidiaHealthByUUID(raw, tc.filters...))
 		})
 	}
 }
