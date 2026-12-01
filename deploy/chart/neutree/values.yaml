@@ -326,7 +326,10 @@ api:
   affinity: {}
   service:
     type: ClusterIP
-  # Optional Ingress for the control-plane API (`<fullname>-api-service:3000`).
+    # Service ports 80 and 3000 both target the API container's port 3000.
+    # With NodePort, nodePort remains paired with Service port 3000;
+    # Kubernetes allocates a separate node port for Service port 80.
+  # Optional Ingress for the control-plane API (`<fullname>-api-service:80`).
   # Requires an ingress controller in the cluster. TLS Secret and controller
   # installation are the operator's responsibility.
   ingress:
