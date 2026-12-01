@@ -64,7 +64,7 @@ var endpointValidationConfigs = map[endpointValidationOperation]endpointValidati
 	endpointValidationSoftDelete: {},
 }
 
-func validateEndpoint(store storage.Storage, providers ...kvcache.Providers) gin.HandlerFunc {
+func validateEndpoint(storageURL string, store storage.Storage, providers ...kvcache.Providers) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost && c.Request.Method != http.MethodPatch {
 			c.Next()
@@ -81,7 +81,7 @@ func validateEndpoint(store storage.Storage, providers ...kvcache.Providers) gin
 
 		config := endpointValidationConfigs[input.Operation]
 
-		if validationErr := prepareEndpointValidationInput(store, input); validationErr != nil {
+		if validationErr := prepareEndpointValidationInput(c, storageURL, input); validationErr != nil {
 			c.JSON(validationErrStatus(validationErr), validationErr)
 			c.Abort()
 
@@ -188,7 +188,8 @@ func readEndpointValidationInput(c *gin.Context) (*endpointValidationInput, *val
 }
 
 func prepareEndpointValidationInput(
-	store storage.Storage,
+	c *gin.Context,
+	storageURL string,
 	input *endpointValidationInput,
 ) *validationError {
 	if input.Operation == endpointValidationSoftDelete {
@@ -200,7 +201,7 @@ func prepareEndpointValidationInput(
 		return nil
 	}
 
-	current, validationErr := resolveEndpointPatch(store, input.QueryParams)
+	current, validationErr := resolveEndpointPatch(c, storageURL, input.QueryParams)
 	if validationErr != nil {
 		return validationErr
 	}
@@ -775,15 +776,22 @@ func buildPostgrestEndpointPatchValidationNew(current *v1.Endpoint, body []byte)
 	return &next, nil
 }
 
+// resolveEndpointPatch reads the PATCH target as the caller, so a row the
+// caller cannot see is neither validated against nor merged into the patch.
 func resolveEndpointPatch(
-	store storage.Storage,
+	c *gin.Context,
+	storageURL string,
 	queryParams url.Values,
 ) (*v1.Endpoint, *validationError) {
-	endpoints, validationErr := listPatchTargets(store, queryParams, storage.Storage.ListEndpoint, func() *validationError {
-		return endpointPatchTargetError("endpoint lookup filters are required for endpoint PATCH")
-	})
-	if validationErr != nil {
-		return nil, validationErr
+	// Without filters the PATCH would target every row the caller can see.
+	filters := rowFilters(queryParams)
+	if len(filters) == 0 {
+		return nil, endpointPatchTargetError("endpoint lookup filters are required for endpoint PATCH")
+	}
+
+	endpoints, err := lookupAsCaller[v1.Endpoint](c, storageURL, storage.ENDPOINT_TABLE, "*", filters)
+	if err != nil {
+		return nil, callerLookupValidationError(err)
 	}
 
 	if len(endpoints) == 0 {
@@ -791,35 +799,10 @@ func resolveEndpointPatch(
 	}
 
 	if len(endpoints) > 1 {
-		return nil, endpointPatchTargetError("multiple endpoints matched endpoint PATCH filters")
+		return nil, ambiguousTargetError("endpoint")
 	}
 
 	return &endpoints[0], nil
-}
-
-// listPatchTargets lists the rows a PATCH's query filters select. A PATCH with
-// no filters would target every row, so it is refused with noFilterErr.
-func listPatchTargets[T any](
-	store storage.Storage,
-	queryParams url.Values,
-	list func(storage.Storage, storage.ListOption) ([]T, error),
-	noFilterErr func() *validationError,
-) ([]T, *validationError) {
-	if store == nil {
-		return nil, internalServerValidationError()
-	}
-
-	filters := queryParamsToFilters(queryParams)
-	if len(filters) == 0 {
-		return nil, noFilterErr()
-	}
-
-	targets, err := list(store, storage.ListOption{Filters: filters})
-	if err != nil {
-		return nil, internalServerValidationError()
-	}
-
-	return targets, nil
 }
 
 // resolveEndpointCluster resolves the endpoint's target cluster for resource

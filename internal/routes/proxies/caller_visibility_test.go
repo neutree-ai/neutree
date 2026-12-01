@@ -273,6 +273,91 @@ func TestClusterPatchValidationOnlyResolvesRowsVisibleToCaller(t *testing.T) {
 	}
 }
 
+func TestEndpointPatchOnlyResolvesRowsVisibleToCaller(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	endpoint := func(id int, workspace string) map[string]interface{} {
+		return map[string]interface{}{
+			"id":       id,
+			"metadata": map[string]interface{}{"name": "x", "workspace": workspace},
+			"spec": map[string]interface{}{
+				"cluster": "c",
+				"engine":  map[string]interface{}{"engine": "vllm", "version": "v0.1"},
+			},
+		}
+	}
+
+	tests := []struct {
+		name        string
+		rows        []map[string]interface{}
+		path        string
+		wantStatus  int
+		wantCode    string
+		wantPatched bool
+	}{
+		{
+			name:        "a hidden row with the same name does not block the visible one",
+			rows:        []map[string]interface{}{endpoint(1, "a"), endpoint(2, "b")},
+			path:        "/api/v1/endpoints?metadata->>name=eq.x",
+			wantStatus:  http.StatusNoContent,
+			wantPatched: true,
+		},
+		{
+			name:       "a row the caller cannot see is not found",
+			rows:       []map[string]interface{}{endpoint(2, "b")},
+			path:       "/api/v1/endpoints?metadata->>name=eq.x",
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "10221",
+		},
+		{
+			name:       "more than one visible row is refused",
+			rows:       []map[string]interface{}{endpoint(1, "a"), endpoint(3, "a")},
+			path:       "/api/v1/endpoints?metadata->>name=eq.x",
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ambiguousBackfillCode,
+		},
+		{
+			name:       "a PATCH without filters is refused",
+			rows:       []map[string]interface{}{endpoint(1, "a")},
+			path:       "/api/v1/endpoints",
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "10221",
+		},
+	}
+
+	for _, auth := range callerAuths {
+		for _, tt := range tests {
+			t.Run(auth.name+"/"+tt.name, func(t *testing.T) {
+				// Strict: any service-role read fails the test.
+				storageMock := storageMocks.NewMockStorage(t)
+
+				fake := &fakeRLSPostgrest{rows: tt.rows}
+				upstream := fake.serve(t)
+
+				router := gin.New()
+				RegisterEndpointRoutes(router.Group("/api/v1"), auth.middlewares, &Dependencies{
+					StorageAccessURL: upstream.URL,
+					Storage:          storageMock,
+				})
+
+				req := httptest.NewRequest(http.MethodPatch, tt.path, strings.NewReader(`{"metadata":{"name":"x","labels":{"k":"v"}}}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", auth.header)
+
+				recorder := newCloseNotifyRecorder()
+				router.ServeHTTP(recorder, req)
+
+				require.Equal(t, tt.wantStatus, recorder.ResponseRecorder.Code, recorder.Body.String())
+				assert.Equal(t, tt.wantPatched, fake.patched.Load() == 1)
+
+				if tt.wantCode != "" {
+					assert.Contains(t, recorder.Body.String(), `"code":"`+tt.wantCode+`"`)
+				}
+			})
+		}
+	}
+}
+
 // A PATCH whose target cannot be read must not be forwarded: without the
 // stored row the backfill would erase masked fields.
 func TestPatchIsNotForwardedWhenTargetLookupFails(t *testing.T) {
@@ -289,6 +374,12 @@ func TestPatchIsNotForwardedWhenTargetLookupFails(t *testing.T) {
 			register: RegisterLogSinkRoutes,
 			path:     "/api/v1/log_sinks?id=eq.1",
 			body:     `{"spec":{"type":"victorialogs","victorialogs":{"url":"https://vl.example.com","auth":{"type":"basic","username":"writer"}}}}`,
+		},
+		{
+			name:     "endpoint target",
+			register: RegisterEndpointRoutes,
+			path:     "/api/v1/endpoints?id=eq.1",
+			body:     `{"metadata":{"name":"x","labels":{"k":"v"}}}`,
 		},
 		{
 			name:     "cluster target",

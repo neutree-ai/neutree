@@ -753,12 +753,12 @@ func TestEndpointValidationRejectsPatchWithInvalidTarget(t *testing.T) {
 			name: "when endpoint lookup fails",
 			path: "/endpoints?metadata->>name=eq.endpoint&metadata->>workspace=eq.team-a",
 			clusterStorage: &fakeClusterStorage{
-				endpointListError: errors.New("database is down"),
+				endpointLookupFails: true,
 			},
-			expectedStatus:    http.StatusInternalServerError,
-			expectedCode:      "500",
-			expectedMessage:   "internal server error",
-			expectedHint:      "",
+			expectedStatus:    http.StatusBadGateway,
+			expectedCode:      targetLookupFailedCode,
+			expectedMessage:   "cannot read the resource to update",
+			expectedHint:      "status 503",
 			expectedListCalls: 1,
 		},
 		{
@@ -768,7 +768,9 @@ func TestEndpointValidationRejectsPatchWithInvalidTarget(t *testing.T) {
 				endpoints: []v1.Endpoint{{}, {}},
 			},
 			expectedStatus:    http.StatusBadRequest,
-			expectedHint:      "multiple endpoints matched",
+			expectedCode:      ambiguousBackfillCode,
+			expectedMessage:   "the filters match more than one resource",
+			expectedHint:      "exactly one endpoint",
 			expectedListCalls: 1,
 		},
 	}
@@ -801,7 +803,8 @@ func TestEndpointValidationRejectsPatchWithInvalidTarget(t *testing.T) {
 			}
 			assert.NotContains(t, response.Hint, "vGPU")
 			assert.False(t, handlerCalled)
-			assert.Equal(t, tt.expectedListCalls, tt.clusterStorage.endpointListCalls)
+			assert.Equal(t, tt.expectedListCalls, tt.clusterStorage.endpointLookups)
+			assert.Zero(t, tt.clusterStorage.endpointListCalls)
 		})
 	}
 }
@@ -841,7 +844,7 @@ func TestEndpointVGPUValidationResolvesEndpointAndAllowsPatchWithoutCapacityPrec
 	)
 
 	assert.Equal(t, http.StatusNoContent, recorder.Code)
-	assert.Equal(t, 1, clusterStorage.endpointListCalls)
+	assert.Equal(t, 1, clusterStorage.endpointLookups)
 	assert.True(t, handlerCalled)
 }
 
@@ -875,7 +878,7 @@ func TestEndpointVGPUValidationReplacesResourcesWithoutInheritingVirtualization(
 	)
 
 	assert.Equal(t, http.StatusNoContent, recorder.Code)
-	assert.Equal(t, 1, clusterStorage.endpointListCalls)
+	assert.Equal(t, 1, clusterStorage.endpointLookups)
 	// The unified resource shape validator performs one strict cluster lookup
 	// for the shared product-support check.
 	assert.Equal(t, 1, clusterStorage.listCalls)
@@ -1096,7 +1099,7 @@ func TestEndpointVGPUValidationAllowsPatchFromVGPUToWholeGPU(t *testing.T) {
 	)
 
 	assert.Equal(t, http.StatusNoContent, recorder.Code)
-	assert.Equal(t, 1, clusterStorage.endpointListCalls)
+	assert.Equal(t, 1, clusterStorage.endpointLookups)
 	// The unified resource shape validator performs one strict cluster lookup
 	// for the shared product-support check.
 	assert.Equal(t, 1, clusterStorage.listCalls)
@@ -1142,7 +1145,7 @@ func TestEndpointVGPUValidationAllowsPatchWhenReplacementProductMemoryIsUnknown(
 	)
 
 	assert.Equal(t, http.StatusNoContent, recorder.Code)
-	assert.Equal(t, 1, clusterStorage.endpointListCalls)
+	assert.Equal(t, 1, clusterStorage.endpointLookups)
 	assert.True(t, handlerCalled)
 }
 
@@ -1234,7 +1237,7 @@ func TestEndpointVGPUValidationAllowsPatchWhenCurrentAvailableCapacityIsZero(t *
 	)
 
 	assert.Equal(t, http.StatusNoContent, recorder.Code)
-	assert.Equal(t, 1, clusterStorage.endpointListCalls)
+	assert.Equal(t, 1, clusterStorage.endpointLookups)
 	assert.True(t, handlerCalled)
 }
 
@@ -1421,7 +1424,7 @@ func TestEndpointValidationRejectsPatchThatChangesCluster(t *testing.T) {
 			assert.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
 			assert.Equal(t, "10225", response.Code)
 			assert.False(t, handlerCalled)
-			assert.Equal(t, 1, clusterStorage.endpointListCalls)
+			assert.Equal(t, 1, clusterStorage.endpointLookups)
 			assert.Zero(t, clusterStorage.listCalls)
 		})
 	}
@@ -1548,7 +1551,7 @@ func TestEndpointVGPUValidationAllowsPatchWithoutClusterChange(t *testing.T) {
 
 			assert.Equal(t, tt.expectedStatus, recorder.Code)
 			assert.Equal(t, tt.expectedHandler, handlerCalled)
-			assert.Equal(t, tt.expectedListCalls, clusterStorage.endpointListCalls)
+			assert.Equal(t, tt.expectedListCalls, clusterStorage.endpointLookups)
 			if tt.expectedCode != "" {
 				var response validationError
 				assert.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
@@ -1593,7 +1596,7 @@ func TestValidateEndpointSoftDelete(t *testing.T) {
 			router := gin.New()
 			router.PATCH(
 				"/endpoints",
-				validateEndpoint(clusterStorage),
+				validateEndpoint("http://lookup.invalid", clusterStorage),
 				func(c *gin.Context) {
 					handlerCalled = true
 
@@ -1621,7 +1624,7 @@ func TestValidateEndpointSoftDelete(t *testing.T) {
 			assert.True(t, handlerCalled)
 			assert.True(t, originalBody.closed)
 			assert.Equal(t, http.StatusNoContent, recorder.Code)
-			assert.Zero(t, clusterStorage.endpointListCalls)
+			assert.Zero(t, clusterStorage.endpointLookups)
 		})
 	}
 }
@@ -1692,12 +1695,15 @@ func runEndpointVGPUValidationWithHandlerAndPath(
 ) (*httptest.ResponseRecorder, bool) {
 	gin.SetMode(gin.TestMode)
 
+	upstream := serveEndpointLookups(clusterStorage)
+	defer upstream.Close()
+
 	router := gin.New()
 	handlerCalled := false
 	router.Handle(
 		method,
 		"/endpoints",
-		validateEndpoint(clusterStorage),
+		validateEndpoint(upstream.URL, clusterStorage),
 		func(c *gin.Context) {
 			handlerCalled = true
 			c.Status(http.StatusNoContent)
@@ -1707,9 +1713,45 @@ func runEndpointVGPUValidationWithHandlerAndPath(
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+sessionJWT)
 	router.ServeHTTP(recorder, request)
 
 	return recorder, handlerCalled
+}
+
+// serveEndpointLookups stands in for PostgREST when the validator reads a
+// PATCH target as the caller: it requires the caller's token and answers with
+// the fake's endpoints.
+func serveEndpointLookups(store storage.Storage) *httptest.Server {
+	fake, _ := store.(*fakeClusterStorage)
+
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		if r.Header.Get("Authorization") != "Bearer "+sessionJWT {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+
+		if r.Method != http.MethodGet || r.URL.Path != "/"+storage.ENDPOINT_TABLE || fake == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+
+		fake.endpointLookups++
+
+		if fake.endpointLookupFails {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+
+		endpoints := fake.endpoints
+		if endpoints == nil {
+			endpoints = []v1.Endpoint{}
+		}
+
+		_ = json.NewEncoder(w).Encode(endpoints)
+	}))
 }
 
 func vgpuResources(gpu string, product string, virtualization map[string]string) *v1.ResourceSpec {
@@ -1876,18 +1918,21 @@ func occupiedDevice(uuid string, product string, memoryMiB int64, coreUnits int6
 type fakeClusterStorage struct {
 	*storagemocks.MockStorage
 
-	clusters           []v1.Cluster
-	endpoints          []v1.Endpoint
-	listCalls          int
-	endpointListCalls  int
-	listError          error
-	endpointListError  error
-	listOption         storage.ListOption
-	endpointListOption storage.ListOption
-	engines            []v1.Engine
-	engineListCalls    int
-	engineListError    error
-	engineListOption   storage.ListOption
+	clusters          []v1.Cluster
+	endpoints         []v1.Endpoint
+	listCalls         int
+	endpointListCalls int
+	// endpointLookups counts the PATCH target reads made as the caller.
+	endpointLookups     int
+	endpointLookupFails bool
+	listError           error
+	endpointListError   error
+	listOption          storage.ListOption
+	endpointListOption  storage.ListOption
+	engines             []v1.Engine
+	engineListCalls     int
+	engineListError     error
+	engineListOption    storage.ListOption
 }
 
 func (s *fakeClusterStorage) CreateCluster(data *v1.Cluster) error {

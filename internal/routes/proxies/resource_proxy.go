@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"reflect"
 	"strings"
 
@@ -15,7 +14,6 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/internal/utils/request"
-	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
 // FieldSelector defines which fields to include or exclude in responses
@@ -579,42 +577,6 @@ func filterPatchPayloadToTopLevelFields(req *http.Request, topLevelFields []stri
 	req.Header.Set("Content-Length", fmt.Sprintf("%d", len(filteredBodyBytes)))
 
 	return nil
-}
-
-// queryParamsToFilters converts URL query params to storage.Filter array
-func queryParamsToFilters(queryParams url.Values) []storage.Filter {
-	filters := make([]storage.Filter, 0)
-
-	for key, values := range queryParams {
-		if len(values) == 0 {
-			continue
-		}
-
-		// Skip PostgREST reserved parameters
-		if _, isReserved := postgrestReservedParams[key]; isReserved {
-			continue
-		}
-
-		// PostgREST uses format like: column=operator.value or column=eq.value
-		// For example: id=eq.123 or metadata->>name=eq.my-registry
-		parts := strings.SplitN(values[0], ".", 2)
-		if len(parts) == 2 {
-			filters = append(filters, storage.Filter{
-				Column:   key,
-				Operator: parts[0],
-				Value:    parts[1],
-			})
-		} else {
-			// Default to eq operator if not specified
-			filters = append(filters, storage.Filter{
-				Column:   key,
-				Operator: "eq",
-				Value:    values[0],
-			})
-		}
-	}
-
-	return filters
 }
 
 const ambiguousBackfillCode = "10331"

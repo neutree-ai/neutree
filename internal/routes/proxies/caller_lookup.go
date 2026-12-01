@@ -2,6 +2,7 @@ package proxies
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"k8s.io/klog/v2"
 )
 
 // postgrestReservedParams are the PostgREST query params that do not filter rows.
@@ -134,4 +136,27 @@ func lookupAsCallerLimit[T any](
 	}
 
 	return rows, nil
+}
+
+// callerLookupValidationError reports a failed lookupAsCaller. The write it
+// guards must not be forwarded.
+func callerLookupValidationError(err error) *validationError {
+	klog.Warningf("Failed to read the rows a write depends on: %v", err)
+
+	var lookupErr *targetLookupError
+	if errors.As(err, &lookupErr) {
+		return lookupErr.validationError()
+	}
+
+	return internalServerValidationError()
+}
+
+// ambiguousTargetError refuses a write whose filters match more than one row
+// when the write may only target one.
+func ambiguousTargetError(resource string) *validationError {
+	return &validationError{
+		Code:    ambiguousBackfillCode,
+		Message: "the filters match more than one resource",
+		Hint:    fmt.Sprintf("the request must target exactly one %s", resource),
+	}
 }
