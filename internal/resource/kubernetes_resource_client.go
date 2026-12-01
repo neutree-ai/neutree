@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	resourceutil "k8s.io/kubectl/pkg/util/resource"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -173,8 +174,8 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		}
 
 		node := resourceNodeFromStatus(nodeID, resourceStatus)
-		node.Status.Ready = boolPointer(nodeInfo.ready)
-		node.Status.ControlPlane = boolPointer(nodeInfo.controlPlane)
+		node.Status.Ready = ptr.To(nodeInfo.ready)
+		node.Status.ControlPlane = ptr.To(nodeInfo.controlPlane)
 
 		if node.Status != nil && len(devices) > 0 {
 			node.Status.Devices = devices
@@ -211,10 +212,6 @@ func nodeControlPlane(node corev1.Node) bool {
 	_, master := node.Labels["node-role.kubernetes.io/master"]
 
 	return master
-}
-
-func boolPointer(value bool) *bool {
-	return &value
 }
 
 func (c *K8sResourceClient) ListEndpointInstances(

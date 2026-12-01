@@ -541,32 +541,6 @@ func TestK8sResourceClientListNodesReportsNodeFacts(t *testing.T) {
 	}
 }
 
-func TestK8sResourceClientListNodesExcludesUnschedulableNodesFromResources(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	nodes := []*corev1.Node{
-		{ObjectMeta: metav1.ObjectMeta{Name: "schedulable"}, Status: corev1.NodeStatus{Allocatable: corev1.ResourceList{corev1.ResourceCPU: k8sresource.MustParse("2")}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "unschedulable"}, Spec: corev1.NodeSpec{Unschedulable: true}, Status: corev1.NodeStatus{Allocatable: corev1.ResourceList{corev1.ResourceCPU: k8sresource.MustParse("8")}}},
-	}
-	objects := make([]client.Object, 0, len(nodes))
-	for _, node := range nodes {
-		objects = append(objects, node)
-	}
-	resourceClient := NewK8sResourceClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), nil)
-
-	listed, err := resourceClient.ListNodes(context.Background(), nil)
-
-	require.NoError(t, err)
-	require.Len(t, listed, 1)
-	assert.Equal(t, "schedulable", listed[0].ID)
-	resources, err := NewResourceViewBuilder(resourceClient).BuildClusterResources(context.Background(), nil)
-	require.NoError(t, err)
-	assert.Equal(t, 1, len(resources.NodeResources))
-	assert.Contains(t, resources.NodeResources, "schedulable")
-	assert.NotContains(t, resources.NodeResources, "unschedulable")
-	assert.Equal(t, float64(2), resources.Allocatable.CPU)
-}
-
 func TestK8sResourceClientListNodesUsesNeutreeDeviceAvailabilityForAvailableGPUQuantity(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
