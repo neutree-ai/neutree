@@ -8,12 +8,14 @@ import (
 	"sort"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 // Both the Kong plugin and the ICP translator consume this compilation.
 type compiledExternalEndpoint struct {
 	endpoint       *v1.ExternalEndpoint
-	kongRoutes     []map[string]interface{}
+	models         []state.ModelRoute
+	providers      []resolvedUpstream
 	modelProtocols map[string][]string
 	modelDefaults  map[string]map[string]json.RawMessage
 }
@@ -21,26 +23,10 @@ type compiledExternalEndpoint struct {
 // compileExternalEndpointModelRoutes resolves the provider references in the
 // control-plane model route spec into the self-contained target records the
 // gateway plugin needs at request time.
-func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []resolvedUpstream) (*compiledExternalEndpoint, error) {
+func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []resolvedUpstream, kongMode bool) (*compiledExternalEndpoint, error) {
 	modelRoutes := ee.Spec.ModelRoutes
 	if len(modelRoutes) == 0 {
-		// Preserve the accepted model_mapping input and its first-available
-		// provider order, including models whose providers are all unavailable.
-		byModel := make(map[string][]v1.ExternalEndpointModelRouteTarget)
-
-		for i, provider := range resolved {
-			for model, upstreamModel := range provider.entry.ModelMapping {
-				byModel[model] = append(byModel[model], v1.ExternalEndpointModelRouteTarget{
-					Upstream: provider.entry.Name, UpstreamModel: upstreamModel, Priority: i,
-				})
-			}
-		}
-
-		for model, targets := range byModel {
-			modelRoutes = append(modelRoutes, v1.ExternalEndpointModelRoute{Model: model, Targets: targets})
-		}
-
-		sort.Slice(modelRoutes, func(i, j int) bool { return modelRoutes[i].Model < modelRoutes[j].Model })
+		modelRoutes = mappedModelRoutes(resolved)
 	}
 
 	providers := make(map[string]resolvedUpstream, len(resolved))
@@ -56,7 +42,7 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 	}
 
 	seenModels := make(map[string]struct{}, len(modelRoutes))
-	routes := make([]map[string]interface{}, 0, len(modelRoutes))
+	routes := make([]state.ModelRoute, 0, len(modelRoutes))
 
 	modelProtocols := make(map[string][]string)
 	var modelDefaults map[string]map[string]json.RawMessage
@@ -80,9 +66,16 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 			return nil, fmt.Errorf("model route %q max_attempts must not be negative", route.Model)
 		}
 
-		targets := make([]map[string]interface{}, 0, len(route.Targets))
-		var candidates []v1.ExternalEndpointModelRouteTarget
-		hasPositiveOrDefaultWeight := false
+		for _, condition := range route.RetryableConditions {
+			switch condition {
+			case "timeout", "http_429", "http_502", "http_503", "http_504":
+			default:
+				return nil, fmt.Errorf("model route %q has unknown retry condition %q", route.Model, condition)
+			}
+		}
+
+		targets := make([]state.ModelTarget, 0, len(route.Targets))
+		hasPositiveWeight := false
 
 		for _, target := range route.Targets {
 			if target.Upstream == "" {
@@ -95,12 +88,13 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 				return nil, fmt.Errorf("model route %q references unknown upstream %q", route.Model, target.Upstream)
 			}
 
-			if target.Weight == nil || *target.Weight > 0 {
-				hasPositiveOrDefaultWeight = true
+			weight := 1
+			if target.Weight != nil {
+				weight = *target.Weight
 			}
 
-			if provider.err != nil {
-				continue
+			if weight > 0 {
+				hasPositiveWeight = true
 			}
 
 			if target.UpstreamModel == "" {
@@ -108,62 +102,73 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 			}
 
 			if target.Priority < 0 || target.MaxInflightRequests < 0 ||
-				(target.Weight != nil && *target.Weight < 0) {
+				weight < 0 {
 				return nil, fmt.Errorf("model route %q target %q has a negative routing value", route.Model, target.Upstream)
 			}
 
-			weight := 1
-			if target.Weight != nil {
-				weight = *target.Weight
-			}
-
-			if weight == 0 {
+			if weight == 0 || provider.err != nil {
 				continue
 			}
 
-			compiled := map[string]interface{}{
-				"upstream":              target.Upstream,
-				"upstream_model":        target.UpstreamModel,
-				"priority":              target.Priority,
-				"weight":                weight,
-				"max_inflight_requests": target.MaxInflightRequests,
-			}
+			compiled := state.ModelTarget{Upstream: target.Upstream, UpstreamModel: target.UpstreamModel,
+				Priority: target.Priority, Weight: weight, MaxInflightRequests: target.MaxInflightRequests}
 
 			targets = append(targets, compiled)
-			candidates = append(candidates, target)
 		}
 
-		if !hasPositiveOrDefaultWeight {
+		if !hasPositiveWeight {
 			return nil, fmt.Errorf("model route %q must have at least one target with a positive weight", route.Model)
 		}
 
-		ids, err := commonModelProtocols(route.Model, candidates, providers)
-		if err != nil {
-			return nil, err
-		}
+		if kongMode {
+			ids, err := commonModelProtocols(route.Model, slices.Clone(targets), providers)
+			if err != nil {
+				return nil, err
+			}
 
-		if len(ids) > 0 {
-			modelProtocols[route.Model] = ids
+			if len(ids) > 0 {
+				modelProtocols[route.Model] = ids
+			}
 		}
 
 		if err := addModelRouteDefaults(route, &modelDefaults); err != nil {
 			return nil, err
 		}
 
-		routes = append(routes, map[string]interface{}{
-			"model":                route.Model,
-			"retryable_conditions": route.RetryableConditions,
-			"max_attempts":         route.MaxAttempts,
-			"targets":              targets,
+		routes = append(routes, state.ModelRoute{
+			Model: route.Model, RetryableConditions: route.RetryableConditions, MaxAttempts: route.MaxAttempts, Targets: targets,
 		})
 	}
 
 	return &compiledExternalEndpoint{
 		endpoint:       ee,
-		kongRoutes:     routes,
+		models:         routes,
+		providers:      resolved,
 		modelProtocols: modelProtocols,
 		modelDefaults:  modelDefaults,
 	}, nil
+}
+
+// Preserve model_mapping provider order, including models with no available provider.
+func mappedModelRoutes(resolved []resolvedUpstream) []v1.ExternalEndpointModelRoute {
+	byModel := make(map[string][]v1.ExternalEndpointModelRouteTarget)
+
+	for i, provider := range resolved {
+		for model, upstreamModel := range provider.entry.ModelMapping {
+			byModel[model] = append(byModel[model], v1.ExternalEndpointModelRouteTarget{
+				Upstream: provider.entry.Name, UpstreamModel: upstreamModel, Priority: i,
+			})
+		}
+	}
+
+	modelRoutes := make([]v1.ExternalEndpointModelRoute, 0, len(byModel))
+	for model, targets := range byModel {
+		modelRoutes = append(modelRoutes, v1.ExternalEndpointModelRoute{Model: model, Targets: targets})
+	}
+
+	sort.Slice(modelRoutes, func(i, j int) bool { return modelRoutes[i].Model < modelRoutes[j].Model })
+
+	return modelRoutes
 }
 
 func addModelRouteDefaults(route v1.ExternalEndpointModelRoute, dest *map[string]map[string]json.RawMessage) error {
@@ -186,12 +191,12 @@ func addModelRouteDefaults(route v1.ExternalEndpointModelRoute, dest *map[string
 
 // Kong may pick any ready, positive-weight target, including a lower-priority
 // fallback. Retain the first preferred target's ordering for the common wires.
-func commonModelProtocols(model string, targets []v1.ExternalEndpointModelRouteTarget, providers map[string]resolvedUpstream) ([]string, error) {
+func commonModelProtocols(model string, targets []state.ModelTarget, providers map[string]resolvedUpstream) ([]string, error) {
 	if len(targets) == 0 {
 		return nil, nil
 	}
 
-	slices.SortStableFunc(targets, func(a, b v1.ExternalEndpointModelRouteTarget) int {
+	slices.SortStableFunc(targets, func(a, b state.ModelTarget) int {
 		return cmp.Compare(a.Priority, b.Priority)
 	})
 

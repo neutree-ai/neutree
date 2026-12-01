@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/internal/utils"
 	"github.com/neutree-ai/neutree/pkg/storage"
@@ -25,13 +27,16 @@ var _ Gateway = &Kong{}
 
 func init() { //nolint:gochecknoinits
 	registerGateway("kong", newKong)
+	registerGateway("icp", newICP)
+}
+
+type closingDeltaWriter interface {
+	DeltaWriter
+	io.Closer
 }
 
 type Kong struct {
-	deltas interface {
-		DeltaWriter
-		io.Closer
-	}
+	deltas            closingDeltaWriter
 	kongClient        *kong.Client
 	storage           storage.Storage
 	logRemoteWriteUrl string
@@ -581,7 +586,12 @@ func (k *Kong) DeleteCluster(cluster *v1.Cluster) error {
 }
 
 func (k *Kong) SyncEndpoint(ep *v1.Endpoint) error {
-	target, err := k.resolveEndpointTarget(ep)
+	// Pausing retains the Kong service and its protocol configuration.
+	if ep.Spec != nil && ep.Spec.Replicas.Num != nil && *ep.Spec.Replicas.Num == 0 {
+		return nil
+	}
+
+	target, err := resolveEndpointTarget(k.storage, ep)
 	if err != nil {
 		return err
 	}
@@ -934,8 +944,8 @@ func (k *Kong) deleteEndpointRoute(ep *v1.Endpoint) error {
 	return nil
 }
 
-func (k *Kong) resolveEndpointTarget(ep *v1.Endpoint) (*endpointTarget, error) {
-	clusters, err := k.storage.ListCluster(storage.ListOption{
+func resolveEndpointTarget(store storage.Storage, ep *v1.Endpoint) (*endpointTarget, error) {
+	clusters, err := store.ListCluster(storage.ListOption{
 		Filters: []storage.Filter{
 			{
 				Column:   "metadata->name",
@@ -1068,33 +1078,19 @@ func getEndpointRoutePath(ep *v1.Endpoint) string {
 // all entries are unavailable, push the model routes so requests receive 503
 // instead of continuing to use stale gateway targets.
 func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpointUpstreamStatus, error) {
-	// An endpoint with no upstreams at all is a spec problem, not a resolution
-	// failure — keep saying so explicitly rather than reporting "nothing
-	// resolved" with an empty list of reasons.
-	if len(ee.Spec.Upstreams) == 0 {
-		return nil, errors.Errorf("external endpoint %s has no upstreams configured", ee.Key())
-	}
+	translator := ExternalEndpointRouteTranslator{}
 
-	resolved := k.resolveExternalEndpointUpstreams(ee)
-	statuses := externalEndpointUpstreamStatuses(ee, resolved)
-
-	ready := make([]resolvedUpstream, 0, len(resolved))
-
-	for _, r := range resolved {
-		if r.err == nil {
-			ready = append(ready, r)
-		}
-	}
-
-	compiled, err := compileExternalEndpointModelRoutes(ee, resolved)
-	if err != nil {
-		return statuses, errors.Wrap(err, "invalid model routes")
-	}
-
-	events, err := k.translate(ExternalEndpointRouteTranslator{}, ResourceChange{Object: compiled})
+	plan, statuses, err := translator.compile(k.storage, ee)
 	if err != nil {
 		return statuses, err
 	}
+
+	events, err := k.translate(translator, ResourceChange{Object: plan})
+	if err != nil {
+		return statuses, err
+	}
+
+	ready := slices.DeleteFunc(plan.providers, func(r resolvedUpstream) bool { return r.err != nil })
 
 	// Kong requires a service address even when no target is available. The
 	// plugin rejects inference requests before proxying in that state.
@@ -1116,7 +1112,7 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 	// sync route plugins
 	needPluginMap := make(map[string]*kong.Plugin)
 
-	aiGatewayPlugin := k.generateExternalEndpointAIGatewayPlugin(ee, route, ready, compiled.kongRoutes)
+	aiGatewayPlugin := k.generateExternalEndpointAIGatewayPlugin(ee, route, ready, plan.models)
 	needPluginMap[*aiGatewayPlugin.InstanceName] = aiGatewayPlugin
 
 	aclPlugin := k.generateExternalEndpointACLPlugin(ee, route)
@@ -1182,8 +1178,8 @@ func (k *Kong) GetExternalEndpointServeUrl(ee *v1.ExternalEndpoint) (string, err
 }
 
 // resolveEndpointRef resolves an endpoint ref (internal endpoint name) to its cluster serve address.
-func (k *Kong) resolveEndpointRef(workspace, endpointName string) (*endpointTarget, error) {
-	endpoints, err := k.storage.ListEndpoint(storage.ListOption{
+func resolveEndpointRef(store storage.Storage, workspace, endpointName string) (*endpointTarget, error) {
+	endpoints, err := store.ListEndpoint(storage.ListOption{
 		Filters: []storage.Filter{
 			{
 				Column:   "metadata->name",
@@ -1222,7 +1218,7 @@ func (k *Kong) resolveEndpointRef(workspace, endpointName string) (*endpointTarg
 		}
 	}
 
-	clusters, err := k.storage.ListCluster(storage.ListOption{
+	clusters, err := store.ListCluster(storage.ListOption{
 		Filters: []storage.Filter{
 			{
 				Column:   "metadata->name",
@@ -1336,7 +1332,7 @@ type resolvedUpstream struct {
 // resolveExternalEndpointUpstreams resolves every upstream entry independently.
 // It never returns an error: a failure is recorded on the individual entry so
 // the caller can push the entries that did resolve.
-func (k *Kong) resolveExternalEndpointUpstreams(ee *v1.ExternalEndpoint) []resolvedUpstream {
+func resolveExternalEndpointUpstreams(store storage.Storage, ee *v1.ExternalEndpoint) []resolvedUpstream {
 	resolved := make([]resolvedUpstream, 0, len(ee.Spec.Upstreams))
 
 	for i, entry := range ee.Spec.Upstreams {
@@ -1350,7 +1346,7 @@ func (k *Kong) resolveExternalEndpointUpstreams(ee *v1.ExternalEndpoint) []resol
 
 		switch {
 		case entry.EndpointRef != nil:
-			target, err := k.resolveEndpointRef(ee.Metadata.Workspace, *entry.EndpointRef)
+			target, err := resolveEndpointRef(store, ee.Metadata.Workspace, *entry.EndpointRef)
 			if err != nil {
 				r.err = errors.Wrapf(err, "failed to resolve endpoint ref %s", *entry.EndpointRef)
 				break
@@ -1363,7 +1359,7 @@ func (k *Kong) resolveExternalEndpointUpstreams(ee *v1.ExternalEndpoint) []resol
 		case entry.Upstream != nil:
 			uc, err := util.ParseURLComponents(entry.Upstream.URL)
 			if err != nil {
-				r.err = errors.Wrapf(err, "failed to parse upstream URL %s", entry.Upstream.URL)
+				r.err = fmt.Errorf("invalid upstream URL %s", v1.SanitizeUpstreamURL(entry.Upstream.URL))
 				break
 			}
 
@@ -1541,7 +1537,7 @@ func (k *Kong) deleteExternalEndpointRoute(ee *v1.ExternalEndpoint) error {
 // already-resolved upstreams. Callers pass only the entries that resolved, so a
 // broken entry simply stops being routable while the rest keep serving.
 func (k *Kong) generateExternalEndpointAIGatewayPlugin(ee *v1.ExternalEndpoint, curRoute *kong.Route,
-	ready []resolvedUpstream, modelRoutes []map[string]interface{}) *kong.Plugin {
+	ready []resolvedUpstream, modelRoutes []state.ModelRoute) *kong.Plugin {
 	instanceName := "neutree-ai-gateway-external-endpoint-" + util.HashString(ee.Key())
 
 	upstreams := make([]map[string]interface{}, 0, len(ready))

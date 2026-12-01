@@ -37,6 +37,10 @@ type RequestContext struct {
 func (rc *RequestContext) Defer(fn func()) { rc.cleanup = append(rc.cleanup, fn) }
 
 type Attempt struct {
+	provider         *state.Upstream
+	reserveRetry     func(string) bool
+	model            string
+	release          func()
 	Request          *RequestContext
 	Target           state.PodTarget
 	UpstreamProtocol protocol.ID
@@ -103,6 +107,7 @@ type exchange struct {
 	replay                       []byte // original request bytes
 	requestIR                    *protocol.Request
 	encodedWire                  protocol.ID
+	encodedModel                 string
 	encodedBody                  []byte
 }
 
