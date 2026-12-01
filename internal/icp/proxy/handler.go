@@ -23,31 +23,38 @@ import (
 )
 
 type Server struct {
-	leases    targetLeases
-	Options   Options
-	Store     *state.Store
-	Runtime   *state.RuntimeTable
-	Pickers   router.Registry
-	Codecs    map[protocol.ID]protocol.Codec
-	Observers map[protocol.ID]protocol.Observer
-	Sink      UsageSink
-	Plugins   []Plugin
-	PodsReady func() bool
-	Draining  atomic.Bool
-	transport *http.Transport
+	frontMetrics *routeMetrics
+	admission    admission
+	leases       targetLeases
+	Options      Options
+	Store        *state.Store
+	Runtime      *state.RuntimeTable
+	Pickers      router.Registry
+	Codecs       map[protocol.ID]protocol.Codec
+	Observers    map[protocol.ID]protocol.Observer
+	Sink         UsageSink
+	Plugins      []Plugin
+	PodsReady    func() bool
+	Draining     atomic.Bool
+	transport    *http.Transport
 }
 
-func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
+func NewServer(o Options, store *state.Store, t *state.RuntimeTable) *Server {
 	dialer := net.Dialer{Timeout: o.Dial, KeepAlive: 30 * time.Second}
 
-	return &Server{
-		Options: o, Store: s, Runtime: t,
+	s := &Server{
+		Options: o, Store: store, Runtime: t,
 		Observers: protocol.Observers(), Pickers: router.NewRegistry(), Codecs: protocol.Codecs(),
 		transport: &http.Transport{
 			DialContext: dialer.DialContext, ResponseHeaderTimeout: o.First, DisableCompression: true,
 			MaxIdleConnsPerHost: 100, IdleConnTimeout: 90 * time.Second,
 		},
 	}
+	if o.Mode == Front {
+		s.frontMetrics = newRouteMetrics(s)
+	}
+
+	return s
 }
 
 const errorType = "error"
@@ -124,8 +131,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.Options.Mode == Cluster && r.URL.Path == "/metrics" {
-		s.metrics(w)
+	if s.serveMetrics(w, r) {
 		return
 	}
 
@@ -145,6 +151,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	path := r.URL.EscapedPath()
 	suffix, key, endpoint, pathErr := requestRoute(s.Options.Mode, path)
+
+	if s.frontMetrics != nil {
+		x.hooks = append(x.hooks, metricsPlugin{s.frontMetrics, key, x.started})
+	}
 
 	s.bindModelAccess(&x, key, suffix)
 

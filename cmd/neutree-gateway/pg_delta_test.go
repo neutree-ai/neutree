@@ -174,7 +174,7 @@ func TestPostgresDeltaSync(t *testing.T) {
 	require.Contains(t, store.Config().Routes, "static")
 	require.Equal(t, "openai.responses", store.Config().Routes["changed"].UpstreamProtocol)
 	require.Equal(t, "roundrobin", store.Config().Routes["changed"].RoutingLogic)
-	require.Equal(t, int64(-1), store.Config().Quotas["key"])
+	require.Equal(t, int64(-1), store.Balances()[state.QuotaBucket{KeyID: "key"}].Load())
 	// Direct inserts deliberately omit NOTIFY to exercise periodic reconciliation.
 	_, err = db.Exec(`INSERT INTO neutree_gateway.config_deltas(lane,kind,key,payload) VALUES ('quota','quota.level','key','0')`)
 	require.NoError(t, err)

@@ -136,7 +136,7 @@ func (d *Dispatcher) pop() (Event, bool) {
 }
 
 // Run owns the two consumers. The ordered writer never interleaves snapshot updates.
-func (d *Dispatcher) Run(ctx context.Context, ordered, runtime func(Event), expire func(time.Time)) {
+func (d *Dispatcher) Run(ctx context.Context, config, quota, runtime func(Event), expire func(time.Time)) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -173,7 +173,7 @@ func (d *Dispatcher) Run(ctx context.Context, ordered, runtime func(Event), expi
 		for i := 0; i < 8; i++ {
 			select {
 			case e := <-d.quota:
-				ordered(e)
+				quota(e)
 				continue
 			default:
 			}
@@ -182,15 +182,15 @@ func (d *Dispatcher) Run(ctx context.Context, ordered, runtime func(Event), expi
 		}
 		select {
 		case e := <-d.config:
-			ordered(e)
+			config(e)
 			continue
 		default:
 		}
 		select {
 		case e := <-d.config:
-			ordered(e)
+			config(e)
 		case e := <-d.quota:
-			ordered(e)
+			quota(e)
 		case <-ctx.Done():
 			return
 		}

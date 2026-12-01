@@ -104,11 +104,12 @@ type ConfigSnapshot struct {
 	APIKeys map[string]APIKey `json:"api_keys,omitempty"`
 	byHash  map[string]*APIKey
 	Kong    string           `json:"kong"`
-	Routes  map[string]Route `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
-	Quotas  map[string]int64 `json:"quotas"`
+	Routes  map[string]Route `json:"routes"`           // client-facing /workspace/{ws}/{type}/{name}
+	Quotas  map[string]int64 `json:"quotas,omitempty"` // bootstrap balances, consumed on publication
 }
 
 type Store struct {
+	quota    atomic.Pointer[QuotaTable]
 	snapshot atomic.Pointer[ConfigSnapshot]
 }
 
@@ -205,6 +206,16 @@ func (s *Store) Apply(e event.Event) error {
 			return err
 		}
 
+		levels := make(map[QuotaBucket]int64, len(cfg.Quotas))
+		for key, level := range cfg.Quotas {
+			levels[QuotaBucket{KeyID: key}] = level
+		}
+
+		if err := s.ApplyQuota(QuotaSnapshotEvent(levels)); err != nil {
+			return err
+		}
+
+		cfg.Quotas = nil
 		next = cfg
 	case RouteUpsert, RouteDelete:
 		if s.Config() == nil {
@@ -255,22 +266,8 @@ func (s *Store) Apply(e event.Event) error {
 		if err := next.indexKeys(); err != nil {
 			return err
 		}
-	case QuotaLevel:
-		if s.Config() == nil {
-			return errors.New("missing initial config")
-		}
-
-		level, ok := e.Value.(int64)
-		if !ok {
-			return errors.New("expected quota level")
-		}
-
-		next.Quotas = maps.Clone(next.Quotas)
-		if next.Quotas == nil {
-			next.Quotas = make(map[string]int64)
-		}
-
-		next.Quotas[e.Key] = level
+	case QuotaLevel, QuotaReplace:
+		return s.ApplyQuota(e)
 	default:
 		return fmt.Errorf("unknown config event %q", e.Kind)
 	}
