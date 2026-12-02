@@ -271,6 +271,19 @@ func TestRayOrchestrator_ApplicationNamingConsistency(t *testing.T) {
 	}
 }
 
+func TestResourceActorIDsIncludeAllocatedTransitions(t *testing.T) {
+	for _, state := range []string{dashboard.ApplicationStatusRunning, "STARTING", "STOPPING"} {
+		t.Run(state, func(t *testing.T) {
+			app := dashboard.RayServeApplicationStatus{Deployments: map[string]dashboard.Deployment{
+				"Backend": {Replicas: []dashboard.Replica{{ActorID: "actor", State: state}, {State: state}}},
+			}}
+			ids := serveActorStates(app)
+			require.Contains(t, ids, "actor")
+			require.Len(t, ids, 1)
+		})
+	}
+}
+
 func TestRayOrchestratorGetEndpointStatusBuildsEndpointResources(t *testing.T) {
 	deviceOrder := 2
 	endpoint := &v1.Endpoint{
@@ -325,6 +338,14 @@ func TestRayOrchestratorGetEndpointStatusBuildsEndpointResources(t *testing.T) {
 		Return("Model loading took 10.5 GiB\n", nil).Once()
 	mockDashboard.On("GetActorLogHead", mock.Anything, "actor-1", "err", mock.Anything).
 		Return("Available KV cache memory: 4.25 GiB\n", nil).Once()
+
+	mockDashboard.On("ListActors", []dashboard.ActorFilter{{Key: "actor_id", Predicate: "=", Value: "actor-1"}}, true, 1).
+		Return(&dashboard.ActorsResponse{Result: true, Data: dashboard.ActorsResponseData{Result: dashboard.ActorsListResult{
+			Total: 1, NumAfterTruncation: 1, NumFiltered: 1,
+			Result: []dashboard.Actor{{ActorID: "actor-1", State: "ALIVE", Name: "SERVE_REPLICA::production_chat-model#BACKEND#replica-a", ClassName: "ServeReplica:production_chat-model:BACKEND", NodeID: "ray-node", RequiredResources: map[string]float64{"CPU": 2, "memory": 4 * 1024 * 1024 * 1024, "GPU": 1}}},
+		}}}, nil).Once()
+
+	mockDashboard.On("ListNodes").Return([]v1.NodeSummary{{IP: "10.0.0.1", Raylet: v1.Raylet{NodeID: "ray-node", State: v1.AliveNodeState}}}, nil).Once()
 
 	mockStorage := storagemocks.NewMockStorage(t)
 	mockStorage.On("ListStaticNode", mock.Anything).Return([]v1.StaticNode{

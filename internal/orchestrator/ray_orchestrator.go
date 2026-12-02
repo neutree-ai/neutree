@@ -912,20 +912,20 @@ func (o *RayOrchestrator) buildEndpointResourceStatus(
 		o.storage,
 		nil,
 		dashboardClient,
-		runningActorIDs(appStatus),
+		serveActorStates(appStatus),
 	)
 	resourceBuilder := resourceview.NewResourceViewBuilder(resourceClient)
 
 	return resourceBuilder.BuildEndpointResources(context.Background(), o.cluster, endpoint)
 }
 
-func runningActorIDs(appStatus dashboard.RayServeApplicationStatus) map[string]struct{} {
-	result := make(map[string]struct{})
+func serveActorStates(appStatus dashboard.RayServeApplicationStatus) map[string]string {
+	result := make(map[string]string)
 
 	for _, deployment := range appStatus.Deployments {
 		for _, replica := range deployment.Replicas {
-			if replica.State == dashboard.ApplicationStatusRunning && replica.ActorID != "" {
-				result[replica.ActorID] = struct{}{}
+			if replica.ActorID != "" {
+				result[replica.ActorID] = replica.State
 			}
 		}
 	}
