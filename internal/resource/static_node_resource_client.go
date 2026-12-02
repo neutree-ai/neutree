@@ -16,10 +16,10 @@ import (
 var ErrIncompleteStaticNodeDeviceSnapshots = errors.New("incomplete static node device snapshots")
 
 type StaticNodeResourceClient struct {
-	nodeLister    storage.StaticNodeLister
-	baseClient    ResourceClient
-	dashboard     dashboard.DashboardService
-	runningActors map[string]struct{}
+	nodeLister  storage.StaticNodeLister
+	baseClient  ResourceClient
+	dashboard   dashboard.DashboardService
+	actorStates map[string]string
 }
 
 func NewStaticNodeClusterResourceClient(
@@ -36,13 +36,13 @@ func NewStaticNodeClusterResourceClientWithDashboard(
 	nodeLister storage.StaticNodeLister,
 	baseClient ResourceClient,
 	dashboardClient dashboard.DashboardService,
-	runningActors map[string]struct{},
+	actorStates map[string]string,
 ) *StaticNodeResourceClient {
 	return &StaticNodeResourceClient{
-		nodeLister:    nodeLister,
-		baseClient:    baseClient,
-		dashboard:     dashboardClient,
-		runningActors: runningActors,
+		nodeLister:  nodeLister,
+		baseClient:  baseClient,
+		dashboard:   dashboardClient,
+		actorStates: actorStates,
 	}
 }
 
@@ -92,17 +92,29 @@ func (c *StaticNodeResourceClient) ListEndpointInstances(
 		return nil, ErrIncompleteStaticNodeDeviceSnapshots
 	}
 
+	if len(c.actorStates) == 0 {
+		return nil, nil
+	}
+
+	instances, actorIDs, err := c.listEndpointActors(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(instances) == 0 {
+		return nil, nil
+	}
+
 	nodes, err := c.staticNodes(cluster)
 	if err != nil {
 		return nil, err
 	}
 
-	if len(nodes) == 0 {
-		return nil, nil
+	byActor := make(map[string]int, len(actorIDs))
+	for i, id := range actorIDs {
+		byActor[id] = i
 	}
 
-	instances := make([]EndpointInstanceResource, 0)
-	actorIDs := make([]string, 0)
 	product := endpointAcceleratorProduct(endpoint)
 
 	for _, node := range nodes {
@@ -110,33 +122,24 @@ func (c *StaticNodeResourceClient) ListEndpointInstances(
 			continue
 		}
 
+		nodeID := staticNodeResourceKey(node)
+
 		for _, allocation := range node.Status.Allocations {
 			if !staticNodeAllocationMatchesEndpoint(allocation, endpoint) {
 				continue
 			}
 
-			devices := staticNodeEndpointAllocationDevices(allocation.Devices, staticNodeResourceKey(node), product)
-			if len(devices) == 0 {
+			index, exists := byActor[allocation.RuntimeID]
+			if !exists || instances[index].NodeID != nodeID {
 				continue
 			}
 
-			instances = append(instances, EndpointInstanceResource{
-				InstanceID: allocation.ReplicaID,
-				ReplicaID:  allocation.ReplicaID,
-				NodeID:     staticNodeResourceKey(node),
-				Devices:    devices,
-			})
-
-			actorIDs = append(actorIDs, allocation.RuntimeID)
+			devices := staticNodeEndpointAllocationDevices(allocation.Devices, nodeID, product)
+			instances[index].Devices = append(instances[index].Devices, devices...)
 		}
 	}
 
-	if len(instances) == 0 {
-		return nil, nil
-	}
-
 	c.populateEndpointStartupMemoryStats(ctx, endpoint, instances, actorIDs)
-
 	sortEndpointInstanceResources(instances)
 
 	return instances, nil
@@ -176,7 +179,7 @@ func (c *StaticNodeResourceClient) populateEndpointStartupMemoryStats(
 			continue
 		}
 
-		if !isRunningActor(c.runningActors, actorID) || logCtx.Err() != nil {
+		if !isRunningActor(c.actorStates, actorID) || logCtx.Err() != nil {
 			continue
 		}
 
@@ -220,9 +223,8 @@ func (c *StaticNodeResourceClient) readActorStartupMemoryMiB(
 	return weightsMiB, kvCacheMiB, true
 }
 
-func isRunningActor(runningActors map[string]struct{}, actorID string) bool {
-	_, ok := runningActors[actorID]
-	return ok
+func isRunningActor(actorStates map[string]string, actorID string) bool {
+	return actorStates[actorID] == dashboard.ApplicationStatusRunning
 }
 
 func isVLLMEndpoint(endpoint *v1.Endpoint) bool {
