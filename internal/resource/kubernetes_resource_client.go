@@ -158,7 +158,7 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		klog.V(4).Infof("Node %s allocatable resources: %+v", nodeID, nodeInfo.allocatableResource)
 		klog.V(4).Infof("Node %s available resources: %+v", nodeID, nodeInfo.availableResource)
 
-		resourceStatus, devices, metadata, err := transformKubernetesNodeResources(
+		resourceStatus, devices, err := transformKubernetesNodeResources(
 			resourceparser.KubernetesNodeResourceContext{
 				NodeName:             nodeID,
 				AllocatableResources: nodeInfo.allocatableResource,
@@ -180,8 +180,6 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		if node.Status != nil && len(devices) > 0 {
 			node.Status.Devices = devices
 		}
-
-		mergeAcceleratorMetadata(node.AcceleratorMetadata, metadata)
 
 		nodes = append(nodes, node)
 	}
@@ -441,11 +439,11 @@ func kubernetesPodResourceContext(pod corev1.Pod) resourceparser.KubernetesPodRe
 func transformKubernetesNodeResources(
 	input resourceparser.KubernetesNodeResourceContext,
 	parsers map[string]resourceparser.ResourceParser,
-) (*v1.ResourceStatus, []*v1.DeviceResource, map[v1.AcceleratorType]*v1.AcceleratorMetadata, error) {
+) (*v1.ResourceStatus, []*v1.DeviceResource, error) {
 	status := newKubernetesResourceStatus(input.AvailableResources, input.AllocatableResources)
 
 	if err := mergeKubernetesStandardAccelerators(status, input.AvailableResources, input.AllocatableResources, input.Labels, parsers); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 
 	result, matched, err := kubernetesNeutreeAcceleratorResourcesFromAnnotations(
@@ -455,15 +453,29 @@ func transformKubernetesNodeResources(
 	)
 	if err != nil {
 		klog.Warningf("Skipping Neutree accelerator annotation enhancement for node %s: %v", input.NodeName, err)
-		return status, nil, nil, nil
+		return status, nil, nil
 	}
 
 	if matched && result != nil {
 		enhanceKubernetesResourceStatusWithNeutreeAnnotations(status, result)
-		return status, result.Devices, result.AcceleratorMetadata, nil
+		enrichKubernetesResourceMetadata(status, result.AcceleratorMetadata)
+
+		return status, result.Devices, nil
 	}
 
-	return status, nil, nil, nil
+	return status, nil, nil
+}
+
+func enrichKubernetesResourceMetadata(status *v1.ResourceStatus, annotations map[v1.AcceleratorType]*v1.AcceleratorMetadata) {
+	for _, info := range []*v1.ResourceInfo{status.Allocatable, status.Available} {
+		mergeResourceInfoMetadata(info, annotations)
+
+		for acceleratorType, metadata := range annotations {
+			for product, collected := range metadata.Products {
+				info.AcceleratorMetadata[acceleratorType].Products[product].MemoryTotalMiB = collected.MemoryTotalMiB
+			}
+		}
+	}
 }
 
 func mergeKubernetesStandardAccelerators(
