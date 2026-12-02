@@ -14,7 +14,8 @@ type realNvidiaNVMLHardwareClient struct {
 }
 
 type realNvidiaNVMLHardwareDevice struct {
-	device nvml.Device
+	device  nvml.Device
+	symbols nvml.ExtendedInterface
 }
 
 func newNvidiaNVMLHardwareClient() nvidiaNVMLHardwareClient {
@@ -40,7 +41,7 @@ func (c *realNvidiaNVMLHardwareClient) Device(index int) (nvidiaNVMLHardwareDevi
 		return nil, false
 	}
 
-	return realNvidiaNVMLHardwareDevice{device: device}, true
+	return realNvidiaNVMLHardwareDevice{device: device, symbols: c.api.Extensions()}, true
 }
 
 func (c *realNvidiaNVMLHardwareClient) DriverVersion() (string, bool) {
@@ -156,8 +157,17 @@ func (d realNvidiaNVMLHardwareDevice) MemoryTotalBytes() (uint64, bool) {
 }
 
 func (d realNvidiaNVMLHardwareDevice) NUMANode() (int, bool) {
+	operation := "nvmlDeviceGetNumaNodeId"
+
+	// Older drivers omit this optional symbol; calling it would terminate the process before NVML returns an error.
+	if err := d.symbols.LookupSymbol(operation); err != nil {
+		klog.V(4).Infof("NVIDIA NVML optional property unavailable: %s: %v", operation, err)
+		return -1, true
+	}
+
 	value, ret := d.device.GetNumaNodeId()
-	return nvidiaNVMLProperty("nvmlDeviceGetNumaNodeId", value, ret, -1)
+
+	return nvidiaNVMLProperty(operation, value, ret, -1)
 }
 
 func nvidiaCStringFromInt8(value []int8) string {
