@@ -913,6 +913,7 @@ func (o *RayOrchestrator) buildEndpointResourceStatus(
 		nil,
 		dashboardClient,
 		runningActorIDs(appStatus),
+		&appStatus,
 	)
 	resourceBuilder := resourceview.NewResourceViewBuilder(resourceClient)
 

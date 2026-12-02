@@ -60,7 +60,7 @@ func newStaticNodeResourceClientForTestWithDashboard(
 ) *StaticNodeResourceClient {
 	_, lister := staticNodeClusterAndListerForTest(nodes)
 
-	return NewStaticNodeClusterResourceClientWithDashboard(lister, baseClient, dashboardClient, runningActors)
+	return NewStaticNodeClusterResourceClientWithDashboard(lister, baseClient, dashboardClient, runningActors, nil)
 }
 
 func staticNodeClusterAndListerForTest(nodes []*v1.StaticNode) (*v1.Cluster, *fakeStaticNodeLister) {
@@ -586,7 +586,7 @@ func TestStaticNodeResourceClientCollectsVLLMStartupMemory(t *testing.T) {
 	}
 
 	// Non-running actors are not queried yet and must not lock empty cache state.
-	idleClient := NewStaticNodeClusterResourceClientWithDashboard(lister, nil, dash, map[string]struct{}{})
+	idleClient := NewStaticNodeClusterResourceClientWithDashboard(lister, nil, dash, map[string]struct{}{}, nil)
 	idleStatus, err := NewResourceViewBuilder(idleClient).BuildEndpointResources(context.Background(), cluster, endpoint)
 	require.NoError(t, err)
 	require.Len(t, idleStatus.Replicas, 1)
@@ -595,7 +595,7 @@ func TestStaticNodeResourceClientCollectsVLLMStartupMemory(t *testing.T) {
 	require.Nil(t, idleStatus.Replicas[0].ModelWeightsMiB)
 
 	// Running actor populates weights, KV cache, and actor ContainerID from startup head logs.
-	client := NewStaticNodeClusterResourceClientWithDashboard(lister, nil, dash, map[string]struct{}{"actor-1": {}})
+	client := NewStaticNodeClusterResourceClientWithDashboard(lister, nil, dash, map[string]struct{}{"actor-1": {}}, nil)
 	status, err := NewResourceViewBuilder(client).BuildEndpointResources(context.Background(), cluster, endpoint)
 	require.NoError(t, err)
 	require.Len(t, status.Replicas, 1)
@@ -609,7 +609,7 @@ func TestStaticNodeResourceClientCollectsVLLMStartupMemory(t *testing.T) {
 	// Subsequent reconciles reuse cached values without re-reading logs (even while draining).
 	endpoint.Status = &v1.EndpointStatus{Resources: status}
 	for _, running := range []map[string]struct{}{{"actor-1": {}}, {}} {
-		c := NewStaticNodeClusterResourceClientWithDashboard(lister, nil, dash, running)
+		c := NewStaticNodeClusterResourceClientWithDashboard(lister, nil, dash, running, nil)
 		cachedStatus, err := NewResourceViewBuilder(c).BuildEndpointResources(context.Background(), cluster, endpoint)
 		require.NoError(t, err)
 		require.Equal(t, 2, dash.calls)
@@ -656,7 +656,7 @@ func TestStaticNodeResourceClientCollectsVLLMStartupMemory(t *testing.T) {
 
 	// A new actor reads logs fresh even when the previous actor cached (nil, nil).
 	lister.nodes[0].Status.Allocations[0].RuntimeID = "actor-2"
-	client = NewStaticNodeClusterResourceClientWithDashboard(lister, nil, dash, map[string]struct{}{"actor-2": {}})
+	client = NewStaticNodeClusterResourceClientWithDashboard(lister, nil, dash, map[string]struct{}{"actor-2": {}}, nil)
 	filled, err := NewResourceViewBuilder(client).BuildEndpointResources(context.Background(), cluster, endpoint)
 	require.NoError(t, err)
 	require.Equal(t, calls+4, dash.calls)

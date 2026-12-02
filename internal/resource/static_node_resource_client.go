@@ -20,6 +20,7 @@ type StaticNodeResourceClient struct {
 	baseClient    ResourceClient
 	dashboard     dashboard.DashboardService
 	runningActors map[string]struct{}
+	appStatus     *dashboard.RayServeApplicationStatus
 }
 
 func NewStaticNodeClusterResourceClient(
@@ -37,12 +38,14 @@ func NewStaticNodeClusterResourceClientWithDashboard(
 	baseClient ResourceClient,
 	dashboardClient dashboard.DashboardService,
 	runningActors map[string]struct{},
+	appStatus *dashboard.RayServeApplicationStatus,
 ) *StaticNodeResourceClient {
 	return &StaticNodeResourceClient{
 		nodeLister:    nodeLister,
 		baseClient:    baseClient,
 		dashboard:     dashboardClient,
 		runningActors: runningActors,
+		appStatus:     appStatus,
 	}
 }
 
@@ -97,7 +100,7 @@ func (c *StaticNodeResourceClient) ListEndpointInstances(
 		return nil, err
 	}
 
-	if len(nodes) == 0 {
+	if len(nodes) == 0 && c.appStatus == nil {
 		return nil, nil
 	}
 
@@ -128,6 +131,15 @@ func (c *StaticNodeResourceClient) ListEndpointInstances(
 			})
 
 			actorIDs = append(actorIDs, allocation.RuntimeID)
+		}
+	}
+
+	if c.appStatus != nil && c.dashboard != nil {
+		var hostErr error
+		instances, actorIDs, hostErr = c.populateEndpointHostResources(ctx, instances, actorIDs)
+
+		if hostErr != nil {
+			klog.Warningf("failed to collect CPU/memory allocations for endpoint %s: %v", endpoint.Metadata.WorkspaceName(), hostErr)
 		}
 	}
 
