@@ -48,21 +48,26 @@ func TestPerformanceTrendsRoute(t *testing.T) {
 	permission(t, s, true)
 	s.On("ListEndpoint", resourceFilter("tenant", "chat")).Return([]v1.Endpoint{{Spec: &v1.EndpointSpec{Cluster: "cluster-a", KVCache: &v1.EndpointKVCacheSpec{Provider: "example"}}, Status: &v1.EndpointStatus{Resources: &v1.EndpointResourceStatus{Replicas: []v1.ReplicaDeviceAllocation{{NodeID: "worker.1"}}}}}}, nil)
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		require.Equal(t, "/api/v1/query_range", r.URL.Path)
 		q := r.URL.Query()
-		require.Equal(t, "400", q.Get("end"))
-		require.Equal(t, "15", q.Get("step"))
 		require.Contains(t, q.Get("query"), `workspace="tenant",neutree_cluster="cluster-a",application="chat"`)
 		require.Contains(t, q.Get("query"), "example_cache_performance")
 		require.NotContains(t, q.Get("query"), "cum_")
-		if q.Get("start") == "400" {
+		require.NotContains(t, q.Get("query"), "prefix_cache_hits_total")
+		if r.URL.Path == "/api/v1/query" {
+			require.Equal(t, "400", q.Get("time"))
+			require.Equal(t, "1", q.Get("nocache"))
 			require.Contains(t, q.Get("query"), "[300s]")
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"status":"success","data":{"resultType":"matrix","result":[
-   {"metric":{"metric":"ttft_avg_seconds"},"values":[[400,"0.15"]]},
-   {"metric":{"metric":"cum_ttft_avg_seconds"},"values":[[400,"0.2"]]},
-   {"metric":{"metric":"l1_hit_rate"},"values":[[400,"0.75"]]}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"status":"success","data":{"resultType":"vector","result":[
+   {"metric":{"metric":"ttft_avg_seconds"},"value":[400,"0.15"]},
+   {"metric":{"metric":"prompt_tokens_per_second"},"value":[400,"4"]},
+   {"metric":{"metric":"generation_tokens_per_second"},"value":[400,"2"]},
+   {"metric":{"metric":"tpot_avg_seconds"},"value":[400,"NaN"]},
+   {"metric":{"metric":"l1_hit_rate"},"value":[400,"1.01"]}
   ]}}`))}, nil
 		}
+		require.Equal(t, "/api/v1/query_range", r.URL.Path)
+		require.Equal(t, "400", q.Get("end"))
+		require.Equal(t, "15", q.Get("step"))
 		require.Equal(t, "100", q.Get("start"))
 		require.Contains(t, q.Get("query"), "[60s]")
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"status":"success","data":{"resultType":"matrix","result":[
@@ -80,7 +85,8 @@ func TestPerformanceTrendsRoute(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 	require.Equal(t, "ok", got.Status)
 	require.Equal(t, "custom", got.Window)
-	require.Equal(t, map[string]float64{"ttft_avg_seconds": 0.15, "l1_hit_rate": 0.75}, got.Summary)
+	require.Equal(t, map[string]float64{"ttft_avg_seconds": 0.15, "l1_hit_rate": 1,
+		"prompt_tokens_per_second": 4, "generation_tokens_per_second": 2, "total_tokens_per_second": 6}, got.Summary)
 	byMetric := map[string]performanceSeries{}
 	for _, series := range got.Series {
 		byMetric[series.Metric] = series
@@ -89,6 +95,12 @@ func TestPerformanceTrendsRoute(t *testing.T) {
 	require.Equal(t, []performancePoint{{Timestamp: 100, Value: 0.2}}, byMetric["ttft_avg_seconds"].Points)
 	require.Equal(t, "ratio", byMetric["l1_hit_rate"].Unit)
 	require.NotContains(t, byMetric, "cum_ttft_avg_seconds")
+}
+
+func TestPerformanceQueryWithoutCacheObserverKeepsPrefixFallback(t *testing.T) {
+	query := performanceQueries(&Dependencies{}, "tenant", "chat", "60s", v1.Endpoint{Spec: &v1.EndpointSpec{Cluster: "cluster-a"}})
+	require.Contains(t, query, "vllm:prompt_tokens_by_source_total")
+	require.Contains(t, query, "vllm:prefix_cache_hits_total")
 }
 
 func TestPerformanceTrendsMonitoringStates(t *testing.T) {
@@ -102,7 +114,7 @@ func TestPerformanceTrendsMonitoringStates(t *testing.T) {
 		{"wrong type", `{"status":"success","data":{"resultType":"vector"}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			series, err := decodePerformanceTrends([]byte(tc.body), performanceTrends{Start: 100, End: 400})
+			series, err := decodePerformanceTrends([]byte(tc.body), performanceTrends{Start: 100, End: 400}, monitoringMatrix)
 			if tc.invalid {
 				require.Error(t, err)
 				return
