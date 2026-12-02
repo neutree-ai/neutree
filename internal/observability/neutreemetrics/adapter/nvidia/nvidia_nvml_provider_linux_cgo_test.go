@@ -4,6 +4,7 @@ package nvidia
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"testing"
 
@@ -15,24 +16,42 @@ import (
 
 func TestNvidiaNVMLOptionalProperties(t *testing.T) {
 	cases := []struct {
-		name     string
-		ret      nvml.Return
-		wantNUMA int
-		wantPCIe int
-		wantOK   bool
+		name          string
+		ret           nvml.Return
+		lookupErr     error
+		wantNUMA      int
+		wantPCIe      int
+		wantOK        bool
+		wantNUMACalls int
 	}{
-		{name: "supported NUMA node zero", ret: nvml.SUCCESS, wantNUMA: 0, wantPCIe: 4, wantOK: true},
-		{name: "unsupported optional properties are empty", ret: nvml.ERROR_NOT_SUPPORTED, wantNUMA: -1, wantPCIe: -1, wantOK: true},
-		{name: "lost GPU remains an error", ret: nvml.ERROR_GPU_IS_LOST},
+		{name: "supported NUMA node zero", ret: nvml.SUCCESS, wantNUMA: 0, wantPCIe: 4, wantOK: true, wantNUMACalls: 1},
+		{name: "unsupported optional properties are empty", ret: nvml.ERROR_NOT_SUPPORTED, wantNUMA: -1, wantPCIe: -1, wantOK: true, wantNUMACalls: 1},
+		{name: "lost GPU remains an error", ret: nvml.ERROR_GPU_IS_LOST, wantNUMACalls: 1},
+		{
+			name: "missing NUMA symbol skips the query", ret: nvml.SUCCESS,
+			lookupErr: errors.New("undefined symbol: nvmlDeviceGetNumaNodeId"),
+			wantNUMA:  -1, wantPCIe: 4, wantOK: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			device := realNvidiaNVMLHardwareDevice{device: &nvmlmock.Device{
-				GetNumaNodeIdFunc:            func() (int, nvml.Return) { return 0, tc.ret },
-				GetMaxPcieLinkGenerationFunc: func() (int, nvml.Return) { return 4, tc.ret },
-			}}
+			numaCalls := 0
+			device := realNvidiaNVMLHardwareDevice{
+				device: &nvmlmock.Device{
+					GetNumaNodeIdFunc: func() (int, nvml.Return) {
+						numaCalls++
+						return 0, tc.ret
+					},
+					GetMaxPcieLinkGenerationFunc: func() (int, nvml.Return) { return 4, tc.ret },
+				},
+				symbols: &nvmlmock.ExtendedInterface{LookupSymbolFunc: func(name string) error {
+					assert.Equal(t, "nvmlDeviceGetNumaNodeId", name)
+					return tc.lookupErr
+				}},
+			}
 			numa, ok := device.NUMANode()
 			assert.Equal(t, tc.wantOK, ok)
+			assert.Equal(t, tc.wantNUMACalls, numaCalls)
 			pcie, ok := device.PCIEGeneration()
 			assert.Equal(t, tc.wantOK, ok)
 			if tc.wantOK {
