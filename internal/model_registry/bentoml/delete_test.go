@@ -11,18 +11,19 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
-// storeWith lays out versions in order, each with its own creation time, and
-// points latest at the last one.
+// storeWith publishes versions in order, each with its own creation time.
 func storeWith(t *testing.T, versions ...string) string {
 	t.Helper()
 
 	home := t.TempDir()
-	modelDir := filepath.Join(home, "models", "qwen3")
 
 	for i, version := range versions {
-		writeFile(t, filepath.Join(modelDir, version, ModelYAMLFileName),
+		src := filepath.Join(home, "src-"+version)
+		writeHFSingle(t, src)
+		writeFile(t, filepath.Join(src, ModelYAMLFileName),
 			[]byte("name: qwen3\nversion: "+version+"\ncreation_time: \"2026-01-0"+string(rune('1'+i))+"T00:00:00.000000+00:00\"\n"))
-		require.NoError(t, writeLatest(modelDir, version))
+		_, err := PublishModel(home, src, "qwen3", version, false)
+		require.NoError(t, err)
 	}
 
 	return home
@@ -90,6 +91,6 @@ func TestDeleteModel(t *testing.T) {
 			names = append(names, e.Name())
 		}
 
-		assert.ElementsMatch(t, []string{"models", ".neutree"}, names)
+		assert.ElementsMatch(t, []string{"models", stagingDirName, ".neutree"}, names)
 	})
 }

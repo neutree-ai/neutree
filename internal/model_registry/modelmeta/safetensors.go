@@ -3,6 +3,7 @@ package modelmeta
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -26,9 +27,63 @@ const (
 	metadataKey = "__metadata__"
 )
 
-// safetensorsTensor is the per-tensor header entry; only the shape matters here.
-type safetensorsTensor struct {
-	Shape []int64 `json:"shape"`
+// SafetensorsTensor is one header entry.
+type SafetensorsTensor struct {
+	Shape       []int64  `json:"shape"`
+	DataOffsets []uint64 `json:"data_offsets"`
+}
+
+// SafetensorsHeader is a parsed shard header. Len is the JSON header length;
+// Tensors leaves out __metadata__.
+type SafetensorsHeader struct {
+	Len     uint64
+	Tensors map[string]SafetensorsTensor
+}
+
+// SafetensorsFormatError is a shard that is not a usable safetensors file, as
+// opposed to one that could not be read.
+type SafetensorsFormatError struct {
+	// Truncated is set when the file ends before its header says it should.
+	Truncated bool
+	Reason    string
+}
+
+func (e *SafetensorsFormatError) Error() string { return e.Reason }
+
+// ReadSafetensorsHeader reads the header from the start of a shard of the given
+// size. Format problems are returned as *SafetensorsFormatError.
+func ReadSafetensorsHeader(r io.Reader, size int64) (*SafetensorsHeader, error) {
+	var lenBuf [safetensorsHeaderLenLen]byte
+	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, &SafetensorsFormatError{Truncated: true, Reason: "file is shorter than the 8-byte header length"}
+		}
+
+		return nil, errors.Wrap(err, "read header length")
+	}
+
+	headerLen := binary.LittleEndian.Uint64(lenBuf[:])
+	if headerLen == 0 || headerLen > maxSafetensorsHeaderBytes {
+		return nil, &SafetensorsFormatError{Reason: fmt.Sprintf("header length %d is not plausible", headerLen)}
+	}
+
+	if headerLen > uint64(size-safetensorsHeaderLenLen) {
+		return nil, &SafetensorsFormatError{Truncated: true, Reason: "file ends inside its header"}
+	}
+
+	raw := make([]byte, headerLen)
+	if _, err := io.ReadFull(r, raw); err != nil {
+		return nil, errors.Wrap(err, "read header")
+	}
+
+	var tensors map[string]SafetensorsTensor
+	if err := json.Unmarshal(raw, &tensors); err != nil {
+		return nil, &SafetensorsFormatError{Reason: fmt.Sprintf("header is not valid JSON: %v", err)}
+	}
+
+	delete(tensors, metadataKey)
+
+	return &SafetensorsHeader{Len: headerLen, Tensors: tensors}, nil
 }
 
 // sumSafetensorsElements returns the total element count across every
@@ -78,41 +133,14 @@ func countShardElements(path string) (int64, error) {
 		return 0, err
 	}
 
-	var headerLen uint64
-	if err := binary.Read(file, binary.LittleEndian, &headerLen); err != nil {
-		return 0, errors.Wrap(err, "read header length")
-	}
-
-	if headerLen == 0 || headerLen > maxSafetensorsHeaderBytes {
-		return 0, errors.Errorf("implausible header length %d", headerLen)
-	}
-
-	if int64(headerLen) > stat.Size()-safetensorsHeaderLenLen {
-		return 0, errors.Errorf("header length %d exceeds file size %d", headerLen, stat.Size())
-	}
-
-	raw := make([]byte, headerLen)
-	if _, err := io.ReadFull(file, raw); err != nil {
-		return 0, errors.Wrap(err, "read header")
-	}
-
-	var header map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &header); err != nil {
-		return 0, errors.Wrap(err, "parse header")
+	header, err := ReadSafetensorsHeader(file, stat.Size())
+	if err != nil {
+		return 0, err
 	}
 
 	var total int64
 
-	for name, entry := range header {
-		if name == metadataKey {
-			continue
-		}
-
-		var tensor safetensorsTensor
-		if err := json.Unmarshal(entry, &tensor); err != nil {
-			return 0, errors.Wrapf(err, "parse tensor %q", name)
-		}
-
+	for name, tensor := range header.Tensors {
 		elements, err := elementCount(tensor.Shape)
 		if err != nil {
 			return 0, errors.Wrapf(err, "tensor %q", name)

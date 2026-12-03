@@ -29,30 +29,6 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
-var (
-	// ErrModelExists is returned when the target name:version is already in the
-	// store and force is not set.
-	ErrModelExists = errors.New("model version already exists")
-	// ErrInvalidArgument marks input that can never succeed as given.
-	ErrInvalidArgument = errors.New("invalid argument")
-)
-
-// ValidateNameVersion applies the rules every write path shares and returns
-// the lowercased pair the store is laid out by.
-func ValidateNameVersion(name, version string) (string, string, error) {
-	lname, lversion := strings.ToLower(name), strings.ToLower(version)
-
-	if err := v1.ValidateModelName(lname); err != nil {
-		return "", "", errors.Wrap(ErrInvalidArgument, err.Error())
-	}
-
-	if err := v1.ValidateModelVersion(lversion); err != nil {
-		return "", "", errors.Wrap(ErrInvalidArgument, err.Error())
-	}
-
-	return lname, lversion, nil
-}
-
 type Model struct {
 	Tag          string            `json:"tag"`
 	Module       string            `json:"module"`
@@ -152,12 +128,20 @@ func DeleteModel(homePath, modelName, version string) error {
 	}
 
 	versionDir := ModelDir(homePath, lname, lversion)
-	if !exists(versionDir) {
+
+	// Moved out of models/ first, so a listing never sees a half-deleted
+	// version; .staging cleanup collects it if the removal below is cut short.
+	trash, err := moveAside(homePath, versionDir)
+	if err != nil {
+		return errors.Wrapf(err, "remove model %s:%s", lname, lversion)
+	}
+
+	if trash == "" {
 		return errors.Wrapf(ErrModelNotFound, "model %s:%s", modelName, lversion)
 	}
 
-	if err := os.RemoveAll(versionDir); err != nil {
-		return errors.Wrapf(err, "remove model %s:%s", lname, lversion)
+	if err := os.RemoveAll(trash); err != nil {
+		klog.Warningf("failed to remove deleted model %s:%s at %s: %v", lname, lversion, trash, err)
 	}
 
 	if err := repointLatest(filepath.Dir(versionDir)); err != nil {
@@ -230,8 +214,7 @@ func listVersions(modelDir string) ([]storedVersion, error) {
 	var versions []storedVersion
 
 	for _, d := range dirents {
-		// Dot entries are pushes still being extracted.
-		if !d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+		if !d.IsDir() {
 			continue
 		}
 
@@ -251,74 +234,39 @@ func listVersions(modelDir string) ([]storedVersion, error) {
 	return versions, nil
 }
 
-// ImportModel extracts a pushed archive and publishes it as name:version. An
-// existing version is refused with ErrModelExists unless force is set; whether
-// it may be replaced (nothing serves it) is the caller's decision.
-func ImportModel(homePath string, reader io.Reader, name, version string, force bool, progress io.Writer) (err error) {
+// ImportModel extracts a pushed archive into a staging directory beside the
+// store and publishes it from there.
+func ImportModel(homePath string, reader io.Reader, name, version string, force bool, progress io.Writer) error {
 	lname, lversion, err := ValidateNameVersion(name, version)
 	if err != nil {
 		return err
 	}
 
-	modelDir := filepath.Join(homePath, "models", lname)
-	finalDir := filepath.Join(modelDir, lversion)
-
-	replacing := exists(finalDir)
-	if replacing && !force {
+	// Refused before the archive is read; PublishModel still decides a race.
+	if !force && exists(filepath.Join(homePath, "models", lname, lversion)) {
 		return errors.Wrapf(ErrModelExists, "model %s:%s", lname, lversion)
 	}
 
-	// Replacing an older version must not move latest away from a newer one.
-	moveLatest := true
-
-	if replacing {
-		if pointed, readErr := readLatest(modelDir); readErr == nil && pointed != "" && pointed != lversion {
-			moveLatest = false
-		}
-	}
-
-	if err = os.MkdirAll(modelDir, 0o755); err != nil {
-		return errors.Wrap(err, "mkdir model parent")
-	}
-
-	tmpDir, err := os.MkdirTemp(modelDir, ".tmp-*-")
+	tmpDir, err := newStagingPath(homePath)
 	if err != nil {
-		return errors.Wrap(err, "create temp dir")
-	}
-
-	defer func() {
-		if err != nil {
-			os.RemoveAll(tmpDir)
-		}
-	}()
-
-	if err = untarGzFromReader(reader, tmpDir, progress); err != nil {
 		return err
 	}
 
-	// Removed only once the new version is fully extracted, so a failed push
-	// leaves the old one in place.
-	if replacing {
-		if err = os.RemoveAll(finalDir); err != nil {
-			return errors.Wrap(err, "remove the existing version")
-		}
+	if err := os.Mkdir(tmpDir, 0o700); err != nil {
+		return errors.Wrap(err, "create temp dir")
 	}
 
-	if err = os.Rename(tmpDir, finalDir); err != nil {
-		return errors.Wrap(err, "atomic rename")
+	if err := untarGzFromReader(reader, tmpDir, progress); err != nil {
+		os.RemoveAll(tmpDir)
+
+		return err
 	}
 
-	if err = os.Chmod(finalDir, 0o755); err != nil {
-		return errors.Wrap(err, "chmod model dir")
-	}
+	if _, err := PublishModel(homePath, tmpDir, name, version, force); err != nil {
+		os.RemoveAll(tmpDir)
 
-	if moveLatest {
-		if err = writeLatest(modelDir, lversion); err != nil {
-			return errors.Wrap(err, "failed to update latest")
-		}
+		return err
 	}
-
-	MarkStoreChanged(homePath)
 
 	return nil
 }
@@ -537,31 +485,16 @@ func CreateArchiveWithProgress(srcDir, modelName, version string, progressWriter
 	}
 
 	yamlPath := filepath.Join(srcDir, ModelYAMLFileName)
-	var yamlBytes []byte
 
-	if data, err := os.ReadFile(yamlPath); err == nil {
-		var y ModelYAML
-		if err := yaml.Unmarshal(data, &y); err == nil {
-			now := time.Now().UTC()
-			micro := now.Nanosecond() / 1e3
-			y.CreationTime = fmt.Sprintf("%s.%06d+00:00",
-				now.Format("2006-01-02T15:04:05"), micro)
-			y.Size = units.HumanSize(float64(dirSize))
-			y.Name = modelName
-			y.Version = version
-			yamlBytes, _ = yaml.Marshal(&y)
-		} else {
-			yamlBytes = data
-		}
-	} else if os.IsNotExist(err) {
-		var y ModelYAML
-		if err := FillMinimalModelYAML(&y, modelName, version, modelName, dirSize); err != nil {
-			return "", err
-		}
-
-		yamlBytes, _ = yaml.Marshal(&y)
-	} else {
+	existing, err := os.ReadFile(yamlPath)
+	if err != nil && !os.IsNotExist(err) {
 		return "", err
+	}
+
+	_, yamlBytes, err := renderModelYAML(existing, modelName, version, dirSize, time.Now(), refreshModelYAML)
+	if err != nil {
+		// Packing has always shipped an unparseable model.yaml as is.
+		yamlBytes = existing
 	}
 
 	tmpFile, err := os.CreateTemp("", fmt.Sprintf("%s-%s-*.bentomodel", modelName, version))
@@ -734,9 +667,7 @@ func FillMinimalModelYAML(y *ModelYAML, name, version, hfRepo string, size int64
 		Metadata:   map[string]interface{}{},
 	}
 
-	now := time.Now().UTC()
-	micro := now.Nanosecond() / 1e3
-	y.CreationTime = fmt.Sprintf("%s.%06d+00:00", now.Format("2006-01-02T15:04:05"), micro)
+	y.CreationTime = formatCreationTime(time.Now())
 	y.Context.FrameworkName = "transformers"
 	y.Context.FrameworkVersion = map[string]string{}
 	y.Context.BentoVersion = "1.4.6"
@@ -843,38 +774,4 @@ func untarGzFromReader(reader io.Reader, dest string, progressWriter io.Writer) 
 	}
 
 	return nil
-}
-
-func writeLatest(modelDir, version string) error {
-	return writeFileAtomic(filepath.Join(modelDir, v1.LatestVersion), []byte(version))
-}
-
-// writeFileAtomic writes through a temporary file and a rename, so a reader
-// never sees a partial file.
-func writeFileAtomic(path string, data []byte) error {
-	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".tmp-"+uuid.NewString())
-
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
-	}
-
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-
-	return err
 }
