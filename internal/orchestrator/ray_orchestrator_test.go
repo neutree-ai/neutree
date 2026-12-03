@@ -326,6 +326,12 @@ func TestRayOrchestratorGetEndpointStatusBuildsEndpointResources(t *testing.T) {
 	mockDashboard.On("GetActorLogHead", mock.Anything, "actor-1", "err", mock.Anything).
 		Return("Available KV cache memory: 4.25 GiB\n", nil).Once()
 
+	mockDashboard.On("ListActors", []dashboard.ActorFilter{{Key: "actor_id", Predicate: "=", Value: "actor-1"}}, true, 1).
+		Return(&dashboard.ActorsResponse{Result: true, Data: dashboard.ActorsResponseData{Result: dashboard.ActorsListResult{
+			Total: 1, NumAfterTruncation: 1, NumFiltered: 1,
+			Result: []dashboard.Actor{{ActorID: "actor-1", State: "ALIVE", NodeID: "ray-node", RequiredResources: map[string]float64{"CPU": 2, "memory": 4 * 1024 * 1024 * 1024, "GPU": 1}}},
+		}}}, nil).Once()
+
 	mockStorage := storagemocks.NewMockStorage(t)
 	mockStorage.On("ListStaticNode", mock.Anything).Return([]v1.StaticNode{
 		{
