@@ -341,11 +341,52 @@ func TestK8sResourceClientListEndpointInstancesWithMultipleNeutreeAllocations(t 
 	require.Equal(t, int64(50), instances[0].Devices[1].CoreUnits)
 }
 
+func TestEnrichKubernetesResourceMetadata(t *testing.T) {
+	const acceleratorType = v1.AcceleratorType("custom_accelerator")
+	const product = v1.AcceleratorProduct("custom-model")
+	cases := []struct {
+		name            string
+		collectedMemory float64
+		wantMemory      float64
+	}{
+		{"plugin fallback without collected memory", 0, 46068},
+		{"annotation overrides memory", 49140, 49140},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			peak := 165.0
+			status := newKubernetesResourceStatus(nil, nil)
+			for _, info := range []*v1.ResourceInfo{status.Allocatable, status.Available} {
+				info.AcceleratorMetadata = map[v1.AcceleratorType]*v1.AcceleratorMetadata{
+					acceleratorType: {Products: map[v1.AcceleratorProduct]*v1.AcceleratorProductMetadata{
+						product: {MemoryTotalMiB: 46068, PeakFP16TFLOPS: &peak},
+					}},
+				}
+			}
+			annotations := map[v1.AcceleratorType]*v1.AcceleratorMetadata{
+				acceleratorType: {Products: map[v1.AcceleratorProduct]*v1.AcceleratorProductMetadata{}},
+			}
+			if tc.collectedMemory > 0 {
+				annotations[acceleratorType].Products[product] = &v1.AcceleratorProductMetadata{MemoryTotalMiB: tc.collectedMemory}
+			}
+
+			enrichKubernetesResourceMetadata(status, annotations)
+
+			for _, info := range []*v1.ResourceInfo{status.Allocatable, status.Available} {
+				metadata := info.AcceleratorMetadata[acceleratorType].Products[product]
+				assert.Equal(t, tc.wantMemory, metadata.MemoryTotalMiB)
+				assert.Equal(t, &peak, metadata.PeakFP16TFLOPS)
+			}
+		})
+	}
+}
+
 func TestK8sResourceClientListNodesUsesNeutreeDeviceAnnotations(t *testing.T) {
 	cases := []struct {
 		name                  string
 		healthy               bool
 		allocation            string
+		memoryLabel           string
 		wantAvailable         v1.DeviceResourcePool
 		wantAvailableQuantity float64
 	}{
@@ -386,6 +427,20 @@ func TestK8sResourceClientListNodesUsesNeutreeDeviceAnnotations(t *testing.T) {
 			wantAvailable:         v1.DeviceResourcePool{MemoryMiB: 11264, CoreUnits: 75},
 			wantAvailableQuantity: 1 + float64(11264)/15360,
 		},
+		{
+			name:                  "annotation memory overrides smaller label",
+			healthy:               true,
+			memoryLabel:           "8192",
+			wantAvailable:         v1.DeviceResourcePool{MemoryMiB: 15360, CoreUnits: 100},
+			wantAvailableQuantity: 2,
+		},
+		{
+			name:                  "annotation memory overrides larger label",
+			healthy:               true,
+			memoryLabel:           "49140",
+			wantAvailable:         v1.DeviceResourcePool{MemoryMiB: 15360, CoreUnits: 100},
+			wantAvailableQuantity: 2,
+		},
 	}
 
 	for _, testCase := range cases {
@@ -399,6 +454,7 @@ func TestK8sResourceClientListNodesUsesNeutreeDeviceAnnotations(t *testing.T) {
 					Labels: map[string]string{
 						plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4",
 						plugin.NvidiaGPUCountResource:             "2",
+						plugin.NvidiaGPUMemoryNodeLabelKey:        testCase.memoryLabel,
 					},
 					Annotations: map[string]string{
 						resourceparser.NeutreeAcceleratorDevicesAnnotation: fmt.Sprintf(`[
