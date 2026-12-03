@@ -102,6 +102,9 @@ type ModelRegistryStats struct {
 	StorageBytes int64 `json:"storage_bytes"`
 	// StatsUpdatedAt is when the counters above were last refreshed (RFC3339).
 	StatsUpdatedAt string `json:"stats_updated_at,omitempty"`
+	// Generation is the store's change marker when the counters were measured;
+	// a different marker on the store means they are out of date.
+	Generation string `json:"generation,omitempty"`
 }
 
 type ModelRegistryStatus struct {
@@ -118,6 +121,16 @@ type ModelRegistryStatus struct {
 	// reconcile. PostgREST replaces a composite-type column as a whole, so every
 	// writer of this status has to carry Stats forward or it is nulled out.
 	Stats *ModelRegistryStats `json:"stats,omitempty"`
+	// Inbox is set only for registries that have an inbox (BentoML over NFS).
+	// Carried forward by every writer for the same reason as Stats.
+	Inbox *ModelRegistryInboxStatus `json:"inbox,omitempty"`
+}
+
+// ModelRegistryInboxStatus says whether inbox/ could be prepared on the store.
+// The registry stays usable either way; only inbox imports are affected.
+type ModelRegistryInboxStatus struct {
+	Ready   bool   `json:"ready"`
+	Message string `json:"message,omitempty"`
 }
 
 type ModelRegistry struct {

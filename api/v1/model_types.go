@@ -1,5 +1,10 @@
 package v1
 
+import (
+	"fmt"
+	"strings"
+)
+
 const (
 	LatestVersion = "latest"
 )
@@ -39,4 +44,46 @@ type GeneralModel struct {
 // fork this back into its own regex instead of loosening the shared one.
 func ValidateModelName(name string) error {
 	return ValidateResourceName("model", name)
+}
+
+// ValidateModelVersion checks a concrete version before it becomes a path
+// segment under models/<name>/. The store lowercases versions, so "LATEST"
+// would land on the latest pointer file and is refused like "latest".
+func ValidateModelVersion(version string) error {
+	if version == "" {
+		return fmt.Errorf("model version is required")
+	}
+
+	if version != strings.TrimSpace(version) {
+		return fmt.Errorf("model version must not contain leading or trailing whitespace")
+	}
+
+	if strings.EqualFold(version, LatestVersion) {
+		return fmt.Errorf("'%s' is reserved, please specify a concrete version", LatestVersion)
+	}
+
+	if strings.ContainsAny(version, `/\`) || strings.Contains(version, "..") || version == "." {
+		return fmt.Errorf("model version must not contain path separators or '..'")
+	}
+
+	// Listings split the stored tag on ':', so such a version would never show.
+	if strings.Contains(version, ":") {
+		return fmt.Errorf("model version must not contain ':'")
+	}
+
+	return nil
+}
+
+// ModelVersionsOverlap reports whether a reference to referencedVersion covers
+// version. "latest" (or unset) on either side overlaps every version.
+func ModelVersionsOverlap(referencedVersion, version string) bool {
+	if referencedVersion == "" {
+		referencedVersion = LatestVersion
+	}
+
+	if version == "" {
+		version = LatestVersion
+	}
+
+	return version == LatestVersion || referencedVersion == LatestVersion || referencedVersion == version
 }
