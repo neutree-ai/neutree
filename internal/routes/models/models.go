@@ -113,6 +113,14 @@ func RegisterModelsRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc,
 				middleware.RequireWorkspacePermission("model_registry:update", permissionDeps),
 				retryConnection(deps))
 
+			modelRegistries.GET("/inbox",
+				middleware.RequireWorkspacePermission("model:read", permissionDeps),
+				listInbox(deps))
+
+			modelRegistries.POST("/inbox/:dir/import",
+				middleware.RequireWorkspacePermission("model:push", permissionDeps),
+				importInbox(deps))
+
 			models := modelRegistries.Group("/models")
 			{
 				// List all models in a registry

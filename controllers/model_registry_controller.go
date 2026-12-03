@@ -73,6 +73,10 @@ func (c *ModelRegistryController) sync(obj *v1.ModelRegistry) (err error) {
 		// the counters back — PostgREST replaces the whole status column.
 		stats          = currentStats(obj)
 		statsRefreshed bool
+		// inbox starts as the stored one and is written only when this reconcile
+		// learns something new about it; NextStatus carries it forward otherwise.
+		inbox        = currentInbox(obj)
+		inboxChanged bool
 	)
 
 	// Handle deletion early - bypass defer block for already-deleted resources
@@ -93,13 +97,17 @@ func (c *ModelRegistryController) sync(obj *v1.ModelRegistry) (err error) {
 
 		// What is written back, and when, is decided in one place shared with the retry
 		// endpoint.
-		if !model_registry.NeedsStatusWrite(obj.Status, phase, errMessage, statsRefreshed,
+		if !model_registry.NeedsStatusWrite(obj.Status, phase, errMessage, statsRefreshed || inboxChanged,
 			now, c.checkedAtWriteInterval) {
 			return
 		}
 
 		newStatus := model_registry.NextStatus(obj.Status, phase, errMessage, now)
 		newStatus.Stats = stats
+
+		if inboxChanged {
+			newStatus.Inbox = inbox
+		}
 
 		updateErr := c.updateStatus(obj, newStatus)
 		if updateErr != nil {
@@ -147,6 +155,22 @@ func (c *ModelRegistryController) sync(obj *v1.ModelRegistry) (err error) {
 				obj.Metadata.Workspace, obj.Metadata.Name, disconnectErr)
 		}
 	}()
+
+	// A store the server cannot write to (root_squash) still serves reads, so an
+	// inbox failure is reported in status.inbox and never fails the registry.
+	if inboxRegistry, ok := modelRegistry.(model_registry.InboxRegistry); ok {
+		next := &v1.ModelRegistryInboxStatus{Ready: true}
+		if inboxErr := inboxRegistry.EnsureInbox(); inboxErr != nil {
+			next = &v1.ModelRegistryInboxStatus{Ready: false, Message: inboxErr.Error()}
+		} else if cleanupErr := inboxRegistry.CleanupInbox(c.clock()); cleanupErr != nil {
+			klog.V(4).Infof("inbox cleanup of model registry %s/%s: %v",
+				obj.Metadata.Workspace, obj.Metadata.Name, cleanupErr)
+		}
+
+		if inbox == nil || *inbox != *next {
+			inbox, inboxChanged = next, true
+		}
+	}
 
 	if err = modelRegistry.HealthyCheck(); err != nil {
 		return errors.Wrapf(err, "health check failed for model registry %s/%s",
@@ -235,6 +259,14 @@ func currentStats(obj *v1.ModelRegistry) *v1.ModelRegistryStats {
 	}
 
 	return obj.Status.Stats
+}
+
+func currentInbox(obj *v1.ModelRegistry) *v1.ModelRegistryInboxStatus {
+	if obj.Status == nil {
+		return nil
+	}
+
+	return obj.Status.Inbox
 }
 
 func currentCheckedAt(obj *v1.ModelRegistry) string {
