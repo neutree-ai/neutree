@@ -88,7 +88,10 @@ func (a StatsAggregator) Refresh(
 	previous *v1.ModelRegistryStats,
 	name string,
 ) (*v1.ModelRegistryStats, bool) {
-	if !a.NeedsRefresh(previous) {
+	generation, known := storeGeneration(registry)
+	changed := known && previous != nil && previous.Generation != generation
+
+	if !changed && !a.NeedsRefresh(previous) {
 		return previous, false
 	}
 
@@ -101,5 +104,32 @@ func (a StatsAggregator) Refresh(
 		return previous, false
 	}
 
-	return a.Aggregate(observed), true
+	stats := a.Aggregate(observed)
+	// The marker read before measuring: a change made during the walk leaves a
+	// newer marker behind, and the next reconcile measures again.
+	if stats != nil && known {
+		stats.Generation = generation
+	}
+
+	return stats, true
+}
+
+// GenerationReporter is implemented by registries whose store records a marker
+// that changes with every publish and delete.
+type GenerationReporter interface {
+	StoreGeneration() (string, error)
+}
+
+func storeGeneration(registry ModelRegistry) (string, bool) {
+	reporter, ok := registry.(GenerationReporter)
+	if !ok {
+		return "", false
+	}
+
+	generation, err := reporter.StoreGeneration()
+	if err != nil {
+		return "", false
+	}
+
+	return generation, true
 }

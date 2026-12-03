@@ -190,9 +190,9 @@ func finalizeModel(deps *Dependencies) gin.HandlerFunc {
 		}
 
 		version := strings.ToLower(req.Version)
-		if version == v1.LatestVersion {
+		if err := v1.ValidateModelVersion(version); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{
-				"message": "Cannot use 'latest' as version, please specify a concrete version",
+				"message": fmt.Sprintf("Invalid model version: %v", err),
 			})
 
 			return
@@ -562,6 +562,7 @@ func uploadModel(deps *Dependencies) gin.HandlerFunc {
 			name      string
 			version   string
 			modelSize int64 = -1
+			force     bool
 			modelPart *multipart.Part
 		)
 
@@ -586,6 +587,9 @@ func uploadModel(deps *Dependencies) gin.HandlerFunc {
 			case "version":
 				value, _ := io.ReadAll(part)
 				version = strings.TrimSpace(string(value))
+			case "force":
+				value, _ := io.ReadAll(part)
+				force, _ = strconv.ParseBool(strings.TrimSpace(string(value)))
 			case "model_size":
 				value, _ := io.ReadAll(part)
 				if size, err := strconv.ParseInt(strings.TrimSpace(string(value)), 10, 64); err == nil {
@@ -617,13 +621,15 @@ func uploadModel(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
-		if version == v1.LatestVersion {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"message": "Cannot use 'latest' as version, please specify a concrete version or leave it empty for auto-generation",
-			})
+		if version != "" {
+			if err := v1.ValidateModelVersion(version); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{
+					"message": fmt.Sprintf("Invalid model version: %v", err),
+				})
 
-			return
-		} else if version == "" {
+				return
+			}
+		} else {
 			autoGenerateVersion, err := bentoml.GenerateVersion()
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{
@@ -658,6 +664,23 @@ func uploadModel(deps *Dependencies) gin.HandlerFunc {
 		}
 		defer handle.client.Disconnect() //nolint:errcheck
 
+		// Answered while the status code can still say so; the import refuses
+		// an existing version too, but only inside the streamed 200.
+		// name is already validated lowercase; the store lowercases versions.
+		lversion := strings.ToLower(version)
+		if force {
+			if refuseIfInUse(c, deps, name, lversion) {
+				return
+			}
+		} else if _, err := handle.client.GetModelVersion(name, lversion); err == nil {
+			c.JSON(http.StatusConflict, gin.H{
+				"message": fmt.Sprintf("model %s:%s already exists; set force=true to replace it", name, version),
+				"reason":  reasonAlreadyExists,
+			})
+
+			return
+		}
+
 		// Use chunked encoding for progress reporting
 		c.Header("Transfer-Encoding", "chunked")
 		c.Header("Content-Type", "text/plain")
@@ -673,7 +696,7 @@ func uploadModel(deps *Dependencies) gin.HandlerFunc {
 		// Import directly from uploaded file reader with progress
 		klog.V(4).Infof("Importing model %s:%s", name, version)
 
-		if err := handle.client.ImportModel(modelPart, name, version, progressWriter); err != nil {
+		if err := handle.client.ImportModel(modelPart, name, version, force, progressWriter); err != nil {
 			klog.Errorf("Failed to import model: %v", err)
 			fmt.Fprintf(c.Writer, "Error: Failed to import model: %v\n", err)
 

@@ -2,8 +2,12 @@ package models
 
 import (
 	"fmt"
+	"net/http"
 	"sort"
 	"strconv"
+
+	"github.com/gin-gonic/gin"
+	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/pkg/storage"
@@ -104,7 +108,7 @@ func endpointReferences(deps *Dependencies, workspace, registryName, modelName, 
 			continue
 		}
 
-		if !versionsOverlap(endpoint.Spec.Model.Version, version) {
+		if !v1.ModelVersionsOverlap(endpoint.Spec.Model.Version, version) {
 			continue
 		}
 
@@ -198,22 +202,7 @@ func modelSpecReferences(spec *v1.ModelSpec, registryName, modelName, version st
 		return false
 	}
 
-	return versionsOverlap(spec.Version, version)
-}
-
-// versionsOverlap applies the wildcard rule for model versions: "latest" is not
-// a version but a pointer to one, so it matches whatever the other side names,
-// in either direction. An unset version means "latest".
-func versionsOverlap(referencedVersion, version string) bool {
-	if referencedVersion == "" {
-		referencedVersion = v1.LatestVersion
-	}
-
-	if version == "" {
-		version = v1.LatestVersion
-	}
-
-	return version == v1.LatestVersion || referencedVersion == v1.LatestVersion || referencedVersion == version
+	return v1.ModelVersionsOverlap(spec.Version, version)
 }
 
 // referenceHint describes the blockers in the terms the caller will recognise.
@@ -239,4 +228,35 @@ func referenceHint(references []ModelReference) string {
 	default:
 		return fmt.Sprintf("%d endpoint(s) and %d model catalog(s) still reference this model", endpoints, catalogs)
 	}
+}
+
+const (
+	reasonAlreadyExists = "already_exists"
+	reasonInUse         = "in_use"
+)
+
+// refuseIfInUse answers 409 in_use when an endpoint references the version a
+// forced write would replace. Node caches keep same-named files, so replacing
+// a version in use would mix old and new files without any error.
+func refuseIfInUse(c *gin.Context, deps *Dependencies, name, version string) bool {
+	references, err := endpointReferences(deps, c.Param("workspace"), c.Param("registry"), name, version)
+	if err != nil {
+		klog.Errorf("Failed to check references of model %s:%s: %v", name, version, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"message": fmt.Sprintf("Failed to check model references: %v", err)})
+
+		return true
+	}
+
+	if len(references) == 0 {
+		return false
+	}
+
+	c.JSON(http.StatusConflict, gin.H{
+		"message":    fmt.Sprintf("model %s:%s is used by an endpoint and cannot be replaced", name, version),
+		"reason":     reasonInUse,
+		"hint":       referenceHint(references),
+		"references": references,
+	})
+
+	return true
 }

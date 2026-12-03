@@ -269,7 +269,7 @@ func TestVersionsOverlap(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		assert.Equal(t, tt.want, versionsOverlap(tt.referenced, tt.requested),
+		assert.Equal(t, tt.want, v1.ModelVersionsOverlap(tt.referenced, tt.requested),
 			"referenced=%q requested=%q", tt.referenced, tt.requested)
 	}
 }
