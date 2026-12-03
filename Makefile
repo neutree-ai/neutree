@@ -217,11 +217,12 @@ python-test: ## Run cluster-image-builder and downloader Python unit tests (no G
 
 LABEL_FILTER ?=
 E2E_TIMEOUT ?= 30m
+E2E_GINKGO_ARGS ?=
 
 .PHONY: e2e-test
 e2e-test: ## Run E2E tests (requires NEUTREE_SERVER_URL and NEUTREE_API_KEY)
 	$(if $(wildcard .env),set -a && source .env && set +a &&) go test -v -timeout 6h ./tests/e2e/... \
-		--ginkgo.v --ginkgo.no-color --ginkgo.silence-skips --ginkgo.timeout=$(E2E_TIMEOUT) $(if $(LABEL_FILTER),--ginkgo.label-filter="$(LABEL_FILTER)")
+		--ginkgo.v --ginkgo.no-color --ginkgo.silence-skips --ginkgo.timeout=$(E2E_TIMEOUT) $(if $(LABEL_FILTER),--ginkgo.label-filter="$(LABEL_FILTER)")$(if $(strip $(E2E_GINKGO_ARGS)), $(strip $(E2E_GINKGO_ARGS)))
 
 ##@ Gateway Lua Testing
 
