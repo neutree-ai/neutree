@@ -14,5 +14,9 @@ spec:
       {{- if eq .Values.api.service.type "NodePort" }}
       nodePort: {{ .Values.api.service.nodePort }}
       {{- end }}
+    - port: 80
+      targetPort: http
+      protocol: TCP
+      name: http-standard
   selector:
     app.kubernetes.io/component: neutree-api
