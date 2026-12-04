@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/icp/event"
@@ -104,4 +105,25 @@ func exposesModel(spec *v1.ExternalEndpointSpec, model string) bool {
 		_, ok := u.ModelMapping[model]
 		return ok
 	})
+}
+
+func (k *Kong) translate(t ResourceTranslator, change ResourceChange) ([]event.Event, error) {
+	if k.deltas == nil {
+		return nil, nil
+	}
+
+	return t.Translate(context.Background(), change)
+}
+
+func (k *Kong) appendDeltas(events []event.Event) error {
+	if len(events) == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	_, err := k.deltas.Append(ctx, events)
+
+	return err
 }

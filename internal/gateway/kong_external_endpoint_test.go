@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	"go.openly.dev/pointy"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/icp/event"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
 
@@ -529,4 +532,47 @@ func TestResolveEndpointRefAvailability(t *testing.T) {
 			}
 		})
 	}
+}
+
+type recordingDeltas struct {
+	events []event.Event
+	err    error
+}
+
+func (w *recordingDeltas) Append(_ context.Context, es []event.Event) (int64, error) {
+	w.events = append(w.events, es...)
+	return 0, w.err
+}
+func (*recordingDeltas) Close() error { return nil }
+
+func TestKongPublishesRouteDeltas(t *testing.T) {
+	var pushed kong.Configuration
+	server := fakeKongForExternalEndpoint(t, &pushed)
+	defer server.Close()
+	client, err := kong.NewClient(pointy.String(server.URL), server.Client())
+	require.NoError(t, err)
+	writer := &recordingDeltas{}
+	k := &Kong{kongClient: client, deltas: writer}
+	ee := testExternalEndpoint(externalUpstream("https://api.example.com/v1", map[string]string{"alias": "engine"}))
+	key := getExternalEndpointRoutePath(ee)
+	ee.Metadata.Annotations = map[string]string{modelProtocolsAnnotation: `{"missing":"openai.chat"}`}
+	_, err = k.SyncExternalEndpoint(ee)
+	require.ErrorContains(t, err, "unknown model")
+	require.Nil(t, pushed)
+	require.Empty(t, writer.events)
+
+	ee.Metadata.Annotations = map[string]string{upstreamProtocolAnnotation: "openai.responses"}
+	writer.err = assert.AnError
+	statuses, err := k.SyncExternalEndpoint(ee)
+	require.ErrorIs(t, err, writer.err)
+	require.Len(t, statuses, 1)
+	require.Equal(t, v1.ExternalEndpointUpstreamPhaseReady, statuses[0].Phase)
+	require.NotEmpty(t, pushed)
+	require.Equal(t, []event.Event{state.RouteUpsertEvent(key, state.Route{UpstreamProtocol: "openai.responses"})}, writer.events)
+
+	writer.err = nil
+	require.NoError(t, k.DeleteExternalEndpoint(ee))
+	ep := &v1.Endpoint{Metadata: ee.Metadata}
+	require.NoError(t, k.DeleteEndpoint(ep))
+	require.Equal(t, []event.Event{state.RouteDeleteEvent(key), state.RouteDeleteEvent(getEndpointRoutePath(ep))}, writer.events[1:])
 }

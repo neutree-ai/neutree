@@ -30,13 +30,16 @@ func run(args []string) error {
 	defer stop()
 
 	background, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var workers sync.WaitGroup
+
+	defer func() { cancel(); workers.Wait() }()
 
 	store := &state.Store{}
 	rt := state.NewRuntime(opts.Connections)
 	d := event.NewDispatcher(1024)
 	app := proxy.NewServer(opts, store, rt)
-	sources := []event.Source{source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}}}
+	ready := make(chan struct{})
+	sources := []event.Source{configSource(opts, ready)}
 
 	if opts.Mode == proxy.Cluster {
 		pods, err := source.NewInCluster(opts.Namespace, opts.Selector)
@@ -50,22 +53,33 @@ func run(args []string) error {
 	// Publication, rather than enqueue, makes the initial configuration ready.
 	initial := make(chan error, 1)
 
-	go d.Run(background, func(e event.Event) {
+	apply := func(e event.Event) {
 		starting := store.Config() == nil
 		err := store.Apply(e)
 
 		if starting {
+			if err == nil {
+				close(ready)
+			}
 			select {
 			case initial <- err:
 			case <-background.Done():
 			}
 		} else if err != nil {
-			slog.Error("rejecting configuration", "error", err)
+			slog.Error("rejecting configuration", "rev", e.Rev, "kind", e.Kind, "key", e.Key, "error", err)
 		}
-	}, rt.Apply, rt.Expire)
+	}
+
+	workers.Add(1)
+
+	go func() { defer workers.Done(); d.Run(background, apply, rt.Apply, rt.Expire) }()
 
 	for _, src := range sources {
+		workers.Add(1)
+
 		go func() {
+			defer workers.Done()
+
 			if err := src.Run(background, d.Emit); err != nil && background.Err() == nil {
 				select {
 				case initial <- fmt.Errorf("%s: %w", src.Name(), err):
@@ -93,6 +107,15 @@ func run(args []string) error {
 	}
 
 	return serve(ctx, listener, app)
+}
+
+func configSource(opts proxy.Options, ready <-chan struct{}) event.Source {
+	base := source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}}
+	if opts.PGDSN != "" {
+		return source.PGDeltaSource{DSN: opts.PGDSN, Base: base, Ready: ready}
+	}
+
+	return base
 }
 
 func serve(ctx context.Context, listener net.Listener, app *proxy.Server) error {
