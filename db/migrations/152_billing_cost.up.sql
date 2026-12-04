@@ -341,36 +341,31 @@ $$;
 -- The next level below the queried scope, in entries that do not overlap: a
 -- Team into its users and applications; an OrgUnit into its child OrgUnits
 -- ('unit:<name>') and its direct users; no scope into the top OrgUnits, the
--- usage under none ('_none') and the applications ('_app').
+-- usage under none ('_none') and the applications ('_app'). p_department is the
+-- row's api.cost_department_key. No SET clause, so it is inlined.
 CREATE FUNCTION api.cost_breakdown_key(
     p_user_id UUID,
     p_service_account_id UUID,
-    p_org_unit_id INTEGER,
-    p_parent INTEGER,
+    p_department TEXT,
     p_in_team BOOLEAN
 )
 RETURNS TEXT
 LANGUAGE sql
 STABLE
-SET search_path = pg_catalog
 AS $$
     SELECT CASE
         WHEN p_in_team THEN api.cost_consumer_key(p_user_id, p_service_account_id)
         WHEN p_service_account_id IS NOT NULL THEN '_app'
-        ELSE (
-            SELECT CASE d.key
-                WHEN '_direct' THEN api.cost_consumer_key(p_user_id, NULL)
-                WHEN '_none' THEN '_none'
-                ELSE 'unit:' || d.key
-            END
-            FROM (SELECT api.cost_department_key(p_org_unit_id, p_parent) AS key) d)
+        WHEN p_department OPERATOR(pg_catalog.=) '_direct' THEN api.cost_consumer_key(p_user_id, NULL)
+        WHEN p_department OPERATOR(pg_catalog.=) '_none' THEN '_none'
+        ELSE 'unit:' OPERATOR(pg_catalog.||) p_department
     END;
 $$;
 
 -- The keys a usage row has in a cost dimension. Application usage belongs to
--- no department ('_app'). p_parent is the OrgUnit the query is scoped to and
--- p_in_team whether it is scoped to a Team; they set the level of the
--- department and breakdown keys. A row may carry several Teams, so Team sums
+-- no department ('_app'). p_department is the row's api.cost_department_key,
+-- computed once per OrgUnit by the caller, and p_in_team whether the query is
+-- scoped to a Team; they set the department and breakdown keys. A row may carry several Teams, so Team sums
 -- can exceed the total. No SET clause and no sub-select, so it is inlined: it
 -- runs once per row.
 CREATE FUNCTION api.cost_dimension_keys(
@@ -381,9 +376,8 @@ CREATE FUNCTION api.cost_dimension_keys(
     p_model TEXT,
     p_user_id UUID,
     p_service_account_id UUID,
-    p_org_unit_id INTEGER,
+    p_department TEXT,
     p_team_ids INTEGER[],
-    p_parent INTEGER,
     p_in_team BOOLEAN
 )
 RETURNS TEXT[]
@@ -399,11 +393,11 @@ AS $$
         WHEN 'team' THEN api.cost_team_keys(p_team_ids)
         WHEN 'department' THEN ARRAY[CASE
             WHEN p_service_account_id IS NOT NULL THEN '_app'
-            ELSE api.cost_department_key(p_org_unit_id, p_parent)
+            ELSE p_department
         END]
         WHEN 'consumer' THEN ARRAY[api.cost_consumer_key(p_user_id, p_service_account_id)]
         WHEN 'breakdown' THEN ARRAY[api.cost_breakdown_key(
-            p_user_id, p_service_account_id, p_org_unit_id, p_parent, p_in_team)]
+            p_user_id, p_service_account_id, p_department, p_in_team)]
         ELSE ARRAY[NULL::TEXT]
     END;
 $$;
@@ -605,16 +599,21 @@ BEGIN
               AND (p_endpoint_name IS NULL OR r.endpoint_name = p_endpoint_name)
               AND (p_model IS NULL OR r.model_name = p_model)
             GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+        ), u AS MATERIALIZED (
+            -- Once per OrgUnit: the lookup walks the tree.
+            SELECT o.ou, api.cost_department_key(o.ou, v_parent) AS dep
+            FROM (SELECT DISTINCT a.ou FROM a WHERE a.ou IS NOT NULL) o
         ), k AS (
             SELECT a.*, COALESCE(dk.key, '') AS sort_key, dk.key
             FROM a
+            LEFT JOIN u ON u.ou = a.ou
             CROSS JOIN LATERAL unnest(api.cost_dimension_keys(
-                p_dimension, a.usage_date, a.et, a.en, a.m, a.uid, a.sa, a.ou, a.teams,
-                v_parent, p_team IS NOT NULL)) AS dk(key)
+                p_dimension, a.usage_date, a.et, a.en, a.m, a.uid, a.sa, COALESCE(u.dep, '_none'), a.teams,
+                p_team IS NOT NULL)) AS dk(key)
             WHERE p_within_dim IS NULL
                OR p_within_key = ANY (api.cost_dimension_keys(
-                    p_within_dim, a.usage_date, a.et, a.en, a.m, a.uid, a.sa, a.ou, a.teams,
-                    v_parent, p_team IS NOT NULL))
+                    p_within_dim, a.usage_date, a.et, a.en, a.m, a.uid, a.sa, COALESCE(u.dep, '_none'), a.teams,
+                    p_team IS NOT NULL))
         ), lines AS (
             SELECT
                 k.usage_date, k.ws, k.et, k.en, k.m, k.sort_key, k.key,
@@ -677,8 +676,8 @@ AS $$
 $$;
 
 REVOKE ALL ON FUNCTION api.readable_group_usage(DATE, DATE, UUID, TEXT, TEXT, TEXT, UUID, UUID, BOOLEAN, BOOLEAN) FROM PUBLIC;
-REVOKE ALL ON FUNCTION api.cost_dimension_keys(TEXT, DATE, TEXT, TEXT, TEXT, UUID, UUID, INTEGER, INTEGER[], INTEGER, BOOLEAN) FROM PUBLIC;
-REVOKE ALL ON FUNCTION api.cost_breakdown_key(UUID, UUID, INTEGER, INTEGER, BOOLEAN) FROM PUBLIC;
+REVOKE ALL ON FUNCTION api.cost_dimension_keys(TEXT, DATE, TEXT, TEXT, TEXT, UUID, UUID, TEXT, INTEGER[], BOOLEAN) FROM PUBLIC;
+REVOKE ALL ON FUNCTION api.cost_breakdown_key(UUID, UUID, TEXT, BOOLEAN) FROM PUBLIC;
 REVOKE ALL ON FUNCTION api.cost_consumer_key(UUID, UUID) FROM PUBLIC;
 REVOKE ALL ON FUNCTION api.cost_team_keys(INTEGER[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION api.cost_department_key(INTEGER, INTEGER) FROM PUBLIC;
