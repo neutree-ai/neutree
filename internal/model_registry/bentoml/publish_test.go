@@ -314,3 +314,129 @@ func TestPublishModelLatest(t *testing.T) {
 		assert.Equal(t, "v1", latestOf(t, home))
 	})
 }
+
+func checksumOf(t *testing.T, dir string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(dir, checksumRelPath(ModelYAMLFileName)))
+	require.NoError(t, err)
+
+	return string(data)
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	return data
+}
+
+// A directory taken from a packed model carries a checksum for model.yaml; a
+// rewritten model.yaml must not fail the downloader's verification.
+func TestPublishModelKeepsModelYAMLChecksum(t *testing.T) {
+	home := t.TempDir()
+	src := filepath.Join(home, "src")
+	writeHFSingle(t, src)
+
+	oldYAML := []byte("name: other\nversion: v9\n")
+	writeFile(t, filepath.Join(src, ModelYAMLFileName), oldYAML)
+	writeFile(t, filepath.Join(src, checksumRelPath(ModelYAMLFileName)), checksumRecordJSON(oldYAML))
+
+	_, err := PublishModel(home, src, "qwen3", "v1", false)
+	require.NoError(t, err)
+
+	published := ModelDir(home, "qwen3", "v1")
+	assert.Equal(t, string(checksumRecordJSON(readFile(t, filepath.Join(published, ModelYAMLFileName)))),
+		checksumOf(t, published))
+}
+
+// Without a checksum record none is invented: the downloader skips files that
+// have none.
+func TestPublishModelDoesNotCreateChecksum(t *testing.T) {
+	home := t.TempDir()
+	src := filepath.Join(home, "src")
+	writeHFSingle(t, src)
+
+	_, err := PublishModel(home, src, "qwen3", "v1", false)
+	require.NoError(t, err)
+	assert.NoDirExists(t, filepath.Join(ModelDir(home, "qwen3", "v1"), ".neutree"))
+}
+
+func TestPublishModelFailureRestoresModelYAMLChecksum(t *testing.T) {
+	home := t.TempDir()
+	publishVersion(t, home, "v1", false)
+
+	src := filepath.Join(home, "src")
+	writeHFSingle(t, src)
+
+	oldYAML := []byte("name: other\nversion: v9\n")
+	oldSum := checksumRecordJSON(oldYAML)
+	writeFile(t, filepath.Join(src, ModelYAMLFileName), oldYAML)
+	writeFile(t, filepath.Join(src, checksumRelPath(ModelYAMLFileName)), oldSum)
+
+	_, err := PublishModel(home, src, "qwen3", "v1", false)
+	require.ErrorIs(t, err, ErrModelExists)
+
+	assert.Equal(t, oldYAML, readFile(t, filepath.Join(src, ModelYAMLFileName)))
+	assert.Equal(t, string(oldSum), checksumOf(t, src))
+}
+
+// A pushed archive's model.yaml is already complete, so publishing leaves it
+// byte for byte as packed and its checksum stays valid.
+func TestImportModelArchiveKeepsPackedModelYAML(t *testing.T) {
+	src := t.TempDir()
+	writeHFSingle(t, src)
+
+	archive, err := CreateArchiveWithProgress(src, "qwen3", "v1", nil)
+	require.NoError(t, err)
+
+	defer os.Remove(archive)
+
+	data, err := os.ReadFile(archive)
+	require.NoError(t, err)
+
+	home := t.TempDir()
+	require.NoError(t, ImportModel(home, bytes.NewReader(data), "qwen3", "v1", false, nil))
+
+	unpacked := t.TempDir()
+	require.NoError(t, untarGzFromReader(bytes.NewReader(data), unpacked, nil))
+
+	published := ModelDir(home, "qwen3", "v1")
+	assert.Equal(t, readFile(t, filepath.Join(unpacked, ModelYAMLFileName)),
+		readFile(t, filepath.Join(published, ModelYAMLFileName)))
+	assert.Equal(t, string(checksumRecordJSON(readFile(t, filepath.Join(published, ModelYAMLFileName)))),
+		checksumOf(t, published))
+}
+
+// An operator's directory that others can already read is not chmodded: under
+// root_squash the server could write it but not change its mode.
+func TestPublishModelLeavesReadableDirModeAlone(t *testing.T) {
+	home := t.TempDir()
+	src := filepath.Join(home, "src")
+	writeHFSingle(t, src)
+	require.NoError(t, os.Chmod(src, 0o775))
+
+	_, err := PublishModel(home, src, "qwen3", "v1", false)
+	require.NoError(t, err)
+
+	info, err := os.Stat(ModelDir(home, "qwen3", "v1"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o775), info.Mode().Perm())
+}
+
+// Upload staging is created 0700; publishing opens it to readers.
+func TestPublishModelOpensPrivateDir(t *testing.T) {
+	home := t.TempDir()
+	src := filepath.Join(home, "src")
+	writeHFSingle(t, src)
+	require.NoError(t, os.Chmod(src, 0o700))
+
+	_, err := PublishModel(home, src, "qwen3", "v1", false)
+	require.NoError(t, err)
+
+	info, err := os.Stat(ModelDir(home, "qwen3", "v1"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+}

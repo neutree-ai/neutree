@@ -2,6 +2,8 @@ package controllers
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,4 +84,95 @@ func TestModelRegistryController_InboxStatus(t *testing.T) {
 	storage.AssertNumberOfCalls(t, "UpdateModelRegistry", 2)
 	assert.Equal(t, &v1.ModelRegistryInboxStatus{Ready: true}, obj.Status.Inbox)
 	assert.Equal(t, 1, registry.cleanups)
+}
+
+type blockingInboxRegistry struct {
+	*fakeInboxRegistry
+	release chan struct{}
+	ensures atomic.Int32
+}
+
+func (b *blockingInboxRegistry) EnsureInbox() error {
+	b.ensures.Add(1)
+	<-b.release
+
+	return nil
+}
+
+// A hung export must not hang the reconcile, and reconciles that come while
+// the first pass is still stuck must not start more passes.
+func TestModelRegistryController_InboxHangIsBounded(t *testing.T) {
+	mockModel := &modelregistrymocks.MockModelRegistry{}
+	mockModel.On("Connect").Return(nil)
+	mockModel.On("Disconnect").Return(nil)
+	mockModel.On("HealthyCheck").Return(nil)
+	mockModel.On("CollectUsage").Return(&model_registry.RegistryUsage{}, nil).Maybe()
+
+	registry := &blockingInboxRegistry{
+		fakeInboxRegistry: &fakeInboxRegistry{MockModelRegistry: mockModel},
+		release:           make(chan struct{}),
+	}
+
+	orig := model_registry.NewModelRegistry
+	model_registry.NewModelRegistry = func(*v1.ModelRegistry) (model_registry.ModelRegistry, error) { return registry, nil }
+
+	t.Cleanup(func() { model_registry.NewModelRegistry = orig })
+
+	obj := &v1.ModelRegistry{
+		ID:       1,
+		Metadata: &v1.Metadata{Name: "nfs", Workspace: "default"},
+		Status:   &v1.ModelRegistryStatus{Phase: v1.ModelRegistryPhaseCONNECTED},
+	}
+
+	var mu sync.Mutex
+
+	storage := &storagemocks.MockStorage{}
+	storage.On("UpdateModelRegistry", "1", mock.Anything).Run(func(args mock.Arguments) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		obj.Status = args.Get(1).(*v1.ModelRegistry).Status //nolint:errcheck
+	}).Return(nil)
+
+	c := &ModelRegistryController{storage: storage, inboxTimeout: 50 * time.Millisecond}
+
+	start := time.Now()
+	assert.NoError(t, c.sync(obj))
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.False(t, obj.Status.Inbox.Ready)
+	assert.Contains(t, obj.Status.Inbox.Message, "did not answer")
+
+	stuck := obj.Status.Inbox
+
+	// While the first pass is stuck, later reconciles neither wait nor start
+	// another one, and the reported status stands.
+	for range 3 {
+		start = time.Now()
+		assert.NoError(t, c.sync(obj))
+		assert.Less(t, time.Since(start), 40*time.Millisecond)
+		assert.Equal(t, stuck, obj.Status.Inbox)
+	}
+
+	assert.Equal(t, int32(1), registry.ensures.Load())
+
+	close(registry.release)
+	assert.Eventually(t, func() bool {
+		c.inboxMu.Lock()
+		task := c.inboxTasks[1]
+		c.inboxMu.Unlock()
+
+		select {
+		case <-task.done:
+			return true
+		default:
+			return false
+		}
+	}, 5*time.Second, 5*time.Millisecond)
+
+	// The finished pass is collected, and the next reconcile starts a new one.
+	assert.NoError(t, c.sync(obj))
+	assert.Equal(t, &v1.ModelRegistryInboxStatus{Ready: true}, obj.Status.Inbox)
+
+	assert.NoError(t, c.sync(obj))
+	assert.Equal(t, int32(2), registry.ensures.Load())
 }

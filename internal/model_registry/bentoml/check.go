@@ -190,21 +190,35 @@ func CheckModelDir(ctx context.Context, dir string, opts CheckOptions) (*DirRepo
 		}
 	}
 
+	hasIndex := hasTopLevel(walked, safetensorsIndexName)
+	hasSafetensors := len(walked.safetensors) > 0 || hasIndex
+
+	// Format is only what the directory is shown as; every format present is
+	// checked, so a stray .gguf cannot hide broken safetensors shards.
 	switch {
 	case len(walked.ggufs) > 0:
 		report.Format = FormatGGUF
-		checkGGUF(walked.ggufs, report)
-	case len(walked.safetensors) > 0:
+	case hasSafetensors:
 		report.Format = FormatSafetensors
-		if err := checkSafetensorsDir(ctx, dir, walked, opts.Deep, report); err != nil {
-			return nil, err
-		}
 	case len(walked.bins) > 0:
 		report.Format = FormatBin
-		checkHFCommon(walked, report)
 	default:
 		report.add(SeverityWarning, ProblemNoKnownWeights, "",
 			"no .safetensors, .gguf or pytorch_model*.bin weights found")
+	}
+
+	if len(walked.ggufs) > 0 {
+		checkGGUF(walked.ggufs, report)
+	}
+
+	if hasSafetensors || len(walked.bins) > 0 {
+		checkHFCommon(walked, report)
+	}
+
+	if hasSafetensors {
+		if err := checkSafetensorsDir(ctx, dir, walked, opts.Deep, report); err != nil {
+			return nil, err
+		}
 	}
 
 	return report, nil
@@ -312,8 +326,6 @@ func checkModelYAML(path string) error {
 }
 
 func checkSafetensorsDir(ctx context.Context, dir string, walked *walkResult, deep bool, report *DirReport) error {
-	checkHFCommon(walked, report)
-
 	if hasTopLevel(walked, safetensorsIndexName) {
 		if err := checkSafetensorsIndex(dir, walked, report); err != nil {
 			return err

@@ -131,7 +131,7 @@ func DeleteModel(homePath, modelName, version string) error {
 
 	// Moved out of models/ first, so a listing never sees a half-deleted
 	// version; .staging cleanup collects it if the removal below is cut short.
-	trash, err := moveAside(homePath, versionDir)
+	trash, err := moveToTrash(homePath, versionDir)
 	if err != nil {
 		return errors.Wrapf(err, "remove model %s:%s", lname, lversion)
 	}
@@ -682,13 +682,26 @@ type checksumRecord struct {
 	Hash      string `json:"hash"`
 }
 
+// checksumRelPath is where the checksum record of a model file lives.
+func checksumRelPath(relPath string) string {
+	return filepath.Join(".neutree", "checksums", relPath+".json")
+}
+
+// checksumRecordJSON encodes the sha256 record for data.
+func checksumRecordJSON(data []byte) []byte {
+	sum := sha256.Sum256(data)
+	out, _ := json.Marshal(checksumRecord{Algorithm: "sha256", Hash: hex.EncodeToString(sum[:])})
+
+	return out
+}
+
 // writeChecksumsToTar appends .neutree/checksums/<relpath>.json entries to a tar writer.
 func writeChecksumsToTar(tw *tar.Writer, checksums map[string]string) error {
 	for relPath, hash := range checksums {
 		record := checksumRecord{Algorithm: "sha256", Hash: hash}
 		data, _ := json.Marshal(record)
 
-		entryName := filepath.Join(".neutree", "checksums", relPath+".json")
+		entryName := checksumRelPath(relPath)
 		hdr := &tar.Header{
 			Name:     entryName,
 			Mode:     0o644,
