@@ -81,17 +81,8 @@ func TestFileRegistryGenerationFollowsPublishAndDelete(t *testing.T) {
 	require.NoError(t, os.MkdirAll(src, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(src, "m.gguf"), []byte("GGUF"), 0o644))
 
-	archive, err := bentoml.CreateArchiveWithProgress(src, "m", "v1", nil)
+	_, err = bentoml.PublishModel(home, src, "m", "v1", false)
 	require.NoError(t, err)
-
-	defer os.Remove(archive)
-
-	f, err := os.Open(archive)
-	require.NoError(t, err)
-
-	defer f.Close()
-
-	require.NoError(t, registry.ImportModel(f, "m", "v1", false, nil))
 
 	published, err := reporter.StoreGeneration()
 	require.NoError(t, err)

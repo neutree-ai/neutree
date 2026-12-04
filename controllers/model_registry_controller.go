@@ -1,7 +1,9 @@
 package controllers
 
 import (
+	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/pkg/errors"
@@ -20,6 +22,11 @@ type ModelRegistryController struct {
 	checkedAtWriteInterval time.Duration
 	// now overrides the clock in tests.
 	now func() time.Time
+	// inboxTimeout overrides model_registry.NFSHealthCheckTimeout in tests.
+	inboxTimeout time.Duration
+
+	inboxMu    sync.Mutex
+	inboxTasks map[int]*inboxTask
 
 	syncHandler func(modelRegistry *v1.ModelRegistry) error
 }
@@ -73,6 +80,10 @@ func (c *ModelRegistryController) sync(obj *v1.ModelRegistry) (err error) {
 		// the counters back — PostgREST replaces the whole status column.
 		stats          = currentStats(obj)
 		statsRefreshed bool
+		// inbox starts as the stored one and is written only when this reconcile
+		// learns something new about it; NextStatus carries it forward otherwise.
+		inbox        = currentInbox(obj)
+		inboxChanged bool
 	)
 
 	// Handle deletion early - bypass defer block for already-deleted resources
@@ -93,13 +104,17 @@ func (c *ModelRegistryController) sync(obj *v1.ModelRegistry) (err error) {
 
 		// What is written back, and when, is decided in one place shared with the retry
 		// endpoint.
-		if !model_registry.NeedsStatusWrite(obj.Status, phase, errMessage, statsRefreshed,
+		if !model_registry.NeedsStatusWrite(obj.Status, phase, errMessage, statsRefreshed || inboxChanged,
 			now, c.checkedAtWriteInterval) {
 			return
 		}
 
 		newStatus := model_registry.NextStatus(obj.Status, phase, errMessage, now)
 		newStatus.Stats = stats
+
+		if inboxChanged {
+			newStatus.Inbox = inbox
+		}
 
 		updateErr := c.updateStatus(obj, newStatus)
 		if updateErr != nil {
@@ -148,6 +163,14 @@ func (c *ModelRegistryController) sync(obj *v1.ModelRegistry) (err error) {
 		}
 	}()
 
+	// A store the server cannot write to (root_squash) still serves reads, so an
+	// inbox failure is reported in status.inbox and never fails the registry.
+	if inboxRegistry, ok := modelRegistry.(model_registry.InboxRegistry); ok {
+		if next := c.syncInbox(obj, inboxRegistry); next != nil && (inbox == nil || *inbox != *next) {
+			inbox, inboxChanged = next, true
+		}
+	}
+
 	if err = modelRegistry.HealthyCheck(); err != nil {
 		return errors.Wrapf(err, "health check failed for model registry %s/%s",
 			obj.Metadata.Workspace, obj.Metadata.Name)
@@ -162,6 +185,93 @@ func (c *ModelRegistryController) sync(obj *v1.ModelRegistry) (err error) {
 	}
 
 	return nil
+}
+
+// inboxTask is one EnsureInbox+CleanupInbox pass. On a hard NFS mount it may
+// never return, so it runs apart from the reconcile and at most one per
+// registry exists: later reconciles collect its result instead of piling more
+// stuck goroutines on top of it.
+type inboxTask struct {
+	done   chan struct{}
+	status *v1.ModelRegistryInboxStatus
+}
+
+// syncInbox returns the inbox status this reconcile learned, or nil when an
+// earlier pass is still running and the stored status should stand.
+func (c *ModelRegistryController) syncInbox(obj *v1.ModelRegistry,
+	registry model_registry.InboxRegistry) *v1.ModelRegistryInboxStatus {
+	timeout := c.inboxTimeout
+	if timeout <= 0 {
+		timeout = model_registry.NFSHealthCheckTimeout
+	}
+
+	c.inboxMu.Lock()
+
+	task, running := c.inboxTasks[obj.ID]
+	if !running {
+		task = &inboxTask{done: make(chan struct{})}
+
+		if c.inboxTasks == nil {
+			c.inboxTasks = map[int]*inboxTask{}
+		}
+
+		c.inboxTasks[obj.ID] = task
+
+		go c.runInboxTask(obj.Metadata.Workspace+"/"+obj.Metadata.Name, registry, task)
+	}
+
+	c.inboxMu.Unlock()
+
+	// Only the reconcile that started a pass waits for it; one that finds it
+	// still running would otherwise stall on the same hung export again.
+	if running {
+		select {
+		case <-task.done:
+			c.forgetInboxTask(obj.ID, task)
+
+			return task.status
+		default:
+			return nil
+		}
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-task.done:
+		c.forgetInboxTask(obj.ID, task)
+
+		return task.status
+	case <-timer.C:
+		return &v1.ModelRegistryInboxStatus{Ready: false,
+			Message: fmt.Sprintf("the store did not answer within %s while preparing inbox/", timeout)}
+	}
+}
+
+func (c *ModelRegistryController) forgetInboxTask(id int, task *inboxTask) {
+	c.inboxMu.Lock()
+	defer c.inboxMu.Unlock()
+
+	if c.inboxTasks[id] == task {
+		delete(c.inboxTasks, id)
+	}
+}
+
+func (c *ModelRegistryController) runInboxTask(name string, registry model_registry.InboxRegistry, task *inboxTask) {
+	defer close(task.done)
+
+	task.status = &v1.ModelRegistryInboxStatus{Ready: true}
+
+	if err := registry.EnsureInbox(); err != nil {
+		task.status = &v1.ModelRegistryInboxStatus{Ready: false, Message: err.Error()}
+
+		return
+	}
+
+	if err := registry.CleanupInbox(c.clock()); err != nil {
+		klog.V(4).Infof("inbox cleanup of model registry %s: %v", name, err)
+	}
 }
 
 // syncDeletion drives a registry marked for deletion to its final state. It
@@ -235,6 +345,14 @@ func currentStats(obj *v1.ModelRegistry) *v1.ModelRegistryStats {
 	}
 
 	return obj.Status.Stats
+}
+
+func currentInbox(obj *v1.ModelRegistry) *v1.ModelRegistryInboxStatus {
+	if obj.Status == nil {
+		return nil
+	}
+
+	return obj.Status.Inbox
 }
 
 func currentCheckedAt(obj *v1.ModelRegistry) string {
