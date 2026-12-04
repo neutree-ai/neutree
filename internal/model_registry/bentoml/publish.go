@@ -1,6 +1,7 @@
 package bentoml
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,9 @@ var (
 const (
 	stagingDirName = ".staging"
 	stagingPrefix  = "import-"
+	// replacedPrefix holds the version a forced publish replaces, laid out as
+	// replaced-<uuidv7>/<name>/<version> so cleanup knows where it came from.
+	replacedPrefix = "replaced-"
 
 	// hfCacheDirName is the metadata directory `hf download --local-dir` leaves.
 	hfCacheDirName = ".cache"
@@ -89,10 +93,10 @@ func publishModel(homePath, srcDir, name, version string, size int64, force bool
 
 	meta, restore, err := writePublishedModelYAML(srcDir, name, version, size)
 	if err == nil {
-		err = os.Chmod(srcDir, 0o755)
+		err = ensureReadable(srcDir)
 	}
 
-	var aside string
+	var aside backup
 	if err == nil && force {
 		aside, err = moveAside(homePath, finalDir)
 	}
@@ -110,25 +114,27 @@ func publishModel(homePath, srcDir, name, version string, size int64, force bool
 	if err != nil {
 		restore()
 
-		if aside != "" {
-			if backErr := os.Rename(aside, finalDir); backErr != nil {
-				klog.Errorf("failed to put model %s:%s back from %s: %v", lname, lversion, aside, backErr)
+		if aside.dir != "" {
+			if backErr := os.Rename(aside.dir, finalDir); backErr != nil {
+				klog.Errorf("failed to put model %s:%s back from %s: %v", lname, lversion, aside.dir, backErr)
+			} else {
+				_ = os.RemoveAll(aside.root)
 			}
 		}
 
 		return nil, errors.Wrapf(err, "publish model %s:%s", lname, lversion)
 	}
 
-	if aside != "" {
-		if rmErr := os.RemoveAll(aside); rmErr != nil {
+	if aside.root != "" {
+		if rmErr := os.RemoveAll(aside.root); rmErr != nil {
 			// .staging cleanup in the registry controller collects it later.
-			klog.Warningf("failed to remove replaced model %s:%s at %s: %v", lname, lversion, aside, rmErr)
+			klog.Warningf("failed to remove replaced model %s:%s at %s: %v", lname, lversion, aside.root, rmErr)
 		}
 	}
 
 	MarkStoreChanged(homePath)
 
-	if !shouldMoveLatest(modelDir, lversion, aside != "") {
+	if !shouldMoveLatest(modelDir, lversion, aside.dir != "") {
 		return meta, nil
 	}
 
@@ -155,28 +161,93 @@ func shouldMoveLatest(modelDir, version string, replaced bool) bool {
 	return pointed == "" || pointed == version
 }
 
-// moveAside renames an existing version into .staging/, outside models/ so it
-// is never listed. It returns "" when there was nothing to move.
-func moveAside(homePath, finalDir string) (string, error) {
-	staging, err := newStagingPath(homePath)
+// ensureReadable makes sure readers that are neither the owner nor the group,
+// such as a squashed client mounting the export, can traverse srcDir. A
+// directory that already allows it is left alone: under root_squash the server
+// may write an operator's directory through its group or ACL but not chmod it.
+func ensureReadable(srcDir string) error {
+	info, err := os.Stat(srcDir)
+	if err != nil {
+		return err
+	}
+
+	if info.Mode().Perm()&0o005 == 0o005 {
+		return nil
+	}
+
+	if err := os.Chmod(srcDir, info.Mode().Perm()|0o055); err != nil {
+		return errors.Wrap(err, "the directory is not readable by others and cannot be made so; run chmod go+rx on it")
+	}
+
+	return nil
+}
+
+// backup is a version moved aside by a forced publish: dir is the version
+// itself, root the replaced-<uuidv7> entry that holds it.
+type backup struct {
+	root string
+	dir  string
+}
+
+// moveAside renames an existing version to .staging/replaced-<uuidv7>/<name>/<version>,
+// outside models/ so it is never listed. It returns a zero backup when there
+// was nothing to move.
+func moveAside(homePath, finalDir string) (backup, error) {
+	rel, err := filepath.Rel(filepath.Join(homePath, "models"), finalDir)
+	if err != nil {
+		return backup{}, err
+	}
+
+	root, err := newStagingEntry(homePath, replacedPrefix)
+	if err != nil {
+		return backup{}, err
+	}
+
+	dir := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return backup{}, errors.Wrap(err, "create backup directory")
+	}
+
+	if err := os.Rename(finalDir, dir); err != nil {
+		_ = os.RemoveAll(root)
+
+		if os.IsNotExist(err) {
+			return backup{}, nil
+		}
+
+		return backup{}, errors.Wrap(err, "move the existing version aside")
+	}
+
+	return backup{root: root, dir: dir}, nil
+}
+
+// moveToTrash renames dir to a disposable .staging/import-<uuidv7> entry. It
+// returns "" when there was nothing to move.
+func moveToTrash(homePath, dir string) (string, error) {
+	trash, err := newStagingPath(homePath)
 	if err != nil {
 		return "", err
 	}
 
-	if err := os.Rename(finalDir, staging); err != nil {
+	if err := os.Rename(dir, trash); err != nil {
 		if os.IsNotExist(err) {
 			return "", nil
 		}
 
-		return "", errors.Wrap(err, "move the existing version aside")
+		return "", errors.Wrap(err, "move the version out of models/")
 	}
 
-	return staging, nil
+	return trash, nil
 }
 
-// newStagingPath names a .staging/import-<uuidv7> entry; the UUID carries its
-// creation time, which residue cleanup reads instead of trusting mtimes.
+// newStagingPath names a disposable .staging/import-<uuidv7> entry.
 func newStagingPath(homePath string) (string, error) {
+	return newStagingEntry(homePath, stagingPrefix)
+}
+
+// newStagingEntry names .staging/<prefix><uuidv7>; the UUID carries its
+// creation time, which residue cleanup reads instead of trusting mtimes.
+func newStagingEntry(homePath, prefix string) (string, error) {
 	root := filepath.Join(homePath, stagingDirName)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", errors.Wrap(err, "create staging directory")
@@ -187,13 +258,16 @@ func newStagingPath(homePath string) (string, error) {
 		return "", err
 	}
 
-	return filepath.Join(root, stagingPrefix+id.String()), nil
+	return filepath.Join(root, prefix+id.String()), nil
 }
 
 // writePublishedModelYAML generates or completes srcDir/model.yaml and returns
 // a function that puts back what was there before. size < 0 measures srcDir.
+// A checksum record for model.yaml is kept in step with it; none is created,
+// since the downloader only verifies files that have one.
 func writePublishedModelYAML(srcDir, name, version string, size int64) (*ModelYAML, func(), error) {
 	path := filepath.Join(srcDir, ModelYAMLFileName)
+	sumPath := filepath.Join(srcDir, checksumRelPath(ModelYAMLFileName))
 	noop := func() {}
 
 	existing, err := os.ReadFile(path)
@@ -212,24 +286,50 @@ func writePublishedModelYAML(srcDir, name, version string, size int64) (*ModelYA
 		return nil, noop, errors.Wrap(ErrInvalidArgument, err.Error())
 	}
 
+	if bytes.Equal(existing, rendered) {
+		return meta, noop, nil
+	}
+
+	existingSum, err := os.ReadFile(sumPath)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, noop, errors.Wrap(err, "read model.yaml checksum")
+	}
+
 	if err := writeFileAtomic(path, rendered); err != nil {
 		return nil, noop, errors.Wrap(err, "write model.yaml")
 	}
 
 	restore := func() {
-		var restoreErr error
-		if existing == nil {
-			restoreErr = os.Remove(path)
-		} else {
-			restoreErr = writeFileAtomic(path, existing)
-		}
+		restoreFile(path, existing)
 
-		if restoreErr != nil {
-			klog.Warningf("failed to restore %s: %v", path, restoreErr)
+		if existingSum != nil {
+			restoreFile(sumPath, existingSum)
+		}
+	}
+
+	if existingSum != nil {
+		if err := writeFileAtomic(sumPath, checksumRecordJSON(rendered)); err != nil {
+			restore()
+
+			return nil, noop, errors.Wrap(err, "write model.yaml checksum")
 		}
 	}
 
 	return meta, restore, nil
+}
+
+// restoreFile puts back what path held; nil means it did not exist.
+func restoreFile(path string, data []byte) {
+	var err error
+	if data == nil {
+		err = os.Remove(path)
+	} else {
+		err = writeFileAtomic(path, data)
+	}
+
+	if err != nil {
+		klog.Warningf("failed to restore %s: %v", path, err)
+	}
 }
 
 func writeLatest(modelDir, version string) error {

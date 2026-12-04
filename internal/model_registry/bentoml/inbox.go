@@ -35,6 +35,9 @@ const (
 	// legitimately run for hours.
 	StaleClaimAge   = 10 * time.Minute
 	StaleStagingAge = 24 * time.Hour
+	// A forced publish holds a backup only between two renames, so one this old
+	// was left by a crashed server.
+	StaleBackupAge = 10 * time.Minute
 )
 
 var (
@@ -403,8 +406,10 @@ func createdAt(id uuid.UUID) (time.Time, bool) {
 }
 
 // CleanupResidue undoes what a crashed import left behind: claims older than
-// StaleClaimAge go back to inbox/ (or .failed/), staging entries older than
-// StaleStagingAge are deleted. Ages come from the v7 ids in the names, not from
+// StaleClaimAge go back to inbox/ (or .failed/), backups of replaced versions
+// older than StaleBackupAge go back to models/ when nothing took their place
+// and are deleted otherwise, and staging entries older than StaleStagingAge
+// are deleted. Ages come from the v7 ids in the names, not from
 // mtimes, which a claim or a slow copy does not move. Every step is a rename or
 // a delete that a concurrent cleaner can only lose, so two replicas are safe.
 func CleanupResidue(homePath string, now time.Time) error {
@@ -441,7 +446,17 @@ func CleanupResidue(homePath string, now time.Time) error {
 	}
 
 	for _, d := range staged {
-		if !strings.HasPrefix(d.Name(), stagingPrefix) || !stagingIsStale(homePath, d, now) {
+		if strings.HasPrefix(d.Name(), replacedPrefix) {
+			if stagingIsStale(homePath, d, replacedPrefix, StaleBackupAge, now) {
+				if err := settleBackup(homePath, filepath.Join(homePath, stagingDirName, d.Name())); err != nil {
+					errs = append(errs, err.Error())
+				}
+			}
+
+			continue
+		}
+
+		if !strings.HasPrefix(d.Name(), stagingPrefix) || !stagingIsStale(homePath, d, stagingPrefix, StaleStagingAge, now) {
 			continue
 		}
 
@@ -464,16 +479,82 @@ func CleanupResidue(homePath string, now time.Time) error {
 
 // stagingIsStale prefers the v7 id; entries named before ids carried a time
 // fall back to their mtime.
-func stagingIsStale(homePath string, d fs.DirEntry, now time.Time) bool {
-	if id, err := uuid.Parse(strings.TrimPrefix(d.Name(), stagingPrefix)); err == nil {
+func stagingIsStale(homePath string, d fs.DirEntry, prefix string, age time.Duration, now time.Time) bool {
+	if id, err := uuid.Parse(strings.TrimPrefix(d.Name(), prefix)); err == nil {
 		if at, ok := createdAt(id); ok {
-			return now.Sub(at) >= StaleStagingAge
+			return now.Sub(at) >= age
 		}
 	}
 
 	info, err := os.Lstat(filepath.Join(homePath, stagingDirName, d.Name()))
 
-	return err == nil && now.Sub(info.ModTime()) >= StaleStagingAge
+	return err == nil && now.Sub(info.ModTime()) >= age
+}
+
+// settleBackup handles one replaced-<id>/<name>/<version> entry. The backup is
+// the only copy when the publish died before its new version arrived, so it is
+// put back if models/<name>/<version> is still free and deleted only when the
+// slot is taken. An entry whose layout is not understood is left alone.
+func settleBackup(homePath, root string) error {
+	names, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+
+	for _, n := range names {
+		versions, err := os.ReadDir(filepath.Join(root, n.Name()))
+		if err != nil {
+			return err
+		}
+
+		for _, v := range versions {
+			if err := restoreBackup(homePath, filepath.Join(root, n.Name(), v.Name()), n.Name(), v.Name()); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := os.RemoveAll(root); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+
+	return nil
+}
+
+func restoreBackup(homePath, dir, name, version string) error {
+	lname, lversion, err := ValidateNameVersion(name, version)
+	if err != nil || lname != name || lversion != version {
+		return errors.Errorf("unexpected backup layout at %s", dir)
+	}
+
+	target := ModelDir(homePath, name, version)
+	if exists(target) {
+		return nil
+	}
+
+	modelDir := filepath.Dir(target)
+	if err := os.MkdirAll(modelDir, 0o755); err != nil {
+		return err
+	}
+
+	if err := os.Rename(dir, target); err != nil {
+		if os.IsExist(err) {
+			return nil
+		}
+
+		return errors.Wrapf(err, "restore %s to %s", dir, target)
+	}
+
+	if latest, err := readLatest(modelDir); err == nil && latest == "" {
+		if err := writeLatest(modelDir, version); err != nil {
+			klog.Warningf("restored %s but could not set latest: %v", target, err)
+		}
+	}
+
+	MarkStoreChanged(homePath)
+	klog.Infof("restored replaced model %s:%s from %s", name, version, dir)
+
+	return nil
 }
 
 // IsPermission reports a failure the store's ownership or export options

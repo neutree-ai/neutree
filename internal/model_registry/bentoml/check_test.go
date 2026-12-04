@@ -51,6 +51,40 @@ func TestCheckModelDir(t *testing.T) {
 			errors: []string{ProblemShardMissing},
 		},
 		{
+			name: "index whose shards are all missing",
+			build: func(t *testing.T, dir string) {
+				writeHFSharded(t, dir, 2)
+				require.NoError(t, os.Remove(filepath.Join(dir, "model-00001-of-00002.safetensors")))
+				require.NoError(t, os.Remove(filepath.Join(dir, "model-00002-of-00002.safetensors")))
+			},
+			format: FormatSafetensors,
+			errors: []string{ProblemShardMissing},
+		},
+		{
+			name: "a GGUF file does not hide a truncated safetensors shard",
+			build: func(t *testing.T, dir string) {
+				writeHFSharded(t, dir, 2)
+				writeFile(t, filepath.Join(dir, "extra-q4.gguf"), []byte("GGUF"))
+				shard := filepath.Join(dir, "model-00002-of-00002.safetensors")
+				info, err := os.Stat(shard)
+				require.NoError(t, err)
+				require.NoError(t, os.Truncate(shard, info.Size()-10))
+			},
+			format:    FormatGGUF,
+			errors:    []string{ProblemShardTruncated},
+			shallowOK: true,
+		},
+		{
+			name: "a GGUF file does not hide a missing safetensors shard",
+			build: func(t *testing.T, dir string) {
+				writeHFSharded(t, dir, 2)
+				writeFile(t, filepath.Join(dir, "extra-q4.gguf"), []byte("GGUF"))
+				require.NoError(t, os.Remove(filepath.Join(dir, "model-00001-of-00002.safetensors")))
+			},
+			format: FormatGGUF,
+			errors: []string{ProblemShardMissing},
+		},
+		{
 			name: "unparseable index",
 			build: func(t *testing.T, dir string) {
 				writeHFSharded(t, dir, 2)

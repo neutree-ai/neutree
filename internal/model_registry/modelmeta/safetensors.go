@@ -76,12 +76,25 @@ func ReadSafetensorsHeader(r io.Reader, size int64) (*SafetensorsHeader, error) 
 		return nil, errors.Wrap(err, "read header")
 	}
 
-	var tensors map[string]SafetensorsTensor
-	if err := json.Unmarshal(raw, &tensors); err != nil {
+	// __metadata__ is free-form string->string and may use keys such as "shape",
+	// so it is dropped before the entries are decoded as tensors.
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
 		return nil, &SafetensorsFormatError{Reason: fmt.Sprintf("header is not valid JSON: %v", err)}
 	}
 
-	delete(tensors, metadataKey)
+	delete(entries, metadataKey)
+
+	tensors := make(map[string]SafetensorsTensor, len(entries))
+
+	for name, entry := range entries {
+		var tensor SafetensorsTensor
+		if err := json.Unmarshal(entry, &tensor); err != nil {
+			return nil, &SafetensorsFormatError{Reason: fmt.Sprintf("tensor %q is not valid: %v", name, err)}
+		}
+
+		tensors[name] = tensor
+	}
 
 	return &SafetensorsHeader{Len: headerLen, Tensors: tensors}, nil
 }

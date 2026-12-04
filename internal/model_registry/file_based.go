@@ -24,7 +24,9 @@ import (
 // readmeFileName is the model card a private registry serves verbatim.
 const readmeFileName = "README.md"
 
-const nfsHealthCheckTimeout = time.Minute
+// NFSHealthCheckTimeout bounds how long a reconcile waits on a store that may
+// hang: with a hard mount an unreachable export blocks file calls indefinitely.
+const NFSHealthCheckTimeout = time.Minute
 
 func convertBentoMLModelsToGeneralModels(bentomlModels []bentoml.Model, options ListOption) *ModelPage {
 	// Convert to GeneralModel format
@@ -443,7 +445,7 @@ func (n *nfsFile) HealthyCheck() error {
 		return errors.Errorf("NFS mount %s to %s does not exist", n.nfsServerPath, n.path)
 	}
 
-	if _, err := bentoml.ListModelsWithTimeout(n.path, nfsHealthCheckTimeout); err != nil {
+	if _, err := bentoml.ListModelsWithTimeout(n.path, NFSHealthCheckTimeout); err != nil {
 		return errors.Wrapf(err, "failed to list models at NFS path %s", n.path)
 	}
 
