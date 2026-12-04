@@ -106,7 +106,9 @@ type ModelRegistry interface {
 	// be collapsed.
 	GetReadme(name, version string) (*Readme, error)
 	DeleteModel(name, version string) error
-	ImportModel(reader io.Reader, name, version string, progress io.Writer) error
+	// ImportModel publishes a pushed archive. An existing version is refused
+	// unless force is set; whether it may be replaced is the caller's check.
+	ImportModel(reader io.Reader, name, version string, force bool, progress io.Writer) error
 	ExportModel(name, version, outputPath string) error
 	GetModelPath(name, version string) (string, error)
 	// SetManualModelInfo records the model info fields a user filled in by hand,

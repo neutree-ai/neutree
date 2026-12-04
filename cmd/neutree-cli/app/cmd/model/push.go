@@ -24,6 +24,7 @@ func NewPushCmd() *cobra.Command {
 	var labelsFlag []string
 	var localNFSPath string
 	var skipLocalNFSMountCheck bool
+	var force bool
 
 	cmd := &cobra.Command{
 		Use:          "push [local_model_path]",
@@ -49,8 +50,10 @@ func NewPushCmd() *cobra.Command {
 				return fmt.Errorf("invalid model name: %w", err)
 			}
 
-			if version == v1.LatestVersion {
-				return fmt.Errorf("cannot use 'latest' as version, please specify a concrete version or leave it empty for auto-generation")
+			if version != "" {
+				if err := v1.ValidateModelVersion(version); err != nil {
+					return fmt.Errorf("invalid model version: %w", err)
+				}
 			}
 
 			// Auto‑generate version if not provided
@@ -132,12 +135,16 @@ func NewPushCmd() *cobra.Command {
 							"to the model registry export root, or inference nodes may not see the model.")
 				}
 
+				if err := refuseReplacingInUse(c, force, modelName, version); err != nil {
+					return err
+				}
+
 				importBar, err := newLocalNFSImportProgressBar(modelPath)
 				if err != nil {
 					return err
 				}
 
-				if err := cliModel.ImportArchiveToLocalNFS(localNFSPath, modelPath, modelName, version, importBar); err != nil {
+				if err := cliModel.ImportArchiveToLocalNFS(localNFSPath, modelPath, modelName, version, force, importBar); err != nil {
 					return err
 				}
 
@@ -163,7 +170,7 @@ func NewPushCmd() *cobra.Command {
 
 			// Upload with progress
 			uploadBar := progressbar.DefaultBytes(fileInfo.Size(), "Uploading model")
-			importProgressReader, err := c.Models.PushWithProgress(workspace, registry, modelPath, modelName, version, description, labels, uploadBar)
+			importProgressReader, err := c.Models.PushWithProgress(workspace, registry, modelPath, modelName, version, description, labels, force, uploadBar)
 			if err != nil {
 				return fmt.Errorf("failed to push model: %w", err)
 			}
@@ -194,6 +201,8 @@ func NewPushCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&description, "description", "d", "", "Description of the model")
 	cmd.Flags().StringSliceVarP(&labelsFlag, "label", "l", nil, "Labels in the format key=value")
 	cmd.Flags().StringVar(&localNFSPath, "local-nfs-path", "", "Path to a pre-mounted NFS ModelRegistry root for direct local import")
+	cmd.Flags().BoolVar(&force, "force", false,
+		"Replace the version if it already exists; refused while an endpoint uses it")
 	cmd.Flags().BoolVar(&skipLocalNFSMountCheck, "skip-local-nfs-mount-check", false,
 		"Skip NFS mount/source validation for --local-nfs-path when running on the NFS server export path")
 
@@ -202,6 +211,26 @@ func NewPushCmd() *cobra.Command {
 	}
 
 	return cmd
+}
+
+// refuseReplacingInUse applies, for a forced direct push that writes the store
+// itself, the in-use check the server applies to forced uploads.
+func refuseReplacingInUse(c *client.Client, force bool, modelName, version string) error {
+	if !force {
+		return nil
+	}
+
+	users, err := c.Models.EndpointsUsing(workspace, registry, strings.ToLower(modelName), strings.ToLower(version))
+	if err != nil {
+		return fmt.Errorf("failed to check whether %s:%s is in use: %w", modelName, version, err)
+	}
+
+	if len(users) > 0 {
+		return fmt.Errorf("model %s:%s is used by endpoint(s) %s and cannot be replaced",
+			modelName, version, strings.Join(users, ", "))
+	}
+
+	return nil
 }
 
 func newLocalNFSImportProgressBar(modelPath string) (io.Writer, error) {

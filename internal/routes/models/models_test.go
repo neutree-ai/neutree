@@ -788,7 +788,7 @@ func TestUploadModel_InvalidName(t *testing.T) {
 	//
 	// What still holds, and is what this test is for, is that an invalid name is
 	// answered with its own 400 and never reaches the import.
-	mockModelRegistry.AssertNotCalled(t, "ImportModel", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	mockModelRegistry.AssertNotCalled(t, "ImportModel", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
 func TestFinalizeModel_RejectsMissingVersion(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -215,11 +216,16 @@ func truncateUTF8(content []byte, limit int) []byte {
 }
 
 func (s *bentomlStore) DeleteModel(name, version string) error {
-	return bentoml.DeleteModel(s.path, name, version)
+	err := bentoml.DeleteModel(s.path, name, version)
+	if errors.Is(err, bentoml.ErrModelNotFound) {
+		return errors.Wrap(ErrNotFound, err.Error())
+	}
+
+	return err
 }
 
-func (s *bentomlStore) ImportModel(reader io.Reader, name, version string, progress io.Writer) error {
-	return bentoml.ImportModel(s.path, reader, name, version, true, progress)
+func (s *bentomlStore) ImportModel(reader io.Reader, name, version string, force bool, progress io.Writer) error {
+	return bentoml.ImportModel(s.path, reader, name, version, force, progress)
 }
 
 func (s *bentomlStore) ExportModel(name, version, outputPath string) error {
@@ -228,6 +234,10 @@ func (s *bentomlStore) ExportModel(name, version, outputPath string) error {
 
 func (s *bentomlStore) GetModelPath(name, version string) (string, error) {
 	return bentoml.GetModelPath(s.path, name, version)
+}
+
+func (s *bentomlStore) StoreGeneration() (string, error) {
+	return bentoml.StoreGeneration(s.path)
 }
 
 func (s *bentomlStore) CollectUsage() (*RegistryUsage, error) {
@@ -395,8 +405,13 @@ func (n *nfsFile) GetReadme(name, version string) (*Readme, error) {
 // what it appeared to be. A file that vanished mid-read, or a model that is
 // suddenly not found, is a different answer depending on whether the mount is
 // still there — and "the model does not exist" is the wrong thing to tell a user
-// whose storage dropped out.
+// whose storage dropped out. ESTALE is unavailable storage too: the mount is
+// still listed, but the export behind it was revoked or replaced.
 func (n *nfsFile) explainStorageFailure(err error) error {
+	if errors.Is(err, syscall.ESTALE) {
+		return errors.Wrap(ErrStorageUnavailable, err.Error())
+	}
+
 	if mountErr := n.checkMount(); mountErr != nil {
 		return mountErr
 	}
