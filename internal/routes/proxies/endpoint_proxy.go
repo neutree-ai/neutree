@@ -19,7 +19,7 @@ func RegisterEndpointRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFun
 	proxyGroup.Use(middlewares...)
 
 	handler := CreateStructProxyHandler[v1.Endpoint](proxyGroup, deps, storage.ENDPOINT_TABLE)
-	endpointValidation := validateEndpoint(deps.Storage, deps.KVCacheProviders)
+	endpointValidation := validateEndpoint(deps.StorageAccessURL, deps.Storage, deps.KVCacheProviders)
 
 	// Only register allowed methods
 	proxyGroup.GET("", handler)

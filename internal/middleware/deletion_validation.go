@@ -24,7 +24,15 @@ func (e *DeletionError) Error() string {
 
 type DeletionValidatorFunc func(workspace, name string) error
 
-func DeletionValidation(tableName string, validatorFunc DeletionValidatorFunc) gin.HandlerFunc {
+// DeletionTargetResolver returns the workspace and name of the row a soft
+// delete targets. When ok is false it has already rejected the request.
+type DeletionTargetResolver func(c *gin.Context) (workspace, name string, ok bool)
+
+// DeletionValidation names the target with resolve rather than the request
+// body: the body can name any row, including one the caller cannot see.
+func DeletionValidation(
+	tableName string, resolve DeletionTargetResolver, validatorFunc DeletionValidatorFunc,
+) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPatch {
 			c.Next()
@@ -44,11 +52,8 @@ func DeletionValidation(tableName string, validatorFunc DeletionValidatorFunc) g
 			return
 		}
 
-		workspace, name, err := request.ExtractResourceIdentifiers(bodyCtx.BodyMap)
-		if err != nil {
-			klog.Infof("Could not extract resource identifiers: %v, skipping validation", err)
-			c.Next()
-
+		workspace, name, ok := resolve(c)
+		if !ok {
 			return
 		}
 

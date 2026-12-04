@@ -58,6 +58,7 @@ func RegisterRoleRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc, d
 
 	deletionValidation := middleware.DeletionValidation(
 		storage.ROLE_TABLE,
+		deletionTarget(deps.StorageAccessURL, storage.ROLE_TABLE, "role"),
 		validateRoleDeletion(deps.Storage),
 	)
 	handler := CreateStructProxyHandler[v1.Role](proxyGroup, deps, storage.ROLE_TABLE)

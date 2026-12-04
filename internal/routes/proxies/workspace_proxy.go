@@ -128,6 +128,7 @@ func RegisterWorkspaceRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFu
 
 	deletionValidation := middleware.DeletionValidation(
 		storage.WORKSPACE_TABLE,
+		deletionTarget(deps.StorageAccessURL, storage.WORKSPACE_TABLE, "workspace"),
 		validateWorkspaceDeletion(deps.Storage),
 	)
 	handler := CreateStructProxyHandler[v1.Workspace](proxyGroup, deps, storage.WORKSPACE_TABLE)
