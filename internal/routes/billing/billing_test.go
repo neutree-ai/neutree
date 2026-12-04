@@ -662,3 +662,87 @@ func TestExportMatchesDetail(t *testing.T) {
 	require.NoError(t, writeRows(cw, nil))
 	assert.Equal(t, utf8BOM+strings.Join(costcsv.Header, ",")+"\n", buf.String(), "an empty export still has the header")
 }
+
+func TestQuery_ScopePassedToTheRPC(t *testing.T) {
+	e, pg, _ := storyServer(t)
+	user, sa := "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+
+	w := get(t, e, "/api/v1/billing/cost?from=2000-01-01&to=2000-01-02&dimension=breakdown&team=t1&org_unit=rd"+
+		"&direct=true&user_id="+user+"&service_account_id="+sa)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Len(t, pg.calls, 1)
+
+	for k, v := range map[string]any{
+		"p_team": "t1", "p_org_unit": "rd", "p_direct": true, "p_user_id": user, "p_service_account_id": sa,
+		"p_dimension": "breakdown",
+	} {
+		assert.Equal(t, v, pg.calls[0][k], k)
+	}
+
+	var out client.CostSummaryResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+	assert.Equal(t, "rd", out.OrgUnit)
+	assert.True(t, out.Direct)
+}
+
+func TestQuery_ScopeRefused(t *testing.T) {
+	e, pg, _ := storyServer(t)
+
+	for name, q := range map[string]string{
+		"bad user id":           "user_id=x",
+		"bad application id":    "service_account_id=x",
+		"bad direct":            "org_unit=rd&direct=maybe",
+		"direct without a unit": "direct=true",
+		"bad top":               "top=0",
+	} {
+		w := get(t, e, "/api/v1/billing/cost?from=2026-11-01&to=2026-11-02&"+q)
+		assert.Equal(t, http.StatusBadRequest, w.Code, name)
+	}
+
+	assert.Empty(t, pg.calls)
+}
+
+func TestSummary_TrendKeepsTheTopKeysPerCurrency(t *testing.T) {
+	// Unified 2 CNY on endpoint/qwen, 4 USD on external-endpoint/gpt.
+	cny := func(date, key string, tokens int64) map[string]any {
+		return row(date, "ws", "endpoint", "ep", "m", key, true, 1, tokens, tokens, 0, 0)
+	}
+	usd := func(date, key string, tokens int64) map[string]any {
+		return row(date, "ws", "external-endpoint", "ext", "m", key, true, 1, tokens, tokens, 0, 0)
+	}
+	pg := &fakePostgREST{rows: map[string]string{"breakdown": rowsJSON(
+		cny("2026-11-01", "a", 3_000_000), cny("2026-11-02", "a", 1_000_000),
+		cny("2026-11-01", "b", 2_000_000), cny("2026-11-02", "c", 1_000_000), cny("2026-11-02", "d", 500_000),
+		usd("2026-11-02", "d", 1_000_000),
+	)}}
+	st := &fakeStorage{
+		metered: `[{"workspace":"ws","endpoint_type":"endpoint","endpoint_name":"ep","model":"m"},
+			{"workspace":"ws","endpoint_type":"external-endpoint","endpoint_name":"ext","model":"m"}]`,
+		prices: `[{"workspace":"ws","endpoint_type":"endpoint","endpoint_name":"ep","model":"m","version":1,"currency":"CNY",
+			"mode":"unified","unified":2,"effective_from":"2026-01-01","enabled":true},
+			{"workspace":"ws","endpoint_type":"external-endpoint","endpoint_name":"ext","model":"m","version":1,"currency":"USD",
+			"mode":"unified","unified":4,"effective_from":"2026-01-01","enabled":true}]`,
+	}
+	e := newTestServer(t, pg, st)
+
+	w := get(t, e, "/api/v1/billing/cost?from=2026-11-01&to=2026-11-02&dimension=breakdown&top=2")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	var out client.CostSummaryResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+	require.Len(t, out.Trend, 2)
+
+	assert.Equal(t, client.CostTrend{Currency: "CNY", Series: []client.CostTrendSeries{
+		{Key: "a", Label: "a", Amount: "8.00000000", Days: map[string]string{"2026-11-01": "6.00000000", "2026-11-02": "2.00000000"}},
+		{Key: "b", Label: "b", Amount: "4.00000000", Days: map[string]string{"2026-11-01": "4.00000000"}},
+		{Key: client.CostKeyOther, Amount: "3.00000000", Days: map[string]string{"2026-11-02": "3.00000000"}, OtherKeys: 2},
+	}}, out.Trend[0])
+	// Each currency ranks its own keys; they are never added together.
+	assert.Equal(t, client.CostTrend{Currency: "USD", Series: []client.CostTrendSeries{
+		{Key: "d", Label: "d", Amount: "4.00000000", Days: map[string]string{"2026-11-02": "4.00000000"}},
+	}}, out.Trend[1])
+
+	// No top, no trend.
+	w = get(t, e, "/api/v1/billing/cost?from=2026-11-01&to=2026-11-02&dimension=breakdown")
+	assert.NotContains(t, w.Body.String(), `"trend"`)
+}

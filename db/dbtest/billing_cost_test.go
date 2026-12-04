@@ -35,16 +35,25 @@ func costOrgUnits(t *testing.T, db *sql.DB, f *costFixture, units ...[2]string) 
 	t.Helper()
 
 	source := newOrgName("cost-src")
-	tx, err := db.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustTxExec(t, tx, `SET LOCAL session_replication_role = replica`)
-	mustTxExec(t, tx, `
-		INSERT INTO api.identity_sources (api_version, kind, metadata)
-		VALUES ('v1', 'IdentitySource', ROW($1, NULL, NULL, NULL, now(), now(), NULL, NULL)::api.metadata)`, source)
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
+
+	// Units added under an earlier one join its tree, so its source.
+	if parent := units[0][1]; f.units[parent] != 0 {
+		if err := db.QueryRow(`SELECT (spec).identity_source FROM api.org_units WHERE id = $1`,
+			f.units[parent]).Scan(&source); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustTxExec(t, tx, `SET LOCAL session_replication_role = replica`)
+		mustTxExec(t, tx, `
+			INSERT INTO api.identity_sources (api_version, kind, metadata)
+			VALUES ('v1', 'IdentitySource', ROW($1, NULL, NULL, NULL, now(), now(), NULL, NULL)::api.metadata)`, source)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	for _, u := range units {
@@ -576,6 +585,9 @@ func TestCostUsage_Rows(t *testing.T) {
 		for _, q := range []string{
 			`SELECT * FROM api.readable_group_usage('1970-01-01', '2999-12-31')`,
 			`SELECT api.cost_dimension_label('team', 'x')`,
+			`SELECT api.cost_breakdown_key(NULL, NULL, NULL, NULL, FALSE)`,
+			`SELECT api.cost_consumer_key(NULL, NULL)`,
+			`SELECT api.cost_department_key(1, NULL)`,
 		} {
 			_, err := execAs(t, f.db, reader, q)
 			wantErr(t, q, err, "permission denied")
