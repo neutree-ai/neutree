@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	clustervalidation "github.com/neutree-ai/neutree/internal/cluster/validation"
@@ -236,8 +235,7 @@ func prepareClusterValidationInput(c *gin.Context, storageURL string, input *Val
 	if err != nil {
 		var lookupErr *targetLookupError
 		if errors.As(err, &lookupErr) {
-			klog.Warningf("Failed to read the cluster a PATCH targets: %v", err)
-			return lookupErr.validationError()
+			return callerLookupValidationError(err)
 		}
 
 		return clusterPatchValidationResolutionError(err)

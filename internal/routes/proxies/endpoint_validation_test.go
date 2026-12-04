@@ -768,7 +768,7 @@ func TestEndpointValidationRejectsPatchWithInvalidTarget(t *testing.T) {
 				endpoints: []v1.Endpoint{{}, {}},
 			},
 			expectedStatus:    http.StatusBadRequest,
-			expectedCode:      ambiguousBackfillCode,
+			expectedCode:      ambiguousTargetCode,
 			expectedMessage:   "the filters match more than one resource",
 			expectedHint:      "exactly one endpoint",
 			expectedListCalls: 1,
@@ -804,7 +804,6 @@ func TestEndpointValidationRejectsPatchWithInvalidTarget(t *testing.T) {
 			assert.NotContains(t, response.Hint, "vGPU")
 			assert.False(t, handlerCalled)
 			assert.Equal(t, tt.expectedListCalls, tt.clusterStorage.endpointLookups)
-			assert.Zero(t, tt.clusterStorage.endpointListCalls)
 		})
 	}
 }
@@ -1918,17 +1917,14 @@ func occupiedDevice(uuid string, product string, memoryMiB int64, coreUnits int6
 type fakeClusterStorage struct {
 	*storagemocks.MockStorage
 
-	clusters          []v1.Cluster
-	endpoints         []v1.Endpoint
-	listCalls         int
-	endpointListCalls int
+	clusters  []v1.Cluster
+	endpoints []v1.Endpoint
+	listCalls int
 	// endpointLookups counts the PATCH target reads made as the caller.
 	endpointLookups     int
 	endpointLookupFails bool
 	listError           error
-	endpointListError   error
 	listOption          storage.ListOption
-	endpointListOption  storage.ListOption
 	engines             []v1.Engine
 	engineListCalls     int
 	engineListError     error
@@ -2008,17 +2004,6 @@ func (s *fakeClusterStorage) UpdateEndpoint(id string, data *v1.Endpoint) error 
 
 func (s *fakeClusterStorage) GetEndpoint(id string) (*v1.Endpoint, error) {
 	return nil, nil
-}
-
-func (s *fakeClusterStorage) ListEndpoint(option storage.ListOption) ([]v1.Endpoint, error) {
-	s.endpointListCalls++
-	s.endpointListOption = option
-
-	if s.endpointListError != nil {
-		return nil, s.endpointListError
-	}
-
-	return s.endpoints, nil
 }
 
 func TestValidateEndpointResourceShape(t *testing.T) {

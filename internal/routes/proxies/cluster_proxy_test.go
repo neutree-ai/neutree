@@ -193,9 +193,7 @@ func TestValidateClusterSoftDelete(t *testing.T) {
 
 			proxyCalled := false
 			router := gin.New()
-			lookupURL := clusterLookupServer(t, url.Values{"id": {"eq.1"}}, []v1.Cluster{{
-				Metadata: &v1.Metadata{Workspace: "default", Name: "cluster"},
-			}}, nil)
+			lookupURL := softDeleteTargetLookup(t)
 			router.PATCH("/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, lookupURL), func(c *gin.Context) {
 				proxyCalled = true
 
@@ -1298,9 +1296,7 @@ func testValidateClusterAcceleratorVirtualizationBody(t *testing.T) {
 			lookupURL, path := noClusterLookup(t), "/clusters"
 			if tt.countEndpoints {
 				mockStorage.On("Count", storage.ENDPOINT_TABLE, mock.Anything).Return(0, nil).Once()
-				lookupURL = clusterLookupServer(t, url.Values{"id": {"eq.1"}}, []v1.Cluster{{
-					Metadata: &v1.Metadata{Workspace: "default", Name: "cluster"},
-				}}, nil)
+				lookupURL = softDeleteTargetLookup(t)
 				path = "/clusters?id=eq.1"
 			}
 
@@ -2195,9 +2191,7 @@ func testValidateClusterAcceleratorVirtualizationMiddleware(t *testing.T) {
 	t.Run("allows soft delete without validating guarded configuration", func(t *testing.T) {
 		mockStorage := storageMocks.NewMockStorage(t)
 		mockStorage.On("Count", storage.ENDPOINT_TABLE, mock.Anything).Return(0, nil).Once()
-		lookupURL := clusterLookupServer(t, url.Values{"id": {"eq.1"}}, []v1.Cluster{{
-			Metadata: &v1.Metadata{Workspace: "default", Name: "cluster"},
-		}}, nil)
+		lookupURL := softDeleteTargetLookup(t)
 		proxyCalled := false
 		router := gin.New()
 		router.PATCH("/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, lookupURL), func(c *gin.Context) {
@@ -2637,9 +2631,7 @@ func testValidateClusterConfigurationUpdateMiddleware(t *testing.T) {
 	t.Run("skips malformed configuration validation for a soft delete patch", func(t *testing.T) {
 		mockStorage := storageMocks.NewMockStorage(t)
 		mockStorage.On("Count", storage.ENDPOINT_TABLE, mock.Anything).Return(0, nil).Once()
-		lookupURL := clusterLookupServer(t, url.Values{"id": {"eq.1"}}, []v1.Cluster{{
-			Metadata: &v1.Metadata{Workspace: "default", Name: "cluster"},
-		}}, nil)
+		lookupURL := softDeleteTargetLookup(t)
 		proxyCalled := false
 		router := gin.New()
 		router.PATCH("/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, lookupURL), func(c *gin.Context) {
@@ -3307,16 +3299,32 @@ func TestClusterCacheAdmission(t *testing.T) {
 	}
 }
 
-// clusterLookupServer fakes the caller-token lookup of a PATCH target. A
-// non-nil query is checked against the forwarded row filters.
+// clusterLookupServer fakes the caller-token lookup of a PATCH target.
 func clusterLookupServer(t *testing.T, query url.Values, clusters []v1.Cluster, err error) string {
+	t.Helper()
+
+	return lookupServer(t, "/clusters", callerToken, query, clusters, err)
+}
+
+// softDeleteTargetLookup fakes the lookup of cluster default/cluster by id 1.
+func softDeleteTargetLookup(t *testing.T) string {
+	t.Helper()
+
+	return clusterLookupServer(t, url.Values{"id": {"eq.1"}}, []v1.Cluster{{
+		Metadata: &v1.Metadata{Workspace: "default", Name: "cluster"},
+	}}, nil)
+}
+
+// lookupServer fakes a lookup of path made with token. A non-nil query is
+// checked against the forwarded row filters.
+func lookupServer[T any](t *testing.T, path, token string, query url.Values, rows []T, err error) string {
 	t.Helper()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
-		assert.Equal(t, "/clusters", r.URL.Path)
+		assert.Equal(t, path, r.URL.Path)
 
-		if r.Header.Get("Authorization") != "Bearer "+callerToken {
+		if r.Header.Get("Authorization") != "Bearer "+token {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -3330,12 +3338,12 @@ func clusterLookupServer(t *testing.T, query url.Values, clusters []v1.Cluster, 
 			return
 		}
 
-		if clusters == nil {
-			clusters = []v1.Cluster{}
+		if rows == nil {
+			rows = []T{}
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(clusters)
+		_ = json.NewEncoder(w).Encode(rows)
 	}))
 	t.Cleanup(server.Close)
 

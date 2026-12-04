@@ -273,6 +273,25 @@ func TestClusterPatchValidationOnlyResolvesRowsVisibleToCaller(t *testing.T) {
 	}
 }
 
+// servePatchAs serves one PATCH, sent with the authorization header, through the
+// routes register installs.
+func servePatchAs(
+	register func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *Dependencies),
+	middlewares []gin.HandlerFunc, authorization string, deps *Dependencies, path, body string,
+) *closeNotifyRecorder {
+	router := gin.New()
+	register(router.Group("/api/v1"), middlewares, deps)
+
+	req := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", authorization)
+
+	recorder := newCloseNotifyRecorder()
+	router.ServeHTTP(recorder, req)
+
+	return recorder
+}
+
 func TestEndpointPatchOnlyResolvesRowsVisibleToCaller(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -314,7 +333,7 @@ func TestEndpointPatchOnlyResolvesRowsVisibleToCaller(t *testing.T) {
 			rows:       []map[string]interface{}{endpoint(1, "a"), endpoint(3, "a")},
 			path:       "/api/v1/endpoints?metadata->>name=eq.x",
 			wantStatus: http.StatusBadRequest,
-			wantCode:   ambiguousBackfillCode,
+			wantCode:   ambiguousTargetCode,
 		},
 		{
 			name:       "a PATCH without filters is refused",
@@ -334,18 +353,9 @@ func TestEndpointPatchOnlyResolvesRowsVisibleToCaller(t *testing.T) {
 				fake := &fakeRLSPostgrest{rows: tt.rows}
 				upstream := fake.serve(t)
 
-				router := gin.New()
-				RegisterEndpointRoutes(router.Group("/api/v1"), auth.middlewares, &Dependencies{
-					StorageAccessURL: upstream.URL,
-					Storage:          storageMock,
-				})
-
-				req := httptest.NewRequest(http.MethodPatch, tt.path, strings.NewReader(`{"metadata":{"name":"x","labels":{"k":"v"}}}`))
-				req.Header.Set("Content-Type", "application/json")
-				req.Header.Set("Authorization", auth.header)
-
-				recorder := newCloseNotifyRecorder()
-				router.ServeHTTP(recorder, req)
+				recorder := servePatchAs(RegisterEndpointRoutes, auth.middlewares, auth.header,
+					&Dependencies{StorageAccessURL: upstream.URL, Storage: storageMock},
+					tt.path, `{"metadata":{"name":"x","labels":{"k":"v"}}}`)
 
 				require.Equal(t, tt.wantStatus, recorder.ResponseRecorder.Code, recorder.Body.String())
 				assert.Equal(t, tt.wantPatched, fake.patched.Load() == 1)
@@ -488,14 +498,14 @@ func TestSoftDeleteChecksOnlyTargetsVisibleToCaller(t *testing.T) {
 			rows:       []map[string]interface{}{row(1, "a"), row(3, "a")},
 			path:       "?metadata->>name=eq.x",
 			wantStatus: http.StatusBadRequest,
-			wantCode:   ambiguousBackfillCode,
+			wantCode:   ambiguousTargetCode,
 		},
 		{
 			name:       "a soft delete without filters is refused",
 			rows:       []map[string]interface{}{row(1, "a")},
 			path:       "",
 			wantStatus: http.StatusBadRequest,
-			wantCode:   ambiguousBackfillCode,
+			wantCode:   ambiguousTargetCode,
 		},
 		{
 			name:       "a failed lookup is not forwarded",
@@ -521,18 +531,9 @@ func TestSoftDeleteChecksOnlyTargetsVisibleToCaller(t *testing.T) {
 					fake := &fakeRLSPostgrest{rows: tt.rows, failLookup: tt.failLookup}
 					upstream := fake.serve(t)
 
-					router := gin.New()
-					resource.register(router.Group("/api/v1"), auth.middlewares, &Dependencies{
-						StorageAccessURL: upstream.URL,
-						Storage:          storageMock,
-					})
-
-					req := httptest.NewRequest(http.MethodPatch, "/api/v1/"+resource.table+tt.path, strings.NewReader(body))
-					req.Header.Set("Content-Type", "application/json")
-					req.Header.Set("Authorization", auth.header)
-
-					recorder := newCloseNotifyRecorder()
-					router.ServeHTTP(recorder, req)
+					recorder := servePatchAs(resource.register, auth.middlewares, auth.header,
+						&Dependencies{StorageAccessURL: upstream.URL, Storage: storageMock},
+						"/api/v1/"+resource.table+tt.path, body)
 
 					require.Equal(t, tt.wantStatus, recorder.ResponseRecorder.Code, recorder.Body.String())
 					assert.Contains(t, recorder.Body.String(), `"code":"`+wantCode+`"`)
@@ -590,18 +591,9 @@ func TestBuiltinRegistryGuardOnlyResolvesRowsVisibleToCaller(t *testing.T) {
 				fake := &fakeRLSPostgrest{rows: tt.rows}
 				upstream := fake.serve(t)
 
-				router := gin.New()
-				RegisterModelRegistryRoutes(router.Group("/api/v1"), auth.middlewares, &Dependencies{
-					StorageAccessURL: upstream.URL,
-					Storage:          storageMock,
-				})
-
-				req := httptest.NewRequest(http.MethodPatch, "/api/v1/model_registries?id=eq.1", strings.NewReader(tt.body))
-				req.Header.Set("Content-Type", "application/json")
-				req.Header.Set("Authorization", auth.header)
-
-				recorder := newCloseNotifyRecorder()
-				router.ServeHTTP(recorder, req)
+				recorder := servePatchAs(RegisterModelRegistryRoutes, auth.middlewares, auth.header,
+					&Dependencies{StorageAccessURL: upstream.URL, Storage: storageMock},
+					"/api/v1/model_registries?id=eq.1", tt.body)
 
 				require.Equal(t, tt.wantStatus, recorder.ResponseRecorder.Code, recorder.Body.String())
 				assert.Equal(t, tt.wantPatched, fake.patched.Load() == 1)

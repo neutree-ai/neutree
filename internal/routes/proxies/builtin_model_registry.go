@@ -72,6 +72,8 @@ func builtinModelRegistryGuard(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
+		c.Set(resolvedTargetKey(storage.MODEL_REGISTRY_TABLE), stored.Metadata)
+
 		workspace, name := stored.Metadata.Workspace, stored.Metadata.Name
 
 		if builtinAnnotationChanged(bodyCtx.BodyMap, stored) {

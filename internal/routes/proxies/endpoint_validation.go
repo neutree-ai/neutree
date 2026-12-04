@@ -201,7 +201,7 @@ func prepareEndpointValidationInput(
 		return nil
 	}
 
-	current, validationErr := resolveEndpointPatch(c, storageURL, input.QueryParams)
+	current, validationErr := resolveEndpointPatch(c, storageURL)
 	if validationErr != nil {
 		return validationErr
 	}
@@ -778,31 +778,22 @@ func buildPostgrestEndpointPatchValidationNew(current *v1.Endpoint, body []byte)
 
 // resolveEndpointPatch reads the PATCH target as the caller, so a row the
 // caller cannot see is neither validated against nor merged into the patch.
-func resolveEndpointPatch(
-	c *gin.Context,
-	storageURL string,
-	queryParams url.Values,
-) (*v1.Endpoint, *validationError) {
+func resolveEndpointPatch(c *gin.Context, storageURL string) (*v1.Endpoint, *validationError) {
 	// Without filters the PATCH would target every row the caller can see.
-	filters := rowFilters(queryParams)
-	if len(filters) == 0 {
+	if len(rowFilters(c.Request.URL.Query())) == 0 {
 		return nil, endpointPatchTargetError("endpoint lookup filters are required for endpoint PATCH")
 	}
 
-	endpoints, err := lookupAsCaller[v1.Endpoint](c, storageURL, storage.ENDPOINT_TABLE, "*", filters)
-	if err != nil {
-		return nil, callerLookupValidationError(err)
+	endpoint, validationErr := resolveSingleTarget[v1.Endpoint](c, storageURL, storage.ENDPOINT_TABLE, "endpoint", "*")
+	if validationErr != nil {
+		return nil, validationErr
 	}
 
-	if len(endpoints) == 0 {
+	if endpoint == nil {
 		return nil, endpointPatchTargetError("endpoint not found for endpoint PATCH")
 	}
 
-	if len(endpoints) > 1 {
-		return nil, ambiguousTargetError("endpoint")
-	}
-
-	return &endpoints[0], nil
+	return endpoint, nil
 }
 
 // resolveEndpointCluster resolves the endpoint's target cluster for resource

@@ -43,6 +43,7 @@ func rowFilters(query url.Values) url.Values {
 var callerLookupClient = &http.Client{Timeout: 30 * time.Second}
 
 const (
+	ambiguousTargetCode    = "10331"
 	targetLookupFailedCode = "10332"
 	targetNotFoundCode     = "10333"
 )
@@ -160,17 +161,17 @@ func callerLookupValidationError(err error) *validationError {
 // ambiguousTargetError refuses a write whose filters match more than one row
 // when the write may only target one.
 func ambiguousTargetError(resource string) *validationError {
-	return &validationError{
-		Code:    ambiguousBackfillCode,
-		Message: "the filters match more than one resource",
-		Hint:    fmt.Sprintf("the request must target exactly one %s", resource),
-	}
+	return singleTargetError(resource, "the filters match more than one resource")
 }
 
 func missingTargetFilterError(resource string) *validationError {
+	return singleTargetError(resource, "the request has no filters")
+}
+
+func singleTargetError(resource, message string) *validationError {
 	return &validationError{
-		Code:    ambiguousBackfillCode,
-		Message: "the request has no filters",
+		Code:    ambiguousTargetCode,
+		Message: message,
 		Hint:    fmt.Sprintf("the request must target exactly one %s", resource),
 	}
 }
@@ -212,10 +213,20 @@ type metadataRow struct {
 	Metadata *v1.Metadata `json:"metadata"`
 }
 
+// resolvedTargetKey is the gin context key of the row an earlier handler of the
+// request resolved in table.
+func resolvedTargetKey(table string) string {
+	return "resolved_target:" + table
+}
+
 // deletionTarget resolves a soft-delete target as the caller, so dependents are
 // only counted, with the service role, for a row the caller can see.
 func deletionTarget(storageURL, table, resource string) middleware.DeletionTargetResolver {
 	return func(c *gin.Context) (string, string, bool) {
+		if metadata, ok := c.Value(resolvedTargetKey(table)).(*v1.Metadata); ok {
+			return metadata.Workspace, metadata.Name, true
+		}
+
 		row, validationErr := resolveSingleTarget[metadataRow](c, storageURL, table, resource, "metadata")
 		if validationErr == nil && (row == nil || row.Metadata == nil) {
 			validationErr = targetNotFoundError(resource)

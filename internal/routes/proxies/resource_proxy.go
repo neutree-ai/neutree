@@ -579,8 +579,6 @@ func filterPatchPayloadToTopLevelFields(req *http.Request, topLevelFields []stri
 	return nil
 }
 
-const ambiguousBackfillCode = "10331"
-
 var errAmbiguousBackfill = errors.New("the filters match more than one resource")
 
 // maskedResource is what the PATCH backfill needs to know about a resource
@@ -770,7 +768,7 @@ func handlePatchWithBackfill(c *gin.Context, deps *Dependencies, r *maskedResour
 		switch {
 		case errors.Is(err, errAmbiguousBackfill):
 			c.JSON(http.StatusBadRequest, &validationError{
-				Code:    ambiguousBackfillCode,
+				Code:    ambiguousTargetCode,
 				Message: "cannot preserve masked fields",
 				Hint:    "a PATCH that writes fields holding secrets must target exactly one resource",
 			})
@@ -778,14 +776,7 @@ func handlePatchWithBackfill(c *gin.Context, deps *Dependencies, r *maskedResour
 			return
 		case err != nil:
 			// Forwarding without the stored row would erase its masked fields.
-			klog.Warningf("Failed to fetch current resource for backfill: %v", err)
-
-			var lookupErr *targetLookupError
-			if errors.As(err, &lookupErr) {
-				rejectValidation(c, lookupErr.validationError())
-			} else {
-				c.JSON(http.StatusInternalServerError, internalServerValidationError())
-			}
+			rejectValidation(c, callerLookupValidationError(err))
 
 			return
 		case currentResource != nil:

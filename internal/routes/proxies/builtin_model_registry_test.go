@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -54,18 +55,7 @@ func runGuard(t *testing.T, storage *storagemocks.MockStorage, rows []v1.ModelRe
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
-	lookup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+sessionJWT {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-
-		assert.Equal(t, http.MethodGet, r.Method)
-		assert.Equal(t, "eq.4", r.URL.Query().Get("id"))
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(rows)
-	}))
-	defer lookup.Close()
+	lookupURL := lookupServer(t, "/model_registries", sessionJWT, url.Values{"id": {"eq.4"}}, rows, nil)
 
 	raw, err := json.Marshal(body)
 	require.NoError(t, err)
@@ -79,7 +69,7 @@ func runGuard(t *testing.T, storage *storagemocks.MockStorage, rows []v1.ModelRe
 
 	passed := false
 
-	builtinModelRegistryGuard(&Dependencies{Storage: storage, StorageAccessURL: lookup.URL})(c)
+	builtinModelRegistryGuard(&Dependencies{Storage: storage, StorageAccessURL: lookupURL})(c)
 
 	// gin's Next() is a no-op on a context built this way, so "was it allowed
 	// through" is read off the abort flag rather than by chaining a handler.

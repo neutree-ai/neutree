@@ -10,8 +10,6 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
-	"github.com/pkg/errors"
-	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/util"
@@ -278,7 +276,7 @@ func externalEndpointWriteWorkspaces(c *gin.Context, storageURL, workspace strin
 	targets, err := lookupAsCallerLimit[v1.ExternalEndpoint](
 		c, storageURL, storage.EXTERNAL_ENDPOINT_TABLE, "metadata", filters, 0)
 	if err != nil {
-		return nil, externalEndpointLookupError(err)
+		return nil, callerLookupValidationError(err)
 	}
 
 	seen := make(map[string]bool)
@@ -300,17 +298,6 @@ func externalEndpointWriteWorkspaces(c *gin.Context, storageURL, workspace strin
 	return workspaces, nil
 }
 
-func externalEndpointLookupError(err error) *validationError {
-	var lookupErr *targetLookupError
-	if errors.As(err, &lookupErr) {
-		klog.Warningf("Failed to read the rows an external endpoint write depends on: %v", err)
-
-		return lookupErr.validationError()
-	}
-
-	return internalServerValidationError()
-}
-
 // validateExternalEndpointRef requires the referenced internal endpoint to be
 // visible to the caller in the workspace and not be soft-deleted. A reference
 // that breaks later is reported by the controller in the external endpoint
@@ -323,7 +310,7 @@ func validateExternalEndpointRef(c *gin.Context, storageURL string, index int, r
 
 	endpoints, err := lookupAsCallerLimit[v1.Endpoint](c, storageURL, storage.ENDPOINT_TABLE, "metadata", filters, 0)
 	if err != nil {
-		return externalEndpointLookupError(err)
+		return callerLookupValidationError(err)
 	}
 
 	for i := range endpoints {
