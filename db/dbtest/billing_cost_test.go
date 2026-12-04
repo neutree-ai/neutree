@@ -585,7 +585,7 @@ func TestCostUsage_Rows(t *testing.T) {
 		for _, q := range []string{
 			`SELECT * FROM api.readable_group_usage('1970-01-01', '2999-12-31')`,
 			`SELECT api.cost_dimension_label('team', 'x')`,
-			`SELECT api.cost_breakdown_key(NULL, NULL, NULL, NULL, FALSE)`,
+			`SELECT api.cost_breakdown_key(NULL, NULL, NULL, FALSE)`,
 			`SELECT api.cost_consumer_key(NULL, NULL)`,
 			`SELECT api.cost_department_key(1, NULL)`,
 		} {
