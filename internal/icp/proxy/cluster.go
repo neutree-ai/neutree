@@ -73,7 +73,7 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request, ep string) int {
 
 				ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { stop() }})
 
-				req, err := upstreamRequest(r, ctx, pod.URL, "/v1/models", nil)
+				req, err := upstreamRequest(r, ctx, pod.URL, modelsPath, nil)
 				if err != nil {
 					return err
 				}

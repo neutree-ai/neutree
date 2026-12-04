@@ -14,7 +14,7 @@ const (
 )
 
 type Options struct {
-	PGDSN                                                                 string
+	PGDSN, BackendMode                                                    string
 	Mode, Host, Namespace, Selector, SessionKey, ConfigFile, Kong, Vector string
 	Port, Connections                                                     int
 	Connect, Dial, First, Idle, Total, KeepAlive                          time.Duration
@@ -39,6 +39,7 @@ func ParseOptions(args []string) (Options, error) {
 	f.Float64Var(&read, "sock-read-timeout-seconds", 600, "socket idle")
 	f.Float64Var(&total, "total-timeout-seconds", 0, "overall request timeout (0 disables)")
 	f.Float64Var(&keepAlive, "sse-keepalive-seconds", 0, "front proxy SSE heartbeat interval (default 15s; 0 disables)")
+	f.StringVar(&o.BackendMode, "backend-mode", "kong", "front proxy backend: kong or direct")
 	f.StringVar(&o.Kong, "kong-url", "http://kong:8000", "Kong URL")
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
 	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration")
@@ -54,6 +55,10 @@ func ParseOptions(args []string) (Options, error) {
 
 	if !set["mode"] && (sd == "k8s" || set["k8s-namespace"]) {
 		o.Mode = Cluster
+	}
+
+	if o.BackendMode != "kong" && (o.BackendMode != "direct" || o.Mode != Front) {
+		return o, fmt.Errorf("invalid backend mode %q for %s", o.BackendMode, o.Mode)
 	}
 
 	if f.NArg() > 0 {

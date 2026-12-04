@@ -84,14 +84,12 @@ func (c *EndpointController) sync(obj *v1.Endpoint) error {
 			return errors.Wrapf(err, "failed to pause endpoint %s",
 				obj.Metadata.WorkspaceName())
 		}
-
-		return nil
-	}
-
-	err = o.CreateEndpoint(obj)
-	if err != nil {
-		return errors.Wrapf(err, "failed to create or update endpoint %s",
-			obj.Metadata.WorkspaceName())
+	} else {
+		err = o.CreateEndpoint(obj)
+		if err != nil {
+			return errors.Wrapf(err, "failed to create or update endpoint %s",
+				obj.Metadata.WorkspaceName())
+		}
 	}
 
 	err = c.gw.SyncEndpoint(obj)

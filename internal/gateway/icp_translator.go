@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"slices"
+	"strconv"
 	"time"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/icp/event"
 	"github.com/neutree-ai/neutree/internal/icp/state"
+	"github.com/neutree-ai/neutree/internal/util"
+	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
 // Key is the full decoded gateway route path. Deletes have no Object.
@@ -28,13 +32,39 @@ type DeltaWriter interface {
 	Append(context.Context, []event.Event) (rev int64, err error)
 }
 
-type EndpointRouteTranslator struct{}
-type ExternalEndpointRouteTranslator struct{}
+type EndpointRouteTranslator struct{ address *util.URLComponents }
+type ExternalEndpointRouteTranslator struct {
+	providers []resolvedUpstream
+	models    []state.ModelRoute
+}
+
+func serveAddress(scheme, host string, port int, path string) string {
+	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port)) + path
+}
+
+func compileExternal(store storage.Storage, ee *v1.ExternalEndpoint) (ExternalEndpointRouteTranslator, []v1.ExternalEndpointUpstreamStatus, error) {
+	var plan ExternalEndpointRouteTranslator
+	if ee == nil || ee.Metadata == nil || ee.Spec == nil || len(ee.Spec.Upstreams) == 0 {
+		return plan, nil, fmt.Errorf("external endpoint has no upstreams configured")
+	}
+
+	resolved := resolveExternalEndpointUpstreams(store, ee)
+	statuses := externalEndpointUpstreamStatuses(ee, resolved)
+	models, err := compileExternalEndpointModelRoutes(ee, resolved)
+
+	if err != nil {
+		return plan, statuses, err
+	}
+
+	plan.models, plan.providers = models, resolved
+
+	return plan, statuses, nil
+}
 
 func (EndpointRouteTranslator) Kind() string         { return "Endpoint" }
 func (ExternalEndpointRouteTranslator) Kind() string { return "ExternalEndpoint" }
 
-func (EndpointRouteTranslator) Translate(_ context.Context, ch ResourceChange) ([]event.Event, error) {
+func (t EndpointRouteTranslator) Translate(_ context.Context, ch ResourceChange) ([]event.Event, error) {
 	if ch.Object == nil {
 		return []event.Event{state.RouteDeleteEvent(ch.Key)}, nil
 	}
@@ -47,10 +77,15 @@ func (EndpointRouteTranslator) Translate(_ context.Context, ch ResourceChange) (
 	scheduler, _ := ep.Spec.DeploymentOptions["scheduler"].(map[string]any)
 	logic, _ := scheduler["type"].(string)
 
-	return []event.Event{state.RouteUpsertEvent(getEndpointRoutePath(ep), state.Route{RoutingLogic: logic})}, nil
+	route := state.Route{RoutingLogic: logic, Workspace: ep.Metadata.Workspace, EndpointName: ep.Metadata.Name, EndpointType: endpointTypeInternal}
+	if a := t.address; a != nil && isEndpointRoutable(ep) {
+		route.TargetURL = serveAddress(a.Scheme, a.Host, a.Port, a.Path)
+	}
+
+	return []event.Event{state.RouteUpsertEvent(getEndpointRoutePath(ep), route)}, nil
 }
 
-func (ExternalEndpointRouteTranslator) Translate(_ context.Context, ch ResourceChange) ([]event.Event, error) {
+func (t ExternalEndpointRouteTranslator) Translate(_ context.Context, ch ResourceChange) ([]event.Event, error) {
 	if ch.Object == nil {
 		return []event.Event{state.RouteDeleteEvent(ch.Key)}, nil
 	}
@@ -61,7 +96,8 @@ func (ExternalEndpointRouteTranslator) Translate(_ context.Context, ch ResourceC
 	}
 
 	key := getExternalEndpointRoutePath(ee)
-	route := state.Route{UpstreamProtocol: ee.Metadata.Annotations[upstreamProtocolAnnotation]}
+	route := state.Route{Workspace: ee.Metadata.Workspace, EndpointName: ee.Metadata.Name, EndpointType: endpointTypeExternal,
+		ModelRoutes: t.models, UpstreamProtocol: ee.Metadata.Annotations[upstreamProtocolAnnotation]}
 
 	if raw, ok := ee.Metadata.Annotations[modelProtocolsAnnotation]; ok {
 		if err := json.Unmarshal([]byte(raw), &route.ModelProtocols); err != nil {
@@ -81,6 +117,42 @@ func (ExternalEndpointRouteTranslator) Translate(_ context.Context, ch ResourceC
 		if !exposesModel(ee.Spec, model) {
 			return nil, fmt.Errorf("%s: %s references unknown model %q", key, modelProtocolsAnnotation, model)
 		}
+	}
+
+	var protocols map[string]string
+	if raw, ok := ee.Metadata.Annotations["neutree.ai/upstream-protocols"]; ok {
+		if err := json.Unmarshal([]byte(raw), &protocols); err != nil || protocols == nil {
+			return nil, fmt.Errorf("invalid upstream-protocols annotation")
+		}
+
+		if err := (state.Route{ModelProtocols: protocols}).ValidateProtocols(); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, r := range t.providers {
+		name := r.entry.Name
+		id := protocols[name]
+		delete(protocols, name)
+
+		if r.err != nil {
+			continue
+		}
+
+		if route.Upstreams == nil {
+			route.Upstreams = make(map[string]state.Upstream)
+		}
+
+		u := state.Upstream{Name: name, Internal: r.internal, URL: serveAddress(r.scheme, r.host, r.port, r.path), UpstreamProtocol: id}
+		if !r.internal && r.entry.Auth != nil {
+			u.AuthHeader = r.entry.Auth.AuthHeaderValue()
+		}
+
+		route.Upstreams[u.Name] = u
+	}
+
+	for name := range protocols {
+		return nil, fmt.Errorf("upstream-protocols references unknown provider %q", name)
 	}
 
 	return []event.Event{state.RouteUpsertEvent(key, route)}, nil
@@ -120,10 +192,14 @@ func (k *Kong) appendDeltas(events []event.Event) error {
 		return nil
 	}
 
+	return appendDeltas(k.deltas, events)
+}
+
+func appendDeltas(writer DeltaWriter, events []event.Event) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, err := k.deltas.Append(ctx, events)
+	_, err := writer.Append(ctx, events)
 
 	return err
 }
