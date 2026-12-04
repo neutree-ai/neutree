@@ -125,7 +125,7 @@ func ErrorEnvelope(wire ID, status int, code, message string) []byte {
 		case status == 401:
 			kind = "authentication_error"
 		case status == 403:
-			kind = "permission_error"
+			kind = permissionError
 		case status == 429:
 			kind = "rate_limit_error"
 		case status >= 500:
