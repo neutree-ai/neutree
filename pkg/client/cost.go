@@ -29,11 +29,18 @@ const (
 	CostDimTeam        = "team"
 	CostDimDepartment  = "department"
 	CostDimDate        = "date"
+	// CostDimConsumer is who made the usage: "user:<id>" or "app:<id>".
+	CostDimConsumer = "consumer"
+	// CostDimBreakdown is the next level below the queried scope: a Team's
+	// users and applications, an OrgUnit's child OrgUnits ("unit:<name>") and
+	// direct users, or the top OrgUnits.
+	CostDimBreakdown = "breakdown"
 )
 
 // CostDimensions lists the dimensions in display order.
 var CostDimensions = []string{
 	CostDimModel, CostDimEndpoint, CostDimUser, CostDimApplication, CostDimTeam, CostDimDepartment, CostDimDate,
+	CostDimConsumer, CostDimBreakdown,
 }
 
 // Dimension keys of the groups that have no member, application, Team or
@@ -41,6 +48,11 @@ var CostDimensions = []string{
 const (
 	CostKeyNone        = "_none"
 	CostKeyApplication = "_app"
+	// CostKeyDirect is the department key of usage recorded under the queried
+	// OrgUnit itself.
+	CostKeyDirect = "_direct"
+	// CostKeyOther is the trend series of the keys outside the top ones.
+	CostKeyOther = "_other"
 )
 
 // Cost row statuses.
@@ -65,11 +77,25 @@ type CostQuery struct {
 	EndpointType string
 	EndpointName string
 	Model        string
+	// Team, OrgUnit (metadata.name), UserID and ServiceAccountID scope the
+	// usage as in the usage center. Direct keeps only the usage recorded
+	// under OrgUnit itself.
+	Team             string
+	OrgUnit          string
+	Direct           bool
+	UserID           string
+	ServiceAccountID string
+	// Top asks the summary for a daily trend of that many keys per currency,
+	// the rest folded into one series; 0 asks for none.
+	Top int
 	// Limit and Cursor page the detail: Cursor is the NextCursor of the page
 	// before. Limit 0 is the server's default.
 	Limit  int
 	Cursor string
 }
+
+// MaxCostTrendTop bounds CostQuery.Top.
+const MaxCostTrendTop = 20
 
 // Detail page sizes.
 const (
@@ -86,6 +112,7 @@ func (q CostQuery) Values() url.Values {
 	for k, s := range map[string]string{
 		"workspace": q.Workspace, "dimension": q.Dimension,
 		"endpoint_type": q.EndpointType, "endpoint_name": q.EndpointName, "model": q.Model,
+		"team": q.Team, "org_unit": q.OrgUnit, "user_id": q.UserID, "service_account_id": q.ServiceAccountID,
 	} {
 		if s != "" {
 			v.Set(k, s)
@@ -95,6 +122,14 @@ func (q CostQuery) Values() url.Values {
 	if q.WithinDim != "" {
 		v.Set("within_dim", q.WithinDim)
 		v.Set("within_key", q.WithinKey)
+	}
+
+	if q.Direct {
+		v.Set("direct", "true")
+	}
+
+	if q.Top > 0 {
+		v.Set("top", strconv.Itoa(q.Top))
 	}
 
 	if q.Limit > 0 {
@@ -116,6 +151,12 @@ type CostScope struct {
 	Dimension string `json:"dimension"`
 	WithinDim string `json:"within_dim"`
 	WithinKey string `json:"within_key"`
+
+	Team             string `json:"team,omitempty"`
+	OrgUnit          string `json:"org_unit,omitempty"`
+	Direct           bool   `json:"direct,omitempty"`
+	UserID           string `json:"user_id,omitempty"`
+	ServiceAccountID string `json:"service_account_id,omitempty"`
 }
 
 // CostTotals adds up priced usage. Amounts are per currency, never
@@ -147,6 +188,27 @@ type CostSummaryResponse struct {
 	// range has none.
 	LastUsageDate *string          `json:"last_usage_date"`
 	Rows          []CostSummaryRow `json:"rows"`
+	// Trend is set when the query asks for Top: one per currency with a cost.
+	Trend []CostTrend `json:"trend,omitempty"`
+}
+
+// CostTrend is the daily cost in one currency, split by the summary
+// dimension.
+type CostTrend struct {
+	Currency string `json:"currency"`
+	// Series are the top keys, highest cost first, then the CostKeyOther one.
+	Series []CostTrendSeries `json:"series"`
+}
+
+// CostTrendSeries is one key's cost in a currency. Days holds the days with a
+// cost only.
+type CostTrendSeries struct {
+	Key    string            `json:"key"`
+	Label  string            `json:"label,omitempty"`
+	Amount string            `json:"amount"`
+	Days   map[string]string `json:"days"`
+	// OtherKeys is how many keys the CostKeyOther series stands for.
+	OtherKeys int `json:"other_keys,omitempty"`
 }
 
 // CostPrice is the price version a detail row was priced with. Prices are

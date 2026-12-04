@@ -1,7 +1,10 @@
 package billing
 
 import (
+	"cmp"
+	"maps"
 	"math/big"
+	"slices"
 	"sort"
 	"time"
 
@@ -213,6 +216,90 @@ func summarize(lines []costLine, p *pricing) (client.CostTotals, []client.CostSu
 	})
 
 	return all.out(), out, nil
+}
+
+// trend splits the daily cost of rows by dimension key, per currency: the top
+// keys of each currency by cost, the others folded into one series.
+func trend(lines []costLine, p *pricing, top int) ([]client.CostTrend, error) {
+	type series struct {
+		key, label string
+		sum        *big.Rat
+		days       map[string]*big.Rat
+		others     int
+	}
+
+	currencies := map[string]map[string]*series{}
+
+	for _, r := range expand(lines) {
+		c, err := p.cost(r)
+		if err != nil {
+			return nil, err
+		}
+
+		if c.Status != billing.StatusPriced {
+			continue
+		}
+
+		keys, ok := currencies[c.Currency]
+		if !ok {
+			keys = map[string]*series{}
+			currencies[c.Currency] = keys
+		}
+
+		s, ok := keys[r.key()]
+		if !ok {
+			s = &series{key: r.key(), label: r.label(), days: map[string]*big.Rat{}}
+			keys[r.key()] = s
+		}
+
+		s.sum = addRat(s.sum, c.Amount)
+		s.days[r.Date] = addRat(s.days[r.Date], c.Amount)
+	}
+
+	out := make([]client.CostTrend, 0, len(currencies))
+
+	for currency, keys := range currencies {
+		ranked := slices.SortedFunc(maps.Values(keys), func(a, b *series) int {
+			if n := b.sum.Cmp(a.sum); n != 0 {
+				return n
+			}
+
+			return cmp.Compare(a.key, b.key)
+		})
+
+		if len(ranked) > top {
+			other := &series{key: client.CostKeyOther, sum: new(big.Rat), days: map[string]*big.Rat{}, others: len(ranked) - top}
+
+			for _, s := range ranked[top:] {
+				other.sum.Add(other.sum, s.sum)
+
+				for d, v := range s.days {
+					other.days[d] = addRat(other.days[d], v)
+				}
+			}
+
+			ranked = append(ranked[:top], other)
+		}
+
+		t := client.CostTrend{Currency: currency, Series: make([]client.CostTrendSeries, 0, len(ranked))}
+
+		for _, s := range ranked {
+			days := make(map[string]string, len(s.days))
+			for d, v := range s.days {
+				days[d] = billing.Money(v, amountDecimals)
+			}
+
+			t.Series = append(t.Series, client.CostTrendSeries{
+				Key: s.key, Label: s.label, Amount: billing.Money(s.sum, amountDecimals), Days: days, OtherKeys: s.others,
+			})
+		}
+
+		out = append(out, t)
+	}
+
+	slices.SortFunc(out, func(a, b client.CostTrend) int { return cmp.Compare(a.Currency, b.Currency) })
+
+	return out, nil
 }
 
 // detail prices lines in the order they come (the RPC sorts them).

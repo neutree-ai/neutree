@@ -72,11 +72,32 @@ func callRPC(c *gin.Context, baseURL, name string, params map[string]any, out an
 	return nil
 }
 
-func rpcParams(q costQuery, dimension string) map[string]any {
-	p := map[string]any{"p_start_date": q.From, "p_end_date": q.To}
+// scopeParams are the parameters both cost RPCs take.
+func scopeParams(q costQuery) map[string]any {
+	p := map[string]any{}
 
 	for k, v := range map[string]string{
-		"p_workspace": q.Workspace, "p_dimension": dimension,
+		"p_workspace": q.Workspace, "p_team": q.Team, "p_org_unit": q.OrgUnit,
+		"p_user_id": q.UserID, "p_service_account_id": q.ServiceAccountID,
+	} {
+		if v != "" {
+			p[k] = v
+		}
+	}
+
+	if q.Direct {
+		p["p_direct"] = true
+	}
+
+	return p
+}
+
+func rpcParams(q costQuery, dimension string) map[string]any {
+	p := scopeParams(q)
+	p["p_start_date"], p["p_end_date"] = q.From, q.To
+
+	for k, v := range map[string]string{
+		"p_dimension":     dimension,
 		"p_endpoint_type": q.EndpointType, "p_endpoint_name": q.EndpointName, "p_model": q.Model,
 	} {
 		if v != "" {
@@ -115,14 +136,9 @@ func fetchPage(c *gin.Context, deps *Dependencies, q costQuery, dimension string
 	return lines, nil
 }
 
-func fetchLastUsageDate(c *gin.Context, deps *Dependencies, workspace string) (*string, error) {
-	params := map[string]any{}
-	if workspace != "" {
-		params["p_workspace"] = workspace
-	}
-
+func fetchLastUsageDate(c *gin.Context, deps *Dependencies, q costQuery) (*string, error) {
 	var d *string
-	if err := callRPC(c, deps.StorageAccessURL, "get_cost_last_usage_date", params, &d); err != nil {
+	if err := callRPC(c, deps.StorageAccessURL, "get_cost_last_usage_date", scopeParams(q), &d); err != nil {
 		return nil, err
 	}
 

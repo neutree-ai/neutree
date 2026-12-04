@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/pkg/client"
@@ -83,6 +84,8 @@ func parseQuery(c *gin.Context) (costQuery, bool) {
 		Workspace: c.Query("workspace"), From: c.Query("from"), To: c.Query("to"),
 		Dimension: c.Query("dimension"), WithinDim: c.Query("within_dim"),
 		EndpointType: c.Query("endpoint_type"), EndpointName: c.Query("endpoint_name"), Model: c.Query("model"),
+		Team: c.Query("team"), OrgUnit: c.Query("org_unit"),
+		UserID: c.Query("user_id"), ServiceAccountID: c.Query("service_account_id"),
 	}}
 
 	from, err1 := time.Parse(dateLayout, q.From)
@@ -114,12 +117,40 @@ func parseQuery(c *gin.Context) (costQuery, bool) {
 		return q, false
 	}
 
+	for name, id := range map[string]string{"user_id": q.UserID, "service_account_id": q.ServiceAccountID} {
+		if id != "" && uuid.Validate(id) != nil {
+			badQuery(c, name+" must be a UUID", "Pass the id of the user or application")
+			return q, false
+		}
+	}
+
+	if v := c.Query("direct"); v != "" {
+		direct, err := strconv.ParseBool(v)
+		if err != nil || (direct && q.OrgUnit == "") {
+			badQuery(c, "direct must be true or false, and needs org_unit", "Pass direct=true together with org_unit")
+			return q, false
+		}
+
+		q.Direct = direct
+	}
+
+	if v := c.Query("top"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			badQuery(c, "top must be a positive integer", fmt.Sprintf("Use 1 to %d", client.MaxCostTrendTop))
+			return q, false
+		}
+
+		q.Top = min(n, client.MaxCostTrendTop)
+	}
+
 	return q, true
 }
 
 func (q costQuery) scope() client.CostScope {
 	return client.CostScope{Workspace: q.Workspace, From: q.From, To: q.To,
-		Dimension: q.Dimension, WithinDim: q.WithinDim, WithinKey: q.WithinKey}
+		Dimension: q.Dimension, WithinDim: q.WithinDim, WithinKey: q.WithinKey,
+		Team: q.Team, OrgUnit: q.OrgUnit, Direct: q.Direct, UserID: q.UserID, ServiceAccountID: q.ServiceAccountID}
 }
 
 // lastUsageDate is set only when the range has no usage: the empty state.
@@ -128,7 +159,7 @@ func lastUsageDate(c *gin.Context, deps *Dependencies, q costQuery, total client
 		return nil, nil
 	}
 
-	return fetchLastUsageDate(c, deps, q.Workspace)
+	return fetchLastUsageDate(c, deps, q)
 }
 
 func handleSummary(deps *Dependencies) gin.HandlerFunc {
@@ -178,7 +209,16 @@ func handleSummary(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
-		c.JSON(http.StatusOK, client.CostSummaryResponse{CostScope: q.scope(), Total: total, LastUsageDate: last, Rows: byKey})
+		out := client.CostSummaryResponse{CostScope: q.scope(), Total: total, LastUsageDate: last, Rows: byKey}
+
+		if q.Top > 0 {
+			if out.Trend, err = trend(rows, p, q.Top); err != nil {
+				fail(c, err)
+				return
+			}
+		}
+
+		c.JSON(http.StatusOK, out)
 	}
 }
 

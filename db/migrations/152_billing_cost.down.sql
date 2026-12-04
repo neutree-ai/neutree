@@ -1,9 +1,11 @@
 -- Restores get_usage_by_dimension of migrations 138 and 143 and drops the cost RPCs.
-DROP FUNCTION IF EXISTS api.get_cost_last_usage_date(TEXT);
-DROP FUNCTION IF EXISTS api.get_cost_usage(DATE, DATE, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, INTEGER, TEXT[]);
+DROP FUNCTION IF EXISTS api.get_cost_last_usage_date(TEXT, TEXT, TEXT, BOOLEAN, UUID, UUID);
+DROP FUNCTION IF EXISTS api.get_cost_usage(DATE, DATE, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, INTEGER, TEXT[], TEXT, TEXT, BOOLEAN, UUID, UUID);
 DROP FUNCTION IF EXISTS api.cost_dimension_label(TEXT, TEXT);
-DROP FUNCTION IF EXISTS api.cost_dimension_keys(TEXT, DATE, TEXT, TEXT, TEXT, UUID, UUID, INTEGER, INTEGER[]);
-DROP FUNCTION IF EXISTS api.cost_department_key(INTEGER);
+DROP FUNCTION IF EXISTS api.cost_dimension_keys(TEXT, DATE, TEXT, TEXT, TEXT, UUID, UUID, INTEGER, INTEGER[], INTEGER, BOOLEAN);
+DROP FUNCTION IF EXISTS api.cost_breakdown_key(UUID, UUID, INTEGER, INTEGER, BOOLEAN);
+DROP FUNCTION IF EXISTS api.cost_consumer_key(UUID, UUID);
+DROP FUNCTION IF EXISTS api.cost_department_key(INTEGER, INTEGER);
 DROP FUNCTION IF EXISTS api.cost_team_keys(INTEGER[]);
 
 CREATE OR REPLACE FUNCTION api.get_usage_by_dimension(
