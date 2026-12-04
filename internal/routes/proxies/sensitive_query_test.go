@@ -508,6 +508,17 @@ func TestMaskedResourceOnlyServesJSON(t *testing.T) {
 			name: "browser default", accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 			wantStatus: http.StatusOK, wantForwarded: "application/json",
 		},
+		{name: "subtype wildcard", accept: "application/*", wantStatus: http.StatusOK, wantForwarded: "application/json"},
+		{
+			name: "json refused but wildcard allows array", accept: "application/json;q=0, */*",
+			wantStatus: http.StatusOK, wantForwarded: "application/vnd.pgrst.array+json",
+		},
+		{
+			name:       "every wildcard candidate refused",
+			accept:     "application/json;q=0, application/vnd.pgrst.array+json;q=0, application/vnd.pgrst.object+json;q=0, */*",
+			wantStatus: http.StatusNotAcceptable,
+		},
+		{name: "subtype wildcard refused", accept: "application/*;q=0, */*", wantStatus: http.StatusNotAcceptable},
 		{name: "csv", accept: "text/csv", wantStatus: http.StatusNotAcceptable},
 		{name: "json refused by q=0", accept: "application/json;q=0, text/csv", wantStatus: http.StatusNotAcceptable},
 		{name: "binary", accept: "application/octet-stream", wantStatus: http.StatusNotAcceptable},

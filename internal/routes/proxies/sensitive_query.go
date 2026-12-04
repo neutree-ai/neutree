@@ -58,13 +58,94 @@ func (g *sensitiveQueryGuard) middleware(c *gin.Context) {
 	c.Next()
 }
 
-// maskableMediaTypes are the Accept media types PostgREST answers with JSON,
-// the only body response masking can filter.
+// maskableMediaTypes are the media types PostgREST answers with JSON, the only
+// body response masking can filter.
 var maskableMediaTypes = map[string]struct{}{
-	"*/*":                               {},
 	"application/json":                  {},
 	"application/vnd.pgrst.object+json": {},
 	"application/vnd.pgrst.array+json":  {},
+}
+
+// wildcardMediaTypes are what a wildcard may stand for, in order of preference.
+// The single-object form is only used when named.
+var wildcardMediaTypes = []string{"application/json", "application/vnd.pgrst.array+json"}
+
+type mediaRange struct {
+	mediaType string
+	params    map[string]string
+	q         float64
+}
+
+func parseAccept(accept string) []mediaRange {
+	var ranges []mediaRange
+
+	for _, item := range strings.Split(accept, ",") {
+		mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+		if err != nil {
+			continue
+		}
+
+		q := 1.0
+
+		if raw, ok := params["q"]; ok {
+			q, err = strconv.ParseFloat(raw, 64)
+			if err != nil {
+				continue
+			}
+
+			delete(params, "q")
+		}
+
+		ranges = append(ranges, mediaRange{mediaType: mediaType, params: params, q: q})
+	}
+
+	return ranges
+}
+
+// preferredJSONType returns the most preferred JSON media type the ranges allow,
+// or "" if they allow none. A type named explicitly, even to refuse it, is not
+// affected by wildcards, and application/* outranks */*.
+func preferredJSONType(ranges []mediaRange) string {
+	named := map[string]bool{}
+	chosen, chosenQ := "", 0.0
+
+	var subtypeWildcard, anyWildcard *mediaRange
+
+	for i, mr := range ranges {
+		switch mr.mediaType {
+		case "application/*":
+			subtypeWildcard = &ranges[i]
+		case "*/*":
+			anyWildcard = &ranges[i]
+		default:
+			if _, ok := maskableMediaTypes[mr.mediaType]; !ok {
+				continue
+			}
+
+			named[mr.mediaType] = true
+
+			if mr.q > chosenQ {
+				chosen, chosenQ = mime.FormatMediaType(mr.mediaType, mr.params), mr.q
+			}
+		}
+	}
+
+	wildcard := subtypeWildcard
+	if wildcard == nil {
+		wildcard = anyWildcard
+	}
+
+	if wildcard == nil || wildcard.q <= chosenQ {
+		return chosen
+	}
+
+	for _, mediaType := range wildcardMediaTypes {
+		if !named[mediaType] {
+			return mediaType
+		}
+	}
+
+	return chosen
 }
 
 // narrowAcceptToJSON replaces Accept with the most preferred JSON media type it
@@ -76,39 +157,7 @@ func narrowAcceptToJSON(r *http.Request) *validationError {
 		return nil
 	}
 
-	chosen, chosenQ := "", 0.0
-
-	for _, item := range strings.Split(accept, ",") {
-		mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(item))
-		if err != nil {
-			continue
-		}
-
-		if _, ok := maskableMediaTypes[mediaType]; !ok {
-			continue
-		}
-
-		q := 1.0
-		if raw, ok := params["q"]; ok {
-			if q, err = strconv.ParseFloat(raw, 64); err != nil {
-				continue
-			}
-
-			delete(params, "q")
-		}
-
-		if q <= chosenQ {
-			continue
-		}
-
-		chosenQ = q
-		if mediaType == "*/*" {
-			chosen = "application/json"
-		} else {
-			chosen = mime.FormatMediaType(mediaType, params)
-		}
-	}
-
+	chosen := preferredJSONType(parseAccept(accept))
 	if chosen == "" {
 		return &validationError{
 			Code:    sensitiveQueryRejectedCode,
