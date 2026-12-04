@@ -212,7 +212,6 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 		return nil
 	}
 
-	var err error
 	var reader io.Reader = body
 
 	switch {
@@ -231,11 +230,19 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 		}
 
 		reader = frames.Reader
-	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode == 200:
-		var b []byte
+	case x.managed && resp.StatusCode/100 != 2 && (x.clientCodec != nil || x.Wire == protocol.AnthropicMessages):
+		b, err := io.ReadAll(io.LimitReader(body, traceLimit))
+		if err != nil {
+			return err
+		}
 
+		resp.Header.Del("Content-Length")
+		resp.Header.Set("Content-Type", jsonMediaType)
+
+		return deliver(protocol.UpstreamErrorEnvelope(x.Wire, resp.StatusCode, b), false)
+	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode == 200:
 		decode, encode := x.responseCodecs(len(x.responseHooks) > 0, s.Codecs[x.Wire])
-		b, err = x.jsonResponse(body, decode, encode)
+		b, err := x.jsonResponse(body, decode, encode)
 
 		if err == nil {
 			if encode != nil {
@@ -247,6 +254,12 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 
 		return err
 	}
+
+	return s.copyBody(w, reader, commit, deliver)
+}
+
+func (s *Server) copyBody(w http.ResponseWriter, reader io.Reader, commit func() error, deliver func([]byte, bool) error) error {
+	var err error
 	var buf [32 << 10]byte
 
 	for err == nil {

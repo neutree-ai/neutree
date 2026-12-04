@@ -5,6 +5,9 @@ import "encoding/json"
 type Block struct {
 	Kind, Text, ID, Name, Signature string
 	Data                            json.RawMessage
+	Source                          ID
+	Content                         []Block // tool result content, including images
+	IsError                         bool
 }
 
 type Message struct {
@@ -13,10 +16,21 @@ type Message struct {
 }
 
 type Request struct {
-	Model    string
-	Stream   bool
-	Messages []Message
-	Tools    []json.RawMessage
+	Model      string
+	Stream     bool
+	Messages   []Message
+	Tools      []Tool
+	ToolChoice string
+	ToolName   string
+	Parallel   *bool
+	Params     map[string]json.RawMessage // canonical keys: temperature, top_p, max_tokens, stop
+}
+
+type Tool struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	Strict      *bool           `json:"strict,omitempty"`
 }
 
 type Response struct {
@@ -37,6 +51,7 @@ type Event struct {
 }
 
 type EncodeOpts struct {
+	Created      int64
 	ID, Model    string
 	IncludeUsage bool
 	Defaults     map[string]json.RawMessage
@@ -75,81 +90,6 @@ type Usage struct {
 	CacheWrite *int64    `json:"cache_creation_tokens,omitempty"`
 	Reasoning  *int64    `json:"reasoning_tokens,omitempty"`
 	Cost       *float64  `json:"cost,omitempty"`
-}
-
-func (u *Usage) UnmarshalJSON(b []byte) error {
-	_, err := u.decode(b)
-	return err
-}
-
-func (u *Usage) decode(b []byte) (hasOutput bool, err error) {
-	type wire Usage
-	var v struct {
-		wire
-		ReportedCompletion *int64 `json:"completion_tokens"`
-		Type               string
-		Input              *int64 `json:"input_tokens"`
-		Output             *int64 `json:"output_tokens"`
-		Seconds            *float64
-		ImageCount         *int64 `json:"image_count"`
-		PromptDetails      struct {
-			Cached   *int64 `json:"cached_tokens"`
-			Creation *int64 `json:"cache_creation_tokens"`
-			Write    *int64 `json:"cache_write_tokens"`
-		} `json:"prompt_tokens_details"`
-		CompletionDetails struct {
-			Reasoning *int64 `json:"reasoning_tokens"`
-		} `json:"completion_tokens_details"`
-	}
-
-	if err := json.Unmarshal(b, &v); err != nil {
-		return false, err
-	}
-
-	*u = Usage(v.wire)
-	hasOutput = v.Output != nil || v.ReportedCompletion != nil || (v.Input == nil && u.Prompt == 0 && u.Total > 0)
-
-	if v.ReportedCompletion != nil {
-		u.Completion = *v.ReportedCompletion
-	}
-
-	if v.Input != nil {
-		u.Prompt = *v.Input
-	}
-
-	if v.Output != nil {
-		u.Completion = *v.Output
-	}
-
-	if v.Type == "duration" && v.Seconds != nil {
-		u.Measures = append(u.Measures, Measure{"audio_duration", "seconds", *v.Seconds})
-	}
-
-	if v.ImageCount != nil {
-		u.Measures = append(u.Measures, Measure{"image_count", "images", float64(*v.ImageCount)})
-	}
-
-	if v.PromptDetails.Cached != nil {
-		u.CacheRead = v.PromptDetails.Cached
-	}
-
-	if v.PromptDetails.Creation != nil {
-		u.CacheWrite = v.PromptDetails.Creation
-	}
-
-	if v.PromptDetails.Write != nil {
-		u.CacheWrite = v.PromptDetails.Write
-	}
-
-	if v.CompletionDetails.Reasoning != nil {
-		u.Reasoning = v.CompletionDetails.Reasoning
-	}
-
-	if u.Total == 0 {
-		u.Total = u.Prompt + u.Completion
-	}
-
-	return hasOutput, nil
 }
 
 func ErrorFrame(id ID, sequence int, message string) []byte {
@@ -192,9 +132,12 @@ func ErrorEnvelope(wire ID, status int, code, message string) []byte {
 			kind = "api_error"
 		}
 
-		body["type"] = "error"
+		body["type"] = evError
+
 		detail["type"] = kind
-		delete(detail, "code")
+		if code != "unsupported_feature" {
+			delete(detail, "code")
+		}
 	}
 
 	b, _ := json.Marshal(body)
