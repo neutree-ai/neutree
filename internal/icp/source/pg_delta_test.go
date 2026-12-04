@@ -84,7 +84,7 @@ func TestPublishSnapshot(t *testing.T) {
 			require.NotNil(t, cfg.LookupAPIKey("rotated").AllowedModels)
 			require.NotContains(t, cfg.Routes, "old")
 			require.Equal(t, "custom", cfg.Routes["new"].RoutingLogic)
-			require.Equal(t, int64(42), cfg.Quotas["team"])
+			require.Equal(t, int64(42), store.Balances()[state.QuotaBucket{KeyID: "team"}].Load())
 			require.NoError(t, err)
 			require.Equal(t, tc.rev, rev)
 		})

@@ -66,7 +66,7 @@ func (s *Server) bindModelAccess(x *exchange, routeKey, suffix string) {
 	}
 
 	x.access = p
-	x.hooks = append(x.hooks, p)
+	x.hooks = append(x.hooks, p, &quotaPlugin{admission: &s.admission, store: s.Store, route: p.route})
 }
 
 func (p *modelAccessPlugin) OnIngress(rc *RequestContext) error {

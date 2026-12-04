@@ -26,7 +26,7 @@ func TestRuntimeCoalescingAndLaneIsolation(t *testing.T) {
 	ordered := make(chan Event, 2)
 	gate := make(chan struct{})
 	defer close(gate)
-	go d.Run(ctx, func(e Event) { ordered <- e }, func(e Event) {
+	go d.Run(ctx, func(e Event) { ordered <- e }, func(e Event) { ordered <- e }, func(e Event) {
 		out <- e
 		select {
 		case <-gate:

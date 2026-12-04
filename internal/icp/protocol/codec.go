@@ -126,6 +126,8 @@ func ErrorEnvelope(wire ID, status int, code, message string) []byte {
 			kind = "authentication_error"
 		case status == 403:
 			kind = permissionError
+		case code == "quota_exceeded":
+			kind = code
 		case status == 429:
 			kind = "rate_limit_error"
 		case status >= 500:
@@ -135,7 +137,10 @@ func ErrorEnvelope(wire ID, status int, code, message string) []byte {
 		body["type"] = evError
 
 		detail["type"] = kind
-		if code != "unsupported_feature" && code != "model_not_permitted" && code != "key_disabled" {
+
+		switch code {
+		case "unsupported_feature", "model_not_permitted", "key_disabled", "quota_exceeded", "concurrency_exceeded", "rate_limit_exceeded":
+		default:
 			delete(detail, "code")
 		}
 	}

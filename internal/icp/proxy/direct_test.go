@@ -40,6 +40,15 @@ func TestDirectFailover(t *testing.T) {
 			app := appFor(t, Front, "http://unused.invalid")
 			directTestKey(t, app)
 
+			quotaCase := tc.name == "overloaded before commit"
+			if quotaCase {
+				key := *app.Store.Config().LookupAPIKey("client")
+				key.Concurrency, key.RPS, key.RPM = 1, 10, 10
+				key.TokenQuota = &state.TokenQuota{Limit: 3}
+				key.AllowedModels = []state.AllowedModel{{Model: "alias", Type: "external"}}
+				require.NoError(t, app.Store.Apply(state.APIKeyUpsertEvent(key.ID, key)))
+				require.NoError(t, app.Store.Apply(state.QuotaLevelEvent(key.ID, 3)))
+			}
 			if tc.condition == "timeout" {
 				app.Options.First = 250 * time.Millisecond
 			}
@@ -160,9 +169,25 @@ func TestDirectFailover(t *testing.T) {
 			} else {
 				require.Equal(t, 503, res.StatusCode)
 			}
+			if quotaCase {
+				denied := post(eePath+chatSuffix, `{"model":"alias"}`)
+				denied.Header.Set("X-Api-Key", "client")
+				w := httptest.NewRecorder()
+				app.ServeHTTP(w, denied)
+				require.Equal(t, 429, w.Code)
+				require.Contains(t, w.Body.String(), "quota_exceeded")
+				require.EqualValues(t, tc.hops, calls.Load())
+			}
 			require.NoError(t, app.Sink.Drain(context.Background()))
-			require.Len(t, records, 1)
+			if quotaCase {
+				require.Len(t, records, 2)
+			} else {
+				require.Len(t, records, 1)
+			}
 			rec := <-records
+			if quotaCase {
+				require.Nil(t, (<-records).AI.Statistics)
+			}
 			require.Equal(t, "test-key", rec.Consumer.ID)
 			require.Equal(t, "alias", rec.AI.Trace.RequestModel)
 			require.Equal(t, fmt.Sprintf("p%d", tc.hops), rec.AI.Trace.Upstream)

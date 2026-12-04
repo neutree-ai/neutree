@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -29,17 +30,31 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
-	background, cancel := context.WithCancel(context.Background())
-	var workers sync.WaitGroup
-
-	defer func() { cancel(); workers.Wait() }()
-
 	store := &state.Store{}
 	rt := state.NewRuntime(opts.Connections)
 	d := event.NewDispatcher(1024)
 	app := proxy.NewServer(opts, store, rt)
 	ready := make(chan struct{})
 	sources := []event.Source{configSource(opts, ready)}
+
+	var changed chan struct{}
+
+	if opts.Mode == proxy.Front && opts.BackendMode == "direct" && opts.PGDSN != "" {
+		quotaDB, err := sql.Open("postgres", opts.PGDSN)
+		if err != nil {
+			return err
+		}
+
+		defer quotaDB.Close()
+		quotaDB.SetMaxOpenConns(10)
+
+		changed = make(chan struct{}, 1)
+		sources = append(sources, source.PGQuotaSource{DB: quotaDB, Store: store, Changed: changed})
+
+		if os.Getenv("NEUTREE_GLOBAL_RATE_LIMIT") == "on" {
+			app.UseGlobalRateLimit(quotaDB)
+		}
+	}
 
 	if opts.Mode == proxy.Cluster {
 		pods, err := source.NewInCluster(opts.Namespace, opts.Selector)
@@ -50,12 +65,25 @@ func run(args []string) error {
 		app.PodsReady = pods.Ready.Load
 		sources = append(sources, pods)
 	}
+
+	background, cancel := context.WithCancel(context.Background())
+	var workers sync.WaitGroup
+
+	defer func() { cancel(); workers.Wait() }()
+
 	// Publication, rather than enqueue, makes the initial configuration ready.
 	initial := make(chan error, 1)
 
 	apply := func(e event.Event) {
 		starting := store.Config() == nil
 		err := store.Apply(e)
+
+		if err == nil && (e.Kind == state.ConfigReplace || e.Kind == state.APIKeyUpsert || e.Kind == state.APIKeyDelete) {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		}
 
 		if starting {
 			if err == nil {
@@ -72,7 +100,14 @@ func run(args []string) error {
 
 	workers.Add(1)
 
-	go func() { defer workers.Done(); d.Run(background, apply, rt.Apply, rt.Expire) }()
+	go func() {
+		defer workers.Done()
+		d.Run(background, apply, func(e event.Event) {
+			if err := store.ApplyQuota(e); err != nil {
+				slog.Error("invalid quota update", "error", err)
+			}
+		}, rt.Apply, rt.Expire)
+	}()
 
 	for _, src := range sources {
 		workers.Add(1)

@@ -16,7 +16,7 @@ func TestSnapshotPublication(t *testing.T) {
 		t.Fatal("bad config replaced live view")
 	}
 	_ = s.Apply(QuotaLevelEvent("key", 12))
-	if old.Quotas["key"] != 0 || s.Config().Quotas["key"] != 12 || s.Config().Routes["ep"].RoutingLogic != "kv_aware" {
+	if s.Config() != old || s.Balances()[QuotaBucket{KeyID: "key"}].Load() != 12 || s.Config().Routes["ep"].RoutingLogic != "kv_aware" {
 		t.Fatal("snapshot isolation")
 	}
 }
