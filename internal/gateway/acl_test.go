@@ -16,6 +16,7 @@ import (
 	"go.openly.dev/pointy"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 	"github.com/neutree-ai/neutree/pkg/storage"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
@@ -64,7 +65,7 @@ func TestDesiredAPIKeyACLGroups(t *testing.T) {
 			// endpoint:read alone (not asked for any more) reaches nothing.
 			name:      "without model:invoke the key reaches nothing",
 			canInvoke: false,
-			want:      []string{},
+			want:      nil,
 		},
 	}
 
@@ -91,7 +92,9 @@ func TestDesiredAPIKeyACLGroups(t *testing.T) {
 				}, nil).Once()
 			}
 
-			groups, err := k.desiredAPIKeyACLGroups(apiKey)
+			allowed, err := hasGatewayPermission(s, apiKey.OwnerID(), apiKey.GetWorkspace(), permissionModelInvoke)
+			require.NoError(t, err)
+			groups, err := k.desiredAPIKeyACLGroups(&state.APIKey{Workspace: apiKey.GetWorkspace(), CanInvoke: allowed})
 
 			assert.NoError(t, err)
 			assert.Equal(t, tc.want, groups)
@@ -109,7 +112,7 @@ func TestDesiredAPIKeyACLGroupsNoWorkspaceOrUser(t *testing.T) {
 	s := storagemocks.NewMockStorage(t)
 	k := &Kong{storage: s}
 
-	groups, err := k.desiredAPIKeyACLGroups(&v1.ApiKey{})
+	groups, err := k.desiredAPIKeyACLGroups(&state.APIKey{})
 
 	assert.NoError(t, err)
 	assert.Empty(t, groups)
@@ -151,7 +154,9 @@ func TestDiffNeutreeACLGroups(t *testing.T) {
 }
 
 func TestSyncAPIKeyRequiresStatusSkValue(t *testing.T) {
-	k := &Kong{}
+	s := storagemocks.NewMockStorage(t)
+	expectOwnerActive(s, "key-without-status", true)
+	k := &Kong{storage: s}
 
 	err := k.SyncAPIKey(&v1.ApiKey{ID: "key-without-status"})
 
@@ -207,7 +212,7 @@ func TestSyncAPIKeyACLGroupsDiffsConsumerGroups(t *testing.T) {
 	require.NoError(t, err)
 
 	s := storagemocks.NewMockStorage(t)
-	expectPermission(s, "user-1", "workspace-a", "model:invoke", true)
+
 	s.On("ListEndpoint", workspaceListOption("workspace-a")).Return([]v1.Endpoint{
 		{Metadata: &v1.Metadata{Name: "chat-a", Workspace: "workspace-a"}},
 	}, nil).Once()
@@ -215,7 +220,7 @@ func TestSyncAPIKeyACLGroupsDiffsConsumerGroups(t *testing.T) {
 
 	k := &Kong{kongClient: client, storage: s}
 
-	err = k.syncAPIKeyGatewayConfig(pointy.String("consumer-1"), apiKey, modelRules{})
+	err = k.syncAPIKeyGatewayConfig(pointy.String("consumer-1"), apiKey, &state.APIKey{Workspace: apiKey.GetWorkspace(), CanInvoke: true})
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{desiredGroup}, createdGroups)
@@ -317,11 +322,14 @@ func TestDesiredAPIKeyACLGroupsServiceAccountKey(t *testing.T) {
 	}, nil).Once()
 	s.On("ListExternalEndpoint", workspaceListOption("workspace-a")).Return([]v1.ExternalEndpoint{}, nil).Once()
 
-	groups, err := (&Kong{storage: s}).desiredAPIKeyACLGroups(&v1.ApiKey{
+	apiKey := &v1.ApiKey{
 		ID:               "sa-key",
 		ServiceAccountID: "sa-1",
 		Metadata:         &v1.Metadata{Workspace: "workspace-a"},
-	})
+	}
+	allowed, err := hasGatewayPermission(s, apiKey.OwnerID(), apiKey.GetWorkspace(), permissionModelInvoke)
+	require.NoError(t, err)
+	groups, err := (&Kong{storage: s}).desiredAPIKeyACLGroups(&state.APIKey{Workspace: apiKey.GetWorkspace(), CanInvoke: allowed})
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{BuildNeutreeACLGroup("workspace-a", ACLResourceEndpoint, "chat-a")}, groups)

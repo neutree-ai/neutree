@@ -111,3 +111,19 @@ func TestRouteModelProtocols(t *testing.T) {
 		t.Fatal(err, s.Config())
 	}
 }
+
+func TestKeyRotationPublishesANewSnapshot(t *testing.T) {
+	var s Store
+	key := APIKey{ID: "key", SecretHash: HashSecret("first")}
+	if err := s.Apply(ConfigReplaceEvent(ConfigSnapshot{APIKeys: map[string]APIKey{key.ID: key}})); err != nil {
+		t.Fatal(err)
+	}
+	old := s.Config()
+	key.SecretHash = HashSecret("second")
+	if err := s.Apply(APIKeyUpsertEvent(key.ID, key)); err != nil {
+		t.Fatal(err)
+	}
+	if old.LookupAPIKey("first") == nil || s.Config().LookupAPIKey("first") != nil || s.Config().LookupAPIKey("second") == nil {
+		t.Fatal("unexpected key after rotation")
+	}
+}

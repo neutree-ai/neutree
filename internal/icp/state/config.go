@@ -101,9 +101,11 @@ func (r Route) ValidateProtocols() error {
 }
 
 type ConfigSnapshot struct {
-	Kong   string           `json:"kong"`
-	Routes map[string]Route `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
-	Quotas map[string]int64 `json:"quotas"`
+	APIKeys map[string]APIKey `json:"api_keys,omitempty"`
+	byHash  map[string]*APIKey
+	Kong    string           `json:"kong"`
+	Routes  map[string]Route `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
+	Quotas  map[string]int64 `json:"quotas"`
 }
 
 type Store struct {
@@ -198,6 +200,11 @@ func (s *Store) Apply(e event.Event) error {
 			cfg.Routes[k] = r
 		}
 
+		cfg.APIKeys = maps.Clone(cfg.APIKeys)
+		if err := cfg.indexKeys(); err != nil {
+			return err
+		}
+
 		next = cfg
 	case RouteUpsert, RouteDelete:
 		if s.Config() == nil {
@@ -223,6 +230,30 @@ func (s *Store) Apply(e event.Event) error {
 			}
 
 			next.Routes[e.Key] = r
+		}
+	case APIKeyUpsert, APIKeyDelete:
+		if s.Config() == nil {
+			return errors.New("missing initial config")
+		}
+
+		next.APIKeys = maps.Clone(next.APIKeys)
+		if e.Kind == APIKeyDelete {
+			delete(next.APIKeys, e.Key)
+		} else {
+			k, ok := e.Value.(APIKey)
+			if !ok {
+				return errors.New("expected API key")
+			}
+
+			if next.APIKeys == nil {
+				next.APIKeys = make(map[string]APIKey)
+			}
+
+			next.APIKeys[e.Key] = k
+		}
+
+		if err := next.indexKeys(); err != nil {
+			return err
 		}
 	case QuotaLevel:
 		if s.Config() == nil {

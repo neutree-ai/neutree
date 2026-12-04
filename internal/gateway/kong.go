@@ -112,30 +112,23 @@ func (k *Kong) Init() error {
 }
 
 func (k *Kong) SyncAPIKey(apiKey *v1.ApiKey) error {
-	if apiKey == nil || apiKey.ID == "" {
-		return errors.New("api key id is required")
-	}
-
-	if apiKey.Status == nil || apiKey.Status.SkValue == "" {
-		return errors.New("api key status.sk_value is required")
-	}
-
-	active, err := k.storage.ApiKeyOwnerActive(apiKey.ID)
-	if err != nil {
-		return errors.Wrapf(err, "failed to check the owner of api key %s", apiKey.ID)
-	}
-
-	if !active {
-		return k.suspendAPIKey(apiKey)
-	}
-
-	// Before any Kong write: without the group rules, the gateway keeps the
-	// last config rather than fall back to the key's own (looser) allowlist.
-	rules, err := k.effectiveModelRules(apiKey)
+	policy, err := compileAPIKey(k.storage, apiKey)
 	if err != nil {
 		return err
 	}
 
+	if policy == nil {
+		if err := k.suspendAPIKey(apiKey); err != nil {
+			return err
+		}
+	} else if err := k.syncActiveAPIKey(apiKey, policy); err != nil {
+		return err
+	}
+
+	return publishAPIKey(k.deltas, apiKey.ID, policy)
+}
+
+func (k *Kong) syncActiveAPIKey(apiKey *v1.ApiKey, policy *state.APIKey) error {
 	consumer, err := k.kongClient.Consumers.GetByCustomID(context.Background(), &apiKey.ID)
 	if err != nil && !isResourceNotFoundError(err) {
 		return errors.Wrapf(err, "failed to get consumer by custom id %s", apiKey.ID)
@@ -160,7 +153,7 @@ func (k *Kong) SyncAPIKey(apiKey *v1.ApiKey) error {
 
 	for _, keyAuth := range keyAuthList {
 		if keyAuth.Key != nil && apiKey.Status != nil && *keyAuth.Key == apiKey.Status.SkValue {
-			return k.syncAPIKeyGatewayConfig(consumer.ID, apiKey, rules)
+			return k.syncAPIKeyGatewayConfig(consumer.ID, apiKey, policy)
 		}
 	}
 
@@ -173,7 +166,7 @@ func (k *Kong) SyncAPIKey(apiKey *v1.ApiKey) error {
 		return errors.Wrapf(err, "failed to create key auth for consumer %s", *consumer.CustomID)
 	}
 
-	return k.syncAPIKeyGatewayConfig(consumer.ID, apiKey, rules)
+	return k.syncAPIKeyGatewayConfig(consumer.ID, apiKey, policy)
 }
 
 // suspendAPIKey removes the credential and the ACL groups of a key whose owner
@@ -254,8 +247,8 @@ func (k *Kong) deleteAPIKeyACLGroups(consumerID *string, apiKey *v1.ApiKey, grou
 // API key: its ACL groups (authorization) and its limit plugins (quota/access).
 // Order: revoke ACL groups, write the limit plugins, then grant ACL groups, so
 // no step reaches an endpoint before the key's model rules are in place.
-func (k *Kong) syncAPIKeyGatewayConfig(consumerID *string, apiKey *v1.ApiKey, rules modelRules) error {
-	desiredGroups, err := k.desiredAPIKeyACLGroups(apiKey)
+func (k *Kong) syncAPIKeyGatewayConfig(consumerID *string, apiKey *v1.ApiKey, policy *state.APIKey) error {
+	desiredGroups, err := k.desiredAPIKeyACLGroups(policy)
 	if err != nil {
 		return err
 	}
@@ -269,6 +262,7 @@ func (k *Kong) syncAPIKeyGatewayConfig(consumerID *string, apiKey *v1.ApiKey, ru
 		return err
 	}
 
+	rules := modelRules{Allowed: policy.AllowedModels, Denied: policy.DeniedModels, GroupTokenPool: policy.GroupTokenPool}
 	if err := k.syncAPIKeyLimitPlugins(consumerID, apiKey, rules); err != nil {
 		return err
 	}
@@ -290,7 +284,7 @@ type modelRules struct {
 
 // effectiveModelRules is the key's own allowlist narrowed by the group
 // policies of its owner, plus the group deny rules.
-func (k *Kong) effectiveModelRules(apiKey *v1.ApiKey) (modelRules, error) {
+func effectiveModelRules(store storage.Storage, apiKey *v1.ApiKey) (modelRules, error) {
 	var own []v1.AllowedModel
 	if apiKey.Spec != nil && apiKey.Spec.Limits != nil {
 		own = apiKey.Spec.Limits.AllowedModels
@@ -310,7 +304,7 @@ func (k *Kong) effectiveModelRules(apiKey *v1.ApiKey) (modelRules, error) {
 	}
 
 	// A ServiceAccount's groups are its Team.
-	err := k.storage.CallDatabaseFunction("get_api_key_model_rules", map[string]interface{}{
+	err := store.CallDatabaseFunction("get_api_key_model_rules", map[string]interface{}{
 		"p_owner_id":       apiKey.OwnerID(),
 		"p_workspace":      apiKey.Metadata.Workspace,
 		"p_allowed_models": own,
@@ -542,21 +536,23 @@ func (k *Kong) syncAPIKeyLimitPlugins(consumerID *string, apiKey *v1.ApiKey, rul
 }
 
 func (k *Kong) DeleteAPIKey(apiKey *v1.ApiKey) error {
+	if apiKey == nil || apiKey.ID == "" {
+		return errors.New("api key id is required")
+	}
+
 	consumer, err := k.kongClient.Consumers.GetByCustomID(context.Background(), &apiKey.ID)
 	if err != nil && !isResourceNotFoundError(err) {
 		return errors.Wrapf(err, "failed to get consumer by custom id %s", apiKey.ID)
 	}
 
-	if isResourceNotFoundError(err) {
-		return nil
+	if err == nil {
+		err = k.kongClient.Consumers.Delete(context.Background(), consumer.ID)
+		if err != nil {
+			return errors.Wrapf(err, "failed to delete consumer by custom id %s", apiKey.ID)
+		}
 	}
 
-	err = k.kongClient.Consumers.Delete(context.Background(), consumer.ID)
-	if err != nil {
-		return errors.Wrapf(err, "failed to delete consumer by custom id %s", apiKey.ID)
-	}
-
-	return nil
+	return publishAPIKey(k.deltas, apiKey.ID, nil)
 }
 
 func (k *Kong) SyncCluster(cluster *v1.Cluster) error {

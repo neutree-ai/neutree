@@ -32,7 +32,11 @@ func FromEvent(e event.Event) (Record, error) {
 		r.Lane = configLane
 		_, valid = e.Value.(state.Route)
 		valid = valid && e.Lane == event.LaneConfig
-	case state.RouteDelete:
+	case state.APIKeyUpsert:
+		r.Lane = configLane
+		k, ok := e.Value.(state.APIKey)
+		valid = ok && k.ValidFor(e.Key) && e.Lane == event.LaneConfig
+	case state.RouteDelete, state.APIKeyDelete:
 		r.Lane = configLane
 		valid = e.Value == nil && e.Lane == event.LaneConfig
 	case state.QuotaLevel:
@@ -70,6 +74,15 @@ func (r Record) Event() (event.Event, error) {
 		}
 
 		e = state.RouteUpsertEvent(r.Key, *route)
+	case r.Lane == configLane && r.Kind == state.APIKeyUpsert:
+		var k state.APIKey
+		if json.Unmarshal(r.Payload, &k) != nil || !k.ValidFor(r.Key) {
+			return e, fmt.Errorf("invalid API key delta")
+		}
+
+		e = state.APIKeyUpsertEvent(r.Key, k)
+	case r.Lane == configLane && r.Kind == state.APIKeyDelete:
+		e = state.APIKeyDeleteEvent(r.Key)
 	case r.Lane == configLane && r.Kind == state.RouteDelete:
 		e = state.RouteDeleteEvent(r.Key)
 	case r.Lane == quotaLane && r.Kind == state.QuotaLevel:

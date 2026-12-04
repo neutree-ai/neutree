@@ -98,6 +98,7 @@ func readSnapshot(ctx context.Context, db *sql.DB, base state.ConfigSnapshot) (e
 	defer rows.Close()
 
 	cfg := base
+	cfg.APIKeys = maps.Clone(base.APIKeys)
 	cfg.Routes = maps.Clone(base.Routes)
 	cfg.Quotas = maps.Clone(base.Quotas)
 
@@ -125,8 +126,18 @@ func readSnapshot(ctx context.Context, db *sql.DB, base state.ConfigSnapshot) (e
 			}
 
 			cfg.Quotas[e.Key] = v
+		case state.APIKey:
+			if cfg.APIKeys == nil {
+				cfg.APIKeys = make(map[string]state.APIKey)
+			}
+
+			cfg.APIKeys[e.Key] = v
 		case nil:
-			delete(cfg.Routes, e.Key)
+			if e.Kind == state.APIKeyDelete {
+				delete(cfg.APIKeys, e.Key)
+			} else {
+				delete(cfg.Routes, e.Key)
+			}
 		}
 	}
 
