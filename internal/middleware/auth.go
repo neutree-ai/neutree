@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -204,7 +205,7 @@ func parseApiKey(authHeader string, config AuthConfig, store storage.Storage) (*
 		return nil, err
 	}
 
-	if err = verifyAPIKeyNotRevoked(store, payload.KeyID); err != nil {
+	if err = verifyAPIKeyNotRevoked(store, payload.KeyID, authHeader); err != nil {
 		return nil, err
 	}
 
@@ -228,7 +229,10 @@ func parseApiKey(authHeader string, config AuthConfig, store storage.Storage) (*
 // liveness, so it queries by primary key and no field of the returned row is
 // trusted for identity. Any failure to reach the store denies the request: a
 // revocation check that fails open is not a revocation check.
-func verifyAPIKeyNotRevoked(store storage.Storage, keyID string) error {
+//
+// The presented value must also be the key's current value: rotation replaces
+// it, and the signature alone would keep the rotated-out value valid.
+func verifyAPIKeyNotRevoked(store storage.Storage, keyID string, presented string) error {
 	if store == nil {
 		return fmt.Errorf("%w: no storage configured", errAPIKeyStateUnknown)
 	}
@@ -243,6 +247,11 @@ func verifyAPIKeyNotRevoked(store storage.Storage, keyID string) error {
 	}
 
 	if apiKey.Metadata != nil && apiKey.Metadata.DeletionTimestamp != "" {
+		return errors.New("API key has been revoked")
+	}
+
+	if apiKey.Status == nil || apiKey.Status.SkValue == "" ||
+		subtle.ConstantTimeCompare([]byte(apiKey.Status.SkValue), []byte(presented)) != 1 {
 		return errors.New("API key has been revoked")
 	}
 
@@ -304,9 +313,14 @@ func parseSelfContainedAPIKey(apiKey string, jwtSecret string) (*SelfContainedPa
 		return nil, fmt.Errorf("failed to decrypt payload: %w", err)
 	}
 
-	// Parse binary payload: user_id (16 bytes) + key_id (16 bytes) + expires_at (8 bytes)
-	if len(payloadBytes) != 40 {
-		return nil, fmt.Errorf("invalid payload length: expected 40 bytes, got %d", len(payloadBytes))
+	// Payload: user_id (16) + key_id (16) + expires_at (8), preceded by an
+	// 8-byte nonce in values issued since rotation was added.
+	switch len(payloadBytes) {
+	case 40:
+	case 48:
+		payloadBytes = payloadBytes[8:]
+	default:
+		return nil, fmt.Errorf("invalid payload length: expected 40 or 48 bytes, got %d", len(payloadBytes))
 	}
 
 	// Extract UUIDs (add hyphens back)

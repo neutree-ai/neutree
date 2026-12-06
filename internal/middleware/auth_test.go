@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -23,9 +24,16 @@ import (
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
 
-// Helper function to create a test self-contained API key
+// Helper function to create a test self-contained API key in the 40-byte
+// payload layout.
 func createTestAPIKey(userID, keyID, secret string, expiresAt int64) (string, error) {
-	// Create 40-byte payload: user_id (16) + key_id (16) + expires_at (8)
+	return createTestAPIKeyWithNonce(userID, keyID, secret, expiresAt, nil)
+}
+
+// createTestAPIKeyWithNonce builds a key the way api.generate_api_key does: the
+// payload is nonce + user_id (16) + key_id (16) + expires_at (8); a nil nonce
+// gives the 40-byte layout, an 8-byte nonce the 48-byte one.
+func createTestAPIKeyWithNonce(userID, keyID, secret string, expiresAt int64, nonce []byte) (string, error) {
 	userIDBytes := make([]byte, 16)
 	keyIDBytes := make([]byte, 16)
 	expiresAtBytes := make([]byte, 8)
@@ -50,19 +58,14 @@ func createTestAPIKey(userID, keyID, secret string, expiresAt int64) (string, er
 		expiresAt >>= 8
 	}
 
-	// Combine payload
-	payload := make([]byte, 40)
-	copy(payload[0:16], userIDBytes)
-	copy(payload[16:32], keyIDBytes)
-	copy(payload[32:40], expiresAtBytes)
+	payload := append([]byte{}, nonce...)
+	payload = append(payload, userIDBytes...)
+	payload = append(payload, keyIDBytes...)
+	payload = append(payload, expiresAtBytes...)
 
-	// Add PKCS#7 padding to make it 48 bytes (3 AES blocks)
-	paddingLen := 8
-	paddedPayload := make([]byte, 48)
-	copy(paddedPayload, payload)
-	for i := 40; i < 48; i++ {
-		paddedPayload[i] = byte(paddingLen)
-	}
+	// PKCS#7 padding, as PostgreSQL's encrypt() applies it
+	paddingLen := aes.BlockSize - len(payload)%aes.BlockSize
+	paddedPayload := append(payload, bytes.Repeat([]byte{byte(paddingLen)}, paddingLen)...)
 
 	// Encrypt with AES-256-CBC (32-byte key)
 	key := make([]byte, 32)
@@ -76,7 +79,7 @@ func createTestAPIKey(userID, keyID, secret string, expiresAt int64) (string, er
 	iv := make([]byte, aes.BlockSize) // All zeros
 	mode := cipher.NewCBCEncrypter(block, iv)
 
-	encrypted := make([]byte, 48)
+	encrypted := make([]byte, len(paddedPayload))
 	mode.CryptBlocks(encrypted, paddedPayload)
 
 	// Create HMAC signature (truncated to 16 bytes)
@@ -122,6 +125,13 @@ func TestAuth(t *testing.T) {
 		testServiceAccountID = "abcdef12-3456-7890-abcd-ef1234567890"
 	)
 
+	// The stored values of the keys the cases present; a stored row must carry
+	// the value presented for it to authenticate.
+	userKeyValue, _ := createTestAPIKey(testUserID, testKeyID, jwtSecret, 0)
+	saKeyValue, _ := createTestAPIKey(testServiceAccountID, testKeyID, jwtSecret, 0)
+	userStatus := &v1.ApiKeyStatus{SkValue: userKeyValue}
+	rotatedKeyValue, _ := createTestAPIKeyWithNonce(testUserID, testKeyID, jwtSecret, 0, []byte("noncenon"))
+
 	// liveKey is the stored row of a key that has not been revoked.
 	liveKey := func() *storagemocks.MockStorage {
 		s := &storagemocks.MockStorage{}
@@ -129,6 +139,7 @@ func TestAuth(t *testing.T) {
 			ID:       testKeyID,
 			Metadata: &v1.Metadata{Name: "live"},
 			Spec:     &v1.ApiKeySpec{},
+			Status:   userStatus,
 		}, nil)
 		expectOwnerActive(s, testKeyID, true, nil)
 
@@ -193,6 +204,7 @@ func TestAuth(t *testing.T) {
 					ServiceAccountID: testServiceAccountID,
 					Metadata:         &v1.Metadata{Name: "sa-key"},
 					Spec:             &v1.ApiKeySpec{},
+					Status:           &v1.ApiKeyStatus{SkValue: saKeyValue},
 				}, nil)
 				expectOwnerActive(s, testKeyID, true, nil)
 
@@ -215,8 +227,50 @@ func TestAuth(t *testing.T) {
 					ServiceAccountID: testServiceAccountID,
 					Metadata:         &v1.Metadata{Name: "sa-key"},
 					Spec:             &v1.ApiKeySpec{},
+					Status:           &v1.ApiKeyStatus{SkValue: saKeyValue},
 				}, nil)
 				expectOwnerActive(s, testKeyID, false, nil)
+
+				return s
+			},
+			expectedStatus: http.StatusUnauthorized,
+		},
+		{
+			name: "Valid API key with a nonce in its payload",
+			setupAuth: func() string {
+				return rotatedKeyValue
+			},
+			setupStorage: func() *storagemocks.MockStorage {
+				s := &storagemocks.MockStorage{}
+				s.On("GetApiKey", testKeyID).Return(&v1.ApiKey{
+					ID:       testKeyID,
+					Metadata: &v1.Metadata{Name: "rotated"},
+					Spec:     &v1.ApiKeySpec{},
+					Status:   &v1.ApiKeyStatus{SkValue: rotatedKeyValue},
+				}, nil)
+				expectOwnerActive(s, testKeyID, true, nil)
+
+				return s
+			},
+			expectedStatus:       http.StatusOK,
+			expectUserID:         testUserID,
+			expectPostgrestToken: true,
+		},
+		{
+			// A rotated-out value is still correctly signed; only the stored
+			// value tells it apart from the current one.
+			name: "Rotated-out API key value is rejected",
+			setupAuth: func() string {
+				return userKeyValue
+			},
+			setupStorage: func() *storagemocks.MockStorage {
+				s := &storagemocks.MockStorage{}
+				s.On("GetApiKey", testKeyID).Return(&v1.ApiKey{
+					ID:       testKeyID,
+					Metadata: &v1.Metadata{Name: "rotated"},
+					Spec:     &v1.ApiKeySpec{},
+					Status:   &v1.ApiKeyStatus{SkValue: rotatedKeyValue},
+				}, nil)
 
 				return s
 			},
@@ -271,6 +325,7 @@ func TestAuth(t *testing.T) {
 					ID:       testKeyID,
 					Metadata: &v1.Metadata{Name: "disabled"},
 					Spec:     &v1.ApiKeySpec{Limits: &v1.ApiKeyLimits{Disabled: true}},
+					Status:   userStatus,
 				}, nil)
 
 				return s
@@ -289,6 +344,7 @@ func TestAuth(t *testing.T) {
 					ID:       testKeyID,
 					Metadata: &v1.Metadata{Name: "deactivated-owner"},
 					Spec:     &v1.ApiKeySpec{},
+					Status:   userStatus,
 				}, nil)
 				expectOwnerActive(s, testKeyID, false, nil)
 
@@ -453,7 +509,12 @@ func TestParseBearerToken(t *testing.T) {
 }
 
 func TestVerifyAPIKeyNotRevoked(t *testing.T) {
-	const keyID = "87654321-4321-4321-4321-abcdef123456"
+	const (
+		keyID     = "87654321-4321-4321-4321-abcdef123456"
+		presented = "sk_presented"
+	)
+
+	current := &v1.ApiKeyStatus{SkValue: presented}
 
 	tests := []struct {
 		name         string
@@ -465,7 +526,7 @@ func TestVerifyAPIKeyNotRevoked(t *testing.T) {
 			name: "live key passes",
 			setupStorage: func() *storagemocks.MockStorage {
 				s := &storagemocks.MockStorage{}
-				s.On("GetApiKey", keyID).Return(&v1.ApiKey{ID: keyID, Spec: &v1.ApiKeySpec{}}, nil)
+				s.On("GetApiKey", keyID).Return(&v1.ApiKey{ID: keyID, Spec: &v1.ApiKeySpec{}, Status: current}, nil)
 				expectOwnerActive(s, keyID, true, nil)
 
 				return s
@@ -475,7 +536,7 @@ func TestVerifyAPIKeyNotRevoked(t *testing.T) {
 			name: "key without limits passes",
 			setupStorage: func() *storagemocks.MockStorage {
 				s := &storagemocks.MockStorage{}
-				s.On("GetApiKey", keyID).Return(&v1.ApiKey{ID: keyID}, nil)
+				s.On("GetApiKey", keyID).Return(&v1.ApiKey{ID: keyID, Status: current}, nil)
 				expectOwnerActive(s, keyID, true, nil)
 
 				return s
@@ -485,7 +546,7 @@ func TestVerifyAPIKeyNotRevoked(t *testing.T) {
 			name: "deactivated owner is a revocation",
 			setupStorage: func() *storagemocks.MockStorage {
 				s := &storagemocks.MockStorage{}
-				s.On("GetApiKey", keyID).Return(&v1.ApiKey{ID: keyID, Spec: &v1.ApiKeySpec{}}, nil)
+				s.On("GetApiKey", keyID).Return(&v1.ApiKey{ID: keyID, Spec: &v1.ApiKeySpec{}, Status: current}, nil)
 				expectOwnerActive(s, keyID, false, nil)
 
 				return s
@@ -496,7 +557,7 @@ func TestVerifyAPIKeyNotRevoked(t *testing.T) {
 			name: "owner check failure is reported as unknown",
 			setupStorage: func() *storagemocks.MockStorage {
 				s := &storagemocks.MockStorage{}
-				s.On("GetApiKey", keyID).Return(&v1.ApiKey{ID: keyID, Spec: &v1.ApiKeySpec{}}, nil)
+				s.On("GetApiKey", keyID).Return(&v1.ApiKey{ID: keyID, Spec: &v1.ApiKeySpec{}, Status: current}, nil)
 				expectOwnerActive(s, keyID, false, assert.AnError)
 
 				return s
@@ -532,8 +593,47 @@ func TestVerifyAPIKeyNotRevoked(t *testing.T) {
 			setupStorage: func() *storagemocks.MockStorage {
 				s := &storagemocks.MockStorage{}
 				s.On("GetApiKey", keyID).Return(&v1.ApiKey{
-					ID:   keyID,
-					Spec: &v1.ApiKeySpec{Limits: &v1.ApiKeyLimits{Disabled: true}},
+					ID:     keyID,
+					Spec:   &v1.ApiKeySpec{Limits: &v1.ApiKeyLimits{Disabled: true}},
+					Status: current,
+				}, nil)
+
+				return s
+			},
+			wantErr: true,
+		},
+		{
+			name: "a value other than the stored one is a revocation",
+			setupStorage: func() *storagemocks.MockStorage {
+				s := &storagemocks.MockStorage{}
+				s.On("GetApiKey", keyID).Return(&v1.ApiKey{
+					ID:     keyID,
+					Spec:   &v1.ApiKeySpec{},
+					Status: &v1.ApiKeyStatus{SkValue: "sk_rotated"},
+				}, nil)
+
+				return s
+			},
+			wantErr: true,
+		},
+		{
+			name: "a row without a stored value is a revocation",
+			setupStorage: func() *storagemocks.MockStorage {
+				s := &storagemocks.MockStorage{}
+				s.On("GetApiKey", keyID).Return(&v1.ApiKey{ID: keyID, Spec: &v1.ApiKeySpec{}}, nil)
+
+				return s
+			},
+			wantErr: true,
+		},
+		{
+			name: "an empty stored value is a revocation",
+			setupStorage: func() *storagemocks.MockStorage {
+				s := &storagemocks.MockStorage{}
+				s.On("GetApiKey", keyID).Return(&v1.ApiKey{
+					ID:     keyID,
+					Spec:   &v1.ApiKeySpec{},
+					Status: &v1.ApiKeyStatus{},
 				}, nil)
 
 				return s
@@ -555,7 +655,7 @@ func TestVerifyAPIKeyNotRevoked(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := verifyAPIKeyNotRevoked(tt.setupStorage(), keyID)
+			err := verifyAPIKeyNotRevoked(tt.setupStorage(), keyID, presented)
 
 			if !tt.wantErr {
 				assert.NoError(t, err)
@@ -574,7 +674,7 @@ func expectOwnerActive(s *storagemocks.MockStorage, keyID string, active bool, e
 
 // A missing storage dependency must deny rather than skip the check.
 func TestVerifyAPIKeyNotRevokedWithoutStorage(t *testing.T) {
-	err := verifyAPIKeyNotRevoked(nil, "87654321-4321-4321-4321-abcdef123456")
+	err := verifyAPIKeyNotRevoked(nil, "87654321-4321-4321-4321-abcdef123456", "sk_x")
 
 	assert.Error(t, err)
 	assert.True(t, errors.Is(err, errAPIKeyStateUnknown))
@@ -623,6 +723,53 @@ func TestParseSelfContainedAPIKey(t *testing.T) {
 			expectError:  false,
 			expectUserID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
 			expectKeyID:  "11111111-2222-3333-4444-555555555555",
+		},
+		{
+			name: "Valid API key with a nonce",
+			setupAPIKey: func() string {
+				apiKey, _ := createTestAPIKeyWithNonce(
+					"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+					"11111111-2222-3333-4444-555555555555",
+					jwtSecret,
+					time.Now().Add(24*time.Hour).Unix(),
+					[]byte{1, 2, 3, 4, 5, 6, 7, 8},
+				)
+				return apiKey
+			},
+			secret:       jwtSecret,
+			expectError:  false,
+			expectUserID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+			expectKeyID:  "11111111-2222-3333-4444-555555555555",
+		},
+		{
+			name: "Expired API key with a nonce",
+			setupAPIKey: func() string {
+				apiKey, _ := createTestAPIKeyWithNonce(
+					"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+					"11111111-2222-3333-4444-555555555555",
+					jwtSecret,
+					time.Now().Add(-time.Hour).Unix(),
+					[]byte{1, 2, 3, 4, 5, 6, 7, 8},
+				)
+				return apiKey
+			},
+			secret:      jwtSecret,
+			expectError: true,
+		},
+		{
+			name: "Payload of an unknown length",
+			setupAPIKey: func() string {
+				apiKey, _ := createTestAPIKeyWithNonce(
+					"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+					"11111111-2222-3333-4444-555555555555",
+					jwtSecret,
+					0,
+					[]byte{1, 2, 3, 4},
+				)
+				return apiKey
+			},
+			secret:      jwtSecret,
+			expectError: true,
 		},
 		{
 			name: "Invalid prefix",

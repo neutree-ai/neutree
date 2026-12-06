@@ -128,10 +128,26 @@ func (k *Kong) SyncAPIKey(apiKey *v1.ApiKey) error {
 		return errors.Wrapf(err, "failed to list key auths for consumer %s", *consumer.CustomID)
 	}
 
+	// Any other credential is a value the key has been rotated away from.
+	hasCurrent := false
+
 	for _, keyAuth := range keyAuthList {
-		if keyAuth.Key != nil && apiKey.Status != nil && *keyAuth.Key == apiKey.Status.SkValue {
-			return k.syncAPIKeyGatewayConfig(consumer.ID, apiKey, rules)
+		if keyAuth.Key != nil && *keyAuth.Key == apiKey.Status.SkValue {
+			hasCurrent = true
+			continue
 		}
+
+		if keyAuth.ID == nil {
+			continue
+		}
+
+		if err := k.kongClient.KeyAuths.Delete(context.Background(), consumer.ID, keyAuth.ID); err != nil {
+			return errors.Wrapf(err, "failed to delete stale key auth of api key %s", apiKey.ID)
+		}
+	}
+
+	if hasCurrent {
+		return k.syncAPIKeyGatewayConfig(consumer.ID, apiKey, rules)
 	}
 
 	keyAuth := &kong.KeyAuth{
