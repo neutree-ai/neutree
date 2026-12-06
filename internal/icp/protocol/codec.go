@@ -16,6 +16,7 @@ type Message struct {
 }
 
 type Request struct {
+	Reasoning  Reasoning
 	Model      string
 	Stream     bool
 	Messages   []Message

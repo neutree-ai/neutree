@@ -7,6 +7,9 @@ import (
 )
 
 const (
+	optionAuto          = "auto"
+	optionNone          = "none"
+	inputImage          = "input_image"
 	responsesMaxTokens  = "max_output_tokens"
 	maxTokens           = "max_tokens"
 	completionMaxTokens = "max_completion_tokens"
@@ -97,9 +100,6 @@ func ValidateRequest(wire ID, e Envelope) error {
 		return err
 	}
 
-	if _, err := parseTools(wire, e.Fields["tools"]); err != nil {
-		return err
-	}
 	var items []struct {
 		Type            string
 		Content, Output json.RawMessage
@@ -124,17 +124,27 @@ func ValidateRequest(wire ID, e Envelope) error {
 			return &UnsupportedError{it.Type}
 		}
 
-		for _, v := range []json.RawMessage{it.Content, it.Output} {
-			if err := validateImageParts(wire, v, false); err != nil {
-				return err
+		content := it.Content
+
+		if wire == OpenAIResponses {
+			switch it.Type {
+			case "", itemMessage:
+			case itemOutput:
+				content = it.Output
+			default:
+				continue
 			}
+		}
+
+		if err := validateNativeParts(wire, content, false); err != nil {
+			return err
 		}
 	}
 
 	return nil
 }
 
-func validateImageParts(wire ID, v json.RawMessage, nested bool) error {
+func validateNativeParts(wire ID, v json.RawMessage, nested bool) error {
 	if len(v) == 0 || v[0] != '[' {
 		return nil
 	}
@@ -145,58 +155,23 @@ func validateImageParts(wire ID, v json.RawMessage, nested bool) error {
 	}
 
 	for _, p := range parts {
+		if err := p.validateFileReference(wire); err != nil {
+			return err
+		}
+
 		switch p.Type {
-		case blockImage, "image_url", "input_image":
+		case blockImage, "image_url", inputImage:
 			if _, err := imageBlock(wire, p); err != nil {
 				return err
 			}
 		case blockResult:
-			if !nested {
-				if err := validateImageParts(wire, p.Content, true); err != nil {
+			if wire == AnthropicMessages && !nested {
+				if err := validateNativeParts(wire, p.Content, true); err != nil {
 					return err
 				}
 			}
 		case "item_reference":
 			return &UnsupportedError{p.Type}
-		}
-	}
-
-	return nil
-}
-
-// Cross-protocol conversion implements only the default plain-text output.
-func validateOutputFormat(wire ID, fields map[string]json.RawMessage) error {
-	key := "response_format"
-	format := fields[key]
-
-	if wire == OpenAIResponses {
-		text := fields["text"]
-		if isNull(text) {
-			return nil
-		}
-
-		key = "text.format"
-		var options map[string]json.RawMessage
-
-		if err := json.Unmarshal(text, &options); err != nil {
-			return &UnsupportedError{key}
-		}
-
-		for name, value := range options {
-			if name != "format" && !isNull(value) {
-				return &UnsupportedError{key}
-			}
-		}
-
-		format = options["format"]
-	} else if wire != OpenAIChat {
-		return nil
-	}
-
-	if !isNull(format) {
-		var spec map[string]string
-		if err := json.Unmarshal(format, &spec); err != nil || len(spec) != 1 || spec["type"] != blockText {
-			return &UnsupportedError{key}
 		}
 	}
 
@@ -211,20 +186,16 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 		return r, err
 	}
 
-	if err := validateOutputFormat(wire, e.Fields); err != nil {
+	if err := validateCrossOptions(wire, e.Fields); err != nil {
 		return r, err
 	}
 
-	if n := e.Fields["n"]; wire == OpenAIChat && !isNull(n) {
-		var choices int
-		if err := json.Unmarshal(n, &choices); err != nil {
-			return r, err
-		}
-
-		if choices > 1 {
-			return r, &UnsupportedError{"multiple choices"}
-		}
+	reasoning, err := readReasoning(wire, e.Fields)
+	if err != nil {
+		return r, err
 	}
+
+	r.Reasoning = reasoning
 
 	tools, err := parseTools(wire, e.Fields["tools"])
 	if err != nil {
@@ -325,7 +296,7 @@ func (r *Request) readChoice(fields map[string]json.RawMessage) error {
 		if r.ToolName == "" {
 			return errors.New("tool_choice requires a name")
 		}
-	case "auto", "none", choiceRequired:
+	case optionAuto, optionNone, choiceRequired:
 	default:
 		return &UnsupportedError{"tool_choice " + r.ToolChoice}
 	}
@@ -380,7 +351,7 @@ func (r Request) writeTools(wire ID, out wireObject) {
 		}
 
 		if mode == "" {
-			mode = "auto"
+			mode = optionAuto
 		}
 
 		if mode == choiceRequired {
@@ -392,7 +363,7 @@ func (r Request) writeTools(wire ID, out wireObject) {
 			choice["type"], choice["name"] = roleTool, r.ToolName
 		}
 
-		if r.Parallel != nil && mode != "none" {
+		if r.Parallel != nil && mode != optionNone {
 			choice["disable_parallel_tool_use"] = !*r.Parallel
 		}
 
@@ -476,38 +447,32 @@ func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 		out["stream_options"] = wireObject{"include_usage": true}
 	}
 
-	if err := writeParams(wire, out, r.Params, opts.Defaults); err != nil {
+	fields := make(map[string]json.RawMessage, len(r.Params))
+
+	for k, v := range r.Params {
+		if isNull(v) {
+			continue
+		}
+
+		k, v, err = wireParam(wire, k, v)
+		if err != nil {
+			return nil, err
+		}
+
+		fields[k] = v
+	}
+
+	if _, err := applyModelDefaults(wire, fields, opts.Defaults, r.Reasoning); err != nil {
 		return nil, err
 	}
 
-	return json.Marshal(out)
-}
-
-func writeParams(wire ID, out wireObject, params, defaults map[string]json.RawMessage) error {
-	for _, set := range []map[string]json.RawMessage{params, defaults} {
-		for k, v := range set {
-			if isNull(v) {
-				continue
-			}
-
-			k, v, err := wireParam(wire, k, v)
-			if err != nil {
-				return err
-			}
-
-			if _, exists := out[k]; exists {
-				continue
-			}
-
+	for k, v := range fields {
+		if _, alreadySet := out[k]; !alreadySet {
 			out[k] = v
 		}
 	}
 
-	if wire == AnthropicMessages && out[maxTokens] == nil {
-		out[maxTokens] = 4096
-	}
-
-	return nil
+	return json.Marshal(out)
 }
 
 func wireParam(wire ID, k string, v json.RawMessage) (string, json.RawMessage, error) {

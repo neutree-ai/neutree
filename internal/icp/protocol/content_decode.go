@@ -30,13 +30,41 @@ const (
 type contentPart struct {
 	Type, Text, Thinking, Signature, Data, Refusal, ID, Name string
 	Input, Content                                           json.RawMessage
-	UseID                                                    string          `json:"tool_use_id"`
-	IsError                                                  bool            `json:"is_error"`
+	UseID                                                    string `json:"tool_use_id"`
+	IsError                                                  bool   `json:"is_error"`
+	FileID                                                   string `json:"file_id"`
+	File                                                     json.RawMessage
 	ImageURL                                                 json.RawMessage `json:"image_url"`
 	Source                                                   struct {
 		Type, URL, Data string
+		FileID          string `json:"file_id"`
 		MediaType       string `json:"media_type"`
 	}
+}
+
+func (p contentPart) validateFileReference(wire ID) error {
+	switch {
+	case wire == OpenAIChat && p.Type == "file" && !isNull(p.File):
+		var file struct {
+			ID string `json:"file_id"`
+		}
+
+		if err := json.Unmarshal(p.File, &file); err != nil {
+			return err
+		}
+
+		if file.ID != "" {
+			return &UnsupportedError{"file.file_id"}
+		}
+	case wire == OpenAIResponses && (p.Type == "input_file" || p.Type == inputImage) && p.FileID != "":
+		return &UnsupportedError{"file_id"}
+	case wire == AnthropicMessages && (p.Type == "document" || p.Type == blockImage):
+		if p.Source.FileID != "" || p.Source.Type == "file" {
+			return &UnsupportedError{"source.file_id"}
+		}
+	}
+
+	return nil
 }
 
 func imageBlock(wire ID, p contentPart) (Block, error) {
@@ -104,12 +132,16 @@ func decodeParts(wire ID, raw json.RawMessage, nested bool) ([]Block, error) {
 	var blocks []Block
 
 	for _, p := range parts {
+		if err := p.validateFileReference(wire); err != nil {
+			return nil, err
+		}
+
 		b := Block{Kind: p.Type, Source: wire}
 
 		switch p.Type {
 		case blockText, "input_text", "output_text":
 			b.Kind, b.Text = blockText, p.Text
-		case blockImage, "image_url", "input_image":
+		case blockImage, "image_url", inputImage:
 			im, err := imageBlock(wire, p)
 			if err != nil {
 				return nil, err

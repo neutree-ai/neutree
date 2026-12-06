@@ -1,0 +1,349 @@
+package protocol
+
+import (
+	"encoding/json"
+	"errors"
+	"strconv"
+)
+
+const (
+	effortKey    = "reasoning_effort"
+	outputConfig = "output_config"
+	adaptive     = "adaptive"
+	disabled     = "disabled"
+	enabled      = "enabled"
+)
+
+type Reasoning struct {
+	Effort  string `json:"effort,omitempty"`
+	Summary string `json:"summary,omitempty"`
+}
+
+func effortValue(raw json.RawMessage, path string) (string, error) {
+	return enumOption(raw, path, optionNone, "minimal", "low", "medium", "high", "xhigh", "max")
+}
+
+func readReasoning(wire ID, fields map[string]json.RawMessage) (Reasoning, error) {
+	var r Reasoning
+
+	var err error
+
+	switch wire {
+	case OpenAIChat:
+		r.Effort, err = effortValue(fields[effortKey], effortKey)
+	case OpenAIResponses:
+		options, err := optionObject(fields[itemReason], itemReason, "effort", "summary")
+		if err != nil {
+			return r, err
+		}
+
+		r.Effort, err = effortValue(options["effort"], "reasoning.effort")
+		if err != nil {
+			return r, err
+		}
+
+		r.Summary, err = enumOption(options["summary"], "reasoning.summary", optionAuto, "concise", "detailed")
+
+		return r, err
+	case AnthropicMessages:
+		return readAnthropicReasoning(fields)
+	}
+
+	return r, err
+}
+
+func readAnthropicReasoning(fields map[string]json.RawMessage) (Reasoning, error) {
+	var r Reasoning
+
+	options, err := optionObject(fields[outputConfig], outputConfig, "effort")
+	if err != nil {
+		return r, err
+	}
+
+	r.Effort, err = enumOption(options["effort"], "output_config.effort", "low", "medium", "high", "xhigh", "max")
+	if err != nil || isNull(fields[blockThink]) {
+		return r, err
+	}
+
+	t, err := optionObject(fields[blockThink], blockThink, "type", "budget_tokens", "display")
+	if err != nil {
+		return r, err
+	}
+
+	display, err := enumOption(t["display"], "thinking.display", "summarized", "omitted")
+	if err != nil {
+		return r, err
+	}
+
+	if display == "summarized" {
+		r.Summary = optionAuto
+	}
+
+	mode, err := enumOption(t["type"], "thinking.type", enabled, disabled, adaptive)
+	if err != nil {
+		return r, err
+	}
+
+	if mode != enabled && !isNull(t["budget_tokens"]) {
+		return r, &UnsupportedError{"thinking.budget_tokens"}
+	}
+
+	switch mode {
+	case disabled:
+		if r.Effort != "" {
+			return r, &UnsupportedError{"output_config.effort"}
+		}
+
+		r.Effort = optionNone
+	case adaptive:
+		if r.Effort == "" {
+			r.Effort = "high"
+		}
+	case enabled:
+		var budget int
+		if err := json.Unmarshal(t["budget_tokens"], &budget); err != nil || budget < 1024 {
+			return r, errors.New("thinking.budget_tokens must be an integer >= 1024")
+		}
+
+		if r.Effort == "" {
+			switch {
+			case budget <= 2048:
+				r.Effort = "low"
+			case budget <= 8192:
+				r.Effort = "medium"
+			case budget <= 16384:
+				r.Effort = "high"
+			default:
+				r.Effort = "xhigh"
+			}
+		}
+	default:
+		return r, errors.New("thinking.type is required")
+	}
+
+	return r, nil
+}
+
+func isReasoningDefault(key string) bool {
+	return key == effortKey || key == itemReason || key == blockThink || key == outputConfig
+}
+
+// Client reasoning overrides the model's reasoning group as a unit. A model
+// can specify target-native defaults or use reasoning_effort across protocols.
+func applyReasoning(wire ID, fields, defaults map[string]json.RawMessage, r Reasoning) (bool, error) {
+	if wire == AnthropicMessages {
+		return applyAnthropicReasoning(fields, defaults, r)
+	}
+
+	key := effortKey
+	if wire == OpenAIResponses {
+		key = itemReason
+	}
+
+	changed := false
+
+	if isNull(fields[key]) {
+		switch {
+		case r == (Reasoning{}) && !isNull(defaults[key]):
+			fields[key] = defaults[key]
+			changed = true
+		case wire == OpenAIResponses:
+			if r == (Reasoning{}) && !isNull(defaults[effortKey]) {
+				var err error
+
+				r.Effort, err = effortValue(defaults[effortKey], effortKey)
+				if err != nil {
+					return false, err
+				}
+			}
+
+			if r != (Reasoning{}) {
+				fields[key], _ = json.Marshal(r)
+				changed = true
+			}
+		case r.Effort != "":
+			fields[key], _ = json.Marshal(r.Effort)
+			changed = true
+		}
+	}
+
+	if wire == OpenAIChat && !isNull(fields[key]) && !isNull(fields[maxTokens]) {
+		if isNull(fields[completionMaxTokens]) {
+			fields[completionMaxTokens] = fields[maxTokens]
+		}
+
+		delete(fields, maxTokens)
+
+		changed = true
+	}
+
+	return changed, nil
+}
+
+func applyAnthropicReasoning(fields, defaults map[string]json.RawMessage, r Reasoning) (bool, error) {
+	if r == (Reasoning{}) && isNull(defaults[blockThink]) && isNull(defaults[effortKey]) && isNull(defaults[outputConfig]) {
+		return false, nil
+	}
+
+	output := make(map[string]json.RawMessage)
+	if raw := fields[outputConfig]; !isNull(raw) {
+		if err := json.Unmarshal(raw, &output); err != nil {
+			return false, err
+		}
+	}
+
+	clientReasoning := r != (Reasoning{}) || !isNull(fields[blockThink]) || !isNull(output["effort"])
+
+	changed, err := mergeOutputDefaults(output, defaults[outputConfig], clientReasoning)
+	if err != nil {
+		return false, err
+	}
+
+	if changed {
+		fields[outputConfig], _ = json.Marshal(output)
+	}
+
+	if r == (Reasoning{}) && clientReasoning {
+		return changed, nil
+	}
+
+	var thinking map[string]json.RawMessage
+
+	target := defaults[blockThink]
+	if !isNull(target) {
+		if err := json.Unmarshal(target, &thinking); err != nil {
+			return false, err
+		}
+	}
+
+	var style string
+	if raw := thinking["type"]; !isNull(raw) {
+		if err := json.Unmarshal(raw, &style); err != nil {
+			return false, err
+		}
+	}
+
+	manual := style == enabled
+
+	if r == (Reasoning{}) {
+		switch {
+		case manual && !isNull(thinking["budget_tokens"]):
+			return true, applyNativeBudget(fields, thinking)
+		case !manual && !isNull(target):
+			fields[blockThink] = target
+			return true, nil
+		case !manual && (!isNull(output["effort"]) || isNull(defaults[effortKey])):
+			return changed, nil
+		}
+
+		// A type-only manual default uses the same budget table as a conversion.
+		effort := defaults[effortKey]
+		if !isNull(output["effort"]) {
+			effort = output["effort"]
+		}
+
+		r.Effort, err = effortValue(effort, effortKey)
+		if err != nil {
+			return false, err
+		}
+	}
+
+	return true, r.writeAnthropic(fields, manual, output)
+}
+
+// output_config also carries format, which defaults independently of thinking.
+func mergeOutputDefaults(output map[string]json.RawMessage, raw json.RawMessage, clientReasoning bool) (bool, error) {
+	if isNull(raw) {
+		return false, nil
+	}
+
+	var defaults map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &defaults); err != nil {
+		return false, err
+	}
+
+	changed := false
+
+	for k, v := range defaults {
+		if !isNull(v) && isNull(output[k]) && !(k == "effort" && clientReasoning) {
+			output[k] = v
+			changed = true
+		}
+	}
+
+	return changed, nil
+}
+
+func applyNativeBudget(fields, thinking map[string]json.RawMessage) error {
+	var budget int
+	if err := json.Unmarshal(thinking["budget_tokens"], &budget); err != nil || budget < 1024 {
+		return errors.New("thinking.budget_tokens must be an integer >= 1024")
+	}
+
+	b, err := manualBudget(fields, budget)
+	if err != nil {
+		return err
+	}
+
+	thinking["budget_tokens"] = b
+	fields[blockThink], _ = json.Marshal(thinking)
+
+	return nil
+}
+
+func manualBudget(fields map[string]json.RawMessage, budget int) (json.RawMessage, error) {
+	if raw := fields[maxTokens]; !isNull(raw) {
+		var limit int
+		if err := json.Unmarshal(raw, &limit); err != nil {
+			return nil, err
+		}
+
+		if limit <= 1024 {
+			return nil, &UnsupportedError{maxTokens}
+		}
+
+		budget = min(budget, max(1024, limit-1024))
+	} else {
+		fields[maxTokens] = json.RawMessage(strconv.Itoa(budget + 4096))
+	}
+
+	return json.RawMessage(strconv.Itoa(budget)), nil
+}
+
+func (r Reasoning) writeAnthropic(fields map[string]json.RawMessage, manual bool, output map[string]json.RawMessage) error {
+	thinking := wireObject{"type": adaptive}
+
+	switch {
+	case r.Effort == optionNone:
+		thinking["type"] = disabled
+	case manual:
+		budget := map[string]int{"minimal": 1024, "low": 2048, "medium": 8192, "high": 16384, "xhigh": 32000, "max": 32000}[r.Effort]
+		if budget == 0 {
+			// A summary-only request uses the default high effort.
+			budget = 16384
+		}
+
+		b, err := manualBudget(fields, budget)
+		if err != nil {
+			return err
+		}
+
+		thinking["type"], thinking["budget_tokens"] = enabled, b
+	case r.Effort != "":
+		effort := r.Effort
+		if effort == "minimal" {
+			effort = "low"
+		}
+
+		output["effort"], _ = json.Marshal(effort)
+		fields[outputConfig], _ = json.Marshal(output)
+	}
+
+	if r.Summary != "" && r.Effort != optionNone {
+		thinking["display"] = "summarized"
+	}
+
+	fields[blockThink], _ = json.Marshal(thinking)
+
+	return nil
+}

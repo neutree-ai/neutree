@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -52,5 +53,21 @@ func TestMalformedStreamData(t *testing.T) {
 				t.Fatalf("forward=%v emitted=%v err=%v", forward, emitted, err)
 			}
 		})
+	}
+}
+
+func TestResponsesHostedToolStream(t *testing.T) {
+	for _, name := range []string{"response.output_item.added", "response.output_item.done"} {
+		f := Frame{Name: name, HasData: true, Data: []byte(`{"item":{"type":"web_search_call"}}`)}
+		c := wireCodec(OpenAIResponses)
+		emit := func(Event) error { t.Fatal("unexpected IR event for hosted tool"); return nil }
+		if forward, err := c.NewStreamObserver(StreamOptions{}).Push(f, emit); !forward || err != nil {
+			t.Fatal(name, forward, err)
+		}
+		err := c.NewStreamDecoder().Push(f, emit)
+		var unsupported *UnsupportedError
+		if !errors.As(err, &unsupported) || unsupported.Feature != "web_search_call" {
+			t.Fatal(name, err)
+		}
 	}
 }

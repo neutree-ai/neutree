@@ -22,7 +22,7 @@ func mediaPart(wire ID, b Block, role string) wireObject {
 
 			return wireObject{"type": blockImage, "source": source}
 		case OpenAIResponses:
-			return wireObject{"type": "input_image", "image_url": b.Text}
+			return wireObject{"type": inputImage, "image_url": b.Text}
 		default:
 			return wireObject{"type": "image_url", "image_url": wireObject{"url": b.Text}}
 		}

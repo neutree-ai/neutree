@@ -256,10 +256,10 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 		return err
 	}
 
-	return s.copyBody(w, reader, commit, deliver)
+	return copyBody(reader, commit, deliver)
 }
 
-func (s *Server) copyBody(w http.ResponseWriter, reader io.Reader, commit func() error, deliver func([]byte, bool) error) error {
+func copyBody(reader io.Reader, commit func() error, deliver func([]byte, bool) error) error {
 	var err error
 	var buf [32 << 10]byte
 

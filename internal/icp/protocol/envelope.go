@@ -225,11 +225,11 @@ func (e *Envelope) inspectPrefix() error {
 	return nil
 }
 
-func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage) (bool, error) {
+func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, reasoning Reasoning) (bool, error) {
 	changed := false
 
 	for k, v := range defaults {
-		if isNull(v) {
+		if isNull(v) || (wire.Path() != "" && isReasoningDefault(k)) {
 			continue
 		}
 
@@ -256,13 +256,27 @@ func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage) (b
 		}
 	}
 
+	if wire.Path() != "" {
+		updated, err := applyReasoning(wire, fields, defaults, reasoning)
+		if err != nil {
+			return false, err
+		}
+
+		changed = changed || updated
+	}
+
+	if wire == AnthropicMessages && isNull(fields[maxTokens]) {
+		fields[maxTokens] = json.RawMessage("4096")
+		changed = true
+	}
+
 	return changed, nil
 }
 
 func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]byte, error) {
 	e.Fields = maps.Clone(e.Fields)
 
-	changed, err := applyModelDefaults(wire, e.Fields, defaults)
+	changed, err := applyModelDefaults(wire, e.Fields, defaults, Reasoning{})
 	if err != nil {
 		return nil, err
 	}
@@ -288,11 +302,6 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 		}
 
 		changed = changed || updated
-	}
-
-	if wire == AnthropicMessages && isNull(e.Fields[maxTokens]) {
-		e.Fields["max_tokens"] = json.RawMessage("4096")
-		changed = true
 	}
 
 	if (wire == OpenAIChat || wire == OpenAICompletions) && e.Stream && !e.ClientUsage {
@@ -378,7 +387,8 @@ func applyResponseDefaults(fields map[string]json.RawMessage) (bool, error) {
 		rewrite := false
 
 		for _, tool := range tools {
-			if isNull(tool["strict"]) {
+			var kind string
+			if err := json.Unmarshal(tool["type"], &kind); err == nil && kind == typeFunction && isNull(tool["strict"]) {
 				tool["strict"] = json.RawMessage("false")
 				rewrite = true
 			}

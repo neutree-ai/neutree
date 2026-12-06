@@ -392,6 +392,14 @@ func (d *streamDecoder) responses(f Frame) ([]Event, error) {
 		r.Type = f.Name
 	}
 
+	if r.Type == "response.output_item.added" || (r.Type == "response.output_item.done" && r.Item.Type != "") {
+		switch r.Item.Type {
+		case itemMessage, itemReason, itemCall:
+		default:
+			return nil, &UnsupportedError{Feature: r.Item.Type}
+		}
+	}
+
 	switch r.Type {
 	case "response.created":
 		m, err := d.metadata(r.Response.ID, r.Response.Model, r.Response.Usage, false)
