@@ -2,11 +2,8 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"slices"
 
-	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/icp/event"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
@@ -38,15 +35,16 @@ func (EndpointRouteTranslator) Translate(_ context.Context, ch ResourceChange) (
 		return []event.Event{state.RouteDeleteEvent(ch.Key)}, nil
 	}
 
-	ep, ok := ch.Object.(*v1.Endpoint)
-	if !ok || ep == nil || ep.Metadata == nil || ep.Spec == nil {
+	input, ok := ch.Object.(*endpointTarget)
+	if !ok || input == nil || input.endpoint == nil || input.endpoint.Metadata == nil || input.endpoint.Spec == nil {
 		return nil, fmt.Errorf("invalid Endpoint in route change %q", ch.Key)
 	}
 
+	ep := input.endpoint
 	scheduler, _ := ep.Spec.DeploymentOptions["scheduler"].(map[string]any)
 	logic, _ := scheduler["type"].(string)
 
-	return []event.Event{state.RouteUpsertEvent(getEndpointRoutePath(ep), state.Route{RoutingLogic: logic})}, nil
+	return []event.Event{state.RouteUpsertEvent(getEndpointRoutePath(ep), state.Route{RoutingLogic: logic, SupportedProtocols: input.protocols})}, nil
 }
 
 func (ExternalEndpointRouteTranslator) Translate(_ context.Context, ch ResourceChange) ([]event.Event, error) {
@@ -54,54 +52,17 @@ func (ExternalEndpointRouteTranslator) Translate(_ context.Context, ch ResourceC
 		return []event.Event{state.RouteDeleteEvent(ch.Key)}, nil
 	}
 
-	ee, ok := ch.Object.(*v1.ExternalEndpoint)
-	if !ok || ee == nil || ee.Metadata == nil {
+	input, ok := ch.Object.(*compiledExternalEndpoint)
+	if !ok || input == nil || input.endpoint == nil || input.endpoint.Metadata == nil {
 		return nil, fmt.Errorf("invalid ExternalEndpoint in route change %q", ch.Key)
 	}
 
-	key := getExternalEndpointRoutePath(ee)
-	route := state.Route{UpstreamProtocol: ee.Metadata.Annotations[upstreamProtocolAnnotation]}
-
-	if raw, ok := ee.Metadata.Annotations[modelProtocolsAnnotation]; ok {
-		if err := json.Unmarshal([]byte(raw), &route.ModelProtocols); err != nil {
-			return nil, fmt.Errorf("%s: %s: %w", key, modelProtocolsAnnotation, err)
-		}
-
-		if route.ModelProtocols == nil {
-			return nil, fmt.Errorf("%s: %s must be a JSON object", key, modelProtocolsAnnotation)
-		}
-	}
+	key := getExternalEndpointRoutePath(input.endpoint)
+	route := state.Route{ModelProtocols: input.modelProtocols}
 
 	if err := route.ValidateProtocols(); err != nil {
 		return nil, fmt.Errorf("%s: %w", key, err)
 	}
 
-	for model := range route.ModelProtocols {
-		if !exposesModel(ee.Spec, model) {
-			return nil, fmt.Errorf("%s: %s references unknown model %q", key, modelProtocolsAnnotation, model)
-		}
-	}
-
 	return []event.Event{state.RouteUpsertEvent(key, route)}, nil
-}
-
-const (
-	modelProtocolsAnnotation   = "neutree.ai/model-protocols"
-	upstreamProtocolAnnotation = "neutree.ai/upstream-protocol"
-)
-
-// Explicit model routes supersede the provider mappings used by older specs.
-func exposesModel(spec *v1.ExternalEndpointSpec, model string) bool {
-	if spec == nil {
-		return false
-	}
-
-	if len(spec.ModelRoutes) > 0 {
-		return slices.ContainsFunc(spec.ModelRoutes, func(r v1.ExternalEndpointModelRoute) bool { return r.Model == model })
-	}
-
-	return slices.ContainsFunc(spec.Upstreams, func(u v1.ExternalEndpointUpstreamEntry) bool {
-		_, ok := u.ModelMapping[model]
-		return ok
-	})
 }

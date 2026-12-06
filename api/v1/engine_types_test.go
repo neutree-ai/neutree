@@ -634,6 +634,8 @@ func TestEngineCapabilities_Validate(t *testing.T) {
 	}{
 		{name: "nil declaration is valid", capabilities: nil},
 		{name: "empty declaration is valid", capabilities: &EngineCapabilities{}},
+		{name: "missing cluster", capabilities: &EngineCapabilities{SupportedProtocols: map[string][]string{"": {ProtocolOpenAIChat}}}, wantErr: "cluster type"},
+		{name: "missing protocols", capabilities: &EngineCapabilities{SupportedProtocols: map[string][]string{SSHClusterType: {}}}, wantErr: "non-empty"},
 		{
 			name: "fully specified declaration",
 			capabilities: &EngineCapabilities{
@@ -691,4 +693,12 @@ func TestEngineCapabilities_Validate(t *testing.T) {
 			assert.ErrorContains(t, err, tt.wantErr)
 		})
 	}
+}
+
+func TestEngineVersionResolveSupportedProtocols(t *testing.T) {
+	ev := &EngineVersion{Capabilities: &EngineCapabilities{SupportedProtocols: map[string][]string{KubernetesClusterType: {ProtocolAnthropicMessages}}}}
+	assert.Equal(t, []string{ProtocolAnthropicMessages}, ev.ResolveSupportedProtocols(KubernetesClusterType, TextGenerationModelTask))
+	assert.Equal(t, []string{ProtocolAnthropicMessages}, ev.ResolveSupportedProtocols(KubernetesClusterType, ""))
+	assert.Equal(t, []string{ProtocolOpenAIChat}, ev.ResolveSupportedProtocols(SSHClusterType, TextGenerationModelTask))
+	assert.Nil(t, ev.ResolveSupportedProtocols(KubernetesClusterType, TextEmbeddingModelTask))
 }

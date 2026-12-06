@@ -432,6 +432,8 @@ describe("trusted front proxy routing", function()
     end)
 
     for _, tc in ipairs({
+        { target = "alias", base = "/", suffix = "/v1/messages", media = "application/json", path = "/v1/messages" },
+        { target = "alias", base = "/v1/", suffix = "/v1/messages", media = "application/json", path = "/v1/messages" },
         { target = "alias", internal = true, media = "multipart/form-data", path = "/backend/v1/audio/transcriptions" },
         { target = "alias", media = "application/json", path = "/backend/audio/transcriptions" },
         { target = "served", media = "application/json; charset=utf-8", path = "/backend/audio/transcriptions" },
@@ -443,7 +445,7 @@ describe("trusted front proxy routing", function()
             _G.kong = {
                 ctx = {shared = shared, plugin = {}},
                 request = {
-                    get_path = function() return "/v1/audio/transcriptions" end,
+                    get_path = function() return tc.suffix or "/v1/audio/transcriptions" end,
                     get_method = function() return "POST" end,
                     get_header = function() return tc.media end,
                     get_raw_body = function(limit)
@@ -461,7 +463,7 @@ describe("trusted front proxy routing", function()
                 response = {exit = function(status) return status end},
             }
             local result = handler:access({ upstreams = {{
-                host = "127.0.0.1", port = 80, path = "/backend", name = "provider", internal = tc.internal,
+                host = "127.0.0.1", port = 80, path = tc.base or "/backend", name = "provider", internal = tc.internal,
                 model_mapping = {alias = tc.target},
             }} })
             assert.are.equal(tc.status, result)

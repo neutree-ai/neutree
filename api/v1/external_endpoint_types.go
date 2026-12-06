@@ -1,8 +1,10 @@
 package v1
 
 import (
+	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -10,9 +12,46 @@ import (
 )
 
 type ExternalEndpointUpstreamSpec struct {
-	// URL is the base URL of the external API, including the API version path.
+	// URL is the base URL of the external API, optionally including the version path.
 	// Example: "https://api.openai.com/v1"
 	URL string `json:"url"`
+	// SupportedProtocols lists native conversation protocols in fallback order.
+	// A missing or empty declaration defaults to OpenAI Chat.
+	SupportedProtocols []string `json:"supported_protocols,omitempty"`
+}
+
+const (
+	ProtocolOpenAIChat        = "openai.chat"
+	ProtocolOpenAIResponses   = "openai.responses"
+	ProtocolAnthropicMessages = "anthropic.messages"
+)
+
+func ValidateSupportedProtocols(protocols []string) error {
+	for i, id := range protocols {
+		switch id {
+		case ProtocolOpenAIChat, ProtocolOpenAIResponses, ProtocolAnthropicMessages:
+		default:
+			return fmt.Errorf("unknown protocol %q", id)
+		}
+
+		if slices.Contains(protocols[:i], id) {
+			return fmt.Errorf("duplicate protocol %q", id)
+		}
+	}
+
+	return nil
+}
+
+func (s *ExternalEndpointUpstreamSpec) ResolveSupportedProtocols() []string {
+	return resolveConversationProtocols(s.SupportedProtocols)
+}
+
+func resolveConversationProtocols(protocols []string) []string {
+	if len(protocols) == 0 {
+		return []string{ProtocolOpenAIChat}
+	}
+
+	return protocols
 }
 
 const (

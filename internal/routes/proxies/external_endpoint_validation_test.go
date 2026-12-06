@@ -560,3 +560,20 @@ func TestValidateExternalEndpointRefLookupQueries(t *testing.T) {
 	assert.Equal(t, "eq.team-a", endpoints.Query().Get("metadata->>workspace"))
 	assert.False(t, endpoints.Query().Has("limit"))
 }
+
+func TestValidateExternalEndpointProtocols(t *testing.T) {
+	for _, tc := range []struct {
+		raw   string
+		valid bool
+	}{
+		{"null", true}, {"[]", true}, {`["anthropic.messages","openai.responses"]`, true},
+		{`["openai.chat","openai.chat"]`, false}, {`[" openai.chat"]`, false}, {`[""]`, false},
+	} {
+		body := `{"metadata":{"name":"ee"},"spec":{"upstreams":[{"upstream":{"url":"https://provider","supported_protocols":` + tc.raw + `}}]}}`
+		res, reached, _ := runExternalEndpointValidation(t, http.MethodPost, body)
+		require.Equal(t, tc.valid, reached, res.Body.String())
+		if !tc.valid {
+			require.Contains(t, res.Body.String(), "spec.upstreams[0].upstream.supported_protocols")
+		}
+	}
+}

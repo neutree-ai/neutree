@@ -306,6 +306,10 @@ build_upstream_path = function(entry, api_path)
     end
     upstream_base = upstream_base:gsub("/$", "")
 
+    if not entry.internal and upstream_base ~= "" then
+        api_path = strip_api_version_prefix(api_path)
+    end
+
     local final_path = upstream_base .. api_path
     if final_path == "" then
         final_path = "/"
@@ -1348,7 +1352,6 @@ local function route_unpacked(conf, suffix)
         for _, key in ipairs({ "Prefix-Hash", "Session" }) do
             kong.service.request.clear_header("X-Neutree-Internal-" .. key)
         end
-        suffix = strip_api_version_prefix(suffix)
     end
     local _, target_err = set_upstream_target(entry)
     if target_err then return target_err end
@@ -1442,11 +1445,7 @@ function AIGatewayHandler:access(conf)
             if route_err then
                 return route_err
             end
-            if matched_entry.internal then
-                kong.service.request.set_path(build_upstream_path(matched_entry, "/v1/chat/completions"))
-            else
-                kong.service.request.set_path(build_upstream_path(matched_entry, "/chat/completions"))
-            end
+            kong.service.request.set_path(build_upstream_path(matched_entry, "/v1/chat/completions"))
             openai_req.model = target_mapping(state, openai_req.model)
         else
             -- IE (internal endpoint) routes carry no `upstreams` config and rely on
@@ -1556,11 +1555,7 @@ function AIGatewayHandler:access(conf)
             return route_err
         end
 
-        if matched_entry.internal then
-            kong.service.request.set_path(build_upstream_path(matched_entry, suffix))
-        else
-            kong.service.request.set_path(build_upstream_path(matched_entry, strip_api_version_prefix(suffix)))
-        end
+        kong.service.request.set_path(build_upstream_path(matched_entry, suffix))
         ai_request.model = target_mapping(state, ai_request.model)
         if is_empty_table(ai_request.tools) then
             ai_request.tools = nil
