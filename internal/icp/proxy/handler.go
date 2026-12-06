@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -23,24 +24,37 @@ import (
 )
 
 type Server struct {
-	Options   Options
-	Store     *state.Store
-	Runtime   *state.RuntimeTable
-	Pickers   router.Registry
-	Codecs    map[protocol.ID]protocol.Codec
-	Observers map[protocol.ID]protocol.Observer
-	Sink      UsageSink
-	Plugins   []Plugin
-	PodsReady func() bool
-	Draining  atomic.Bool
-	transport *http.Transport
+	Options    Options
+	Store      *state.Store
+	Runtime    *state.RuntimeTable
+	Pickers    router.Registry
+	Codecs     map[protocol.ID]protocol.Codec
+	Observers  map[protocol.ID]protocol.Observer
+	Sink       UsageSink
+	Plugins    []Plugin
+	PodsReady  func() bool
+	Draining   atomic.Bool
+	spillSlots chan struct{}
+	transport  *http.Transport
 }
 
 func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
+	if o.MultipartPrefixLimit <= 0 {
+		o.MultipartPrefixLimit = 64 << 20
+	}
+
+	if o.MultipartSpillSlots <= 0 {
+		o.MultipartSpillSlots = 16
+	}
+
+	if o.MultipartModelTimeout <= 0 {
+		o.MultipartModelTimeout = 60 * time.Second
+	}
+
 	dialer := net.Dialer{Timeout: o.Dial, KeepAlive: 30 * time.Second}
 
 	return &Server{
-		Options: o, Store: s, Runtime: t,
+		Options: o, Store: s, Runtime: t, spillSlots: make(chan struct{}, o.MultipartSpillSlots),
 		Observers: protocol.Observers(), Pickers: router.NewRegistry(), Codecs: make(map[protocol.ID]protocol.Codec),
 		transport: &http.Transport{
 			DialContext: dialer.DialContext, ResponseHeaderTimeout: o.First, DisableCompression: true,
@@ -63,7 +77,8 @@ func bad(err error) error {
 	return &HTTPError{Status: 400, Code: "invalid_request_error", Message: err.Error()}
 }
 func (x *exchange) fail(w http.ResponseWriter, err error) {
-	if errors.Is(x.Request.Context().Err(), context.DeadlineExceeded) && x.downstream.Err() == nil {
+	var typed *HTTPError
+	if errors.Is(x.Request.Context().Err(), context.DeadlineExceeded) && x.downstream.Err() == nil && !errors.As(err, &typed) {
 		err = context.DeadlineExceeded
 	}
 
@@ -73,7 +88,6 @@ func (x *exchange) fail(w http.ResponseWriter, err error) {
 	}
 
 	f := &HTTPError{Status: 502, Code: "upstream_error", Message: "upstream request failed"}
-	var typed *HTTPError
 
 	switch {
 	case errors.As(err, &typed):
@@ -261,7 +275,7 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 		path = suffix
 	}
 
-	if err := s.prepare(x, out, media, boundary, passthrough); err != nil {
+	if err := s.prepare(w, x, out, media, boundary, passthrough); err != nil {
 		x.fail(w, err)
 		return
 	}
@@ -333,17 +347,7 @@ func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange,
 
 		a.CanRetry = picker != nil && len(view.Pods) > 1 && a.Number == 1 && canReplay
 
-		a.UpstreamProtocol = protocol.ID(a.Target.UpstreamProtocol)
-		if a.UpstreamProtocol == "" && x.managed {
-			a.UpstreamProtocol = protocol.ID(route.ProtocolFor(x.Model))
-		}
-
-		if a.UpstreamProtocol == "" {
-			a.UpstreamProtocol = x.Wire
-			if x.managed && x.Wire.Path() != "" {
-				a.UpstreamProtocol = protocol.OpenAIChat
-			}
-		}
+		a.UpstreamProtocol = x.targetWire(nil, route)
 
 		again, err := s.attempt(w, out, x, &a, path, suffix, route, canReplay)
 		if !again || out.Context().Err() != nil {
@@ -355,7 +359,31 @@ func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange,
 	}
 }
 
-func (s *Server) prepare(x *exchange, out *http.Request, media, boundary string, passthrough bool) error {
+func (x *exchange) targetWire(provider []string, route state.Route) protocol.ID {
+	if !x.managed {
+		return x.Wire
+	}
+
+	if len(provider) == 0 {
+		provider = route.ProtocolsFor(x.Model)
+	}
+
+	if len(provider) != 0 {
+		if slices.Contains(provider, string(x.Wire)) {
+			return x.Wire
+		}
+		// attemptRequest checks unsupported wire IDs before forwarding native requests.
+		return protocol.ID(provider[0])
+	}
+
+	if x.Wire.Path() != "" {
+		return protocol.OpenAIChat
+	}
+
+	return x.Wire
+}
+
+func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, media, boundary string, passthrough bool) error {
 	fromFirstHop := x.Signals.HasPrefix || x.Signals.Session != ""
 
 	if x.Signals.Session == "" {
@@ -372,20 +400,7 @@ func (s *Server) prepare(x *exchange, out *http.Request, media, boundary string,
 	front := s.Options.Mode == Front
 
 	if media == "multipart/form-data" && x.managed {
-		model, body, ct, err := multipartBody(out.Body, boundary)
-		if err != nil {
-			return bad(err)
-		}
-
-		out.Body = body
-		out.ContentLength = -1
-		out.Header.Set("Content-Type", ct)
-		out.Header.Del("Content-Length")
-
-		x.Model = model
-		x.requestBody = []byte("[multipart/form-data]")
-
-		return nil
+		return s.prepareMultipart(w, x, out, boundary)
 	}
 
 	if !x.managed && (front || x.Wire == "") {

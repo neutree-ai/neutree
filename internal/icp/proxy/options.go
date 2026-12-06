@@ -14,6 +14,9 @@ const (
 )
 
 type Options struct {
+	MultipartPrefixLimit                                                  int64
+	MultipartSpillSlots                                                   int
+	MultipartModelTimeout                                                 time.Duration
 	Mode, Host, Namespace, Selector, SessionKey, ConfigFile, Kong, Vector string
 	Port, Connections                                                     int
 	Connect, Dial, First, Idle, Total, KeepAlive                          time.Duration
@@ -22,7 +25,7 @@ type Options struct {
 func ParseOptions(args []string) (Options, error) {
 	var o Options
 	var sd string
-	var connect, dial, read, total, keepAlive float64
+	var connect, dial, read, total, keepAlive, multipartTimeout float64
 	f := flag.NewFlagSet("neutree-gateway", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.StringVar(&o.Mode, "mode", Front, "gateway mode")
@@ -38,6 +41,9 @@ func ParseOptions(args []string) (Options, error) {
 	f.Float64Var(&read, "sock-read-timeout-seconds", 600, "socket idle")
 	f.Float64Var(&total, "total-timeout-seconds", 0, "overall request timeout (0 disables)")
 	f.Float64Var(&keepAlive, "sse-keepalive-seconds", 0, "front proxy SSE heartbeat interval (default 15s; 0 disables)")
+	f.Int64Var(&o.MultipartPrefixLimit, "multipart-prefix-limit-bytes", 64<<20, "maximum bytes to scan for the multipart model")
+	f.IntVar(&o.MultipartSpillSlots, "multipart-spill-slots", 16, "maximum concurrent multipart prefix files")
+	f.Float64Var(&multipartTimeout, "multipart-model-timeout-seconds", 60, "time limit in seconds for finding the multipart model")
 	f.StringVar(&o.Kong, "kong-url", "http://kong:8000", "Kong URL")
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
 	f.StringVar(&o.ConfigFile, "config", "", "optional route config JSON")
@@ -68,6 +74,10 @@ func ParseOptions(args []string) (Options, error) {
 		return o, fmt.Errorf("unknown discovery %q", sd)
 	}
 
+	if o.MultipartPrefixLimit <= 0 || o.MultipartSpillSlots <= 0 || multipartTimeout <= 0 {
+		return o, fmt.Errorf("multipart limits and timeout must be positive")
+	}
+
 	if o.Port < 0 || o.Port > 65535 || o.Connections < 0 || o.Connections > 65535 {
 		return o, fmt.Errorf("port and connection limit must be in [0, 65535]")
 	}
@@ -86,7 +96,7 @@ func ParseOptions(args []string) (Options, error) {
 		}
 	}
 
-	for _, v := range []float64{connect, dial, read, total, keepAlive} {
+	for _, v := range []float64{connect, dial, read, total, keepAlive, multipartTimeout} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 604800 {
 			return o, fmt.Errorf("invalid timeout %v", v)
 		}
@@ -97,6 +107,7 @@ func ParseOptions(args []string) (Options, error) {
 	o.Idle = time.Duration(read * 1e9)
 	o.Total = time.Duration(total * 1e9)
 	o.KeepAlive = time.Duration(keepAlive * 1e9)
+	o.MultipartModelTimeout = time.Duration(multipartTimeout * 1e9)
 	o.First = o.Idle
 
 	if o.Mode == Front {

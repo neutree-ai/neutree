@@ -31,7 +31,6 @@ func EndpointTargetsEvent(key string, pods []PodTarget) event.Event {
 }
 
 type PodTarget struct {
-	UpstreamProtocol                string
 	UID, Replica, URL, RoutingLogic string
 	Load                            *BackendLoad
 	Passthrough                     bool

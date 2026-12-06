@@ -21,9 +21,9 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
-func appFor(t *testing.T, mode, url string) *Server {
+func appFor(t *testing.T, mode, url string, flags ...string) *Server {
 	t.Helper()
-	o, err := ParseOptions([]string{"--mode=" + mode})
+	o, err := ParseOptions(append([]string{"--mode=" + mode}, flags...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,24 +142,12 @@ func TestMultipartGuardsBeforeForwarding(t *testing.T) {
 	f.Write(bytes.Repeat([]byte("x"), sniffBytes+32))
 	mw.WriteField("model", "bad")
 	mw.Close()
-	model, body, _, err := multipartBody(io.NopCloser(&src), mw.Boundary())
-	if err != nil || model != "good" {
-		t.Fatal(model, err)
-	}
-	defer body.Close()
-	b, err := io.ReadAll(body)
-	if err == nil || bytes.Count(b, []byte(`name="model"`)) != 1 || bytes.Contains(b, []byte("\r\nbad\r\n")) {
+	var normalized bytes.Buffer
+	err := normalizeMultipart(&src, mw.Boundary(), multipart.NewWriter(&normalized))
+	if err == nil || bytes.Count(normalized.Bytes(), []byte(`name="model"`)) != 1 || bytes.Contains(normalized.Bytes(), []byte("\r\nbad\r\n")) {
 		t.Fatal("late model escaped validation", err)
 	}
-	var late bytes.Buffer
-	mw = multipart.NewWriter(&late)
-	f, _ = mw.CreateFormFile("audio", "clip")
-	f.Write(bytes.Repeat([]byte("x"), sniffBytes))
-	mw.WriteField("model", "late")
-	mw.Close()
-	if _, _, _, err = multipartBody(io.NopCloser(&late), mw.Boundary()); err == nil {
-		t.Fatal("accepted late model")
-	}
+
 }
 
 type orderedPicker struct{}
@@ -318,7 +306,7 @@ func TestSessionHeaderPrecedence(t *testing.T) {
 		var x exchange
 		x.Wire = protocol.Detect(tc.path)
 		x.Signals.Session = tc.first
-		if err := app.prepare(&x, req, "application/json", "", false); err != nil || x.Signals.Session != tc.want {
+		if err := app.prepare(httptest.NewRecorder(), &x, req, "application/json", "", false); err != nil || x.Signals.Session != tc.want {
 			t.Errorf("%s: session %q, err %v", tc.path, x.Signals.Session, err)
 		}
 	}
@@ -327,7 +315,7 @@ func TestSessionHeaderPrecedence(t *testing.T) {
 	req.Header.Set("X-Session-ID", "client")
 	var x exchange
 	x.Wire = protocol.OpenAIChat
-	if err := app.prepare(&x, req, "application/json", "", false); err != nil || !x.Signals.HasPrefix || x.Signals.Session != "client" {
+	if err := app.prepare(httptest.NewRecorder(), &x, req, "application/json", "", false); err != nil || !x.Signals.HasPrefix || x.Signals.Session != "client" {
 		t.Fatalf("direct Chat signals %+v, err %v", x.Signals, err)
 	}
 

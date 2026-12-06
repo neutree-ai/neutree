@@ -41,18 +41,18 @@ func QuotaLevelEvent(key string, level int64) event.Event {
 }
 
 type Route struct {
-	UpstreamProtocol string                                `json:"upstream_protocol,omitempty"`
-	ModelProtocols   map[string]string                     `json:"model_protocols,omitempty"`
-	RoutingLogic     string                                `json:"routing_logic"`
-	ModelDefaults    map[string]map[string]json.RawMessage `json:"model_defaults"`
+	SupportedProtocols []string                              `json:"supported_protocols,omitempty"`
+	ModelProtocols     map[string][]string                   `json:"model_protocols,omitempty"`
+	RoutingLogic       string                                `json:"routing_logic"`
+	ModelDefaults      map[string]map[string]json.RawMessage `json:"model_defaults"`
 }
 
-func (r Route) ProtocolFor(model string) string {
-	if id := r.ModelProtocols[model]; id != "" {
-		return id
+func (r Route) ProtocolsFor(model string) []string {
+	if ids, ok := r.ModelProtocols[model]; ok {
+		return ids
 	}
 
-	return r.UpstreamProtocol
+	return r.SupportedProtocols
 }
 
 type ConfigSnapshot struct {
@@ -71,14 +71,34 @@ func normalizeRoute(r Route) (Route, error) {
 		r.RoutingLogic = "roundrobin"
 	}
 
-	valid := func(s string) bool { return strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0 }
-	if !valid(r.UpstreamProtocol) {
-		return r, fmt.Errorf("invalid upstream protocol %q", r.UpstreamProtocol)
+	valid := func(s string) bool {
+		return s != "" && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
 	}
 
-	for model, id := range r.ModelProtocols {
-		if model == "" || !valid(model) || id == "" || !valid(id) {
-			return r, fmt.Errorf("invalid model protocol %q: %q", model, id)
+	validate := func(ids []string) error {
+		seen := make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			_, duplicate := seen[id]
+			if !valid(id) || duplicate {
+				return fmt.Errorf("invalid or duplicate protocol %q", id)
+			}
+
+			seen[id] = struct{}{}
+		}
+
+		return nil
+	}
+	if err := validate(r.SupportedProtocols); err != nil {
+		return r, err
+	}
+
+	for model, ids := range r.ModelProtocols {
+		if !valid(model) || len(ids) == 0 {
+			return r, fmt.Errorf("invalid model protocol declaration for %q", model)
+		}
+
+		if err := validate(ids); err != nil {
+			return r, fmt.Errorf("model %q: %w", model, err)
 		}
 	}
 

@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 )
@@ -88,20 +89,22 @@ func TestRouteModelProtocols(t *testing.T) {
 	if err := s.Apply(ConfigReplaceEvent(ConfigSnapshot{})); err != nil {
 		t.Fatal(err)
 	}
-	route := Route{UpstreamProtocol: "openai.chat", ModelProtocols: map[string]string{"claude": "anthropic.messages"}}
+	route := Route{SupportedProtocols: []string{"openai.chat", "openai.responses"}, ModelProtocols: map[string][]string{"claude": {"anthropic.messages"}}}
 	if err := s.Apply(RouteUpsertEvent("ep", route)); err != nil {
 		t.Fatal(err)
 	}
 	live := s.Config()
-	if r := live.Routes["ep"]; r.ProtocolFor("claude") != "anthropic.messages" || r.ProtocolFor("other") != "openai.chat" {
+	if r := live.Routes["ep"]; !slices.Equal(r.ProtocolsFor("claude"), []string{"anthropic.messages"}) || !slices.Equal(r.ProtocolsFor("other"), route.SupportedProtocols) {
 		t.Fatal(r)
 	}
 	for _, bad := range []Route{
-		{UpstreamProtocol: "openai.chat "},
-		{ModelProtocols: map[string]string{"": "openai.chat"}},
-		{ModelProtocols: map[string]string{" claude": "openai.chat"}},
-		{ModelProtocols: map[string]string{"claude": ""}},
-		{ModelProtocols: map[string]string{"claude": "anthropic.\nmessages"}},
+		{SupportedProtocols: []string{"openai.chat", "openai.chat"}},
+		{ModelProtocols: map[string][]string{"m": {}}},
+		{SupportedProtocols: []string{"openai.chat "}},
+		{ModelProtocols: map[string][]string{"": {"openai.chat"}}},
+		{ModelProtocols: map[string][]string{" claude": {"openai.chat"}}},
+		{ModelProtocols: map[string][]string{"claude": {""}}},
+		{ModelProtocols: map[string][]string{"claude": {"anthropic.\nmessages"}}},
 	} {
 		if err := s.Apply(RouteUpsertEvent("ep", bad)); err == nil || s.Config() != live {
 			t.Fatalf("published invalid route: %+v", bad)

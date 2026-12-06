@@ -77,7 +77,7 @@ func TestFrontAttemptWireAndReplay(t *testing.T) {
 		urls[i] = upstream.URL
 	}
 	s := appFor(t, Front, urls[0])
-	if err := s.Store.Apply(state.RouteUpsertEvent(key, state.Route{UpstreamProtocol: "openai.responses", ModelProtocols: map[string]string{"m": "openai.chat"}})); err != nil {
+	if err := s.Store.Apply(state.RouteUpsertEvent(key, state.Route{SupportedProtocols: []string{"openai.responses"}, ModelProtocols: map[string][]string{"m": {"anthropic.messages", "openai.chat"}}})); err != nil {
 		t.Fatal(err)
 	}
 	chat, anth, resp := &requestCodec{wire: protocol.OpenAIChat}, &requestCodec{wire: protocol.AnthropicMessages}, &requestCodec{wire: protocol.OpenAIResponses}
@@ -147,7 +147,7 @@ func TestNativeRouteProtocol(t *testing.T) {
 			}))
 			defer upstream.Close()
 			s := appFor(t, Front, upstream.URL)
-			if err := s.Store.Apply(state.RouteUpsertEvent(key, state.Route{UpstreamProtocol: tc.wire})); err != nil {
+			if err := s.Store.Apply(state.RouteUpsertEvent(key, state.Route{SupportedProtocols: []string{tc.wire}})); err != nil {
 				t.Fatal(err)
 			}
 			rec := httptest.NewRecorder()
@@ -156,5 +156,27 @@ func TestNativeRouteProtocol(t *testing.T) {
 				t.Fatal(rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestSelectConversationalWire(t *testing.T) {
+	route := state.Route{
+		SupportedProtocols: []string{"openai.responses", "openai.chat"},
+		ModelProtocols:     map[string][]string{"claude": {"anthropic.messages"}},
+	}
+	for _, tc := range []struct {
+		model        string
+		client, want protocol.ID
+		provider     []string
+	}{
+		{"m", protocol.OpenAIChat, protocol.OpenAIChat, nil},
+		{"m", protocol.AnthropicMessages, protocol.OpenAIResponses, nil},
+		{"claude", protocol.OpenAIChat, protocol.AnthropicMessages, nil},
+		{"claude", protocol.OpenAIResponses, protocol.OpenAIResponses, []string{"openai.chat", "openai.responses"}},
+	} {
+		x := exchange{managed: true, RequestContext: RequestContext{Wire: tc.client, Model: tc.model}}
+		if got := x.targetWire(tc.provider, route); got != tc.want {
+			t.Errorf("model %s, client %s, provider %v: got %s, want %s", tc.model, tc.client, tc.provider, got, tc.want)
+		}
 	}
 }
