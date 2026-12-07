@@ -2,12 +2,22 @@ package util
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 func TestResolveExternalAccessUrl(t *testing.T) {
@@ -70,6 +80,7 @@ func TestResolveExternalAccessUrl(t *testing.T) {
 		accessURL    string
 		want         string
 		wantErrSub   string
+		lookupErr    error
 	}{
 		{
 			name:         "nodeport single port rewrites to external host and nodePort",
@@ -177,11 +188,30 @@ func TestResolveExternalAccessUrl(t *testing.T) {
 			want:         "http://[2001:db8::1]:30981",
 		},
 		{
-			name:         "unknown service returns the original URL",
-			services:     []*corev1.Service{},
-			externalHost: externalHost,
-			accessURL:    "http://missing-svc:80",
-			want:         "http://missing-svc:80",
+			name:      "external URL without a matching service is preserved",
+			accessURL: "https://metrics.example.com:8480/insert/0/prometheus/?extra=1",
+			want:      "https://metrics.example.com:8480/insert/0/prometheus/?extra=1",
+		},
+		{
+			name: "empty optional URL is preserved",
+		},
+		{
+			name:       "service lookup connection failure errors",
+			accessURL:  "http://vminsert:8480/insert/0/prometheus/",
+			lookupErr:  errors.New("connect: connection refused"),
+			wantErrSub: "failed to get service neutree/vminsert",
+		},
+		{
+			name:       "service lookup timeout errors",
+			accessURL:  "http://vminsert:8480/insert/0/prometheus/",
+			lookupErr:  apierrors.NewTimeoutError("request timed out", 1),
+			wantErrSub: "failed to get service neutree/vminsert",
+		},
+		{
+			name:       "service lookup permission failure errors",
+			accessURL:  "http://vminsert:8480/insert/0/prometheus/",
+			lookupErr:  apierrors.NewForbidden(schema.GroupResource{Resource: "services"}, "vminsert", errors.New("access denied")),
+			wantErrSub: "failed to get service neutree/vminsert",
 		},
 	}
 
@@ -195,13 +225,28 @@ func TestResolveExternalAccessUrl(t *testing.T) {
 				}
 			}
 
-			got, err := resolveExternalAccessUrl(client, namespace, tt.externalHost, tt.accessURL)
+			if tt.lookupErr != nil {
+				client.PrependReactor("get", "services", func(clienttesting.Action) (bool, runtime.Object, error) {
+					return true, nil, tt.lookupErr
+				})
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+
+			got, err := resolveExternalAccessUrl(ctx, client, namespace, tt.externalHost, tt.accessURL)
 			if tt.wantErrSub != "" {
 				if err == nil {
 					t.Fatalf("resolveExternalAccessUrl(%q) = %q; want error containing %q", tt.accessURL, got, tt.wantErrSub)
 				}
 				if !strings.Contains(err.Error(), tt.wantErrSub) {
 					t.Fatalf("resolveExternalAccessUrl(%q) error = %v; want error containing %q", tt.accessURL, err, tt.wantErrSub)
+				}
+				if tt.lookupErr != nil && !errors.Is(err, tt.lookupErr) {
+					t.Fatalf("resolveExternalAccessUrl(%q) error = %v; want wrapped error %v", tt.accessURL, err, tt.lookupErr)
+				}
+				if got != "" {
+					t.Fatalf("resolveExternalAccessUrl(%q) = %q; want no URL on error", tt.accessURL, got)
 				}
 				return
 			}
@@ -213,5 +258,62 @@ func TestResolveExternalAccessUrl(t *testing.T) {
 				t.Errorf("resolveExternalAccessUrl(%q) = %q; want %q", tt.accessURL, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestResolveExternalAccessUrlRecoversAfterServiceLookupFailure(t *testing.T) {
+	const namespace = "neutree"
+	const serviceName = "vminsert"
+	client := fake.NewSimpleClientset(&corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: serviceName, Namespace: namespace},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer},
+		Status: corev1.ServiceStatus{
+			LoadBalancer: corev1.LoadBalancerStatus{Ingress: []corev1.LoadBalancerIngress{{IP: "203.0.113.10"}}},
+		},
+	})
+	attempts := 0
+	client.PrependReactor("get", "services", func(clienttesting.Action) (bool, runtime.Object, error) {
+		attempts++
+		if attempts == 1 {
+			return true, nil, apierrors.NewServiceUnavailable("API is starting")
+		}
+		return false, nil, nil
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	got, err := resolveExternalAccessUrl(ctx, client, namespace, "", "http://vminsert:8480/insert/0/prometheus/")
+	if err != nil {
+		t.Fatalf("resolveExternalAccessUrl() error = %v; want recovery after transient failure", err)
+	}
+	if got != "http://203.0.113.10:8480/insert/0/prometheus/" {
+		t.Fatalf("resolveExternalAccessUrl() = %q; want resolved LoadBalancer URL", got)
+	}
+	if attempts != 2 {
+		t.Fatalf("service lookup attempts = %d; want 2", attempts)
+	}
+}
+
+func TestResolveExternalAccessUrlCancelsServiceRequestAtDeadline(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatalf("create Kubernetes client: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	got, err := resolveExternalAccessUrl(ctx, client, "neutree", "", "http://vminsert:8480/insert/0/prometheus/")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("resolveExternalAccessUrl() error = %v; want deadline exceeded", err)
+	}
+	if got != "" {
+		t.Fatalf("resolveExternalAccessUrl() = %q; want no URL on error", got)
 	}
 }
