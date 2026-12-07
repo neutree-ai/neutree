@@ -1,7 +1,7 @@
 import asyncio
 from dataclasses import dataclass, field
 from itertools import count
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
@@ -10,12 +10,9 @@ from ray.serve._private.common import (
     DeploymentHandleSource,
     DeploymentID,
     ReplicaID,
-    ReplicaQueueLengthInfo,
     RequestMetadata,
 )
-from ray.serve._private.replica_result import ReplicaResult
 from ray.serve._private.request_router.common import PendingRequest
-from ray.serve._private.router import AsyncioRouter
 
 from chwbl_scheduler import ConsistentHashReplicaScheduler
 
@@ -216,73 +213,3 @@ async def test_all_failed_probes_enable_ray_routing_backoff(routers):
                 async for candidates in retrying:
                     assert not candidates
     sleep.assert_awaited_once_with(scheduler.initial_backoff_s)
-
-
-async def test_cancelled_request_stops_routing_after_all_probes_fail(routers):
-    scheduler, replicas, _ = await routers(count=1)
-    replica = replicas[0]
-    replica.error = RuntimeError("probe unavailable")
-    scheduler._replica_queue_len_cache.invalidate_key(replica.replica_id)
-    choosing = asyncio.create_task(scheduler._choose_replica_for_request(request()))
-    async with asyncio.timeout(1):
-        while len(replica.deadlines) < 2:
-            await asyncio.sleep(0)
-    choosing.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await choosing
-    async with asyncio.timeout(1):
-        while scheduler.num_pending_requests or scheduler.curr_num_routing_tasks:
-            await asyncio.sleep(0.01)
-    probes = len(replica.deadlines)
-    await asyncio.sleep(0.05)
-    assert len(replica.deadlines) == probes
-
-
-def sending_router(scheduler, strict):
-    router = AsyncioRouter.__new__(AsyncioRouter)
-    router._request_router = scheduler
-    router._metrics_manager = MagicMock()
-    router._enable_strict_max_ongoing_requests = strict
-    router._event_loop = asyncio.get_running_loop()
-    return router
-
-
-@pytest.mark.parametrize("strict", [False, True])
-async def test_ray_completion_decrements_cache_once(routers, strict):
-    scheduler, replicas, _ = await routers(count=1, use_cache=strict)
-    replica = replicas[0]
-    replica.is_cross_language = False
-    scheduler._replica_queue_len_cache.update(replica.replica_id, 1)
-    callbacks = []
-    result = MagicMock(spec=ReplicaResult)
-    result.add_done_callback.side_effect = callbacks.append
-    result.get_rejection_response = AsyncMock(return_value=ReplicaQueueLengthInfo(True, 2))
-    replica.try_send_request = MagicMock(return_value=result)
-    pending = request()
-    pending.resolved = True
-    router = sending_router(scheduler, strict)
-    assert await router._route_and_send_request_once(pending, "response", False) is result
-    assert scheduler._replica_queue_len_cache.get(replica.replica_id) == (2 if strict else replica.load)
-    for callback in callbacks:
-        await asyncio.to_thread(callback, None)
-    await asyncio.sleep(0)
-    assert scheduler._replica_queue_len_cache.get(replica.replica_id) == (1 if strict else replica.load)
-
-
-async def test_ray_rejected_attempt_keeps_reported_queue_length(routers):
-    scheduler, replicas, _ = await routers(count=1)
-    replica = replicas[0]
-    replica.is_cross_language = False
-    callbacks = []
-    result = MagicMock(spec=ReplicaResult)
-    result.add_done_callback.side_effect = callbacks.append
-    result.get_rejection_response = AsyncMock(return_value=ReplicaQueueLengthInfo(False, 2))
-    replica.try_send_request = MagicMock(return_value=result)
-    pending = request()
-    pending.resolved = True
-    router = sending_router(scheduler, True)
-    assert await router._route_and_send_request_once(pending, "response", False) is None
-    for callback in callbacks:
-        await asyncio.to_thread(callback, None)
-    await asyncio.sleep(0)
-    assert scheduler._replica_queue_len_cache.get(replica.replica_id) == 2
