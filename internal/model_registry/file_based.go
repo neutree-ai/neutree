@@ -296,6 +296,10 @@ func (f *localFile) HealthyCheck() error {
 	return nil
 }
 
+func (f *localFile) UploadRoot() (string, error) {
+	return f.path, nil
+}
+
 func (f *localFile) GetNFSVersion() (string, error) {
 	return "", nil
 }
@@ -487,6 +491,16 @@ func (n *nfsFile) ImportFromInbox(ctx context.Context, dir, name, version string
 	}
 
 	return modelVersionFromYAML(result.Model), result.Warnings, nil
+}
+
+// UploadRoot refuses a vanished mount: writing under it would land on the
+// mount point's own directory and be lost from the registry.
+func (n *nfsFile) UploadRoot() (string, error) {
+	if err := n.checkMount(); err != nil {
+		return "", err
+	}
+
+	return n.path, nil
 }
 
 func (n *nfsFile) GetNFSVersion() (string, error) {
