@@ -30,6 +30,10 @@ const maxResponseBytes = 8 << 20
 
 const monitoringSuccess = "success"
 
+const runtimeCPUCounter = "neutree_endpoint_replica_cpu_usage_seconds_total"
+const runtimeCPUCores = "neutree_endpoint_replica_cpu_usage_cores"
+const runtimeMemoryWorkingSet = "neutree_endpoint_replica_memory_working_set_bytes"
+
 var physicalMetrics = []string{
 	"neutree_accelerator_memory_used_bytes", "neutree_accelerator_memory_total_bytes",
 	"neutree_accelerator_utilization_ratio", "neutree_accelerator_temperature_celsius",
@@ -40,6 +44,8 @@ var physicalMetrics = []string{
 var replicaMetrics = []string{
 	"neutree_endpoint_replica_accelerator_memory_used_bytes",
 	"neutree_endpoint_replica_accelerator_utilization_ratio",
+	runtimeCPUCounter,
+	runtimeMemoryWorkingSet,
 }
 
 type Dependencies struct {
@@ -316,29 +322,28 @@ func decodeSamples(body []byte, now time.Time, extraLabels ...string) ([]Sample,
 
 		name := series.Metric["__name__"]
 
-		if series.Metric["accelerator_uuid"] == "" {
+		hostMetric := name == runtimeCPUCounter || name == runtimeMemoryWorkingSet
+		if hostMetric && (series.Metric["workload_role"] != "backend" ||
+			series.Metric["node"] == "" || series.Metric["replica"] == "" || series.Metric["container"] == "") {
+			continue
+		}
+
+		if !hostMetric && series.Metric["accelerator_uuid"] == "" {
 			continue
 		}
 
 		last := series.Values[len(series.Values)-1]
-		var timestamp float64
-		var raw string
 
-		if json.Unmarshal(last[0], &timestamp) != nil || json.Unmarshal(last[1], &raw) != nil {
-			continue
-		}
-
-		value, err := strconv.ParseFloat(raw, 64)
-
-		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 ||
-			timestamp < float64(now.Unix()-90) || timestamp > float64(now.Unix()+5) {
+		timestamp, value, valid := observationPoint(last, now)
+		if !valid {
 			continue
 		}
 
 		labels := map[string]string{}
 
 		for _, key := range append(strings.Fields("node accelerator_uuid accelerator_index accelerator_type product endpoint replica instance_id vdevice_index "+
-			"memory_total_bytes architecture cuda_capability driver_version cuda_driver_version pcie_bus_id pcie_generation pcie_width numa_node nvlink nvswitch"),
+			"memory_total_bytes architecture cuda_capability driver_version cuda_driver_version pcie_bus_id pcie_generation pcie_width numa_node nvlink nvswitch "+
+			"container container_id workload_role"),
 			extraLabels...) {
 			if value, ok := series.Metric[key]; ok {
 				labels[key] = value
@@ -350,9 +355,39 @@ func decodeSamples(body []byte, now time.Time, extraLabels ...string) ([]Sample,
 		}
 
 		result = append(result, Sample{Metric: name, Labels: labels, Value: value, ObservedAt: timestamp})
+
+		if name == runtimeCPUCounter && len(series.Values) > 1 {
+			previousAt, previous, ok := observationPoint(series.Values[len(series.Values)-2], now)
+			if ok && timestamp > previousAt {
+				delta := value - previous
+				if delta < 0 {
+					// Counter resets follow irate semantics: work since reset starts at zero.
+					delta = value
+				}
+
+				result = append(result, Sample{Metric: runtimeCPUCores, Labels: labels,
+					Value: delta / (timestamp - previousAt), ObservedAt: timestamp})
+			}
+		}
 	}
 
 	return result, nil
+}
+
+// observationPoint keeps original scrape time and rejects unusable measurements.
+func observationPoint(point [2]json.RawMessage, now time.Time) (float64, float64, bool) {
+	var timestamp float64
+
+	var raw string
+	if json.Unmarshal(point[0], &timestamp) != nil || json.Unmarshal(point[1], &raw) != nil {
+		return 0, 0, false
+	}
+
+	value, err := strconv.ParseFloat(raw, 64)
+	valid := err == nil && !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 &&
+		timestamp >= float64(now.Unix()-90) && timestamp <= float64(now.Unix()+5)
+
+	return timestamp, value, valid
 }
 
 func endpointDevices(status *v1.EndpointStatus) [][2]string {
