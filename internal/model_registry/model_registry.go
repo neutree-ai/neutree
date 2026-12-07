@@ -140,6 +140,14 @@ type InboxRegistry interface {
 	ImportFromInbox(ctx context.Context, dir, name, version string, force bool) (*v1.ModelVersion, []bentoml.Problem, error)
 }
 
+// UploadRegistry is implemented by registries whose store is a BentoML tree on
+// a filesystem this process writes, file:// and nfs://, so a model can be
+// uploaded into it file by file and published with a rename.
+type UploadRegistry interface {
+	// UploadRoot returns the store's root once it is known to be reachable.
+	UploadRoot() (string, error)
+}
+
 type NewModelRegistryFunc func(registry *v1.ModelRegistry) (ModelRegistry, error)
 
 var (
