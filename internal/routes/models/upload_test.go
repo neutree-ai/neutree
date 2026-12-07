@@ -279,9 +279,10 @@ func TestUpload_EndToEnd(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, true, out["complete"])
 
-	resp, out = doJSON(t, http.MethodPost, srv.URL+uploadsPath+"/"+id+"/complete", "")
-	require.Equal(t, http.StatusCreated, resp.StatusCode, out)
-	assert.Equal(t, "qwen3", out["name"])
+	out = completeUpload(t, srv, id, "")
+	assert.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"], out)
+	result, _ := out["result"].(map[string]any)
+	assert.Equal(t, "qwen3", result["name"])
 
 	modelDir := bentoml.ModelDir(store.home, "qwen3", "v1")
 	got, err := os.ReadFile(filepath.Join(modelDir, "model.safetensors"))
@@ -299,8 +300,44 @@ func TestUpload_EndToEnd(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, resp.StatusCode)
 	assert.Equal(t, reasonAlreadyExists, out["reason"])
 
-	resp, _ = doJSON(t, http.MethodGet, srv.URL+uploadsPath+"/"+id, "")
-	assert.Equal(t, http.StatusNotFound, resp.StatusCode, "the session is gone once published")
+	// The session stays as the record of the result until cleanup.
+	resp, out = doJSON(t, http.MethodGet, srv.URL+uploadsPath+"/"+id, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"])
+	assert.Equal(t, true, out["complete"])
+
+	resp, out = doJSON(t, http.MethodPost, srv.URL+uploadsPath+"/"+id+"/complete", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "completing again answers with the result")
+	assert.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"])
+
+	patch = tusPatch(t, srv.URL+location, 0, weights)
+	assert.Equal(t, http.StatusConflict, patch.StatusCode, "a published session takes no more data")
+}
+
+// completeUpload asks for a complete and waits for it to end.
+func completeUpload(t *testing.T, srv *httptest.Server, id, body string) map[string]any {
+	t.Helper()
+
+	resp, out := doJSON(t, http.MethodPost, srv.URL+uploadsPath+"/"+id+"/complete", body)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, out)
+	assert.Equal(t, string(bentoml.UploadPhaseCompleting), out["phase"])
+
+	return waitComplete(t, srv, id)
+}
+
+func waitComplete(t *testing.T, srv *httptest.Server, id string) map[string]any {
+	t.Helper()
+
+	var out map[string]any
+
+	require.Eventually(t, func() bool {
+		var resp *http.Response
+		resp, out = doJSON(t, http.MethodGet, srv.URL+uploadsPath+"/"+id, "")
+
+		return resp.StatusCode == http.StatusOK && out["phase"] != string(bentoml.UploadPhaseCompleting)
+	}, 10*time.Second, 20*time.Millisecond)
+
+	return out
 }
 
 func TestUpload_ForceAtComplete(t *testing.T) {
@@ -309,16 +346,16 @@ func TestUpload_ForceAtComplete(t *testing.T) {
 
 	id := createSession(t, srv, f.createBody("m", "v1", false))
 	uploadWhole(t, srv, id, f, "")
-	resp, out := doJSON(t, http.MethodPost, srv.URL+uploadsPath+"/"+id+"/complete", "")
-	require.Equal(t, http.StatusCreated, resp.StatusCode, out)
+	out := completeUpload(t, srv, id, "")
+	require.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"], out)
 
-	resp, _ = doJSON(t, http.MethodPost, srv.URL+uploadsPath, f.createBody("m", "v1", false))
+	resp, _ := doJSON(t, http.MethodPost, srv.URL+uploadsPath, f.createBody("m", "v1", false))
 	require.Equal(t, http.StatusConflict, resp.StatusCode)
 
 	id = createSession(t, srv, f.createBody("m", "v1", true))
 	uploadWhole(t, srv, id, f, "")
-	resp, out = doJSON(t, http.MethodPost, srv.URL+uploadsPath+"/"+id+"/complete", `{"force":true}`)
-	require.Equal(t, http.StatusCreated, resp.StatusCode, out)
+	out = completeUpload(t, srv, id, `{"force":true}`)
+	require.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"], out)
 }
 
 func TestUpload_TusCreateValidatesAgainstManifest(t *testing.T) {

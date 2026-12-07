@@ -128,7 +128,7 @@ func TestUploadSession_CompletePublishes(t *testing.T) {
 	reopened, err := OpenUploadSession(home, s.Manifest.ID)
 	require.NoError(t, err)
 
-	result, err := reopened.Complete(context.Background(), false)
+	result, err := complete(reopened, false)
 	require.NoError(t, err)
 	assert.Equal(t, "qwen", result.Model.Name)
 	assert.Empty(t, result.Rehashed)
@@ -141,11 +141,35 @@ func TestUploadSession_CompletePublishes(t *testing.T) {
 		assert.Equal(t, sha(data), readChecksum(t, modelDir, p), p)
 	}
 
-	_, err = OpenUploadSession(home, s.Manifest.ID)
-	assert.ErrorIs(t, err, ErrUploadNotFound, "the session is gone once published")
+	// The session stays as a record of the result until cleanup.
+	done, err := OpenUploadSession(home, s.Manifest.ID)
+	require.NoError(t, err)
+	assert.True(t, done.Published())
+	assert.NoDirExists(t, filepath.Join(done.dir, uploadStateDir))
+
+	rec, err := done.Completion()
+	require.NoError(t, err)
+	assert.Equal(t, UploadPhaseCompleted, rec.Phase)
+	assert.NotNil(t, rec.FinishedAt)
+	assert.Nil(t, rec.Failure)
 
 	_, err = CreateUploadSession(home, manifestOf(files, "qwen", "v1", false))
 	assert.ErrorIs(t, err, ErrModelExists)
+}
+
+// complete runs a whole complete the way the API does, recording a failure.
+func complete(s *UploadSession, force bool) (*UploadResult, error) {
+	c, err := s.BeginComplete("test/1", force)
+	if err != nil {
+		return nil, err
+	}
+
+	result, err := c.Run(context.Background(), nil)
+	if err != nil {
+		c.Fail(UploadFailure{Reason: "failed", Message: err.Error()})
+	}
+
+	return result, err
 }
 
 func TestUploadSession_ForceReplaces(t *testing.T) {
@@ -162,16 +186,23 @@ func TestUploadSession_ForceReplaces(t *testing.T) {
 	require.NoError(t, err)
 	writeAll(t, second, files)
 
-	_, err = first.Complete(context.Background(), false)
+	// Begun before the first one published, so only the publish itself refuses.
+	secondRun, err := second.BeginComplete("test/1", false)
 	require.NoError(t, err)
 
-	_, err = second.Complete(context.Background(), false)
+	_, err = complete(first, false)
+	require.NoError(t, err)
+
+	_, err = secondRun.Run(context.Background(), nil)
 	assert.ErrorIs(t, err, ErrModelExists, "the version appeared meanwhile")
 
 	reopened, err := OpenUploadSession(home, second.Manifest.ID)
 	require.NoError(t, err, "a failed complete keeps the session")
 
-	_, err = reopened.Complete(context.Background(), true)
+	_, err = reopened.BeginComplete("test/1", false)
+	assert.ErrorIs(t, err, ErrModelExists, "refused up front once the version exists")
+
+	_, err = complete(reopened, true)
 	require.NoError(t, err)
 
 	got, err := os.ReadFile(filepath.Join(ModelDir(home, "qwen", "v1"), "config.json"))
@@ -200,13 +231,13 @@ func TestUploadSession_ResumeKeepsStreamingHash(t *testing.T) {
 	assert.True(t, created)
 	assert.Equal(t, cut, offset)
 
-	_, err = s.Complete(context.Background(), false)
+	_, err = s.BeginComplete("test/1", false)
 	assert.ErrorIs(t, err, ErrUploadIncomplete)
 
 	_, err = s.WriteAt(0, offset, bytes.NewReader(data[offset:]))
 	require.NoError(t, err)
 
-	sum, rehashed, err := s.fileSum(0, int64(len(data)))
+	sum, rehashed, err := s.fileSum(context.Background(), 0, int64(len(data)), nil)
 	require.NoError(t, err)
 	assert.False(t, rehashed, "the saved state covers the whole file")
 	assert.Equal(t, sha(data), sum)
@@ -234,7 +265,7 @@ func TestUploadSession_LostHashIsRecomputed(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoFileExists(t, s.hashStatePath(index), "a write that cannot continue the hash leaves none")
 
-	result, err := s.Complete(context.Background(), false)
+	result, err := complete(s, false)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"model.safetensors"}, result.Rehashed)
 	assert.Equal(t, sha(data), readChecksum(t, ModelDir(home, "m", "v1"), "model.safetensors"))
@@ -258,7 +289,7 @@ func TestUploadSession_WriteAtOverwritesRange(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "abCDEF", string(got))
 
-	sum, rehashed, err := s.fileSum(0, 6)
+	sum, rehashed, err := s.fileSum(context.Background(), 0, 6, nil)
 	require.NoError(t, err)
 	assert.True(t, rehashed)
 	assert.Equal(t, sha([]byte("abCDEF")), sum)
@@ -284,14 +315,20 @@ func TestUploadSession_CheckFailedKeepsSession(t *testing.T) {
 	require.NoError(t, err)
 	writeAll(t, s, files)
 
-	_, err = s.Complete(context.Background(), false)
+	_, err = complete(s, false)
 
 	var checkErr *CheckFailedError
 	require.ErrorAs(t, err, &checkErr)
 	assert.NoDirExists(t, ModelDir(home, "m", "v1"))
 
-	_, err = OpenUploadSession(home, s.Manifest.ID)
-	assert.NoError(t, err)
+	reopened, err := OpenUploadSession(home, s.Manifest.ID)
+	require.NoError(t, err)
+
+	rec, err := reopened.Completion()
+	require.NoError(t, err)
+	assert.Equal(t, UploadPhaseFailed, rec.Phase)
+	assert.Equal(t, CompleteStepChecking, rec.Step, "the step it failed at")
+	assert.NotEmpty(t, rec.Failure.Message)
 }
 
 func TestUploadSession_Delete(t *testing.T) {

@@ -1,10 +1,8 @@
 package bentoml
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"hash"
@@ -27,6 +25,10 @@ import (
 //	manifest.json        what the client declared
 //	tree/<path>          the files, written in place at their final relative path
 //	state/<n>.sha256     resumable hash state of file n
+//	completion.json      the last complete: its phase, progress and outcome
+//
+// Once published, tree/ and state/ are gone and the manifest and completion
+// record stay until cleanup, so a client polling the session reads the result.
 const (
 	uploadPrefix       = "upload-"
 	uploadManifestName = "manifest.json"
@@ -79,13 +81,6 @@ type UploadFileStatus struct {
 	Created  bool   `json:"created"`
 	Offset   int64  `json:"offset"`
 	Complete bool   `json:"complete"`
-}
-
-type UploadResult struct {
-	Model    *ModelYAML
-	Warnings []Problem
-	// Rehashed lists files whose streaming hash was lost and that were read back.
-	Rehashed []string
 }
 
 // reservedUploadDirs are top-level names a client may not write: the checksum
@@ -506,106 +501,6 @@ func (s *UploadSession) dropHashState(index int) {
 	if err := os.Remove(s.hashStatePath(index)); err != nil && !os.IsNotExist(err) {
 		klog.Warningf("upload %s: failed to remove hash state %d: %v", s.Manifest.ID, index, err)
 	}
-}
-
-// fileSum returns the sha256 of a complete file from its saved state, reading
-// the file back only when the state does not cover all of it.
-func (s *UploadSession) fileSum(index int, size int64) (string, bool, error) {
-	if h := s.loadHashState(index, size); h != nil {
-		return hex.EncodeToString(h.Sum(nil)), false, nil
-	}
-
-	in, err := os.Open(s.dataPath(s.Manifest.Files[index].Path))
-	if err != nil {
-		return "", false, err
-	}
-	defer in.Close()
-
-	h := sha256.New()
-	if _, err := io.CopyBuffer(h, in, make([]byte, uploadBufferSize)); err != nil {
-		return "", false, err
-	}
-
-	return hex.EncodeToString(h.Sum(nil)), true, nil
-}
-
-// Complete publishes a session whose files are all in full: it fills in any
-// lost hashes, checks the directory as an inbox import does, writes the
-// checksum records `neutree-cli model push` writes, and publishes. The session
-// is gone on success; on failure it is kept so the caller can retry or delete.
-func (s *UploadSession) Complete(ctx context.Context, force bool) (*UploadResult, error) {
-	if err := s.checkComplete(); err != nil {
-		return nil, err
-	}
-
-	tree := filepath.Join(s.dir, uploadTreeDir)
-
-	report, err := CheckModelDir(ctx, tree, CheckOptions{Deep: true})
-	if err != nil {
-		return nil, err
-	}
-
-	if !report.Ready() {
-		return nil, &CheckFailedError{Problems: report.Problems}
-	}
-
-	result := &UploadResult{Warnings: report.Warnings()}
-
-	for i, f := range s.Manifest.Files {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-
-		sum, rehashed, err := s.fileSum(i, f.Size)
-		if err != nil {
-			return nil, errors.Wrapf(err, "hash %s", f.Path)
-		}
-
-		if rehashed {
-			result.Rehashed = append(result.Rehashed, f.Path)
-		}
-
-		if err := writeChecksumRecord(tree, f.Path, sum); err != nil {
-			return nil, err
-		}
-	}
-
-	m := s.Manifest
-
-	meta, err := publishModel(s.home, tree, m.Name, m.Version, report.SizeBytes, force || m.Force)
-	if err != nil {
-		return nil, err
-	}
-
-	result.Model = meta
-
-	if err := s.Delete(); err != nil {
-		klog.Warningf("upload %s is published but its staging directory was not removed: %v", m.ID, err)
-	}
-
-	return result, nil
-}
-
-func (s *UploadSession) checkComplete() error {
-	var missing []string
-
-	for i, f := range s.Manifest.Files {
-		offset, created, err := s.FileOffset(i)
-		if err != nil {
-			return err
-		}
-
-		if !created || offset != f.Size {
-			missing = append(missing, f.Path)
-		}
-	}
-
-	if len(missing) > 0 {
-		return errors.Wrapf(ErrUploadIncomplete, "%d of %d files are not fully uploaded, e.g. %s",
-			len(missing), len(s.Manifest.Files), missing[0])
-	}
-
-	return nil
 }
 
 func writeChecksumRecord(tree, rel, sum string) error {
