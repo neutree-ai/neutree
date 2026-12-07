@@ -2,6 +2,7 @@ package state
 
 import (
 	"cmp"
+	"context"
 	"slices"
 	"strconv"
 	"sync"
@@ -23,11 +24,11 @@ type KVHint struct {
 
 // Event keys include the resident pod: two replicas may hold the same block.
 func (h KVHint) Event(expires time.Time) event.Event {
-	return event.Event{Lane: event.LaneRuntime, Kind: BlockHint, Key: h.Endpoint + "\x00" + h.PodUID + "\x00" + strconv.FormatUint(h.Hash, 16), Value: h, ExpiresAt: expires}
+	return event.Event{Kind: BlockHint, Key: h.Endpoint + "\x00" + h.PodUID + "\x00" + strconv.FormatUint(h.Hash, 16), Value: h, ExpiresAt: expires}
 }
 
 func EndpointTargetsEvent(key string, pods []PodTarget) event.Event {
-	return event.Event{Lane: event.LaneRuntime, Kind: EndpointTargets, Key: key, Value: pods}
+	return event.Event{Kind: EndpointTargets, Key: key, Value: pods}
 }
 
 type PodTarget struct {
@@ -106,6 +107,20 @@ func (t *RuntimeTable) Apply(e event.Event) {
 			delete(t.hints, hint)
 		} else {
 			t.hints[hint] = e.ExpiresAt
+		}
+	}
+}
+
+func (t *RuntimeTable) Run(ctx context.Context) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+
+	for {
+		select {
+		case now := <-tick.C:
+			t.Expire(now)
+		case <-ctx.Done():
+			return
 		}
 	}
 }

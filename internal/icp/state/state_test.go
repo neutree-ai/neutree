@@ -16,8 +16,7 @@ func TestSnapshotPublication(t *testing.T) {
 	if err := s.Apply(ConfigReplaceEvent(ConfigSnapshot{Kong: ":bad"})); err == nil || s.Config() != old {
 		t.Fatal("bad config replaced live view")
 	}
-	_ = s.Apply(QuotaLevelEvent("key", 12))
-	if old.Quotas["key"] != 0 || s.Config().Quotas["key"] != 12 || s.Config().Routes["ep"].RoutingLogic != "kv_aware" {
+	if err := s.Apply(RouteDeleteEvent("ep")); err != nil || old.Routes["ep"].RoutingLogic != "kv_aware" || len(s.Config().Routes) != 0 {
 		t.Fatal("snapshot isolation")
 	}
 }

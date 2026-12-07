@@ -30,13 +30,38 @@ func run(args []string) error {
 	defer stop()
 
 	background, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var workers sync.WaitGroup
+
+	defer func() { cancel(); workers.Wait() }()
 
 	store := &state.Store{}
 	rt := state.NewRuntime(opts.Connections)
-	d := event.NewDispatcher(1024)
 	app := proxy.NewServer(opts, store, rt)
-	sources := []event.Source{source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}}}
+	initial := make(chan error, 1)
+	start := func(src event.Source, emit event.Emit) {
+		workers.Add(1)
+
+		go func() {
+			defer workers.Done()
+
+			if err := src.Run(background, emit); err != nil && background.Err() == nil {
+				select {
+				case initial <- fmt.Errorf("%s: %w", src.Name(), err):
+				case <-background.Done():
+				}
+			}
+		}()
+	}
+
+	start(source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}}, func(_ context.Context, e event.Event) error {
+		if err := store.Apply(e); err != nil {
+			return err
+		}
+
+		initial <- nil
+
+		return nil
+	})
 
 	if opts.Mode == proxy.Cluster {
 		pods, err := source.NewInCluster(opts.Namespace, opts.Selector)
@@ -45,35 +70,15 @@ func run(args []string) error {
 		}
 
 		app.PodsReady = pods.Ready.Load
-		sources = append(sources, pods)
+		start(pods, func(_ context.Context, e event.Event) error {
+			rt.Apply(e)
+			return nil
+		})
+		workers.Add(1)
+
+		go func() { defer workers.Done(); rt.Run(background) }()
 	}
-	// Publication, rather than enqueue, makes the initial configuration ready.
-	initial := make(chan error, 1)
 
-	go d.Run(background, func(e event.Event) {
-		starting := store.Config() == nil
-		err := store.Apply(e)
-
-		if starting {
-			select {
-			case initial <- err:
-			case <-background.Done():
-			}
-		} else if err != nil {
-			slog.Error("rejecting configuration", "error", err)
-		}
-	}, rt.Apply, rt.Expire)
-
-	for _, src := range sources {
-		go func() {
-			if err := src.Run(background, d.Emit); err != nil && background.Err() == nil {
-				select {
-				case initial <- fmt.Errorf("%s: %w", src.Name(), err):
-				case <-background.Done():
-				}
-			}
-		}()
-	}
 	select {
 	case <-ctx.Done():
 		return nil

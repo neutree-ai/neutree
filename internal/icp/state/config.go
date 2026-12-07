@@ -13,31 +13,22 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/event"
 )
 
-// PGDeltaSource replays committed deltas in revision order within each lane.
-// ConfigReplace carries ConfigSnapshot. RouteUpsert carries Route, RouteDelete
-// only its key. QuotaLevel carries the absolute int64 balance for the key.
-// Publishing configuration and admission for Kong are independent in stage 1.
 const (
 	ConfigReplace event.Kind = "config.snapshot"
 	RouteUpsert   event.Kind = "route.upsert"
 	RouteDelete   event.Kind = "route.delete"
-	QuotaLevel    event.Kind = "quota.level"
 )
 
 func ConfigReplaceEvent(cfg ConfigSnapshot) event.Event {
-	return event.Event{Lane: event.LaneConfig, Kind: ConfigReplace, Value: cfg}
+	return event.Event{Kind: ConfigReplace, Value: cfg}
 }
 
 func RouteUpsertEvent(key string, route Route) event.Event {
-	return event.Event{Lane: event.LaneConfig, Kind: RouteUpsert, Key: key, Value: route}
+	return event.Event{Kind: RouteUpsert, Key: key, Value: route}
 }
 
 func RouteDeleteEvent(key string) event.Event {
-	return event.Event{Lane: event.LaneConfig, Kind: RouteDelete, Key: key}
-}
-
-func QuotaLevelEvent(key string, level int64) event.Event {
-	return event.Event{Lane: event.LaneQuota, Kind: QuotaLevel, Key: key, Value: level}
+	return event.Event{Kind: RouteDelete, Key: key}
 }
 
 type Route struct {
@@ -58,7 +49,6 @@ func (r Route) ProtocolsFor(model string) []string {
 type ConfigSnapshot struct {
 	Kong   string           `json:"kong"`
 	Routes map[string]Route `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
-	Quotas map[string]int64 `json:"quotas"`
 }
 
 type Store struct {
@@ -183,22 +173,6 @@ func (s *Store) Apply(e event.Event) error {
 
 			next.Routes[e.Key] = r
 		}
-	case QuotaLevel:
-		if s.Config() == nil {
-			return errors.New("missing initial config")
-		}
-
-		level, ok := e.Value.(int64)
-		if !ok {
-			return errors.New("expected quota level")
-		}
-
-		next.Quotas = maps.Clone(next.Quotas)
-		if next.Quotas == nil {
-			next.Quotas = make(map[string]int64)
-		}
-
-		next.Quotas[e.Key] = level
 	default:
 		return fmt.Errorf("unknown config event %q", e.Kind)
 	}
