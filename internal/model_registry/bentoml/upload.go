@@ -1,6 +1,7 @@
 package bentoml
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -42,7 +44,16 @@ const (
 
 	uploadBufferSize  = 1 << 20
 	uploadBufferCount = 4
+
+	// maxHashCatchUp, in checkpoints, bounds what a resumed write reads back
+	// before it takes data; past it the hash is left to Complete, which
+	// reports progress.
+	maxHashCatchUp = 4
 )
+
+// hashCheckpointBytes is how much of a file a restart mid-write can make the
+// next write, or Complete, read back. Each checkpoint syncs the file.
+var hashCheckpointBytes int64 = 256 << 20
 
 var (
 	ErrUploadNotFound = errors.New("upload session not found")
@@ -331,9 +342,10 @@ func (s *UploadSession) Status() ([]UploadFileStatus, error) {
 
 // WriteAt writes src into file index at offset, which the caller has checked
 // against FileOffset. It writes by offset rather than appending, so a size read
-// short can never duplicate data. The file is hashed while it is written; the
-// hash continues only from the exact offset it stopped at, and any other start
-// drops it for Complete to recompute.
+// short can never duplicate data. The file is hashed while it is written and
+// the hash is saved every hashCheckpointBytes, so a write cut off by a restart
+// loses at most that much of it: the next write reads the gap back and goes on.
+// A write starting before the saved hash drops it for Complete to recompute.
 func (s *UploadSession) WriteAt(index int, offset int64, src io.Reader) (int64, error) {
 	f, err := s.file(index)
 	if err != nil {
@@ -349,12 +361,27 @@ func (s *UploadSession) WriteAt(index int, offset int64, src io.Reader) (int64, 
 		return 0, err
 	}
 
-	h := s.loadHashState(index, offset)
+	h := s.resumeHash(index, offset)
+
+	var checkpoint func(int64)
+
 	if h == nil {
 		s.dropHashState(index)
+	} else {
+		checkpoint = func(hashed int64) {
+			// The data is synced first: a saved hash must never cover bytes the
+			// store could still lose.
+			if err := out.Sync(); err != nil {
+				return
+			}
+
+			if err := s.saveHashState(index, offset+hashed, h); err != nil {
+				klog.Warningf("upload %s: failed to save hash state of %s: %v", s.Manifest.ID, f.Path, err)
+			}
+		}
 	}
 
-	n, hashed, err := pipelinedWrite(out, offset, src, h)
+	n, hashed, err := pipelinedWrite(out, offset, src, h, checkpoint)
 
 	// On NFS a failed write-back may only surface at close.
 	closeErr := out.Close()
@@ -362,11 +389,8 @@ func (s *UploadSession) WriteAt(index int, offset int64, src io.Reader) (int64, 
 		err = closeErr
 	}
 
-	switch {
-	case h == nil:
-	case !hashed || closeErr != nil:
-		s.dropHashState(index)
-	default:
+	// After a failed write the last checkpoint stands: it covers only synced data.
+	if h != nil && hashed && closeErr == nil {
 		if saveErr := s.saveHashState(index, offset+n, h); saveErr != nil {
 			klog.Warningf("upload %s: failed to save hash state of %s: %v", s.Manifest.ID, f.Path, saveErr)
 			s.dropHashState(index)
@@ -379,7 +403,7 @@ func (s *UploadSession) WriteAt(index int, offset int64, src io.Reader) (int64, 
 // pipelinedWrite copies src to out at offset and, when h is set, hashes the
 // same bytes on another goroutine so hashing overlaps the disk write. hashed
 // is false if a write failed and h no longer matches the file.
-func pipelinedWrite(out *os.File, offset int64, src io.Reader, h hash.Hash) (int64, bool, error) {
+func pipelinedWrite(out *os.File, offset int64, src io.Reader, h hash.Hash, checkpoint func(hashed int64)) (int64, bool, error) {
 	free := make(chan []byte, uploadBufferCount)
 	for range uploadBufferCount {
 		free <- make([]byte, uploadBufferSize)
@@ -391,12 +415,20 @@ func pipelinedWrite(out *os.File, offset int64, src io.Reader, h hash.Hash) (int
 	go func() {
 		defer close(hashDone)
 
+		var hashed, saved int64
+
 		for b := range toHash {
 			if h != nil {
 				h.Write(b)
+				hashed += int64(len(b))
 			}
 
 			free <- b[:cap(b)]
+
+			if checkpoint != nil && hashed-saved >= hashCheckpointBytes {
+				checkpoint(hashed)
+				saved = hashed
+			}
 		}
 	}()
 
@@ -450,30 +482,67 @@ type hashState struct {
 	State  []byte `json:"state"`
 }
 
-// loadHashState returns the hash of the first offset bytes, or nil when no
-// saved state stops exactly there.
-func (s *UploadSession) loadHashState(index int, offset int64) hash.Hash {
-	h := sha256.New()
-	if offset == 0 {
-		return h
-	}
-
+// savedHash returns the saved hash of file index and the offset it covers, or
+// nil when there is none.
+func (s *UploadSession) savedHash(index int) (hash.Hash, int64) {
 	data, err := os.ReadFile(s.hashStatePath(index))
 	if err != nil {
-		return nil
+		return nil, 0
 	}
 
 	var st hashState
-	if json.Unmarshal(data, &st) != nil || st.Offset != offset {
-		return nil
+	if json.Unmarshal(data, &st) != nil || st.Offset < 0 {
+		return nil, 0
 	}
+
+	h := sha256.New()
 
 	u, ok := h.(encoding.BinaryUnmarshaler)
 	if !ok || u.UnmarshalBinary(st.State) != nil {
+		return nil, 0
+	}
+
+	return h, st.Offset
+}
+
+// resumeHash returns the hash of the first offset bytes of file index: the
+// saved one, caught up by reading the file when it stops short. nil when no
+// saved hash ends at or before offset, or the gap is too large to read inline.
+func (s *UploadSession) resumeHash(index int, offset int64) hash.Hash {
+	if offset == 0 {
+		return sha256.New()
+	}
+
+	h, at := s.savedHash(index)
+	if h == nil || at > offset || offset-at > maxHashCatchUp*hashCheckpointBytes {
 		return nil
 	}
 
+	if at < offset {
+		if err := s.hashRange(context.Background(), index, at, offset, h, nil); err != nil {
+			return nil
+		}
+	}
+
 	return h
+}
+
+// hashRange feeds bytes [from, to) of file index into h.
+func (s *UploadSession) hashRange(ctx context.Context, index int, from, to int64, h hash.Hash, done *atomic.Int64) error {
+	in, err := os.Open(s.dataPath(s.Manifest.Files[index].Path))
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	r := &progressReader{ctx: ctx, r: io.NewSectionReader(in, from, to-from), done: done}
+
+	n, err := io.CopyBuffer(h, r, make([]byte, uploadBufferSize))
+	if err == nil && n != to-from {
+		err = io.ErrUnexpectedEOF
+	}
+
+	return err
 }
 
 // saveHashState persists the hash on the store, so a resume served after a

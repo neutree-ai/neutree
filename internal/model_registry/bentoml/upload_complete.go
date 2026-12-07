@@ -353,9 +353,12 @@ func (s *UploadSession) bytesToRehash() int64 {
 	var n int64
 
 	for i, f := range s.Manifest.Files {
-		if s.loadHashState(i, f.Size) == nil {
-			n += f.Size
+		_, at := s.savedHash(i)
+		if at > f.Size {
+			at = 0
 		}
+
+		n += f.Size - at
 	}
 
 	return n
@@ -399,22 +402,20 @@ func (s *UploadSession) fileSums(ctx context.Context, done *atomic.Int64) ([]str
 	return sums, rehashed, nil
 }
 
-// fileSum returns the sha256 of a complete file from its saved state, reading
-// the file back only when the state does not cover all of it. A sum read back
-// is saved as state, so a retried complete does not read it again.
+// fileSum returns the sha256 of a complete file from its saved hash, reading
+// back only what the hash does not cover. A sum that needed reading is saved,
+// so a retried complete does not read it again.
 func (s *UploadSession) fileSum(ctx context.Context, index int, size int64, done *atomic.Int64) (string, bool, error) {
-	if h := s.loadHashState(index, size); h != nil {
+	h, at := s.savedHash(index)
+	if h == nil || at > size {
+		h, at = sha256.New(), 0
+	}
+
+	if at == size {
 		return hex.EncodeToString(h.Sum(nil)), false, nil
 	}
 
-	in, err := os.Open(s.dataPath(s.Manifest.Files[index].Path))
-	if err != nil {
-		return "", false, err
-	}
-	defer in.Close()
-
-	h := sha256.New()
-	if _, err := io.CopyBuffer(h, &progressReader{ctx: ctx, r: in, done: done}, make([]byte, uploadBufferSize)); err != nil {
+	if err := s.hashRange(ctx, index, at, size, h, done); err != nil {
 		return "", false, err
 	}
 
