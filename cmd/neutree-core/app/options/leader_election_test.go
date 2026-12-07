@@ -25,14 +25,12 @@ func TestLeaderElectionElector(t *testing.T) {
 		e, err := o.Elector(inCluster)
 		require.NoError(t, err)
 		require.IsType(t, leader.AlwaysLeader{}, e)
-		require.Nil(t, LeaseCleaner(e))
 	})
 
 	t.Run("outside kubernetes runs as leader", func(t *testing.T) {
 		e, err := NewLeaderElectionOptions().Elector(notInCluster)
 		require.NoError(t, err)
 		require.IsType(t, leader.AlwaysLeader{}, e)
-		require.Nil(t, LeaseCleaner(e), "in-process leases leave nothing to clean")
 	})
 
 	t.Run("in-cluster config error is fatal", func(t *testing.T) {
@@ -59,7 +57,6 @@ func TestLeaderElectionElector(t *testing.T) {
 		require.Equal(t, 15*time.Second, lease.LeaseDuration)
 		require.Equal(t, 10*time.Second, lease.RenewDeadline)
 		require.Equal(t, 2*time.Second, lease.RetryPeriod)
-		require.NotNil(t, LeaseCleaner(e))
 	})
 }
 

@@ -9,6 +9,7 @@ import (
 	"k8s.io/klog"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
+	"github.com/neutree-ai/neutree/internal/lease"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/routes"
 	"github.com/neutree-ai/neutree/internal/util"
@@ -75,7 +76,9 @@ func (o *Options) Config() (*config.APIConfig, error) {
 		return nil, fmt.Errorf("failed to init storage: %w", err)
 	}
 
-	leases, err := newLeaseClient(rest.InClusterConfig)
+	// Same backend choice as neutree-core's lease cleanup: in a pod an unknown
+	// namespace or a broken in-cluster config fails startup.
+	leaseBackend, err := lease.NewBackend(rest.InClusterConfig, util.CurrentNamespace(""))
 	if err != nil {
 		return nil, fmt.Errorf("failed to init leases: %w", err)
 	}
@@ -106,7 +109,7 @@ func (o *Options) Config() (*config.APIConfig, error) {
 
 	return &config.APIConfig{
 		Storage:    s,
-		Leases:     leases,
+		Leases:     lease.NewClient(leaseBackend),
 		GinEngine:  engine,
 		AuthConfig: authConfig,
 

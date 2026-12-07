@@ -40,16 +40,16 @@ func (m *InMemory) Acquire(_ context.Context, key, owner string, ttl time.Durati
 	now := m.clock.Now()
 	l, ok := m.leases[key]
 
-	switch {
-	case !ok || !l.expiresAt.After(now):
-		m.leases[key] = &memoryLease{holder: owner, expiresAt: now.Add(ttl)}
-		return State{Acquired: true, Holder: owner, ExpiresAt: now.Add(ttl)}, nil
-	case l.holder == owner:
-		l.expiresAt = now.Add(ttl)
-		return State{Acquired: true, Holder: owner, ExpiresAt: l.expiresAt, ReleaseRequested: l.releaseRequested}, nil
-	default:
+	if !ok || !l.expiresAt.After(now) {
+		l = &memoryLease{holder: owner}
+		m.leases[key] = l
+	} else if l.holder != owner {
 		return State{Holder: l.holder, ExpiresAt: l.expiresAt, ReleaseRequested: l.releaseRequested}, nil
 	}
+
+	l.expiresAt = now.Add(ttl)
+
+	return State{Acquired: true, Holder: owner, ExpiresAt: l.expiresAt, ReleaseRequested: l.releaseRequested}, nil
 }
 
 func (m *InMemory) Renew(_ context.Context, key, owner string, ttl time.Duration) (RenewResult, error) {
@@ -94,24 +94,4 @@ func (m *InMemory) RequestRelease(_ context.Context, key string) (bool, error) {
 	l.releaseRequested = true
 
 	return true, nil
-}
-
-// CleanupExpired drops leases that expired more than olderThan ago and returns
-// how many it dropped.
-func (m *InMemory) CleanupExpired(_ context.Context, olderThan time.Duration) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	now := m.clock.Now()
-	deleted := 0
-
-	for key, l := range m.leases {
-		if !l.expiresAt.Add(olderThan).After(now) {
-			delete(m.leases, key)
-
-			deleted++
-		}
-	}
-
-	return deleted, nil
 }

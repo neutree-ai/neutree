@@ -16,10 +16,6 @@ import (
 
 const semTTL = 10 * time.Second
 
-type cleaner interface {
-	CleanupExpired(ctx context.Context, olderThan time.Duration) (int, error)
-}
-
 // replicas returns n backends that share one store, as n replicas would. They
 // share clk.
 type replicas func(clk *clocktesting.FakeClock, n int) []Backend
@@ -187,42 +183,6 @@ func TestBackendSemantics(t *testing.T) {
 				released, err = a.Release(ctx, "missing", "a")
 				require.NoError(t, err)
 				assert.False(t, released)
-			},
-		},
-		{
-			name: "cleanup deletes only leases expired for longer than the threshold",
-			run: func(t *testing.T, clk *clocktesting.FakeClock, a, b Backend) {
-				mustAcquire(t, a, "dead", "a")
-				mustAcquire(t, a, "live", "a")
-
-				c, ok := b.(cleaner)
-				require.True(t, ok)
-
-				// The Kubernetes backend only records what it sees on first sight.
-				n, err := c.CleanupExpired(ctx, semTTL/5)
-				require.NoError(t, err)
-				assert.Zero(t, n)
-
-				clk.Step(semTTL / 2)
-
-				r, err := a.Renew(ctx, "live", "a", semTTL)
-				require.NoError(t, err)
-				require.True(t, r.Renewed)
-
-				clk.Step(semTTL / 2)
-
-				n, err = c.CleanupExpired(ctx, semTTL/5)
-				require.NoError(t, err)
-				assert.Zero(t, n, "dead has expired but not for long enough")
-
-				clk.Step(semTTL / 5)
-
-				n, err = c.CleanupExpired(ctx, semTTL/5)
-				require.NoError(t, err)
-				assert.Equal(t, 1, n)
-
-				assertHeld(t, b, "live")
-				mustAcquire(t, b, "dead", "b")
 			},
 		},
 	}

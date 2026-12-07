@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,37 +97,4 @@ func TestStandbyDoesNotCleanUpLeases(t *testing.T) {
 	for _, a := range cs.Actions() {
 		assert.NotEqual(t, "list", a.GetVerb(), "a standby listed Leases")
 	}
-}
-
-type countingCleaner struct{ calls atomic.Int32 }
-
-func (c *countingCleaner) CleanupExpired(context.Context, time.Duration) (int, error) {
-	c.calls.Add(1)
-	return 0, nil
-}
-
-func TestRunLeaseCleanupStopsWithContext(t *testing.T) {
-	c := &countingCleaner{}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-
-	go func() {
-		defer close(done)
-		runLeaseCleanup(ctx, c, 10*time.Millisecond, time.Hour)
-	}()
-
-	require.Eventually(t, func() bool { return c.calls.Load() >= 3 }, time.Second, 5*time.Millisecond,
-		"cleanup did not run periodically")
-
-	cancel()
-
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("cleanup kept running after the context ended")
-	}
-
-	n := c.calls.Load()
-	time.Sleep(50 * time.Millisecond)
-	assert.Equal(t, n, c.calls.Load())
 }

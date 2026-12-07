@@ -13,7 +13,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/internal/leader"
-	"github.com/neutree-ai/neutree/internal/lease"
+	"github.com/neutree-ai/neutree/internal/util"
 )
 
 type LeaderElectionOptions struct {
@@ -118,21 +118,8 @@ func (o *LeaderElectionOptions) Elector(inClusterConfig func() (*rest.Config, er
 	}, nil
 }
 
-// LeaseCleaner returns a cleaner for the Leases of internal/lease when the
-// elector uses Kubernetes, and nil otherwise: lease.NewBackend makes the same
-// in-cluster choice, so outside Kubernetes the leases live in process and
-// leave nothing behind.
-func LeaseCleaner(elector leader.Elector) *lease.Kubernetes {
-	e, ok := elector.(*leader.LeaseElector)
-	if !ok {
-		return nil
-	}
-
-	return lease.NewKubernetes(e.Client, e.Namespace)
-}
-
 func (o *LeaderElectionOptions) namespace() (string, error) {
-	if ns := lease.ResolveNamespace(o.Namespace); ns != "" {
+	if ns := util.CurrentNamespace(o.Namespace); ns != "" {
 		return ns, nil
 	}
 

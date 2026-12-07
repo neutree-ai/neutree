@@ -2,6 +2,7 @@ package lease
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
@@ -44,8 +47,8 @@ func TestKubernetesLeaseObject(t *testing.T) {
 
 	l, err := cs.CoordinationV1().Leases("ns").Get(ctx, ObjectName("model/a b"), metav1.GetOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, "true", l.Labels[LabelLease])
-	assert.Equal(t, "model/a b", l.Annotations[AnnotationKey])
+	assert.Equal(t, "true", l.Labels[labelLease])
+	assert.Equal(t, "model/a b", l.Annotations[annotationKey])
 	assert.Equal(t, "a", *l.Spec.HolderIdentity)
 	assert.Equal(t, int32(2), *l.Spec.LeaseDurationSeconds, "sub-second TTLs round up")
 }
@@ -55,7 +58,7 @@ func TestKubernetesRejectsHashCollision(t *testing.T) {
 	cs := leasetest.NewCASClientset()
 
 	_, err := cs.CoordinationV1().Leases("ns").Create(ctx, &coordinationv1.Lease{
-		ObjectMeta: metav1.ObjectMeta{Name: ObjectName("k"), Annotations: map[string]string{AnnotationKey: "other"}},
+		ObjectMeta: metav1.ObjectMeta{Name: ObjectName("k"), Annotations: map[string]string{annotationKey: "other"}},
 	}, metav1.CreateOptions{})
 	require.NoError(t, err)
 
@@ -138,6 +141,43 @@ func TestKubernetesHold(t *testing.T) {
 	require.NoError(t, got.Release())
 }
 
+func TestKubernetesCleanupExpired(t *testing.T) {
+	ctx := context.Background()
+	clk := clocktesting.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	cs := leasetest.NewCASClientset()
+	a := newKubernetes(cs, "ns", clk)
+	c := newKubernetes(cs, "ns", clk)
+
+	mustAcquire(t, a, "dead", "a")
+	mustAcquire(t, a, "live", "a")
+
+	// Expiry is judged by local observation, so the first call only records.
+	n, err := c.CleanupExpired(ctx, semTTL/5)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+
+	clk.Step(semTTL / 2)
+
+	r, err := a.Renew(ctx, "live", "a", semTTL)
+	require.NoError(t, err)
+	require.True(t, r.Renewed)
+
+	clk.Step(semTTL / 2)
+
+	n, err = c.CleanupExpired(ctx, semTTL/5)
+	require.NoError(t, err)
+	assert.Zero(t, n, "dead has expired but not for long enough")
+
+	clk.Step(semTTL / 5)
+
+	n, err = c.CleanupExpired(ctx, semTTL/5)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+
+	assertHeld(t, c, "live")
+	mustAcquire(t, c, "dead", "c")
+}
+
 func TestKubernetesCleanupSkipsForeignLeases(t *testing.T) {
 	ctx := context.Background()
 	clk := clocktesting.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -148,7 +188,7 @@ func TestKubernetesCleanupSkipsForeignLeases(t *testing.T) {
 	// is not ours either.
 	for _, l := range []*coordinationv1.Lease{
 		{ObjectMeta: metav1.ObjectMeta{Name: "neutree-core-leader"}, Spec: coordinationv1.LeaseSpec{LeaseDurationSeconds: ptr.To[int32](1)}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "other", Labels: map[string]string{LabelLease: "true"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "other", Labels: map[string]string{labelLease: "true"}}},
 	} {
 		_, err := leases.Create(ctx, l, metav1.CreateOptions{})
 		require.NoError(t, err)
@@ -166,4 +206,58 @@ func TestKubernetesCleanupSkipsForeignLeases(t *testing.T) {
 	list, err := leases.List(ctx, metav1.ListOptions{})
 	require.NoError(t, err)
 	assert.Len(t, list.Items, 2)
+}
+
+func TestNewBackend(t *testing.T) {
+	inCluster := func() (*rest.Config, error) { return &rest.Config{Host: "https://127.0.0.1:6443"}, nil }
+
+	var got *rest.Config
+
+	newClient := func(cfg *rest.Config) (kubernetes.Interface, error) {
+		got = cfg
+		return leasetest.NewCASClientset(), nil
+	}
+
+	t.Run("outside kubernetes is in-process", func(t *testing.T) {
+		b, err := newBackend(func() (*rest.Config, error) { return nil, rest.ErrNotInCluster }, "", newClient)
+		require.NoError(t, err)
+		require.IsType(t, &InMemory{}, b)
+	})
+
+	t.Run("in-cluster config error is fatal", func(t *testing.T) {
+		_, err := newBackend(func() (*rest.Config, error) { return nil, errors.New("bad token") }, "ns", newClient)
+		require.ErrorContains(t, err, "bad token")
+	})
+
+	t.Run("in kubernetes without namespace is fatal", func(t *testing.T) {
+		_, err := newBackend(inCluster, "", newClient)
+		require.ErrorContains(t, err, "namespace")
+	})
+
+	t.Run("in kubernetes uses its own rate limits", func(t *testing.T) {
+		b, err := newBackend(inCluster, "ns", newClient)
+		require.NoError(t, err)
+		require.IsType(t, &Kubernetes{}, b)
+		require.Equal(t, float32(clientQPS), got.QPS)
+		require.Equal(t, clientBurst, got.Burst)
+	})
+
+	t.Run("the clientset applies the rate limits", func(t *testing.T) {
+		var qps float32
+
+		_, err := newBackend(inCluster, "ns", func(cfg *rest.Config) (kubernetes.Interface, error) {
+			cs, err := kubernetes.NewForConfig(cfg)
+			if err == nil {
+				qps = cs.CoordinationV1().RESTClient().(*rest.RESTClient).GetRateLimiter().QPS()
+			}
+
+			return cs, err
+		})
+		require.NoError(t, err)
+		require.Equal(t, float32(clientQPS), qps)
+
+		b, err := NewBackend(inCluster, "ns")
+		require.NoError(t, err)
+		require.IsType(t, &Kubernetes{}, b)
+	})
 }

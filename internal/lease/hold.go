@@ -85,9 +85,14 @@ func (c *Client) Hold(ctx context.Context, key, owner string, opts HoldOptions) 
 		return nil, err
 	}
 
+	return c.hold(ctx, key, owner, opts)
+}
+
+// hold is Hold with opts already validated and defaulted.
+func (c *Client) hold(ctx context.Context, key, owner string, opts HoldOptions) (*Lease, error) {
 	start := time.Now()
 
-	state, err := c.Acquire(ctx, key, owner, opts.TTL)
+	state, err := c.backend.Acquire(ctx, key, owner, opts.TTL)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +135,7 @@ func (c *Client) WaitHold(ctx context.Context, key, owner string, opts HoldOptio
 	defer ticker.Stop()
 
 	for {
-		l, err := c.Hold(ctx, key, owner, opts)
+		l, err := c.hold(ctx, key, owner, opts)
 		if err == nil || !errors.Is(err, ErrHeld) {
 			return l, err
 		}
@@ -189,6 +194,14 @@ func (l *Lease) run(stopAt time.Time) {
 	// the whole TTL/2 budget.
 	retryInterval := l.opts.RenewInterval / 3
 
+	var (
+		start time.Time
+		// Non-nil while a renew is in flight. A backend may not honour ctx
+		// promptly, so a hung request must not hold up the deadline: the
+		// select waits for it alongside the deadline and abandons it if needed.
+		outcome chan renewOutcome
+	)
+
 	for {
 		select {
 		case <-l.ctx.Done():
@@ -197,45 +210,35 @@ func (l *Lease) run(stopAt time.Time) {
 			l.cancel(errors.Wrap(ErrLost, "no successful renew in time"))
 			return
 		case <-next.C:
+			start = time.Now()
+			outcome = make(chan renewOutcome, 1)
+
+			go func(out chan<- renewOutcome) {
+				// The TTL was checked by withDefaults.
+				r, err := l.client.backend.Renew(l.ctx, l.key, l.owner, l.opts.TTL)
+				out <- renewOutcome{result: r, err: err}
+			}(outcome)
+		case o := <-outcome:
+			outcome = nil
+
+			if o.err != nil {
+				klog.Warningf("Failed to renew lease %s for %s: %v", l.key, l.owner, o.err)
+				next.Reset(retryInterval)
+
+				continue
+			}
+
+			if !o.result.Renewed {
+				l.cancel(errors.Wrap(ErrLost, "lease expired or taken by another owner"))
+				return
+			}
+
+			if o.result.ReleaseRequested {
+				l.markReleaseRequested()
+			}
+
+			deadline.Reset(time.Until(start.Add(l.opts.TTL / 2)))
+			next.Reset(l.opts.RenewInterval)
 		}
-
-		start := time.Now()
-		outcome := make(chan renewOutcome, 1)
-
-		// A backend may not honour ctx promptly, so a hung request must not
-		// hold up the deadline: wait for it in a select and abandon it if needed.
-		go func() {
-			r, err := l.client.Renew(l.ctx, l.key, l.owner, l.opts.TTL)
-			outcome <- renewOutcome{result: r, err: err}
-		}()
-
-		var o renewOutcome
-		select {
-		case <-l.ctx.Done():
-			return
-		case <-deadline.C:
-			l.cancel(errors.Wrap(ErrLost, "no successful renew in time"))
-			return
-		case o = <-outcome:
-		}
-
-		if o.err != nil {
-			klog.Warningf("Failed to renew lease %s for %s: %v", l.key, l.owner, o.err)
-			next.Reset(retryInterval)
-
-			continue
-		}
-
-		if !o.result.Renewed {
-			l.cancel(errors.Wrap(ErrLost, "lease expired or taken by another owner"))
-			return
-		}
-
-		if o.result.ReleaseRequested {
-			l.markReleaseRequested()
-		}
-
-		deadline.Reset(time.Until(start.Add(l.opts.TTL / 2)))
-		next.Reset(l.opts.RenewInterval)
 	}
 }

@@ -5,8 +5,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
-	"github.com/neutree-ai/neutree/internal/lease"
-	"github.com/neutree-ai/neutree/internal/routes/models"
 )
 
 func TestNewBuilder(t *testing.T) {
@@ -103,24 +101,5 @@ func TestBuilderWithMiddleware(t *testing.T) {
 	builder.WithMiddleware("test-middleware", middlewareFactory, []string{"test-route-1"})
 	if len(builder.routesToMiddlewares["test-route-1"]) != 1 {
 		t.Error("Expected 'test-route-1' to have only one middleware registered")
-	}
-}
-
-func TestModelsRouteFactoryPassesLeases(t *testing.T) {
-	leases := lease.NewClient(lease.NewInMemory())
-
-	var got *models.Dependencies
-
-	factory := ModelsRouteFactory(func(_ *gin.RouterGroup, _ []gin.HandlerFunc, deps *models.Dependencies) {
-		got = deps
-	})
-
-	err := factory(&RouteOptions{Config: &config.APIConfig{Leases: leases}})
-	if err != nil {
-		t.Fatalf("factory: %v", err)
-	}
-
-	if got == nil || got.Leases != leases {
-		t.Fatal("Expected the models route to receive the process lease client")
 	}
 }

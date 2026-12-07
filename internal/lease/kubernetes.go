@@ -22,12 +22,12 @@ import (
 )
 
 const (
-	// LabelLease marks the Lease objects this package manages.
-	LabelLease = "neutree.ai/lease"
-	// AnnotationKey keeps the original key, since the object name is a hash.
-	AnnotationKey = "neutree.ai/lease-key"
-	// AnnotationReleaseRequested is set by RequestRelease and cleared on takeover.
-	AnnotationReleaseRequested = "neutree.ai/release-requested"
+	// labelLease marks the Lease objects this package manages.
+	labelLease = "neutree.ai/lease"
+	// annotationKey keeps the original key, since the object name is a hash.
+	annotationKey = "neutree.ai/lease-key"
+	// annotationReleaseRequested is set by RequestRelease and cleared on takeover.
+	annotationReleaseRequested = "neutree.ai/release-requested"
 
 	objectNamePrefix = "neutree-lease-"
 	// 32 hex characters keep 128 bits of the hash.
@@ -149,6 +149,19 @@ func leaseDuration(l *coordinationv1.Lease) time.Duration {
 	return time.Duration(*l.Spec.LeaseDurationSeconds) * time.Second
 }
 
+func holderOf(l *coordinationv1.Lease) string {
+	return ptr.Deref(l.Spec.HolderIdentity, "")
+}
+
+// extended returns a copy of l renewed at now for ttl.
+func extended(l *coordinationv1.Lease, ttl time.Duration, now time.Time) *coordinationv1.Lease {
+	next := l.DeepCopy()
+	next.Spec.LeaseDurationSeconds = ptr.To(durationSeconds(ttl))
+	next.Spec.RenewTime = ptr.To(metav1.NewMicroTime(now))
+
+	return next
+}
+
 // observe records l's resourceVersion if it is new to this process, and
 // returns when the lease expires as seen from here.
 func (k *Kubernetes) observe(l *coordinationv1.Lease) time.Time {
@@ -194,7 +207,7 @@ func (k *Kubernetes) get(ctx context.Context, key string) (*coordinationv1.Lease
 		return nil, errors.Wrapf(err, "failed to get lease %s", key)
 	}
 
-	if got := l.Annotations[AnnotationKey]; got != key {
+	if got := l.Annotations[annotationKey]; got != key {
 		return nil, fmt.Errorf("lease object %s belongs to key %q, not %q", name, got, key)
 	}
 
@@ -226,22 +239,20 @@ func (k *Kubernetes) Acquire(ctx context.Context, key, owner string, ttl time.Du
 		}
 
 		expiresAt := k.observe(cur)
-		holder := ptr.Deref(cur.Spec.HolderIdentity, "")
-		_, releaseRequested := cur.Annotations[AnnotationReleaseRequested]
+		holder := holderOf(cur)
+		_, releaseRequested := cur.Annotations[annotationReleaseRequested]
 
 		if holder != "" && holder != owner && start.Before(expiresAt) {
 			return State{Holder: holder, ExpiresAt: expiresAt, ReleaseRequested: releaseRequested}, nil
 		}
 
-		next := cur.DeepCopy()
-		next.Spec.LeaseDurationSeconds = ptr.To(durationSeconds(ttl))
-		next.Spec.RenewTime = ptr.To(metav1.NewMicroTime(start))
+		next := extended(cur, ttl, start)
 
 		if holder != owner {
 			next.Spec.HolderIdentity = ptr.To(owner)
 			next.Spec.AcquireTime = ptr.To(metav1.NewMicroTime(start))
 			next.Spec.LeaseTransitions = ptr.To(ptr.Deref(cur.Spec.LeaseTransitions, 0) + 1)
-			delete(next.Annotations, AnnotationReleaseRequested)
+			delete(next.Annotations, annotationReleaseRequested)
 
 			releaseRequested = false
 		}
@@ -274,15 +285,11 @@ func (k *Kubernetes) Renew(ctx context.Context, key, owner string, ttl time.Dura
 		}
 
 		expiresAt := k.observe(cur)
-		if ptr.Deref(cur.Spec.HolderIdentity, "") != owner || !start.Before(expiresAt) {
+		if holderOf(cur) != owner || !start.Before(expiresAt) {
 			return RenewResult{}, nil
 		}
 
-		next := cur.DeepCopy()
-		next.Spec.LeaseDurationSeconds = ptr.To(durationSeconds(ttl))
-		next.Spec.RenewTime = ptr.To(metav1.NewMicroTime(start))
-
-		updated, err := k.leases.Update(ctx, next, metav1.UpdateOptions{})
+		updated, err := k.leases.Update(ctx, extended(cur, ttl, start), metav1.UpdateOptions{})
 		if apierrors.IsNotFound(err) {
 			return RenewResult{}, nil
 		}
@@ -298,7 +305,7 @@ func (k *Kubernetes) Renew(ctx context.Context, key, owner string, ttl time.Dura
 
 		k.wrote(updated, start)
 
-		_, releaseRequested := updated.Annotations[AnnotationReleaseRequested]
+		_, releaseRequested := updated.Annotations[annotationReleaseRequested]
 
 		return RenewResult{Renewed: true, ReleaseRequested: releaseRequested}, nil
 	}
@@ -313,7 +320,7 @@ func (k *Kubernetes) Release(ctx context.Context, key, owner string) (bool, erro
 			return false, err
 		}
 
-		if ptr.Deref(cur.Spec.HolderIdentity, "") != owner {
+		if holderOf(cur) != owner {
 			return false, nil
 		}
 
@@ -338,11 +345,11 @@ func (k *Kubernetes) RequestRelease(ctx context.Context, key string) (bool, erro
 		}
 
 		now := k.clock.Now()
-		if ptr.Deref(cur.Spec.HolderIdentity, "") == "" || !now.Before(k.observe(cur)) {
+		if holderOf(cur) == "" || !now.Before(k.observe(cur)) {
 			return false, nil
 		}
 
-		if _, ok := cur.Annotations[AnnotationReleaseRequested]; ok {
+		if _, ok := cur.Annotations[annotationReleaseRequested]; ok {
 			return true, nil
 		}
 
@@ -351,7 +358,7 @@ func (k *Kubernetes) RequestRelease(ctx context.Context, key string) (bool, erro
 			next.Annotations = map[string]string{}
 		}
 
-		next.Annotations[AnnotationReleaseRequested] = now.UTC().Format(time.RFC3339)
+		next.Annotations[annotationReleaseRequested] = now.UTC().Format(time.RFC3339)
 
 		_, err = k.leases.Update(ctx, next, metav1.UpdateOptions{})
 		if apierrors.IsConflict(err) {
@@ -379,7 +386,9 @@ func (k *Kubernetes) RequestRelease(ctx context.Context, key string) (bool, erro
 // Expiry is judged by local observation, so the first call on a Kubernetes
 // value only records what it sees; call it periodically on the same value.
 func (k *Kubernetes) CleanupExpired(ctx context.Context, olderThan time.Duration) (int, error) {
-	list, err := k.leases.List(ctx, metav1.ListOptions{LabelSelector: LabelLease + "=true"})
+	// Served from the apiserver cache. A stale list only delays cleanup: the
+	// delete is conditional on the UID and resourceVersion seen here.
+	list, err := k.leases.List(ctx, metav1.ListOptions{LabelSelector: labelLease + "=true", ResourceVersion: "0"})
 	if err != nil {
 		return 0, errors.Wrap(err, "failed to list leases")
 	}
@@ -452,8 +461,8 @@ func (k *Kubernetes) newLease(key, owner string, ttl time.Duration, now time.Tim
 	return &coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        ObjectName(key),
-			Labels:      map[string]string{LabelLease: "true"},
-			Annotations: map[string]string{AnnotationKey: key},
+			Labels:      map[string]string{labelLease: "true"},
+			Annotations: map[string]string{annotationKey: key},
 		},
 		Spec: coordinationv1.LeaseSpec{
 			HolderIdentity:       ptr.To(owner),

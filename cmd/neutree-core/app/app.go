@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-core/app/config"
 	"github.com/neutree-ai/neutree/controllers"
 	"github.com/neutree-ai/neutree/internal/cron"
 	"github.com/neutree-ai/neutree/internal/leader"
+	"github.com/neutree-ai/neutree/internal/lease"
 )
 
 const (
@@ -158,7 +160,9 @@ func (a *App) startLeaderWork(ctx context.Context) {
 	go cron.StartCrons(ctx, a.config.Storage) //nolint:errcheck
 
 	if a.config.LeaseCleaner != nil {
-		go runLeaseCleanup(ctx, a.config.LeaseCleaner, leaseCleanupInterval, leaseCleanupAge)
+		go wait.UntilWithContext(ctx, func(ctx context.Context) {
+			cleanupLeases(ctx, a.config.LeaseCleaner)
+		}, leaseCleanupInterval)
 	}
 
 	for name, ctrl := range a.controllers {
@@ -200,29 +204,14 @@ func (a *App) initGatewayWithRetry(ctx context.Context) {
 	}
 }
 
-type leaseCleaner interface {
-	CleanupExpired(ctx context.Context, olderThan time.Duration) (int, error)
-}
-
-// runLeaseCleanup calls CleanupExpired on c at once and then every interval
-// until ctx ends. Expiry is judged from what c has observed, so a new leader
-// deletes nothing on its first call.
-func runLeaseCleanup(ctx context.Context, c leaseCleaner, interval, olderThan time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		deleted, err := c.CleanupExpired(ctx, olderThan)
-		if err != nil && ctx.Err() == nil {
-			klog.Warningf("Failed to clean up expired leases after deleting %d: %v", deleted, err)
-		} else if deleted > 0 {
-			klog.Infof("Deleted %d expired leases", deleted)
-		}
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+// cleanupLeases deletes Leases expired for longer than leaseCleanupAge. Expiry
+// is judged from what c has observed, so a new leader deletes nothing on its
+// first call.
+func cleanupLeases(ctx context.Context, c *lease.Kubernetes) {
+	deleted, err := c.CleanupExpired(ctx, leaseCleanupAge)
+	if err != nil && ctx.Err() == nil {
+		klog.Warningf("Failed to clean up expired leases after deleting %d: %v", deleted, err)
+	} else if deleted > 0 {
+		klog.Infof("Deleted %d expired leases", deleted)
 	}
 }

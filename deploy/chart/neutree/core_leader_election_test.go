@@ -48,7 +48,8 @@ func TestCoreDeploymentLeaderElection(t *testing.T) {
 	require.Equal(t, "metadata.namespace", fieldRefs["POD_NAMESPACE"])
 }
 
-// neutree-api keeps its leases where neutree-core cleans them up.
+// neutree-api writes leases that neutree-core cleans up, so both need the
+// lease permissions of the same service account.
 func TestAPIDeploymentLeaseNamespace(t *testing.T) {
 	var api, core appsv1.Deployment
 	resources := renderChart(t, nil)
@@ -56,14 +57,6 @@ func TestAPIDeploymentLeaseNamespace(t *testing.T) {
 	renderedObject(t, resources, "Deployment", "neutree-core", &core)
 
 	require.Equal(t, core.Spec.Template.Spec.ServiceAccountName, api.Spec.Template.Spec.ServiceAccountName)
-
-	var namespaceRef string
-	for _, env := range api.Spec.Template.Spec.Containers[0].Env {
-		if env.Name == "POD_NAMESPACE" && env.ValueFrom != nil && env.ValueFrom.FieldRef != nil {
-			namespaceRef = env.ValueFrom.FieldRef.FieldPath
-		}
-	}
-	require.Equal(t, "metadata.namespace", namespaceRef)
 }
 
 func TestCoreDeploymentReplicaCount(t *testing.T) {
