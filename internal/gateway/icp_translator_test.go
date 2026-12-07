@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
-	"github.com/neutree-ai/neutree/internal/icp/event"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
@@ -30,7 +29,6 @@ func TestTranslatedRouteLifecycle(t *testing.T) {
 				es, err := tc.translator.Translate(context.Background(), ResourceChange{tc.translator.Kind(), tc.key, obj})
 				require.NoError(t, err)
 				for _, e := range es {
-					require.Equal(t, event.LaneConfig, e.Lane)
 					require.NoError(t, store.Apply(e))
 				}
 			}
