@@ -23,7 +23,8 @@ var (
 type HoldOptions struct {
 	// TTL is how long the database keeps the lease without a renew. Required.
 	TTL time.Duration
-	// RenewInterval defaults to TTL/3 and must be shorter than TTL/2.
+	// RenewInterval defaults to TTL/4, so a database outage of about TTL/4
+	// passes before the holder stops. It must be shorter than TTL/2.
 	RenewInterval time.Duration
 	// PollInterval is how often WaitHold retries. Defaults to TTL/3.
 	PollInterval time.Duration
@@ -35,7 +36,7 @@ func (o HoldOptions) withDefaults() (HoldOptions, error) {
 	}
 
 	if o.RenewInterval <= 0 {
-		o.RenewInterval = o.TTL / 3
+		o.RenewInterval = o.TTL / 4
 	}
 
 	// The holder stops at TTL/2 without a successful renew, so renewing less
