@@ -21,9 +21,9 @@ var (
 
 // HoldOptions configures Hold and WaitHold.
 type HoldOptions struct {
-	// TTL is how long the database keeps the lease without a renew. Required.
+	// TTL is how long the backend keeps the lease without a renew. Required.
 	TTL time.Duration
-	// RenewInterval defaults to TTL/4, so a database outage of about TTL/4
+	// RenewInterval defaults to TTL/4, so a backend outage of about TTL/4
 	// passes before the holder stops. It must be shorter than TTL/2.
 	RenewInterval time.Duration
 	// PollInterval is how often WaitHold retries. Defaults to TTL/3.
@@ -59,10 +59,10 @@ func (o HoldOptions) withDefaults() (HoldOptions, error) {
 // context.Cause tells which.
 //
 // The local stop comes no later than TTL/2 after the start of the last
-// successful acquire or renew. The database set the expiry to its own now()+TTL,
-// and its now() is after that start, so the holder stops at least TTL/2 before
-// any other owner can take the lease. That half absorbs pauses of this process
-// and the time the holder needs to react to the cancellation.
+// successful acquire or renew. No backend lets another owner in before TTL
+// after that start, so the holder stops at least TTL/2 before anyone else can
+// take the lease. That half absorbs pauses of this process and the time the
+// holder needs to react to the cancellation.
 type Lease struct {
 	client *Client
 	key    string
@@ -87,13 +87,14 @@ func (c *Client) Hold(ctx context.Context, key, owner string, opts HoldOptions) 
 
 	start := time.Now()
 
-	state, err := c.Acquire(key, owner, opts.TTL)
+	state, err := c.Acquire(ctx, key, owner, opts.TTL)
 	if err != nil {
 		return nil, err
 	}
 
 	if !state.Acquired {
-		return nil, fmt.Errorf("%w: %s is held by %q until %s", ErrHeld, key, state.Holder, state.ExpiresAt.Format(time.RFC3339))
+		return nil, fmt.Errorf("%w: %s is held by %q, free at %s at the earliest",
+			ErrHeld, key, state.Holder, state.ExpiresAt.Format(time.RFC3339))
 	}
 
 	leaseCtx, cancel := context.WithCancelCause(ctx)
@@ -157,7 +158,11 @@ func (l *Lease) Release() error {
 	l.cancel(ErrReleased)
 	<-l.done
 
-	_, err := l.client.Release(l.key, l.owner)
+	// l.ctx is already cancelled here.
+	ctx, cancel := context.WithTimeout(context.Background(), l.opts.TTL)
+	defer cancel()
+
+	_, err := l.client.Release(ctx, l.key, l.owner)
 
 	return err
 }
@@ -197,10 +202,10 @@ func (l *Lease) run(stopAt time.Time) {
 		start := time.Now()
 		outcome := make(chan renewOutcome, 1)
 
-		// The storage call takes no context, so a hung request must not hold up
-		// the deadline: wait for it in a select and abandon it if needed.
+		// A backend may not honour ctx promptly, so a hung request must not
+		// hold up the deadline: wait for it in a select and abandon it if needed.
 		go func() {
-			r, err := l.client.Renew(l.key, l.owner, l.opts.TTL)
+			r, err := l.client.Renew(l.ctx, l.key, l.owner, l.opts.TTL)
 			outcome <- renewOutcome{result: r, err: err}
 		}()
 

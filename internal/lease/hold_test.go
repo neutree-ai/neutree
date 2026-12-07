@@ -2,7 +2,6 @@ package lease
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -12,128 +11,66 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type row struct {
-	holder           string
-	expiresAt        time.Time
-	releaseRequested bool
-}
+// hookBackend is an in-memory backend whose renews can be made to fail or hang.
+type hookBackend struct {
+	*InMemory
 
-// fakeDB mirrors the api.lease_* semantics in memory, using the local clock as
-// the database clock.
-type fakeDB struct {
-	mu   sync.Mutex
-	rows map[string]*row
-
-	// renewHook, if set, runs before each renew; a non-nil error fails it.
+	hookMu    sync.Mutex
 	renewHook func() error
-	renews    int
 }
 
-func newFakeDB() *fakeDB {
-	return &fakeDB{rows: map[string]*row{}}
+func newHookBackend() *hookBackend {
+	return &hookBackend{InMemory: NewInMemory()}
 }
 
-func (f *fakeDB) expiresAt(key string) time.Time {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (h *hookBackend) Renew(ctx context.Context, key, owner string, ttl time.Duration) (RenewResult, error) {
+	h.hookMu.Lock()
+	hook := h.renewHook
+	h.hookMu.Unlock()
 
-	if r, ok := f.rows[key]; ok {
-		return r.expiresAt
+	if hook != nil {
+		if err := hook(); err != nil {
+			return RenewResult{}, err
+		}
+	}
+
+	return h.InMemory.Renew(ctx, key, owner, ttl)
+}
+
+func (h *hookBackend) setRenewHook(hook func() error) {
+	h.hookMu.Lock()
+	defer h.hookMu.Unlock()
+	h.renewHook = hook
+}
+
+func (h *hookBackend) expiresAt(key string) time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if l, ok := h.leases[key]; ok {
+		return l.expiresAt
 	}
 
 	return time.Time{}
 }
 
-func (f *fakeDB) setRenewHook(h func() error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.renewHook = h
+func (h *hookBackend) setHolder(key, holder string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.leases[key].holder = holder
 }
 
-func (f *fakeDB) CallDatabaseFunction(name string, params map[string]interface{}, result interface{}) error {
-	if name == "lease_renew" {
-		f.mu.Lock()
-		hook := f.renewHook
-		f.renews++
-		f.mu.Unlock()
+func (h *hookBackend) holder(key string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 
-		if hook != nil {
-			if err := hook(); err != nil {
-				return err
-			}
-		}
-	}
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	now := time.Now()
-	key, _ := params["p_key"].(string)
-	owner, _ := params["p_owner"].(string)
-
-	var ttl time.Duration
-	if ms, ok := params["p_ttl_ms"].(int64); ok {
-		ttl = time.Duration(ms) * time.Millisecond
-	}
-
-	var out interface{}
-
-	switch name {
-	case "lease_acquire":
-		r, ok := f.rows[key]
-
-		switch {
-		case !ok || !r.expiresAt.After(now):
-			f.rows[key] = &row{holder: owner, expiresAt: now.Add(ttl)}
-			out = []State{{Acquired: true, Holder: owner, ExpiresAt: now.Add(ttl)}}
-		case r.holder == owner:
-			r.expiresAt = now.Add(ttl)
-			out = []State{{Acquired: true, Holder: owner, ExpiresAt: r.expiresAt, ReleaseRequested: r.releaseRequested}}
-		default:
-			out = []State{{Holder: r.holder, ExpiresAt: r.expiresAt, ReleaseRequested: r.releaseRequested}}
-		}
-	case "lease_renew":
-		r, ok := f.rows[key]
-		if !ok || r.holder != owner || !r.expiresAt.After(now) {
-			out = []RenewResult{{}}
-		} else {
-			r.expiresAt = now.Add(ttl)
-			out = []RenewResult{{Renewed: true, ExpiresAt: r.expiresAt, ReleaseRequested: r.releaseRequested}}
-		}
-	case "lease_release":
-		r, ok := f.rows[key]
-		released := ok && r.holder == owner
-
-		if released {
-			delete(f.rows, key)
-		}
-
-		out = released
-	case "lease_request_release":
-		r, ok := f.rows[key]
-		live := ok && r.expiresAt.After(now)
-
-		if live {
-			r.releaseRequested = true
-		}
-
-		out = live
-	default:
-		return errors.New("unknown function " + name)
-	}
-
-	raw, err := json.Marshal(out)
-	if err != nil {
-		return err
-	}
-
-	return json.Unmarshal(raw, result)
+	return h.leases[key].holder
 }
 
 const testTTL = 600 * time.Millisecond
 
 func TestHoldIsExclusive(t *testing.T) {
-	c := NewClient(newFakeDB())
+	c := NewClient(NewInMemory())
 
 	l, err := c.Hold(context.Background(), "k", "a", HoldOptions{TTL: testTTL})
 	require.NoError(t, err)
@@ -145,8 +82,7 @@ func TestHoldIsExclusive(t *testing.T) {
 }
 
 func TestHoldKeepsLeaseAliveAcrossManyTTLs(t *testing.T) {
-	db := newFakeDB()
-	c := NewClient(db)
+	c := NewClient(NewInMemory())
 
 	l, err := c.Hold(context.Background(), "k", "a", HoldOptions{TTL: testTTL})
 	require.NoError(t, err)
@@ -161,9 +97,9 @@ func TestHoldKeepsLeaseAliveAcrossManyTTLs(t *testing.T) {
 	assert.NoError(t, err, "another owner should get the released lease")
 }
 
-// The holder must stop before the lease expires in the database, whether
+// The holder must stop before the lease expires in the backend, whether
 // renews fail fast or hang.
-func TestHoldStopsBeforeDatabaseExpiry(t *testing.T) {
+func TestHoldStopsBeforeBackendExpiry(t *testing.T) {
 	cases := map[string]func() error{
 		"renew fails": func() error { return errors.New("connection refused") },
 		"renew hangs": func() error { time.Sleep(10 * testTTL); return nil },
@@ -171,17 +107,17 @@ func TestHoldStopsBeforeDatabaseExpiry(t *testing.T) {
 
 	for name, hook := range cases {
 		t.Run(name, func(t *testing.T) {
-			db := newFakeDB()
-			c := NewClient(db)
+			b := newHookBackend()
+			c := NewClient(b)
 
 			l, err := c.Hold(context.Background(), "k", "a", HoldOptions{TTL: testTTL})
 			require.NoError(t, err)
 
 			// Let one renew succeed first, then break every later one.
 			time.Sleep(testTTL / 2)
-			db.setRenewHook(hook)
+			b.setRenewHook(hook)
 
-			expiry := db.expiresAt("k")
+			expiry := b.expiresAt("k")
 
 			select {
 			case <-l.Context().Done():
@@ -193,7 +129,7 @@ func TestHoldStopsBeforeDatabaseExpiry(t *testing.T) {
 
 			assert.ErrorIs(t, context.Cause(l.Context()), ErrLost)
 			assert.True(t, stoppedAt.Before(expiry),
-				"stopped at %s, database expiry %s", stoppedAt.Format(time.StampMilli), expiry.Format(time.StampMilli))
+				"stopped at %s, backend expiry %s", stoppedAt.Format(time.StampMilli), expiry.Format(time.StampMilli))
 			// TTL/2 budget: there should be most of TTL/2 left over.
 			assert.Greater(t, expiry.Sub(stoppedAt), testTTL/4)
 		})
@@ -201,8 +137,8 @@ func TestHoldStopsBeforeDatabaseExpiry(t *testing.T) {
 }
 
 func TestHoldRetriesTransientRenewFailure(t *testing.T) {
-	db := newFakeDB()
-	c := NewClient(db)
+	b := newHookBackend()
+	c := NewClient(b)
 
 	l, err := c.Hold(context.Background(), "k", "a", HoldOptions{TTL: testTTL})
 	require.NoError(t, err)
@@ -213,7 +149,7 @@ func TestHoldRetriesTransientRenewFailure(t *testing.T) {
 
 	failures := 1
 
-	db.setRenewHook(func() error {
+	b.setRenewHook(func() error {
 		mu.Lock()
 		defer mu.Unlock()
 
@@ -230,16 +166,14 @@ func TestHoldRetriesTransientRenewFailure(t *testing.T) {
 }
 
 func TestHoldStopsWhenLeaseIsTaken(t *testing.T) {
-	db := newFakeDB()
-	c := NewClient(db)
+	b := newHookBackend()
+	c := NewClient(b)
 
 	l, err := c.Hold(context.Background(), "k", "a", HoldOptions{TTL: testTTL})
 	require.NoError(t, err)
 
-	// Someone else owns the row now, as after an expiry and takeover.
-	db.mu.Lock()
-	db.rows["k"].holder = "b"
-	db.mu.Unlock()
+	// Someone else owns the lease now, as after an expiry and takeover.
+	b.setHolder("k", "b")
 
 	select {
 	case <-l.Context().Done():
@@ -250,11 +184,11 @@ func TestHoldStopsWhenLeaseIsTaken(t *testing.T) {
 	assert.ErrorIs(t, context.Cause(l.Context()), ErrLost)
 
 	require.NoError(t, l.Release())
-	assert.Equal(t, "b", db.rows["k"].holder, "Release must not delete another owner's lease")
+	assert.Equal(t, "b", b.holder("k"), "Release must not delete another owner's lease")
 }
 
 func TestHoldNotifiesReleaseRequest(t *testing.T) {
-	c := NewClient(newFakeDB())
+	c := NewClient(NewInMemory())
 
 	l, err := c.Hold(context.Background(), "k", "a", HoldOptions{TTL: testTTL})
 	require.NoError(t, err)
@@ -267,7 +201,7 @@ func TestHoldNotifiesReleaseRequest(t *testing.T) {
 	default:
 	}
 
-	requested, err := c.RequestRelease("k")
+	requested, err := c.RequestRelease(context.Background(), "k")
 	require.NoError(t, err)
 	assert.True(t, requested)
 
@@ -281,7 +215,7 @@ func TestHoldNotifiesReleaseRequest(t *testing.T) {
 }
 
 func TestHoldStopsWithParentContext(t *testing.T) {
-	c := NewClient(newFakeDB())
+	c := NewClient(NewInMemory())
 	ctx, cancel := context.WithCancel(context.Background())
 
 	l, err := c.Hold(ctx, "k", "a", HoldOptions{TTL: testTTL})
@@ -294,7 +228,7 @@ func TestHoldStopsWithParentContext(t *testing.T) {
 
 func TestWaitHold(t *testing.T) {
 	t.Run("times out while another owner holds the lease", func(t *testing.T) {
-		c := NewClient(newFakeDB())
+		c := NewClient(NewInMemory())
 
 		l, err := c.Hold(context.Background(), "k", "a", HoldOptions{TTL: testTTL})
 		require.NoError(t, err)
@@ -312,7 +246,7 @@ func TestWaitHold(t *testing.T) {
 	})
 
 	t.Run("gets the lease once the holder releases it", func(t *testing.T) {
-		c := NewClient(newFakeDB())
+		c := NewClient(NewInMemory())
 
 		l, err := c.Hold(context.Background(), "k", "a", HoldOptions{TTL: testTTL})
 		require.NoError(t, err)
@@ -332,7 +266,7 @@ func TestWaitHold(t *testing.T) {
 }
 
 func TestHoldOptionsValidation(t *testing.T) {
-	c := NewClient(newFakeDB())
+	c := NewClient(NewInMemory())
 
 	_, err := c.Hold(context.Background(), "k", "a", HoldOptions{})
 	assert.Error(t, err, "a zero ttl is rejected")

@@ -43,9 +43,11 @@ rules:
     resources: ["clusters"]
     resourceNames: [{{ include "neutree.db.clusterName" . | quote }}]
     verbs: ["patch","update"]
+  # Leader election and internal/lease; list and delete clean up leases whose
+  # holders stopped without releasing them.
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
-    verbs: ["get","create","update"]
+    verbs: ["get","list","create","update","delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -1,9 +1,0 @@
-BEGIN;
-
-DROP FUNCTION IF EXISTS api.lease_request_release(TEXT);
-DROP FUNCTION IF EXISTS api.lease_release(TEXT, TEXT);
-DROP FUNCTION IF EXISTS api.lease_renew(TEXT, TEXT, BIGINT);
-DROP FUNCTION IF EXISTS api.lease_acquire(TEXT, TEXT, BIGINT);
-DROP SCHEMA IF EXISTS neutree_lease CASCADE;
-
-COMMIT;

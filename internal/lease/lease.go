@@ -1,115 +1,80 @@
-// Package lease provides time-bounded locks shared by neutree-api replicas.
-// Leases live in the database and are reached through the api.lease_* RPCs of
-// PostgREST; the database clock decides when a lease expires.
+// Package lease provides time-bounded locks shared by the replicas of a
+// component. In Kubernetes each lease is a coordination.k8s.io Lease object;
+// elsewhere there is a single replica and an in-process backend is enough.
 package lease
 
 import (
+	"context"
 	"fmt"
 	"time"
-
-	"github.com/pkg/errors"
 )
-
-// Caller calls a PostgREST RPC. storage.Storage implements it.
-type Caller interface {
-	CallDatabaseFunction(name string, params map[string]interface{}, result interface{}) error
-}
 
 // State is the result of Acquire. When Acquired is false, Holder and ExpiresAt
 // describe the current holder; both are zero if the lease vanished meanwhile.
+// ExpiresAt is the earliest time at which this process could take over.
 type State struct {
-	Acquired         bool      `json:"acquired"`
-	Holder           string    `json:"holder"`
-	ExpiresAt        time.Time `json:"expires_at"`
-	ReleaseRequested bool      `json:"release_requested"`
+	Acquired         bool
+	Holder           string
+	ExpiresAt        time.Time
+	ReleaseRequested bool
 }
 
 // RenewResult is the result of Renew. Renewed is false when the lease expired
 // or another owner holds it: the caller has lost it.
 type RenewResult struct {
-	Renewed          bool      `json:"renewed"`
-	ExpiresAt        time.Time `json:"expires_at"`
-	ReleaseRequested bool      `json:"release_requested"`
+	Renewed          bool
+	ReleaseRequested bool
 }
 
-// Client wraps the lease RPCs.
+// Backend stores leases.
+//
+// A backend must not let another owner take a lease earlier than TTL after the
+// start of the holder's last successful Acquire or Renew. Hold relies on this
+// to stop the holder in time.
+type Backend interface {
+	// Acquire takes the lease if it is free or expired. If owner already holds
+	// it, Acquire extends it like Renew. Taking over clears a release request.
+	Acquire(ctx context.Context, key, owner string, ttl time.Duration) (State, error)
+	// Renew extends a live lease held by owner.
+	Renew(ctx context.Context, key, owner string, ttl time.Duration) (RenewResult, error)
+	// Release deletes the lease if owner holds it, and reports whether it did.
+	Release(ctx context.Context, key, owner string) (bool, error)
+	// RequestRelease marks a live lease so that its holder sees the request on
+	// its next renew. It reports whether there was a live holder to ask.
+	RequestRelease(ctx context.Context, key string) (bool, error)
+}
+
+// Client holds leases in a Backend.
 type Client struct {
-	caller Caller
+	backend Backend
 }
 
-func NewClient(caller Caller) *Client {
-	return &Client{caller: caller}
+func NewClient(backend Backend) *Client {
+	return &Client{backend: backend}
 }
 
-// Acquire takes the lease if it is free or expired. If owner already holds it,
-// Acquire extends it like Renew.
-func (c *Client) Acquire(key, owner string, ttl time.Duration) (State, error) {
+func (c *Client) Acquire(ctx context.Context, key, owner string, ttl time.Duration) (State, error) {
 	if err := checkTTL(ttl); err != nil {
 		return State{}, err
 	}
 
-	var rows []State
-	if err := c.caller.CallDatabaseFunction("lease_acquire", map[string]interface{}{
-		"p_key":    key,
-		"p_owner":  owner,
-		"p_ttl_ms": ttl.Milliseconds(),
-	}, &rows); err != nil {
-		return State{}, errors.Wrapf(err, "failed to acquire lease %s", key)
-	}
-
-	if len(rows) == 0 {
-		return State{}, nil
-	}
-
-	return rows[0], nil
+	return c.backend.Acquire(ctx, key, owner, ttl)
 }
 
-// Renew extends a live lease held by owner.
-func (c *Client) Renew(key, owner string, ttl time.Duration) (RenewResult, error) {
+func (c *Client) Renew(ctx context.Context, key, owner string, ttl time.Duration) (RenewResult, error) {
 	if err := checkTTL(ttl); err != nil {
 		return RenewResult{}, err
 	}
 
-	var rows []RenewResult
-	if err := c.caller.CallDatabaseFunction("lease_renew", map[string]interface{}{
-		"p_key":    key,
-		"p_owner":  owner,
-		"p_ttl_ms": ttl.Milliseconds(),
-	}, &rows); err != nil {
-		return RenewResult{}, errors.Wrapf(err, "failed to renew lease %s", key)
-	}
-
-	if len(rows) == 0 {
-		return RenewResult{}, nil
-	}
-
-	return rows[0], nil
+	return c.backend.Renew(ctx, key, owner, ttl)
 }
 
-// Release deletes the lease if owner holds it, and reports whether it did.
-func (c *Client) Release(key, owner string) (bool, error) {
-	var released bool
-	if err := c.caller.CallDatabaseFunction("lease_release", map[string]interface{}{
-		"p_key":   key,
-		"p_owner": owner,
-	}, &released); err != nil {
-		return false, errors.Wrapf(err, "failed to release lease %s", key)
-	}
-
-	return released, nil
+func (c *Client) Release(ctx context.Context, key, owner string) (bool, error) {
+	return c.backend.Release(ctx, key, owner)
 }
 
-// RequestRelease marks a live lease so that its holder sees the request on its
-// next renew. It reports whether there was a live holder to ask.
-func (c *Client) RequestRelease(key string) (bool, error) {
-	var requested bool
-	if err := c.caller.CallDatabaseFunction("lease_request_release", map[string]interface{}{
-		"p_key": key,
-	}, &requested); err != nil {
-		return false, errors.Wrapf(err, "failed to request release of lease %s", key)
-	}
-
-	return requested, nil
+func (c *Client) RequestRelease(ctx context.Context, key string) (bool, error) {
+	return c.backend.RequestRelease(ctx, key)
 }
 
 func checkTTL(ttl time.Duration) error {

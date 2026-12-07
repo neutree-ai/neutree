@@ -74,5 +74,5 @@ func TestCoreRoleAllowsLeaderLease(t *testing.T) {
 			}
 		}
 	}
-	require.ElementsMatch(t, []string{"get", "create", "update"}, leaseVerbs)
+	require.ElementsMatch(t, []string{"get", "list", "create", "update", "delete"}, leaseVerbs)
 }
