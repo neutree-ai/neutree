@@ -35,6 +35,12 @@ const (
 	// Conflicts come from concurrent writers on the same Lease; a few
 	// re-reads settle them.
 	maxConflictRetries = 5
+
+	// Every held lease renews each TTL/4 through one client per process, so
+	// client-go's default of 5 QPS would delay renewals once a few dozen
+	// leases are held. The values are kube-scheduler's defaults.
+	clientQPS   = 50
+	clientBurst = 100
 )
 
 // Kubernetes keeps each lease in a coordination.k8s.io Lease object and
@@ -78,7 +84,18 @@ func newKubernetes(client kubernetes.Interface, namespace string, clk clock.Pass
 
 // NewBackend picks the backend the way neutree-core picks its leader elector:
 // Kubernetes Leases in namespace when running in a pod, in-process otherwise.
+// The Kubernetes backend gets a clientset of its own.
 func NewBackend(inClusterConfig func() (*rest.Config, error), namespace string) (Backend, error) {
+	return newBackend(inClusterConfig, namespace, func(cfg *rest.Config) (kubernetes.Interface, error) {
+		return kubernetes.NewForConfig(cfg)
+	})
+}
+
+func newBackend(
+	inClusterConfig func() (*rest.Config, error),
+	namespace string,
+	newClient func(*rest.Config) (kubernetes.Interface, error),
+) (Backend, error) {
 	cfg, err := inClusterConfig()
 	if errors.Is(err, rest.ErrNotInCluster) {
 		return NewInMemory(), nil
@@ -89,10 +106,14 @@ func NewBackend(inClusterConfig func() (*rest.Config, error), namespace string) 
 	}
 
 	if namespace == "" {
-		return nil, errors.New("lease namespace must not be empty in Kubernetes")
+		return nil, errors.New("lease namespace unknown in Kubernetes: set POD_NAMESPACE")
 	}
 
-	client, err := kubernetes.NewForConfig(cfg)
+	cfg = rest.CopyConfig(cfg)
+	cfg.QPS = clientQPS
+	cfg.Burst = clientBurst
+
+	client, err := newClient(cfg)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to create kubeclient for leases")
 	}

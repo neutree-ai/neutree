@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/pflag"
+	"k8s.io/client-go/rest"
 	"k8s.io/klog"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
@@ -74,6 +75,11 @@ func (o *Options) Config() (*config.APIConfig, error) {
 		return nil, fmt.Errorf("failed to init storage: %w", err)
 	}
 
+	leases, err := newLeaseClient(rest.InClusterConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to init leases: %w", err)
+	}
+
 	// Set gin mode
 	gin.SetMode(o.API.GinMode)
 
@@ -100,6 +106,7 @@ func (o *Options) Config() (*config.APIConfig, error) {
 
 	return &config.APIConfig{
 		Storage:    s,
+		Leases:     leases,
 		GinEngine:  engine,
 		AuthConfig: authConfig,
 

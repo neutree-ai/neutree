@@ -29,6 +29,11 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            # Namespace of internal/lease Leases, the same one neutree-core cleans up.
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             {{- if .Values.nodePort.externalHost }}
             - name: NODEPORT_EXTERNAL_HOST
               value: {{ .Values.nodePort.externalHost | quote }}

@@ -40,6 +40,7 @@ func ModelsRouteFactory(register ModelRegisterFunc) RouteFactory {
 		register(deps.Group, deps.Middlewares, &models.Dependencies{
 			Storage:    deps.Config.Storage,
 			AuthConfig: deps.Config.AuthConfig,
+			Leases:     deps.Config.Leases,
 			// One cache per process, built here so that every model route shares
 			// it: the handler that invalidates it has to be looking at the same
 			// entries as the handler that filled it.

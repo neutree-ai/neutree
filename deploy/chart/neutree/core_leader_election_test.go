@@ -48,6 +48,24 @@ func TestCoreDeploymentLeaderElection(t *testing.T) {
 	require.Equal(t, "metadata.namespace", fieldRefs["POD_NAMESPACE"])
 }
 
+// neutree-api keeps its leases where neutree-core cleans them up.
+func TestAPIDeploymentLeaseNamespace(t *testing.T) {
+	var api, core appsv1.Deployment
+	resources := renderChart(t, nil)
+	renderedObject(t, resources, "Deployment", "neutree-api", &api)
+	renderedObject(t, resources, "Deployment", "neutree-core", &core)
+
+	require.Equal(t, core.Spec.Template.Spec.ServiceAccountName, api.Spec.Template.Spec.ServiceAccountName)
+
+	var namespaceRef string
+	for _, env := range api.Spec.Template.Spec.Containers[0].Env {
+		if env.Name == "POD_NAMESPACE" && env.ValueFrom != nil && env.ValueFrom.FieldRef != nil {
+			namespaceRef = env.ValueFrom.FieldRef.FieldPath
+		}
+	}
+	require.Equal(t, "metadata.namespace", namespaceRef)
+}
+
 func TestCoreDeploymentReplicaCount(t *testing.T) {
 	var deployment appsv1.Deployment
 	renderedObject(t, renderChart(t, map[string]interface{}{

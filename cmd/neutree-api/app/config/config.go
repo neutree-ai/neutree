@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/neutree-ai/neutree/internal/lease"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/pkg/kvcache"
 	"github.com/neutree-ai/neutree/pkg/storage"
@@ -29,7 +30,9 @@ type APIConfig struct {
 	ClusterCacheProviders *clustercache.Providers
 	KVCacheProviders      kvcache.Providers
 	// Core dependencies
-	Storage    storage.Storage
+	Storage storage.Storage
+	// Leases coordinate work across neutree-api replicas.
+	Leases     *lease.Client
 	GinEngine  *gin.Engine
 	AuthConfig middleware.AuthConfig
 
