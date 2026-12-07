@@ -3,7 +3,6 @@ package state
 import (
 	"errors"
 	"iter"
-	"maps"
 	"sync/atomic"
 
 	"github.com/neutree-ai/neutree/internal/icp/event"
@@ -58,42 +57,21 @@ func (s *Store) Balances() QuotaTable {
 const QuotaReplace event.Kind = "quota.snapshot"
 
 func QuotaSnapshotEvent(levels map[QuotaBucket]int64) event.Event {
-	return event.Event{Lane: event.LaneQuota, Kind: QuotaReplace, Value: levels}
+	return event.Event{Kind: QuotaReplace, Value: levels}
 }
 
 func (s *Store) ApplyQuota(e event.Event) error {
-	var next QuotaTable
+	levels, ok := e.Value.(map[QuotaBucket]int64)
+	if e.Kind != QuotaReplace || !ok {
+		return errors.New("expected quota snapshot")
+	}
 
-	switch e.Kind {
-	case QuotaReplace:
-		levels, ok := e.Value.(map[QuotaBucket]int64)
-		if !ok {
-			return errors.New("expected quota snapshot")
-		}
+	next := make(QuotaTable, len(levels))
 
-		next = make(QuotaTable, len(levels))
-
-		for bucket, level := range levels {
-			v := new(atomic.Int64)
-			v.Store(level)
-			next[bucket] = v
-		}
-	case QuotaLevel:
-		level, ok := e.Value.(int64)
-		if !ok {
-			return errors.New("expected quota level")
-		}
-
-		next = maps.Clone(s.Balances())
-		if next == nil {
-			next = make(QuotaTable)
-		}
-
+	for bucket, level := range levels {
 		v := new(atomic.Int64)
 		v.Store(level)
-		next[QuotaBucket{KeyID: e.Key}] = v
-	default:
-		return errors.New("unexpected quota event")
+		next[bucket] = v
 	}
 
 	s.quota.Store(&next)

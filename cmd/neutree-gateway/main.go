@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -29,14 +30,30 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
+	store := &state.Store{}
+	rt := state.NewRuntime(opts.Connections)
+	app := proxy.NewServer(opts, store, rt)
+
+	var quotaDB *sql.DB
+	if opts.Mode == proxy.Front && opts.BackendMode == "direct" && opts.PGDSN != "" {
+		quotaDB, err = sql.Open("postgres", opts.PGDSN)
+		if err != nil {
+			return err
+		}
+
+		defer quotaDB.Close()
+		quotaDB.SetMaxOpenConns(10)
+
+		if os.Getenv("NEUTREE_GLOBAL_RATE_LIMIT") == "on" {
+			app.UseGlobalRateLimit(quotaDB)
+		}
+	}
+
 	background, cancel := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
 
 	defer func() { cancel(); workers.Wait() }()
 
-	store := &state.Store{}
-	rt := state.NewRuntime(opts.Connections)
-	app := proxy.NewServer(opts, store, rt)
 	initial := make(chan error, 1)
 	start := func(src event.Source, emit event.Emit) {
 		workers.Add(1)
@@ -53,6 +70,14 @@ func run(args []string) error {
 		}()
 	}
 
+	var changed chan struct{}
+	if quotaDB != nil {
+		changed = make(chan struct{}, 1)
+		start(source.PGQuotaSource{DB: quotaDB, Store: store, Changed: changed}, func(_ context.Context, e event.Event) error {
+			return store.ApplyQuota(e)
+		})
+	}
+
 	start(configSource(opts), func(ctx context.Context, e event.Event) error {
 		first := store.Config() == nil
 		if err := store.Apply(e); err != nil {
@@ -63,6 +88,14 @@ func run(args []string) error {
 			slog.Error("rejecting configuration", "rev", e.Rev, "kind", e.Kind, "key", e.Key, "error", err)
 
 			return nil
+		}
+
+		switch e.Kind {
+		case state.ConfigReplace, state.APIKeyUpsert, state.APIKeyDelete:
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
 		}
 
 		if first {

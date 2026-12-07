@@ -67,7 +67,6 @@ func TestQuotaLedgerRefresh(t *testing.T) {
 	defer cancel()
 	steps := 0
 	err := src.Run(ctx, func(ctx context.Context, e event.Event) error {
-		require.Equal(t, event.LaneQuota, e.Lane)
 		require.NoError(t, store.ApplyQuota(e))
 		b := store.Balances()
 		switch steps {

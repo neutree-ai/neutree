@@ -47,7 +47,7 @@ func TestDirectFailover(t *testing.T) {
 				key.TokenQuota = &state.TokenQuota{Limit: 3}
 				key.AllowedModels = []state.AllowedModel{{Model: "alias", Type: "external"}}
 				require.NoError(t, app.Store.Apply(state.APIKeyUpsertEvent(key.ID, key)))
-				require.NoError(t, app.Store.Apply(state.QuotaLevelEvent(key.ID, 3)))
+				require.NoError(t, app.Store.ApplyQuota(state.QuotaSnapshotEvent(map[state.QuotaBucket]int64{{KeyID: key.ID}: 3})))
 			}
 			if tc.condition == "timeout" {
 				app.Options.First = 250 * time.Millisecond

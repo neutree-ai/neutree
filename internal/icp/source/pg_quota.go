@@ -47,7 +47,11 @@ func (s PGQuotaSource) Run(ctx context.Context, emit event.Emit) error {
 
 		cancel()
 
-		if err != nil && ctx.Err() == nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		if err != nil {
 			slog.Warn("quota ledger unavailable; admitting without token balances", "error", err)
 		}
 
