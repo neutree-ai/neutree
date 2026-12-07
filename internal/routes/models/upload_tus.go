@@ -73,6 +73,23 @@ func (u *uploads) serveTus(c *gin.Context) {
 	}
 	defer handle.client.Disconnect() //nolint:errcheck
 
+	// A running complete holds the files' locks, and tusd would wait them out.
+	rec, err := u.completion(session)
+	if err == nil && rec != nil {
+		switch rec.Phase {
+		case bentoml.UploadPhaseCompleting:
+			err = errUploadBusy
+		case bentoml.UploadPhaseCompleted:
+			err = errUploadCompleted
+		}
+	}
+
+	if err != nil {
+		respondUploadError(c, "Failed to upload the file", err)
+
+		return
+	}
+
 	r := c.Request.WithContext(context.WithValue(c.Request.Context(), uploadSessionKey{}, session))
 	target := *r.URL
 	target.RawPath = ""

@@ -60,39 +60,49 @@ func registryAcceptsWrites(registry *v1.ModelRegistry) bool {
 // 404 when the thing is not there, 429 passed through as itself, and 503 when
 // the registry's storage went away and the request is worth repeating.
 func respondRegistryError(c *gin.Context, context string, err error) bool {
+	status, body, ok := registryError(context, err)
+	if ok {
+		c.JSON(status, body)
+	}
+
+	return ok
+}
+
+// registryError is respondRegistryError's answer without a request to write it to.
+func registryError(context string, err error) (int, gin.H, bool) {
 	switch {
 	case stderrors.Is(err, model_registry.ErrNotFound):
-		c.JSON(http.StatusNotFound, gin.H{
+		return http.StatusNotFound, gin.H{
 			"message": fmt.Sprintf("%s: not found", context),
 			"reason":  reasonNotFound,
-		})
+		}, true
 	case stderrors.Is(err, model_registry.ErrNotSupported):
-		c.JSON(http.StatusBadRequest, gin.H{
+		return http.StatusBadRequest, gin.H{
 			"message": fmt.Sprintf("%s: this model registry cannot do that: %v", context, err),
 			"reason":  reasonNotSupported,
-		})
+		}, true
 	case stderrors.Is(err, model_registry.ErrUnauthorized):
-		c.JSON(http.StatusBadRequest, gin.H{
+		return http.StatusBadRequest, gin.H{
 			"message": fmt.Sprintf("%s: %v", context, err),
 			"reason":  reasonUnauthorized,
-		})
+		}, true
 	case stderrors.Is(err, model_registry.ErrStorageUnavailable):
 		// 503, not 500: the registry's storage dropped out from under the read, the
 		// request was not wrong, and coming back later is the answer.
 		klog.Warningf("%s: %v", context, err)
-		c.JSON(http.StatusServiceUnavailable, gin.H{
+
+		return http.StatusServiceUnavailable, gin.H{
 			"message": fmt.Sprintf("%s: %v", context, err),
 			"reason":  reasonUnavailable,
-		})
+		}, true
 	case stderrors.Is(err, model_registry.ErrRateLimited):
 		klog.Warningf("%s: %v", context, err)
-		c.JSON(http.StatusTooManyRequests, gin.H{
+
+		return http.StatusTooManyRequests, gin.H{
 			"message": fmt.Sprintf("%s: %v", context, err),
 			"reason":  reasonRateLimited,
-		})
+		}, true
 	default:
-		return false
+		return 0, nil, false
 	}
-
-	return true
 }
