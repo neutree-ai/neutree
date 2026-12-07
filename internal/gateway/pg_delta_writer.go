@@ -27,12 +27,12 @@ func NewPGDeltaWriter(dsn string) (*PGDeltaWriter, error) {
 func (w *PGDeltaWriter) Close() error { return w.db.Close() }
 
 const appendDelta = `WITH latest AS (
- SELECT kind, payload FROM neutree_gateway.config_deltas
- WHERE lane=$1 AND key=$2 ORDER BY rev DESC LIMIT 1
+ SELECT op, payload FROM neutree_gateway.config_deltas
+ WHERE resource=$1 AND key=$2 ORDER BY rev DESC LIMIT 1
 ), ins AS (
- INSERT INTO neutree_gateway.config_deltas (lane,key,kind,payload)
+ INSERT INTO neutree_gateway.config_deltas (resource,key,op,payload)
  SELECT $1,$2,$3,$4::jsonb WHERE NOT EXISTS (
-  SELECT 1 FROM latest WHERE kind=$3 AND payload IS NOT DISTINCT FROM $4::jsonb
+  SELECT 1 FROM latest WHERE op=$3 AND payload IS NOT DISTINCT FROM $4::jsonb
  ) RETURNING rev
 )
 SELECT rev, pg_notify('` + delta.Channel + `', rev::text) FROM ins`
@@ -74,7 +74,7 @@ func (w *PGDeltaWriter) Append(ctx context.Context, events []event.Event) (int64
 			payload = string(r.Payload)
 		}
 
-		err = q.QueryRowContext(ctx, appendDelta, r.Lane, r.Key, r.Kind, payload).Scan(&rev, &notice)
+		err = q.QueryRowContext(ctx, appendDelta, r.Resource, r.Key, r.Op, payload).Scan(&rev, &notice)
 		if err == sql.ErrNoRows {
 			continue
 		}

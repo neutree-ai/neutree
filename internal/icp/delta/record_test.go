@@ -13,7 +13,6 @@ func TestRecordRoundTrip(t *testing.T) {
 	for _, e := range []event.Event{
 		state.RouteUpsertEvent("ee", state.Route{ModelProtocols: map[string][]string{"model": {"openai.responses", "openai.chat"}}}),
 		state.RouteDeleteEvent("ee"),
-		state.QuotaLevelEvent("team", 1<<54+1),
 	} {
 		r, err := FromEvent(e)
 		require.NoError(t, err)
@@ -26,18 +25,11 @@ func TestRecordRoundTrip(t *testing.T) {
 }
 
 func TestInvalidRecord(t *testing.T) {
-	for _, e := range []event.Event{
-		state.ConfigReplaceEvent(state.ConfigSnapshot{}),
-		{Lane: event.LaneConfig, Kind: state.QuotaLevel, Value: int64(1)},
-		{Lane: event.LaneQuota, Kind: state.QuotaLevel, Value: "1"},
-	} {
-		_, err := FromEvent(e)
-		require.Error(t, err)
-	}
+	_, err := FromEvent(state.ConfigReplaceEvent(state.ConfigSnapshot{}))
+	require.Error(t, err)
 	for _, r := range []Record{
-		{Lane: "config", Kind: state.QuotaLevel},
-		{Lane: "config", Kind: state.RouteUpsert, Payload: []byte("null")},
-		{Lane: "quota", Kind: state.QuotaLevel, Payload: []byte(`"many"`)},
+		{Resource: "route", Op: "unknown"},
+		{Resource: "route", Op: "upsert", Payload: []byte("null")},
 	} {
 		_, err := r.Event()
 		require.Error(t, err)

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -95,10 +96,9 @@ func TestPostgresDeltaSync(t *testing.T) {
 	writer, err := gateway.NewPGDeltaWriter(dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, writer.Close()) })
-	ready := make(chan struct{})
 	opts, err := proxy.ParseOptions([]string{"--pg-dsn", dsn, "--kong-url", "http://fallback:8000"})
 	require.NoError(t, err)
-	src := configSource(opts, ready).(source.PGDeltaSource)
+	src := configSource(opts).(source.PGDeltaSource)
 	src.PollInterval = time.Hour // reconnect must wake the reader without a poll
 	events, stop := startDeltaSource(t, src)
 	snapshot := receiveDelta(t, events)
@@ -115,22 +115,13 @@ func TestPostgresDeltaSync(t *testing.T) {
 	}
 	require.Zero(t, appendEvents())
 	route := state.Route{SupportedProtocols: []string{"openai.responses", "openai.chat"}}
-	const large = int64(1<<54 + 1)
 	batch := []event.Event{state.RouteUpsertEvent("changed", route), state.RouteDeleteEvent("removed")}
 	for i := 0; i < 140; i++ {
-		batch = append(batch, state.QuotaLevelEvent("key", large+int64(i)))
+		batch = append(batch, state.RouteDeleteEvent(strconv.Itoa(i)))
 	}
 	last := appendEvents(batch...)
 	require.Positive(t, last)
 	require.Zero(t, appendEvents(batch[0], batch[1], batch[len(batch)-1]))
-	// The source has committed its SQL snapshot, but the dispatcher has not
-	// signaled publication yet. Advance the database across a page boundary.
-	select {
-	case e := <-events:
-		t.Fatalf("delta before publication: %v", e)
-	case <-time.After(40 * time.Millisecond):
-	}
-	close(ready)
 	var cursor int64
 	for _, want := range batch {
 		got := receiveDelta(t, events)
@@ -148,16 +139,16 @@ func TestPostgresDeltaSync(t *testing.T) {
 		return db.QueryRow(`SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND query ILIKE 'LISTEN %' AND state='idle'`).Scan(&listenerPID) == nil
 	}, 5*time.Second, 10*time.Millisecond)
 	// Commit a single change and wait for notification-driven delivery.
-	rev := appendEvents(state.QuotaLevelEvent("key", large))
+	rev := appendEvents(state.RouteUpsertEvent("key", route))
 	require.Equal(t, rev, receiveDelta(t, events).Rev)
 	_, err = db.Exec("SELECT pg_terminate_backend($1)", listenerPID)
 	require.NoError(t, err)
 	var recovered int64
-	err = db.QueryRow(`INSERT INTO neutree_gateway.config_deltas(lane,kind,key,payload) VALUES ('quota','quota.level','key','-1') RETURNING rev`).Scan(&recovered)
+	err = db.QueryRow(`INSERT INTO neutree_gateway.config_deltas(resource,op,key,payload) VALUES ('route','delete','key',NULL) RETURNING rev`).Scan(&recovered)
 	require.NoError(t, err)
 	got := receiveDelta(t, events)
 	require.Equal(t, recovered, got.Rev)
-	require.Equal(t, int64(-1), got.Value)
+	require.Equal(t, state.RouteDelete, got.Kind)
 	stop()
 
 	// A restart folds the entire latest route over static config, including
@@ -174,18 +165,18 @@ func TestPostgresDeltaSync(t *testing.T) {
 	require.Contains(t, store.Config().Routes, "static")
 	require.Equal(t, []string{"openai.responses", "openai.chat"}, store.Config().Routes["changed"].SupportedProtocols)
 	require.Equal(t, "roundrobin", store.Config().Routes["changed"].RoutingLogic)
-	require.Equal(t, int64(-1), store.Config().Quotas["key"])
+	require.NotContains(t, store.Config().Routes, "key")
 	// Direct inserts deliberately omit NOTIFY to exercise periodic reconciliation.
-	_, err = db.Exec(`INSERT INTO neutree_gateway.config_deltas(lane,kind,key,payload) VALUES ('quota','quota.level','key','0')`)
+	_, err = db.Exec(`INSERT INTO neutree_gateway.config_deltas(resource,op,key,payload) VALUES ('route','upsert','key','{}')`)
 	require.NoError(t, err)
-	require.Equal(t, int64(0), receiveDelta(t, events).Value)
+	require.Equal(t, state.RouteUpsert, receiveDelta(t, events).Kind)
 }
 
 func TestStaticConfigWithoutPostgres(t *testing.T) {
 	opts, err := proxy.ParseOptions([]string{"--kong-url", "http://static:8000"})
 	require.NoError(t, err)
 	var store state.Store
-	err = configSource(opts, nil).Run(context.Background(), func(_ context.Context, e event.Event) error { return store.Apply(e) })
+	err = configSource(opts).Run(context.Background(), func(_ context.Context, e event.Event) error { return store.Apply(e) })
 	require.NoError(t, err)
 	require.Equal(t, "http://static:8000", store.Config().Kong)
 }

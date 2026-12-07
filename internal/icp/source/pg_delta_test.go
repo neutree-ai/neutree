@@ -26,7 +26,7 @@ func deltaDB(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 }
 
 func deltaRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"rev", "lane", "kind", "key", "payload"})
+	return sqlmock.NewRows([]string{"rev", "resource", "op", "key", "payload"})
 }
 
 func TestPublishSnapshot(t *testing.T) {
@@ -36,10 +36,9 @@ func TestPublishSnapshot(t *testing.T) {
 		rows *sqlmock.Rows
 	}{
 		{"empty", 0, deltaRows()},
-		{"folded", 7, deltaRows().
-			AddRow(4, "config", "route.delete", "old", nil).
-			AddRow(6, "config", "route.upsert", "new", []byte(`{"routing_logic":"custom"}`)).
-			AddRow(7, "quota", "quota.level", "team", []byte("42"))},
+		{"folded", 6, deltaRows().
+			AddRow(4, "route", "delete", "old", nil).
+			AddRow(6, "route", "upsert", "new", []byte(`{"routing_logic":"custom"}`))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := deltaDB(t)
@@ -51,32 +50,23 @@ func TestPublishSnapshot(t *testing.T) {
 			base := state.ConfigSnapshot{Kong: "http://base:8000", Routes: map[string]state.Route{"old": {}, "static": {}}}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			ready := make(chan struct{})
-			src := PGDeltaSource{Ready: ready}
+			src := PGDeltaSource{}
 			var store state.Store
 			rev, err := src.publishSnapshot(ctx, db, base, time.Hour, func(_ context.Context, e event.Event) error {
 				require.Equal(t, tc.rev, e.Rev)
-				require.NoError(t, store.Apply(e))
-				if tc.name == "empty" {
-					cancel() // Shutdown before Ready must stop the transition to catch-up.
-				} else {
-					close(ready)
-				}
-				return nil
+				return store.Apply(e)
 			})
+			require.NoError(t, err)
+			require.Equal(t, tc.rev, rev)
 			cfg := store.Config()
 			require.Equal(t, base.Kong, cfg.Kong)
 			require.Contains(t, cfg.Routes, "static")
 			if tc.name == "empty" {
 				require.Contains(t, cfg.Routes, "old")
-				require.ErrorIs(t, err, context.Canceled)
 				return
 			}
 			require.NotContains(t, cfg.Routes, "old")
 			require.Equal(t, "custom", cfg.Routes["new"].RoutingLogic)
-			require.Equal(t, int64(42), cfg.Quotas["team"])
-			require.NoError(t, err)
-			require.Equal(t, tc.rev, rev)
 		})
 	}
 }
@@ -92,22 +82,22 @@ func TestCatchUpSkipsInvalidAndResumesAfterReadError(t *testing.T) {
 	}
 	page := deltaRows()
 	for i := int64(1); i < deltaPageSize; i++ {
-		page.AddRow(i, "quota", "quota.level", "team", []byte("1"))
+		page.AddRow(i, "route", "delete", "team", nil)
 		want = append(want, i)
 	}
-	page.AddRow(deltaPageSize, "config", "unknown", "bad", nil)
+	page.AddRow(deltaPageSize, "route", "unknown", "bad", nil)
 	mock.ExpectQuery("WHERE rev").WithArgs(0, deltaPageSize).WillReturnRows(page)
 
 	const next = int64(deltaPageSize + 1)
 	disconnected := errors.New("connection lost reading page")
 	mock.ExpectQuery("WHERE rev").WithArgs(deltaPageSize, deltaPageSize).WillReturnRows(deltaRows().
-		AddRow(next, "quota", "quota.level", "team", []byte("2")).
-		AddRow(next+1, "quota", "quota.level", "team", []byte("3")).RowError(1, disconnected))
+		AddRow(next, "route", "delete", "team", nil).
+		AddRow(next+1, "route", "delete", "team", nil).RowError(1, disconnected))
 	require.ErrorIs(t, catchUp(ctx, db, &rev, emit), disconnected)
 	require.Equal(t, next, rev)
 
 	mock.ExpectQuery("WHERE rev").WithArgs(next, deltaPageSize).WillReturnRows(deltaRows().
-		AddRow(next+1, "quota", "quota.level", "team", []byte("3")))
+		AddRow(next+1, "route", "delete", "team", nil))
 	require.NoError(t, catchUp(ctx, db, &rev, emit))
 	require.Equal(t, next+1, rev)
 	require.Equal(t, append(want, next, next+1), delivered)

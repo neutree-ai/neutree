@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net"
 	"time"
 
@@ -17,10 +16,8 @@ import (
 )
 
 type PGDeltaSource struct {
-	DSN  string
-	Base StaticConfigSource
-	// Ready closes after the dispatcher publishes the initial snapshot.
-	Ready        <-chan struct{}
+	DSN          string
+	Base         StaticConfigSource
 	PollInterval time.Duration
 }
 
@@ -56,13 +53,8 @@ func (s PGDeltaSource) publishSnapshot(ctx context.Context, db *sql.DB, base sta
 	for {
 		initial, err := readSnapshot(ctx, db, base)
 		if err == nil {
-			if err := emit(ctx, initial); err != nil {
-				return 0, err
-			}
-			select {
-			case <-ctx.Done():
-				return 0, ctx.Err()
-			case <-s.Ready:
+			err = emit(ctx, initial)
+			if err == nil {
 				return initial.Rev, nil
 			}
 		}
@@ -89,17 +81,15 @@ func readSnapshot(ctx context.Context, db *sql.DB, base state.ConfigSnapshot) (e
 		return event.Event{}, err
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT ON (lane,key) rev,lane,kind,key,payload
- FROM neutree_gateway.config_deltas ORDER BY lane,key,rev DESC`)
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT ON (resource, key) rev, resource, op, key, payload
+ FROM neutree_gateway.config_deltas ORDER BY resource, key, rev DESC`)
 	if err != nil {
 		return event.Event{}, err
 	}
 
 	defer rows.Close()
 
-	cfg := base
-	cfg.Routes = maps.Clone(base.Routes)
-	cfg.Quotas = maps.Clone(base.Quotas)
+	cfg := base.Clone()
 
 	for rows.Next() {
 		r, err := scanDelta(rows)
@@ -112,21 +102,8 @@ func readSnapshot(ctx context.Context, db *sql.DB, base state.ConfigSnapshot) (e
 			return event.Event{}, fmt.Errorf("delta %d: %w", r.Rev, err)
 		}
 
-		switch v := e.Value.(type) {
-		case state.Route:
-			if cfg.Routes == nil {
-				cfg.Routes = make(map[string]state.Route)
-			}
-
-			cfg.Routes[e.Key] = v
-		case int64:
-			if cfg.Quotas == nil {
-				cfg.Quotas = make(map[string]int64)
-			}
-
-			cfg.Quotas[e.Key] = v
-		case nil:
-			delete(cfg.Routes, e.Key)
+		if err := cfg.Fold(e); err != nil {
+			return event.Event{}, fmt.Errorf("delta %d: %w", r.Rev, err)
 		}
 	}
 
@@ -148,7 +125,7 @@ func scanDelta(rows *sql.Rows) (delta.Record, error) {
 	var r delta.Record
 	var payload []byte
 
-	err := rows.Scan(&r.Rev, &r.Lane, &r.Kind, &r.Key, &payload)
+	err := rows.Scan(&r.Rev, &r.Resource, &r.Op, &r.Key, &payload)
 	r.Payload = payload
 
 	return r, err
@@ -233,7 +210,7 @@ const deltaPageSize = 128
 
 func catchUp(ctx context.Context, db *sql.DB, rev *int64, emit event.Emit) error {
 	for {
-		rows, err := db.QueryContext(ctx, `SELECT rev,lane,kind,key,payload FROM neutree_gateway.config_deltas
+		rows, err := db.QueryContext(ctx, `SELECT rev, resource, op, key, payload FROM neutree_gateway.config_deltas
  WHERE rev>$1 ORDER BY rev ASC LIMIT $2`, *rev, deltaPageSize)
 		if err != nil {
 			return err
@@ -258,7 +235,7 @@ func emitPage(ctx context.Context, rows *sql.Rows, rev *int64, emit event.Emit) 
 
 		e, err := r.Event()
 		if err != nil {
-			slog.Error("skipping invalid configuration delta", "rev", r.Rev, "lane", r.Lane, "kind", r.Kind, "key", r.Key, "error", err)
+			slog.Error("skipping invalid configuration delta", "rev", r.Rev, "resource", r.Resource, "op", r.Op, "key", r.Key, "error", err)
 		} else if err := emit(ctx, e); err != nil {
 			return n, err
 		}
