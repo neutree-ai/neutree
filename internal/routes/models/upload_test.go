@@ -40,6 +40,8 @@ type uploadStore struct {
 
 func (s *uploadStore) UploadRoot() (string, error) { return s.home, nil }
 
+func (s *uploadStore) CleanupUploads(time.Time, time.Duration) error { return nil }
+
 func (s *uploadStore) GetModelVersion(name, version string) (*v1.ModelVersion, error) {
 	m, err := bentoml.GetModelDetail(s.home, name, version)
 	if err != nil {
