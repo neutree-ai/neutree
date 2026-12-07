@@ -1,19 +1,4 @@
 import unittest
-from unittest.mock import patch, MagicMock
-import sys
-import os
-import hashlib
-
-# Mock the ray dependencies
-sys.modules['ray'] = MagicMock()
-sys.modules['ray.serve'] = MagicMock()
-sys.modules['ray.serve._private'] = MagicMock()
-sys.modules['ray.serve._private.common'] = MagicMock()
-sys.modules['ray.serve._private.constants'] = MagicMock()
-sys.modules['ray.serve._private.replica_scheduler'] = MagicMock()
-sys.modules['ray.serve._private.replica_scheduler.common'] = MagicMock()
-sys.modules['ray.serve._private.replica_scheduler.replica_scheduler'] = MagicMock()
-sys.modules['ray.serve._private.replica_scheduler.replica_wrapper'] = MagicMock()
 
 # Mock logger
 import logging
