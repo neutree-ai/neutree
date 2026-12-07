@@ -136,6 +136,11 @@ func (a *App) elector() leader.Elector {
 var (
 	gatewayInitBackoffMin = 2 * time.Second
 	gatewayInitBackoffMax = 30 * time.Second
+
+	leaseCleanupInterval = 10 * time.Minute
+	// Expired Leases are kept this long, so a key that is taken again soon
+	// reuses its object.
+	leaseCleanupAge = time.Hour
 )
 
 // startLeaderWork starts everything that must run on exactly one replica.
@@ -151,6 +156,10 @@ func (a *App) startLeaderWork(ctx context.Context) {
 	go a.config.ObsCollectConfigManager.Start(ctx)
 
 	go cron.StartCrons(ctx, a.config.Storage) //nolint:errcheck
+
+	if a.config.LeaseCleaner != nil {
+		go runLeaseCleanup(ctx, a.config.LeaseCleaner, leaseCleanupInterval, leaseCleanupAge)
+	}
 
 	for name, ctrl := range a.controllers {
 		go func(name string, ctrl controllers.Controller) {
@@ -188,5 +197,32 @@ func (a *App) initGatewayWithRetry(ctx context.Context) {
 		}
 
 		backoff = min(backoff*2, gatewayInitBackoffMax)
+	}
+}
+
+type leaseCleaner interface {
+	CleanupExpired(ctx context.Context, olderThan time.Duration) (int, error)
+}
+
+// runLeaseCleanup calls CleanupExpired on c at once and then every interval
+// until ctx ends. Expiry is judged from what c has observed, so a new leader
+// deletes nothing on its first call.
+func runLeaseCleanup(ctx context.Context, c leaseCleaner, interval, olderThan time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		deleted, err := c.CleanupExpired(ctx, olderThan)
+		if err != nil && ctx.Err() == nil {
+			klog.Warningf("Failed to clean up expired leases after deleting %d: %v", deleted, err)
+		} else if deleted > 0 {
+			klog.Infof("Deleted %d expired leases", deleted)
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	clocktesting "k8s.io/utils/clock/testing"
+
+	"github.com/neutree-ai/neutree/internal/lease/leasetest"
 )
 
 const semTTL = 10 * time.Second
@@ -36,7 +38,7 @@ func backendKinds() map[string]replicas {
 			return out
 		},
 		"kubernetes": func(clk *clocktesting.FakeClock, n int) []Backend {
-			cs := newCASClientset()
+			cs := leasetest.NewCASClientset()
 			out := make([]Backend, n)
 
 			for i := range out {

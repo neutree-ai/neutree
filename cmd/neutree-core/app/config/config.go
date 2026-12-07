@@ -7,6 +7,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/auth"
 	"github.com/neutree-ai/neutree/internal/gateway"
 	"github.com/neutree-ai/neutree/internal/leader"
+	"github.com/neutree-ai/neutree/internal/lease"
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/observability/logsink"
 	"github.com/neutree-ai/neutree/internal/observability/manager"
@@ -62,6 +63,10 @@ type CoreConfig struct {
 
 	// LeaderElector gates background work; nil means always leader.
 	LeaderElector leader.Elector
+
+	// LeaseCleaner deletes Leases left by dead holders; nil when leases are
+	// kept in process.
+	LeaseCleaner *lease.Kubernetes
 
 	// global controller configs
 	ControllerConfig *ControllerConfig

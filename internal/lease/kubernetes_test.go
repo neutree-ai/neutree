@@ -2,10 +2,7 @@ package lease
 
 import (
 	"context"
-	"fmt"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -14,127 +11,13 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
+
+	"github.com/neutree-ai/neutree/internal/lease/leasetest"
 )
-
-// newCASClientset returns a fake clientset that, for Leases, bumps
-// resourceVersion on every write, rejects updates with a stale one, and honours
-// delete preconditions, as the API server does. The stock fake does none of it.
-func newCASClientset() *fake.Clientset {
-	cs := fake.NewClientset()
-	tracker := cs.Tracker()
-	gvr := coordinationv1.SchemeGroupVersion.WithResource("leases")
-
-	var (
-		mu  sync.Mutex
-		seq int
-	)
-
-	stored := func(ns, name string) (*coordinationv1.Lease, error) {
-		obj, err := tracker.Get(gvr, ns, name)
-		if err != nil {
-			return nil, err
-		}
-
-		l, ok := obj.(*coordinationv1.Lease)
-		if !ok {
-			return nil, fmt.Errorf("unexpected object %T", obj)
-		}
-
-		return l, nil
-	}
-
-	cs.PrependReactor("*", "leases", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		ns := action.GetNamespace()
-
-		switch action.GetVerb() {
-		case "create":
-			a, _ := action.(k8stesting.CreateAction)
-			l, ok := a.GetObject().(*coordinationv1.Lease)
-			if !ok {
-				return true, nil, fmt.Errorf("unexpected object %T", a.GetObject())
-			}
-
-			l = l.DeepCopy()
-			seq++
-			l.ResourceVersion = strconv.Itoa(seq)
-			l.UID = types.UID("uid-" + strconv.Itoa(seq))
-
-			return true, l, tracker.Create(gvr, l, ns)
-		case "update":
-			a, _ := action.(k8stesting.UpdateAction)
-			l, ok := a.GetObject().(*coordinationv1.Lease)
-			if !ok {
-				return true, nil, fmt.Errorf("unexpected object %T", a.GetObject())
-			}
-
-			cur, err := stored(ns, l.Name)
-			if err != nil {
-				return true, nil, err
-			}
-
-			if l.ResourceVersion != cur.ResourceVersion {
-				return true, nil, apierrors.NewConflict(gvr.GroupResource(), l.Name, fmt.Errorf("stale resourceVersion"))
-			}
-
-			l = l.DeepCopy()
-			seq++
-			l.ResourceVersion = strconv.Itoa(seq)
-
-			return true, l, tracker.Update(gvr, l, ns)
-		case "delete":
-			a, _ := action.(k8stesting.DeleteAction)
-			cur, err := stored(ns, a.GetName())
-			if err != nil {
-				return true, nil, err
-			}
-
-			if p := a.GetDeleteOptions().Preconditions; p != nil {
-				if (p.ResourceVersion != nil && *p.ResourceVersion != cur.ResourceVersion) || (p.UID != nil && *p.UID != cur.UID) {
-					return true, nil, apierrors.NewConflict(gvr.GroupResource(), a.GetName(), fmt.Errorf("precondition failed"))
-				}
-			}
-
-			return true, nil, tracker.Delete(gvr, ns, a.GetName())
-		default:
-			return false, nil, nil
-		}
-	})
-
-	return cs
-}
-
-func TestCASClientset(t *testing.T) {
-	ctx := context.Background()
-	leases := newCASClientset().CoordinationV1().Leases("ns")
-
-	created, err := leases.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "x"}}, metav1.CreateOptions{})
-	require.NoError(t, err)
-	require.NotEmpty(t, created.ResourceVersion)
-
-	updated, err := leases.Update(ctx, created.DeepCopy(), metav1.UpdateOptions{})
-	require.NoError(t, err)
-	assert.NotEqual(t, created.ResourceVersion, updated.ResourceVersion)
-
-	_, err = leases.Update(ctx, created.DeepCopy(), metav1.UpdateOptions{})
-	assert.True(t, apierrors.IsConflict(err), "stale update: %v", err)
-
-	err = leases.Delete(ctx, "x", metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &created.ResourceVersion}})
-	assert.True(t, apierrors.IsConflict(err), "stale delete: %v", err)
-
-	err = leases.Delete(ctx, "x", metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &updated.ResourceVersion}})
-	assert.NoError(t, err)
-}
 
 func TestObjectName(t *testing.T) {
 	keys := []string{"", "model/qwen:7b", strings.Repeat("x/", 300), "UPPER case_and spaces"}
@@ -153,7 +36,7 @@ func TestObjectName(t *testing.T) {
 
 func TestKubernetesLeaseObject(t *testing.T) {
 	ctx := context.Background()
-	cs := newCASClientset()
+	cs := leasetest.NewCASClientset()
 	k := NewKubernetes(cs, "ns")
 
 	_, err := k.Acquire(ctx, "model/a b", "a", 1500*time.Millisecond)
@@ -169,7 +52,7 @@ func TestKubernetesLeaseObject(t *testing.T) {
 
 func TestKubernetesRejectsHashCollision(t *testing.T) {
 	ctx := context.Background()
-	cs := newCASClientset()
+	cs := leasetest.NewCASClientset()
 
 	_, err := cs.CoordinationV1().Leases("ns").Create(ctx, &coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{Name: ObjectName("k"), Annotations: map[string]string{AnnotationKey: "other"}},
@@ -186,7 +69,7 @@ func TestKubernetesRejectsHashCollision(t *testing.T) {
 func TestKubernetesExpiryIgnoresRenewTime(t *testing.T) {
 	ctx := context.Background()
 	clk := clocktesting.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	cs := newCASClientset()
+	cs := leasetest.NewCASClientset()
 	a := newKubernetes(cs, "ns", clk)
 
 	mustAcquire(t, a, "k", "a")
@@ -219,7 +102,7 @@ func TestKubernetesExpiryIgnoresRenewTime(t *testing.T) {
 // another replica's release request reaches the holder, Release deletes it.
 func TestKubernetesHold(t *testing.T) {
 	ctx := context.Background()
-	cs := newCASClientset()
+	cs := leasetest.NewCASClientset()
 	a := NewClient(newKubernetes(cs, "ns", clock.RealClock{}))
 	b := NewClient(newKubernetes(cs, "ns", clock.RealClock{}))
 
@@ -258,7 +141,7 @@ func TestKubernetesHold(t *testing.T) {
 func TestKubernetesCleanupSkipsForeignLeases(t *testing.T) {
 	ctx := context.Background()
 	clk := clocktesting.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	cs := newCASClientset()
+	cs := leasetest.NewCASClientset()
 	leases := cs.CoordinationV1().Leases("ns")
 
 	// The core leader Lease has no label; one with the label but another name

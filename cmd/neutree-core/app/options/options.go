@@ -158,6 +158,8 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 		return nil, errors.Wrapf(err, "failed to init leader election")
 	}
 
+	c.LeaseCleaner = LeaseCleaner(c.LeaderElector)
+
 	obsCollectConfigManager, err := manager.NewObsCollectConfigManager(manager.ObsCollectConfigOptions{
 		LocalCollectConfigPath:                o.Observability.LocalCollectConfigPath,
 		KubernetesMetricsCollectConfigMapName: o.Observability.KubernetesMetricsCollectConfigMap,
