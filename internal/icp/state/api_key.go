@@ -53,10 +53,10 @@ func (k APIKey) ValidFor(id string) bool {
 }
 
 func APIKeyUpsertEvent(id string, k APIKey) event.Event {
-	return event.Event{Lane: event.LaneConfig, Kind: APIKeyUpsert, Key: id, Value: k}
+	return event.Event{Kind: APIKeyUpsert, Key: id, Value: k}
 }
 func APIKeyDeleteEvent(id string) event.Event {
-	return event.Event{Lane: event.LaneConfig, Kind: APIKeyDelete, Key: id}
+	return event.Event{Kind: APIKeyDelete, Key: id}
 }
 
 func (c *ConfigSnapshot) indexKeys() error {

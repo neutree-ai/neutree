@@ -180,3 +180,38 @@ func TestStaticConfigWithoutPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "http://static:8000", store.Config().Kong)
 }
+
+// Restart from the same log after a route and a credential used the same key.
+func TestPostgresSnapshotMatchesLiveForSharedKey(t *testing.T) {
+	dsn, _ := deltaDatabase(t)
+	writer, err := gateway.NewPGDeltaWriter(dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, writer.Close()) })
+
+	src := source.PGDeltaSource{DSN: dsn}
+	stream, stop := startDeltaSource(t, src)
+	var live state.Store
+	require.NoError(t, live.Apply(receiveDelta(t, stream)))
+
+	const key = "shared"
+	route := state.RouteUpsertEvent(key, state.Route{RoutingLogic: "kv_aware"})
+	changes := []event.Event{
+		route,
+		state.APIKeyUpsertEvent(key, state.APIKey{ID: key, SecretHash: state.HashSecret("client")}),
+		state.APIKeyDeleteEvent(key),
+	}
+	_, err = writer.Append(context.Background(), changes)
+	require.NoError(t, err)
+	for range changes {
+		require.NoError(t, live.Apply(receiveDelta(t, stream)))
+	}
+	stop()
+
+	stream, _ = startDeltaSource(t, src)
+	var restarted state.Store
+	require.NoError(t, restarted.Apply(receiveDelta(t, stream)))
+	require.Equal(t, live.Config().Routes, restarted.Config().Routes)
+	require.Equal(t, "kv_aware", restarted.Config().Routes[key].RoutingLogic)
+	require.NotContains(t, live.Config().APIKeys, key)
+	require.Equal(t, live.Config().APIKeys, restarted.Config().APIKeys)
+}
