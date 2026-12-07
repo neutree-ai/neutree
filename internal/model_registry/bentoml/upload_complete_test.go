@@ -5,7 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
+	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -232,4 +235,171 @@ func TestUploadSession_HashCatchesUp(t *testing.T) {
 			}
 		})
 	}
+}
+
+// slowSync makes syncData block until the returned release is called, and
+// counts the syncs started.
+func slowSync(t *testing.T) (started *atomic.Int64, release func()) {
+	t.Helper()
+
+	orig := syncData
+	gate := make(chan struct{})
+	started = &atomic.Int64{}
+
+	syncData = func(f *os.File) error {
+		started.Add(1)
+		<-gate
+
+		return f.Sync()
+	}
+
+	var once sync.Once
+
+	release = func() { once.Do(func() { close(gate) }) }
+
+	t.Cleanup(func() {
+		release()
+		syncData = orig
+	})
+
+	return started, release
+}
+
+// A slow sync must not hold up the write: the data keeps flowing while a
+// checkpoint waits for the store, and no checkpoint is saved before its sync.
+func TestUploadSession_CheckpointDoesNotBlockWrite(t *testing.T) {
+	smallCheckpoints(t)
+
+	started, release := slowSync(t)
+
+	data := safetensorsLike(12<<20+777, 9)
+	s := oneFileSession(t, data)
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := s.WriteAt(0, 0, bytes.NewReader(data))
+		done <- err
+	}()
+
+	// Far more than the pipeline's buffers past the first checkpoint, all while
+	// its sync is stuck.
+	require.Eventually(t, func() bool {
+		size, _, err := s.FileOffset(0)
+
+		return err == nil && size == int64(len(data))
+	}, 5*time.Second, 10*time.Millisecond, "the write stalls behind the sync")
+
+	require.Eventually(t, func() bool { return started.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, int64(1), started.Load(), "later checkpoints wait instead of starting syncs")
+
+	h, _ := s.savedHash(0)
+	assert.Nil(t, h, "no hash is saved before its sync returns")
+
+	release()
+	require.NoError(t, <-done)
+
+	assert.LessOrEqual(t, started.Load(), int64(2), "checkpoints offered during the sync were merged")
+
+	sum, rehashed, err := s.fileSum(context.Background(), 0, int64(len(data)), nil)
+	require.NoError(t, err)
+	assert.False(t, rehashed)
+	assert.Equal(t, sha(data), sum)
+}
+
+// A checkpoint saved behind the write resumes to the right hash after a
+// restart, here simulated by cutting the write off mid-stream.
+func TestUploadSession_BackgroundCheckpointResumes(t *testing.T) {
+	smallCheckpoints(t)
+
+	data := safetensorsLike(9<<20+31, 4)
+	s := oneFileSession(t, data)
+
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := s.WriteAt(0, 0, pr)
+		done <- err
+	}()
+
+	cut := 6<<20 + 5
+	_, err := pw.Write(data[:cut])
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		_, at := s.savedHash(0)
+
+		return at >= 4<<20
+	}, 5*time.Second, 10*time.Millisecond)
+
+	// The request breaks: the last checkpoint stands.
+	pw.CloseWithError(errors.New("client went away"))
+	require.Error(t, <-done)
+
+	h, at := s.savedHash(0)
+	require.NotNil(t, h)
+	assert.Equal(t, sha(data[:at]), hex.EncodeToString(h.Sum(nil)))
+
+	size, _, err := s.FileOffset(0)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, size, at)
+
+	_, err = s.WriteAt(0, size, bytes.NewReader(data[size:]))
+	require.NoError(t, err)
+
+	sum, rehashed, err := s.fileSum(context.Background(), 0, int64(len(data)), nil)
+	require.NoError(t, err)
+	assert.False(t, rehashed, "the resumed write caught the hash up")
+	assert.Equal(t, sha(data), sum)
+}
+
+// While a save runs, newer checkpoints replace the waiting one: only the
+// latest is saved, in order, and close saves it.
+func TestHashSaver_KeepsOnlyLatest(t *testing.T) {
+	gate := make(chan struct{})
+	syncing := make(chan struct{}, 10)
+
+	var saved []int64
+
+	c := newHashSaver(func() error {
+		syncing <- struct{}{}
+		<-gate
+
+		return nil
+	}, func(st hashState) error {
+		saved = append(saved, st.Offset)
+
+		return nil
+	}, func(error) {})
+
+	c.offer(hashState{Offset: 1})
+	<-syncing
+
+	for i := int64(2); i <= 5; i++ {
+		c.offer(hashState{Offset: i}) // never blocks
+	}
+
+	close(gate)
+	c.close()
+
+	assert.Equal(t, []int64{1, 5}, saved)
+}
+
+// A failed sync saves nothing.
+func TestHashSaver_FailedSyncSavesNothing(t *testing.T) {
+	var saved, failed int
+
+	c := newHashSaver(func() error { return errors.New("io") }, func(hashState) error {
+		saved++
+
+		return nil
+	}, func(error) { failed++ })
+
+	c.offer(hashState{Offset: 1})
+	c.close()
+
+	assert.Zero(t, saved)
+	assert.Equal(t, 1, failed)
 }
