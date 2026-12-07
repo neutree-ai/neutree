@@ -343,8 +343,9 @@ func (s *UploadSession) Status() ([]UploadFileStatus, error) {
 // WriteAt writes src into file index at offset, which the caller has checked
 // against FileOffset. It writes by offset rather than appending, so a size read
 // short can never duplicate data. The file is hashed while it is written and
-// the hash is saved every hashCheckpointBytes, so a write cut off by a restart
-// loses at most that much of it: the next write reads the gap back and goes on.
+// the hash is saved every hashCheckpointBytes, behind the write, so a write cut
+// off by a restart loses little of it: the next write reads the gap back and
+// goes on. A store slower to sync than the upload widens the gap.
 // A write starting before the saved hash drops it for Complete to recompute.
 func (s *UploadSession) WriteAt(index int, offset int64, src io.Reader) (int64, error) {
 	f, err := s.file(index)
@@ -363,25 +364,38 @@ func (s *UploadSession) WriteAt(index int, offset int64, src io.Reader) (int64, 
 
 	h := s.resumeHash(index, offset)
 
-	var checkpoint func(int64)
+	var (
+		checkpoint func(int64)
+		saver      *hashSaver
+	)
 
 	if h == nil {
 		s.dropHashState(index)
 	} else {
-		checkpoint = func(hashed int64) {
-			// The data is synced first: a saved hash must never cover bytes the
-			// store could still lose.
-			if err := out.Sync(); err != nil {
-				return
-			}
-
-			if err := s.saveHashState(index, offset+hashed, h); err != nil {
+		saver = newHashSaver(
+			func() error { return syncData(out) },
+			func(st hashState) error { return s.writeHashState(index, st) },
+			func(err error) {
 				klog.Warningf("upload %s: failed to save hash state of %s: %v", s.Manifest.ID, f.Path, err)
+			},
+		)
+
+		checkpoint = func(hashed int64) {
+			// The state is copied here, where it matches offset+hashed; the sync
+			// and the save run behind the write.
+			if st, err := snapshotHash(offset+hashed, h); err == nil {
+				saver.offer(st)
 			}
 		}
 	}
 
 	n, hashed, err := pipelinedWrite(out, offset, src, h, checkpoint)
+
+	// The last checkpoint finishes before the file is closed and before the
+	// final save, so it can neither sync a closed file nor overwrite a newer state.
+	if saver != nil {
+		saver.close()
+	}
 
 	// On NFS a failed write-back may only surface at close.
 	closeErr := out.Close()
@@ -545,20 +559,99 @@ func (s *UploadSession) hashRange(ctx context.Context, index int, from, to int64
 	return err
 }
 
-// saveHashState persists the hash on the store, so a resume served after a
-// restart, or by another replica, continues it.
-func (s *UploadSession) saveHashState(index int, offset int64, h hash.Hash) error {
+// syncData flushes a data file to the store; tests replace it to make it slow.
+var syncData = (*os.File).Sync
+
+// hashSaver saves hash checkpoints behind a running write. A checkpoint is a
+// sync of the data file and then the save of a state taken at a point the sync
+// covers, so the saved hash never runs ahead of durable data. Only the latest
+// checkpoint waits: one offered while a save runs replaces any older one, so a
+// slow store skips checkpoints instead of holding up the write.
+type hashSaver struct {
+	sync  func() error
+	save  func(hashState) error
+	onErr func(error)
+
+	next chan hashState
+	done chan struct{}
+}
+
+func newHashSaver(sync func() error, save func(hashState) error, onErr func(error)) *hashSaver {
+	c := &hashSaver{sync: sync, save: save, onErr: onErr, next: make(chan hashState, 1), done: make(chan struct{})}
+
+	go c.run()
+
+	return c
+}
+
+func (c *hashSaver) run() {
+	defer close(c.done)
+
+	for st := range c.next {
+		// The state covers only bytes written before it was taken, so this sync
+		// covers them too.
+		err := c.sync()
+		if err == nil {
+			err = c.save(st)
+		}
+
+		if err != nil {
+			c.onErr(err)
+		}
+	}
+}
+
+// offer queues st, replacing a checkpoint not yet started. It never blocks; it
+// must not be called concurrently or after close.
+func (c *hashSaver) offer(st hashState) {
+	for {
+		select {
+		case c.next <- st:
+			return
+		default:
+		}
+
+		select {
+		case <-c.next:
+		default:
+		}
+	}
+}
+
+// close waits for the running checkpoint and the one queued behind it.
+func (c *hashSaver) close() {
+	close(c.next)
+	<-c.done
+}
+
+// snapshotHash copies the state of h, the hash of the first offset bytes.
+func snapshotHash(offset int64, h hash.Hash) (hashState, error) {
 	m, ok := h.(encoding.BinaryMarshaler)
 	if !ok {
-		return errors.New("hash state cannot be saved")
+		return hashState{}, errors.New("hash state cannot be saved")
 	}
 
 	state, err := m.MarshalBinary()
 	if err != nil {
+		return hashState{}, err
+	}
+
+	return hashState{Offset: offset, State: state}, nil
+}
+
+// saveHashState persists the hash on the store, so a resume served after a
+// restart, or by another replica, continues it.
+func (s *UploadSession) saveHashState(index int, offset int64, h hash.Hash) error {
+	st, err := snapshotHash(offset, h)
+	if err != nil {
 		return err
 	}
 
-	data, err := json.Marshal(hashState{Offset: offset, State: state})
+	return s.writeHashState(index, st)
+}
+
+func (s *UploadSession) writeHashState(index int, st hashState) error {
+	data, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
