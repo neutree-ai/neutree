@@ -24,6 +24,9 @@ type ModelRegistryController struct {
 	now func() time.Time
 	// inboxTimeout overrides model_registry.NFSHealthCheckTimeout in tests.
 	inboxTimeout time.Duration
+	// uploadIdleTimeout is how long an upload session may sit idle; zero uses
+	// bentoml.UploadIdleTimeout.
+	uploadIdleTimeout time.Duration
 
 	inboxMu    sync.Mutex
 	inboxTasks map[int]*inboxTask
@@ -39,6 +42,9 @@ type ModelRegistryControllerOption struct {
 	// CheckedAtWriteInterval overrides how often an unchanged reachability result
 	// is persisted purely to advance its timestamp. Zero uses the package default.
 	CheckedAtWriteInterval time.Duration
+	// UploadIdleTimeout overrides how long an upload session may go without
+	// activity before it is removed. Zero uses the package default.
+	UploadIdleTimeout time.Duration
 }
 
 func NewModelRegistryController(option *ModelRegistryControllerOption) (*ModelRegistryController, error) {
@@ -46,6 +52,7 @@ func NewModelRegistryController(option *ModelRegistryControllerOption) (*ModelRe
 		storage:                option.Storage,
 		stats:                  model_registry.StatsAggregator{StaleAfter: option.StatsStaleAfter},
 		checkedAtWriteInterval: option.CheckedAtWriteInterval,
+		uploadIdleTimeout:      option.UploadIdleTimeout,
 	}
 
 	c.syncHandler = c.sync
@@ -169,6 +176,10 @@ func (c *ModelRegistryController) sync(obj *v1.ModelRegistry) (err error) {
 		if next := c.syncInbox(obj, inboxRegistry); next != nil && (inbox == nil || *inbox != *next) {
 			inbox, inboxChanged = next, true
 		}
+	} else if uploads, ok := modelRegistry.(model_registry.UploadRegistry); ok {
+		// A local store cannot hang the way a hard NFS mount can, so it is
+		// cleaned in line; NFS stores are cleaned on the inbox pass.
+		c.cleanupUploads(obj.Metadata.Workspace+"/"+obj.Metadata.Name, uploads)
 	}
 
 	if err = modelRegistry.HealthyCheck(); err != nil {
@@ -261,6 +272,10 @@ func (c *ModelRegistryController) forgetInboxTask(id int, task *inboxTask) {
 func (c *ModelRegistryController) runInboxTask(name string, registry model_registry.InboxRegistry, task *inboxTask) {
 	defer close(task.done)
 
+	if uploads, ok := registry.(model_registry.UploadRegistry); ok {
+		defer c.cleanupUploads(name, uploads)
+	}
+
 	task.status = &v1.ModelRegistryInboxStatus{Ready: true}
 
 	if err := registry.EnsureInbox(); err != nil {
@@ -271,6 +286,12 @@ func (c *ModelRegistryController) runInboxTask(name string, registry model_regis
 
 	if err := registry.CleanupInbox(c.clock()); err != nil {
 		klog.V(4).Infof("inbox cleanup of model registry %s: %v", name, err)
+	}
+}
+
+func (c *ModelRegistryController) cleanupUploads(name string, registry model_registry.UploadRegistry) {
+	if err := registry.CleanupUploads(c.clock(), c.uploadIdleTimeout); err != nil {
+		klog.V(4).Infof("upload cleanup of model registry %s: %v", name, err)
 	}
 }
 
