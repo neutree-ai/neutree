@@ -38,6 +38,8 @@ class ConsistentHashReplicaScheduler(RequestRouter):
         self._hash_to_replica_id: Dict[int, ReplicaID] = {}  # Maps hash points to replica IDs
         self._sorted_hashes: List[int] = []  # Sorted list of hash points for binary search
 
+        self._load_probe_backoff_index = 0
+
     def initialize_state(
         self,
         virtual_nodes_per_replica: int = 100,
@@ -56,17 +58,46 @@ class ConsistentHashReplicaScheduler(RequestRouter):
             f"max_user_messages_for_cache={max_user_messages_for_cache}"
         )
 
-    def _create_load_snapshot(self) -> Dict[ReplicaID, int]:
-        """Create a snapshot of current replica loads.
+    async def _create_load_snapshot(
+        self, candidate_replicas: List[RunningReplica]
+    ) -> Dict[ReplicaID, int]:
+        """Probe unknown loads before taking a snapshot of live candidates."""
+        missing = [
+            replica for replica in candidate_replicas
+            if replica.replica_id in self._replicas
+            and self._replica_queue_len_cache.get(replica.replica_id) is None
+        ]
+        probed = {}
+        if missing:
+            probed = {
+                replica.replica_id: load
+                for replica, load in await self._probe_queue_lens(
+                    missing, self._load_probe_backoff_index
+                )
+            }
+            if any(load is not None for load in probed.values()):
+                self._load_probe_backoff_index = 0
+            elif (
+                self.queue_len_response_deadline_s > 0
+                and self.queue_len_response_deadline_s * 2**self._load_probe_backoff_index
+                < self.max_queue_len_response_deadline_s
+            ):
+                self._load_probe_backoff_index += 1
 
-        Returns:
-            A dictionary mapping replica_id to its current load.
-        """
+        # Probing yields to replica updates, so neither the candidates nor the ring
+        # captured before the RPC can be assumed to still be current.
+        ring_ids = set(self._hash_to_replica_id.values())
         snapshot = {}
-        for replica_id in self._replicas:
+        for replica in candidate_replicas:
+            replica_id = replica.replica_id
+            if replica_id not in self._replicas or replica_id not in ring_ids:
+                continue
             load = self._replica_queue_len_cache.get(replica_id)
-            snapshot[replica_id] = load if load is not None else 0
-
+            if load is None:
+                # A successful RPC is usable in this iteration even with cache TTL 0.
+                load = probed.get(replica_id)
+            if load is not None:
+                snapshot[replica_id] = load
         return snapshot
 
     async def choose_replicas(
@@ -79,11 +110,17 @@ class ConsistentHashReplicaScheduler(RequestRouter):
             logger.warning("No candidate replicas available for consistent hash scheduling")
             return [[]]
 
-        # Build a map of candidate replicas for quick lookup
-        candidate_map = {r.replica_id: r for r in candidate_replicas}
-
-        if pending_request is None or len(self._sorted_hashes) == 0:
+        if pending_request is None:
             return [candidate_replicas]
+
+        load_snapshot = await self._create_load_snapshot(candidate_replicas)
+        if not load_snapshot:
+            # CHWBL has no locality ranks to try before Ray's retry backoff.
+            pending_request.routing_context.should_backoff = True
+            return [[]]
+        candidate_map = {
+            replica_id: self._replicas[replica_id] for replica_id in load_snapshot
+        }
 
         # Extract the payload from the PendingRequest
         payload = pending_request.args
@@ -103,9 +140,6 @@ class ConsistentHashReplicaScheduler(RequestRouter):
             f"CHWBL: Initial lookup for payload hash {payload_hash} -> "
             f"replica {initial_replica_id}"
         )
-
-        # Create load snapshot at the beginning to ensure consistency
-        load_snapshot = self._create_load_snapshot()
 
         # Start from the initial replica and check load constraints
         checked_replica_ids: Set[ReplicaID] = set()
@@ -130,7 +164,7 @@ class ConsistentHashReplicaScheduler(RequestRouter):
                 logger.info(
                     f"CHWBL: Selected replica {current_replica_id} after checking "
                     f"{len(checked_replica_ids)} replicas for payload hash {payload_hash}, "
-                    f"snapshot_load={load_snapshot.get(current_replica_id, 0)}"
+                    f"snapshot_load={load_snapshot[current_replica_id]}"
                 )
                 return [[candidate_map[current_replica_id]]]
 
@@ -142,7 +176,7 @@ class ConsistentHashReplicaScheduler(RequestRouter):
         logger.warning(
             f"CHWBL: Using fallback replica {fallback_id} "
             f"as no replica met load factor for payload hash {payload_hash}, "
-            f"snapshot_load={load_snapshot.get(fallback_id, 0)}"
+            f"snapshot_load={load_snapshot[fallback_id]}"
         )
         return [[candidate_map[fallback_id]]]
 
@@ -158,11 +192,11 @@ class ConsistentHashReplicaScheduler(RequestRouter):
         Returns:
             True if the replica can accept the request, False otherwise
         """
-        load = load_snapshot.get(replica_id, 0)
+        load = load_snapshot[replica_id]
 
         # Calculate average load across all replicas using snapshot
         total_load = sum(load_snapshot.values())
-        avg_load = (total_load + 1) / len(self._replicas)  # +1 for the current request
+        avg_load = (total_load + 1) / len(load_snapshot)  # +1 for the current request
 
         # Apply load factor threshold
         threshold = avg_load * self._load_factor
@@ -242,26 +276,6 @@ class ConsistentHashReplicaScheduler(RequestRouter):
         logger.warning(
             f"ConsistentHashScheduler: Replica {replica_id} died. "
             f"Remaining: {len(self._replicas)}"
-        )
-
-    def on_request_completed(self, replica_id: ReplicaID, internal_request_id: str):
-        """Handle request completion for a replica.
-
-        Called by the router when a request finishes processing.
-        """
-        current_load = self._replica_queue_len_cache.get(replica_id)
-        if current_load is None:
-            logger.warning(
-                f"CHWBL: Attempted to decrement load for {replica_id} but no load info exists"
-            )
-            return
-
-        new_load = max(0, current_load - 1)  # Ensure non-negative
-        self._replica_queue_len_cache.update(replica_id, new_load)
-
-        logger.debug(
-            f"CHWBL: Decremented load for {replica_id}: "
-            f"{current_load} -> {new_load}"
         )
 
     def _extract_cache_key(self, payload, request_id: str) -> str:
