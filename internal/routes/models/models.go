@@ -121,6 +121,11 @@ func RegisterModelsRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc,
 				middleware.RequireWorkspacePermission("model:push", permissionDeps),
 				importInbox(deps))
 
+			// Browser upload of a model directory, one tus upload per file. Reading a
+			// session's progress is part of uploading, so it takes model:push too.
+			newUploads(deps).register(modelRegistries.Group("/uploads",
+				middleware.RequireWorkspacePermission("model:push", permissionDeps)))
+
 			models := modelRegistries.Group("/models")
 			{
 				// List all models in a registry
