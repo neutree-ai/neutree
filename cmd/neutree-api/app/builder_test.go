@@ -1,11 +1,41 @@
 package app
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
+	"github.com/neutree-ai/neutree/internal/middleware"
 )
+
+func TestGrafanaProxyDoesNotRequireNeutreeAuthentication(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	router := gin.New()
+	_, err := NewBuilder().WithConfig(&config.APIConfig{
+		GinEngine:    router,
+		AuthConfig:   middleware.AuthConfig{JwtSecret: "test-secret"},
+		StaticConfig: &config.StaticConfig{Dir: t.TempDir()},
+		AuthEndpoint: "http://auth:9999",
+		GrafanaURL:   upstream.URL,
+	}).Build()
+	require.NoError(t, err)
+	for path, want := range map[string]int{
+		"/api/v1/grafana/d/overview": http.StatusNoContent,
+		"/api/v1/system/info":        http.StatusUnauthorized,
+	} {
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		assert.Equal(t, want, res.Code, path)
+	}
+}
 
 func TestNewBuilder(t *testing.T) {
 	builder := NewBuilder()

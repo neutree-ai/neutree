@@ -216,3 +216,18 @@ vmagent uses ephemeral storage, so this setting only applies to VictoriaLogs.
 This setting does not change PostgreSQL retention (including the legacy PVC),
 StatefulSet volume retention, or subchart PVC annotations such as
 `grafana.persistence.annotations`.
+
+## Grafana access
+
+The UI uses `/api/v1/grafana/` on the Neutree API origin. The bundled Grafana
+Service defaults to `ClusterIP`. Grafana controls anonymous access and login.
+For HTTPS, preserve the public `Host` (including any non-default port) and
+`Origin`, set `X-Forwarded-Proto` to `https`, and forward WebSocket upgrades.
+
+For external Grafana, set `system.grafana.url` to a trusted HTTP(S) upstream
+reachable from the API. Set `grafana.enabled=false` to omit the bundled instance.
+The API strips the prefix, so configure Grafana with `root_url=/api/v1/grafana/`
+and `serve_from_sub_path=false`. For OAuth, use the full public
+URL including the proxy prefix.
+
+Upgrade or roll back the UI, API, Grafana settings and Service exposure together.

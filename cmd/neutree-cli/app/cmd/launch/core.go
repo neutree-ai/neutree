@@ -80,7 +80,7 @@ Configuration Options:
   --jwt-secret             JWT secret for authentication
   --metrics-query-url Prometheus query URL (defaults to the local obs-stack when no external remote write is configured)
   --metrics-remote-write-url Remote metrics storage URL
-  --grafana-url            Grafana dashboard URL for system info API
+  --grafana-url            Grafana base URL reachable from the API server
   --gateway-external-url   URL users call the inference gateway at (default: http://<node-ip>:80)
   --kong-worker-processes  Kong Nginx workers: positive integer or auto; auto follows host CPU and can increase PostgreSQL connection pressure
   --version                Component version (default: CLI release version, or v0.0.1 for non-release/local builds)
@@ -128,7 +128,7 @@ Examples:
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.metricsQueryURL, "metrics-query-url", "",
 		"Prometheus query URL reachable from the API container (distinct from remote write)")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.metricsRemoteWriteURL, "metrics-remote-write-url", "", "metrics remote write url")
-	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.grafanaURL, "grafana-url", "", "grafana dashboard url for system info API")
+	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.grafanaURL, "grafana-url", "", "Grafana base URL reachable from the API server")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.gatewayExternalURL, "gateway-external-url", "",
 		"URL users call the inference gateway at, shown as the endpoint service URL (default: http://<node-ip>:80)")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.kongWorkerProcesses, "kong-worker-processes", defaultKongWorkerProcesses,

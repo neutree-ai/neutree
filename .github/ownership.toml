@@ -484,6 +484,7 @@ paths = [
   "internal/routes/logs/ai_trace*.go",
   "internal/routes/logs/trace_store*.go",
   "internal/routes/observations/",
+  "internal/routes/grafana/",
   "internal/routes/proxies/log_sink_*.go",
   "pkg/client/ai_trace*.go",
   "observability/",
