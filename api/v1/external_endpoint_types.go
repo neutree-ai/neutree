@@ -207,8 +207,9 @@ const (
 	ExternalEndpointPhasePENDING ExternalEndpointPhase = "Pending"
 	ExternalEndpointPhaseRUNNING ExternalEndpointPhase = "Running"
 	// ExternalEndpointPhaseDEGRADED means the endpoint is serving, but at least
-	// one upstream could not be resolved and was left out of the gateway
-	// configuration. Models served only by that upstream are unavailable; every
+	// one upstream that a model route targets could not be resolved and was left
+	// out of the gateway configuration. An untargeted upstream never degrades
+	// the endpoint. Models served only by that upstream are unavailable; every
 	// other model keeps working. Per-upstream detail is in UpstreamStatuses.
 	ExternalEndpointPhaseDEGRADED ExternalEndpointPhase = "Degraded"
 	ExternalEndpointPhaseFAILED   ExternalEndpointPhase = "Failed"
