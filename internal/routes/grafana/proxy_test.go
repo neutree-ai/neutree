@@ -63,6 +63,7 @@ func TestParseUpstreamURL(t *testing.T) {
 
 func TestProxyHTTPForwarding(t *testing.T) {
 	payload := `{"queries":[{"refId":"A","datasource":{"uid":"neutree-cluster"},"expr":"up"}],"from":"1700000000000","to":"1700000300000"}`
+	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 	type receivedRequest struct {
 		request *http.Request
 		body    string
@@ -73,6 +74,7 @@ func TestProxyHTTPForwarding(t *testing.T) {
 		received <- receivedRequest{request: r.Clone(r.Context()), body: string(data)}
 		w.Header().Set("Content-Type", "application/problem+json")
 		http.SetCookie(w, &http.Cookie{Name: "grafana_session", Value: "session", Path: "/metrics", Domain: "upstream.example.com", HttpOnly: true})
+		http.SetCookie(w, &http.Cookie{Name: "oauth_code_verifier", Value: verifier, Path: "/metrics", HttpOnly: true})
 		http.SetCookie(w, &http.Cookie{Name: "neutree_oidc_state", Value: "untrusted", Path: "/"})
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"error":"query unavailable"}`))
@@ -82,14 +84,20 @@ func TestProxyHTTPForwarding(t *testing.T) {
 	routes.ConfigureEngine(router)
 	require.NoError(t, RegisterRoutes(router.Group("/api/v1"), upstream.URL+"/metrics/"))
 	req := httptest.NewRequest(http.MethodPost, ProxyPath+"/api/ds/query?ds_type=prometheus&requestId=Q100", strings.NewReader(payload))
+	req.RemoteAddr = "203.0.113.10:54321"
 	req.Header.Set("Authorization", "Bearer neutree-token")
 	req.Header.Set("X-WEBAUTH-USER", "admin")
+	req.Header.Set("X-Forwarded-Access-Token", "untrusted-token")
+	req.Header.Set("X-Forwarded-Authorization", "Bearer untrusted-token")
+	req.Header.Set("X-Forwarded-Email", "untrusted@example.com")
+	req.Header.Set("X-Forwarded-For", "198.51.100.23")
 	req.Header.Set("X-Forwarded-Host", "untrusted.example.com")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "https://"+req.Host)
 	req.Header.Set("X-Forwarded-Proto", "https")
 	req.AddCookie(&http.Cookie{Name: "neutree_oidc_state", Value: "secret"})
 	req.AddCookie(&http.Cookie{Name: "grafana_session", Value: "grafana-token"})
+	req.AddCookie(&http.Cookie{Name: "oauth_code_verifier", Value: verifier})
 	ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
 	defer cancel()
 	res := httptest.NewRecorder()
@@ -104,23 +112,29 @@ func TestProxyHTTPForwarding(t *testing.T) {
 	assert.Equal(t, "/metrics/api/ds/query?ds_type=prometheus&requestId=Q100", request.RequestURI)
 	assert.Equal(t, http.MethodPost, request.Method)
 	assert.Equal(t, strings.TrimPrefix(upstream.URL, "http://"), request.Host)
+	assert.Equal(t, "203.0.113.10", request.Header.Get("X-Forwarded-For"))
 	assert.Equal(t, req.Host, request.Header.Get("X-Forwarded-Host"))
 	assert.Equal(t, "https", request.Header.Get("X-Forwarded-Proto"))
 	assert.Equal(t, upstream.URL, request.Header.Get("Origin"))
 	assert.Equal(t, "application/json", request.Header.Get("Content-Type"))
 	assert.Empty(t, request.Header.Get("Authorization"))
 	assert.Empty(t, request.Header.Get("X-WEBAUTH-USER"))
-	assert.Equal(t, "grafana_session=grafana-token", request.Header.Get("Cookie"))
+	assert.Empty(t, request.Header.Get("X-Forwarded-Access-Token"))
+	assert.Empty(t, request.Header.Get("X-Forwarded-Authorization"))
+	assert.Empty(t, request.Header.Get("X-Forwarded-Email"))
+	assert.Equal(t, "grafana_session=grafana-token; oauth_code_verifier="+verifier, request.Header.Get("Cookie"))
 	assert.Equal(t, payload, got.body)
 	assert.Equal(t, http.StatusServiceUnavailable, res.Code)
 	assert.Equal(t, "application/problem+json", res.Header().Get("Content-Type"))
 	assert.JSONEq(t, `{"error":"query unavailable"}`, res.Body.String())
 	cookies := res.Result().Cookies()
-	require.Len(t, cookies, 1)
+	require.Len(t, cookies, 2)
 	assert.Equal(t, "grafana_session", cookies[0].Name)
 	assert.Empty(t, cookies[0].Domain)
 	assert.Equal(t, ProxyPath+"/", cookies[0].Path)
 	assert.True(t, cookies[0].HttpOnly)
+	assert.Equal(t, "oauth_code_verifier", cookies[1].Name)
+	assert.Equal(t, verifier, cookies[1].Value)
 }
 
 func TestProxyRedirects(t *testing.T) {

@@ -51,8 +51,6 @@ func RegisterRoutes(group *gin.RouterGroup, upstream string) error {
 			r.SetURL(target)
 			r.Out.URL.Path = strings.TrimRight(target.Path, "/") + strings.TrimPrefix(r.In.URL.Path, ProxyPath)
 			r.Out.URL.RawPath = strings.TrimRight(target.EscapedPath(), "/") + strings.TrimPrefix(r.In.URL.EscapedPath(), ProxyPath)
-			r.SetXForwarded()
-			r.Out.Header.Set("X-Forwarded-Proto", publicScheme(r.In))
 			// Grafana checks Origin against Host; translate only after validating the public origin.
 			if r.In.Header.Get("Origin") != "" {
 				r.Out.Header.Set("Origin", target.Scheme+"://"+target.Host)
@@ -60,11 +58,14 @@ func RegisterRoutes(group *gin.RouterGroup, upstream string) error {
 			r.Out.Header.Del("Authorization")
 			r.Out.Header.Del("Proxy-Authorization")
 			for name := range r.Out.Header {
-				if strings.HasPrefix(strings.ToLower(name), "x-webauth-") ||
-					strings.HasPrefix(strings.ToLower(name), "x-auth-request-") || name == "X-Forwarded-User" {
-					r.Out.Header.Del(name)
+				lower := strings.ToLower(name)
+				if strings.HasPrefix(lower, "x-webauth-") || strings.HasPrefix(lower, "x-auth-request-") ||
+					strings.HasPrefix(lower, "x-forwarded-") {
+					delete(r.Out.Header, name)
 				}
 			}
+			r.SetXForwarded()
+			r.Out.Header.Set("X-Forwarded-Proto", publicScheme(r.In))
 			r.Out.Header.Del("Cookie")
 			for _, cookie := range r.In.Cookies() {
 				if grafanaCookie(cookie.Name) {
@@ -172,7 +173,7 @@ func publicScheme(r *http.Request) string {
 
 // Only Grafana's standard cookies may cross from the shared UI origin to its upstream.
 func grafanaCookie(name string) bool {
-	return strings.HasPrefix(name, "grafana_") || name == "redirect_to" || name == "oauth_state"
+	return strings.HasPrefix(name, "grafana_") || name == "redirect_to" || name == "oauth_state" || name == "oauth_code_verifier"
 }
 
 func proxyPath(value, upstreamPath string) string {
