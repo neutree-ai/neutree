@@ -11,12 +11,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
+	"golang.org/x/sync/errgroup"
 	"k8s.io/klog/v2"
 )
 
@@ -26,8 +28,15 @@ import (
 //
 //	manifest.json        what the client declared
 //	tree/<path>          the files, written in place at their final relative path
+//	pending/<n>          present until file n is created through tus
 //	state/<n>.sha256     resumable hash state of file n
 //	completion.json      the last complete: its phase, progress and outcome
+//
+// Every file in tree/, every pending marker and completion.json are created
+// with the session. Another replica then only ever opens names that exist, or
+// existed, and an open revalidates them on NFS; a name created later could be
+// hidden for up to a minute behind the NFS client's cache of failed lookups.
+// Creating a file through tus removes its marker, which only one request can do.
 //
 // Once published, tree/ and state/ are gone and the manifest and completion
 // record stay until cleanup, so a client polling the session reads the result.
@@ -35,8 +44,12 @@ const (
 	uploadPrefix       = "upload-"
 	uploadManifestName = "manifest.json"
 	uploadTreeDir      = "tree"
+	uploadPendingDir   = "pending"
 	uploadStateDir     = "state"
 	hashStateSuffix    = ".sha256"
+
+	// layoutConcurrency bounds the files created at once for a new session.
+	layoutConcurrency = 16
 
 	// MaxUploadFiles bounds one manifest; a model directory has tens of files.
 	MaxUploadFiles   = 10000
@@ -77,6 +90,10 @@ type UploadManifest struct {
 	Force     bool         `json:"force"`
 	Files     []UploadFile `json:"files"`
 	CreatedAt time.Time    `json:"created_at"`
+	// Precreated says the session's files, markers and completion record were
+	// created with it. Sessions created before that have none of them, and a
+	// file not created yet is missing from tree/.
+	Precreated bool `json:"precreated,omitempty"`
 }
 
 type UploadSession struct {
@@ -185,6 +202,7 @@ func CreateUploadSession(homePath string, m UploadManifest) (*UploadSession, err
 	m.ID = strings.TrimPrefix(filepath.Base(dir), uploadPrefix)
 	m.Name, m.Version = name, version
 	m.CreatedAt = time.Now().UTC()
+	m.Precreated = true
 
 	s := &UploadSession{Manifest: m, dir: dir, home: homePath}
 	if err := s.layout(); err != nil {
@@ -196,17 +214,48 @@ func CreateUploadSession(homePath string, m UploadManifest) (*UploadSession, err
 	return s, nil
 }
 
-// layout creates every parent directory up front, so creating a file never
-// recreates directories of a session deleted meanwhile.
+// layout creates every directory and file the session's reads open, so
+// creating a file never recreates directories of a session deleted meanwhile.
 func (s *UploadSession) layout() error {
-	if err := os.MkdirAll(filepath.Join(s.dir, uploadStateDir), 0o755); err != nil {
-		return errors.Wrap(err, "create upload session")
+	for _, d := range []string{uploadStateDir, uploadPendingDir} {
+		if err := os.MkdirAll(filepath.Join(s.dir, d), 0o755); err != nil {
+			return errors.Wrap(err, "create upload session")
+		}
 	}
 
 	for _, f := range s.Manifest.Files {
 		if err := os.MkdirAll(filepath.Dir(s.dataPath(f.Path)), 0o755); err != nil {
 			return errors.Wrap(err, "create upload session")
 		}
+	}
+
+	g := new(errgroup.Group)
+	g.SetLimit(layoutConcurrency)
+
+	for i, f := range s.Manifest.Files {
+		g.Go(func() error {
+			for _, p := range []string{s.dataPath(f.Path), s.pendingPath(i)} {
+				if err := createEmpty(p); err != nil {
+					return errors.Wrap(err, "create upload session")
+				}
+			}
+
+			return nil
+		})
+	}
+
+	if err := g.Wait(); err != nil {
+		return err
+	}
+
+	// A placeholder Completion reads as no complete yet.
+	placeholder, err := json.Marshal(UploadCompletion{Phase: UploadPhaseUploading})
+	if err != nil {
+		return err
+	}
+
+	if err := writeFileAtomic(s.completionPath(), placeholder); err != nil {
+		return errors.Wrap(err, "create upload session")
 	}
 
 	data, err := json.Marshal(s.Manifest)
@@ -248,6 +297,34 @@ func (s *UploadSession) dataPath(rel string) string {
 	return filepath.Join(s.dir, uploadTreeDir, filepath.FromSlash(rel))
 }
 
+func (s *UploadSession) pendingPath(index int) string {
+	return filepath.Join(s.dir, uploadPendingDir, strconv.Itoa(index))
+}
+
+func createEmpty(p string) error {
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+
+	return f.Close()
+}
+
+// openable reports whether p exists by opening it, which on NFS revalidates a
+// cached name where a stat may answer from the attribute cache.
+func openable(p string) (bool, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+
+		return false, err
+	}
+
+	return true, f.Close()
+}
+
 func (s *UploadSession) hashStatePath(index int) string {
 	return filepath.Join(s.dir, uploadStateDir, fmt.Sprintf("%d%s", index, hashStateSuffix))
 }
@@ -277,6 +354,23 @@ func (s *UploadSession) CreateFile(index int) error {
 	f, err := s.file(index)
 	if err != nil {
 		return err
+	}
+
+	if s.Manifest.Precreated {
+		// The file is already there, empty; removing the marker is what creates
+		// it, and of two requests only one removes it.
+		err := os.Remove(s.pendingPath(index))
+		if err == nil || !os.IsNotExist(err) {
+			return err
+		}
+
+		if ok, err := openable(filepath.Join(s.dir, uploadManifestName)); err != nil {
+			return err
+		} else if !ok {
+			return errors.Wrapf(ErrUploadNotFound, "%s", s.Manifest.ID)
+		}
+
+		return errors.Wrapf(ErrUploadFileExists, "%s", f.Path)
 	}
 
 	out, err := os.OpenFile(s.dataPath(f.Path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
@@ -318,7 +412,14 @@ func (s *UploadSession) FileOffset(index int) (int64, bool, error) {
 		return 0, false, err
 	}
 
-	return info.Size(), true, nil
+	// Data is only written to a created file.
+	if !s.Manifest.Precreated || info.Size() > 0 {
+		return info.Size(), true, nil
+	}
+
+	pending, err := openable(s.pendingPath(index))
+
+	return 0, !pending, err
 }
 
 // Status reports every file's progress, for a client resuming after a reload.

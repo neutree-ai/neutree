@@ -88,7 +88,8 @@ func (s *UploadSession) completionPath() string {
 	return filepath.Join(s.dir, uploadCompletionName)
 }
 
-// Completion reads the session's completion record; nil if it was never completed.
+// Completion reads the session's completion record; nil if it was never
+// completed. A new session's placeholder record reads as nil too.
 func (s *UploadSession) Completion() (*UploadCompletion, error) {
 	data, err := os.ReadFile(s.completionPath())
 	if err != nil {
@@ -102,6 +103,10 @@ func (s *UploadSession) Completion() (*UploadCompletion, error) {
 	var rec UploadCompletion
 	if err := json.Unmarshal(data, &rec); err != nil {
 		return nil, errors.Wrapf(err, "read completion of upload %s", s.Manifest.ID)
+	}
+
+	if rec.Phase == "" || rec.Phase == UploadPhaseUploading {
+		return nil, nil
 	}
 
 	return &rec, nil
@@ -314,8 +319,10 @@ func (c *Completion) run(ctx context.Context, beforePublish func() error) (*Uplo
 
 	result.Model = meta
 
-	if err := os.RemoveAll(filepath.Join(s.dir, uploadStateDir)); err != nil {
-		klog.Warningf("upload %s: failed to remove its hash state: %v", m.ID, err)
+	for _, d := range []string{uploadStateDir, uploadPendingDir} {
+		if err := os.RemoveAll(filepath.Join(s.dir, d)); err != nil {
+			klog.Warningf("upload %s: failed to remove its %s directory: %v", m.ID, d, err)
+		}
 	}
 
 	return result, nil

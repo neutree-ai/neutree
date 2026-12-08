@@ -276,6 +276,64 @@ func uploadWhole(t *testing.T, srv *httptest.Server, id string, f uploadFixture,
 	}
 }
 
+// The session as one replica created it reads the same on another, before
+// any file is created, once some are, and once a complete starts there.
+func TestUpload_SessionReadsOnAnotherReplica(t *testing.T) {
+	leases := lease.NewClient(lease.NewInMemory())
+	store := newUploadStore(t, v1.BentoMLModelRegistryType)
+	srvA, _ := store.serve(t, leases)
+	srvB, _ := store.serve(t, leases)
+
+	f := newFixture()
+	id := createSession(t, srvA, f.createBody("m", "v1", false))
+
+	resp, out := doJSON(t, http.MethodGet, srvB.URL+uploadsPath+"/"+id, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, string(bentoml.UploadPhaseUploading), out["phase"])
+	assert.NotContains(t, out, "completion", "the placeholder record is not reported")
+
+	files, _ := out["files"].([]any)
+	require.Len(t, files, len(f.paths))
+
+	for _, file := range files {
+		assert.Equal(t, false, file.(map[string]any)["created"])
+	}
+
+	created := tusCreate(t, srvA, id, "config.json", len(f.data["config.json"]))
+	require.Equal(t, http.StatusCreated, created.StatusCode)
+	assert.Equal(t, 0, tusHead(t, srvB.URL+created.Header.Get("Location")))
+
+	uploadWhole(t, srvB, id, f, "config.json")
+	patch := tusPatch(t, srvB.URL+created.Header.Get("Location"), 0, f.data["config.json"])
+	require.Equal(t, http.StatusNoContent, patch.StatusCode)
+
+	out = completeUpload(t, srvA, id, "")
+	assert.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"], out)
+
+	resp, out = doJSON(t, http.MethodGet, srvB.URL+uploadsPath+"/"+id, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"])
+}
+
+// A session created by an earlier version of the server is uploaded and
+// completed as before.
+func TestUpload_SessionFromEarlierVersion(t *testing.T) {
+	srv, store := setupUploads(t, v1.BentoMLModelRegistryType)
+	f := newFixture()
+	id := createSession(t, srv, f.createBody("m", "v1", false))
+	earlierLayout(t, store.home, id)
+
+	resp, out := doJSON(t, http.MethodGet, srv.URL+uploadsPath+"/"+id, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, string(bentoml.UploadPhaseUploading), out["phase"])
+
+	uploadWhole(t, srv, id, f, "")
+
+	out = completeUpload(t, srv, id, "")
+	assert.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"], out)
+	assert.DirExists(t, bentoml.ModelDir(store.home, "m", "v1"))
+}
+
 func TestUpload_EndToEnd(t *testing.T) {
 	srv, store := setupUploads(t, v1.BentoMLModelRegistryType)
 	f := newFixture()
@@ -391,10 +449,61 @@ func TestUpload_ForceAtComplete(t *testing.T) {
 	require.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"], out)
 }
 
+// earlierLayout rewrites session id as an earlier version of the server
+// created it: no files, markers or completion record until they are needed.
+func earlierLayout(t *testing.T, home, id string) {
+	t.Helper()
+
+	dir := filepath.Join(home, ".staging", "upload-"+id)
+	manifestPath := filepath.Join(dir, "manifest.json")
+
+	data, err := os.ReadFile(manifestPath)
+	require.NoError(t, err)
+
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(data, &m))
+	require.Equal(t, true, m["precreated"])
+	delete(m, "precreated")
+
+	data, err = json.Marshal(m)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(manifestPath, data, 0o644))
+
+	require.NoError(t, os.RemoveAll(filepath.Join(dir, "pending")))
+	require.NoError(t, os.Remove(filepath.Join(dir, "completion.json")))
+
+	files, _ := m["files"].([]any)
+	for _, f := range files {
+		require.NoError(t, os.Remove(filepath.Join(dir, "tree", filepath.FromSlash(f.(map[string]any)["path"].(string)))))
+	}
+}
+
+// Both layouts keep the tus contract: a file is found only once created, and
+// created once.
 func TestUpload_TusCreateValidatesAgainstManifest(t *testing.T) {
-	srv, _ := setupUploads(t, v1.BentoMLModelRegistryType)
+	for _, layout := range []string{"current", "earlier"} {
+		t.Run(layout, func(t *testing.T) {
+			testTusCreateValidatesAgainstManifest(t, layout == "earlier")
+		})
+	}
+}
+
+func testTusCreateValidatesAgainstManifest(t *testing.T, earlier bool) {
+	srv, store := setupUploads(t, v1.BentoMLModelRegistryType)
 	f := newFixture()
 	id := createSession(t, srv, f.createBody("m", "v1", false))
+
+	if earlier {
+		earlierLayout(t, store.home, id)
+	}
+
+	head, err := http.NewRequest(http.MethodHead, srv.URL+uploadsPath+"/"+id+"/files/0", nil)
+	require.NoError(t, err)
+	head.Header.Set("Tus-Resumable", "1.0.0")
+	headResp, err := http.DefaultClient.Do(head)
+	require.NoError(t, err)
+	headResp.Body.Close()
+	assert.Equal(t, http.StatusNotFound, headResp.StatusCode, "HEAD of a file not created yet")
 
 	resp := tusCreate(t, srv, id, "not-listed.bin", 3)
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode, "a file outside the manifest")
