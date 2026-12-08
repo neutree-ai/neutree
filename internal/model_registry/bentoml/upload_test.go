@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -346,4 +347,158 @@ func TestUploadSession_Delete(t *testing.T) {
 	assert.Empty(t, entries, "nothing is left in .staging")
 
 	assert.ErrorIs(t, s.Delete(), ErrUploadNotFound)
+}
+
+// names lists every path under dir, relative to it.
+func names(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+
+	out := map[string]bool{}
+	require.NoError(t, filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		rel, err := filepath.Rel(dir, p)
+		out[rel] = true
+
+		return err
+	}))
+
+	return out
+}
+
+// A new session holds every name a status, HEAD or PATCH opens from the start:
+// uploading and starting a complete create none of them, they only remove
+// pending markers and replace files in place. On NFS a name created later can
+// stay hidden behind another client's cache of failed lookups.
+func TestUploadSession_ReadPathsArePrecreated(t *testing.T) {
+	home := t.TempDir()
+	files := uploadModel(t)
+
+	s, err := CreateUploadSession(home, manifestOf(files, "m", "v1", false))
+	require.NoError(t, err)
+	assert.True(t, s.Manifest.Precreated)
+
+	before := names(t, s.dir)
+
+	for i, f := range s.Manifest.Files {
+		assert.True(t, before[filepath.Join(uploadTreeDir, filepath.FromSlash(f.Path))], f.Path)
+		assert.True(t, before[filepath.Join(uploadPendingDir, strconv.Itoa(i))], f.Path)
+	}
+
+	assert.True(t, before[uploadCompletionName])
+
+	rec, err := s.Completion()
+	require.NoError(t, err)
+	assert.Nil(t, rec, "the placeholder reads as no complete yet")
+
+	status, err := s.Status()
+	require.NoError(t, err)
+
+	for _, f := range status {
+		assert.False(t, f.Created, f.Path)
+		assert.False(t, f.Complete, "%s, even when empty", f.Path)
+	}
+
+	writeAll(t, s, files)
+
+	_, err = s.BeginComplete("host/a", false)
+	require.NoError(t, err)
+
+	for name := range names(t, s.dir) {
+		if filepath.Dir(name) == uploadStateDir {
+			continue // hash state only costs a read-back when it is not seen
+		}
+
+		assert.True(t, before[name], "%s was created after the session", name)
+	}
+
+	status, err = s.Status()
+	require.NoError(t, err)
+
+	for _, f := range status {
+		assert.True(t, f.Created && f.Complete, f.Path)
+	}
+}
+
+func TestUploadSession_CreateFileOncePrecreated(t *testing.T) {
+	home := t.TempDir()
+
+	s, err := CreateUploadSession(home, UploadManifest{Name: "m", Version: "v1", Files: []UploadFile{
+		{Path: "d/a.bin", Size: 1}, {Path: "empty", Size: 0},
+	}})
+	require.NoError(t, err)
+
+	offset, created, err := s.FileOffset(1)
+	require.NoError(t, err)
+	assert.False(t, created)
+	assert.Zero(t, offset)
+
+	require.NoError(t, s.CreateFile(1))
+	assert.ErrorIs(t, s.CreateFile(1), ErrUploadFileExists)
+
+	_, created, err = s.FileOffset(1)
+	require.NoError(t, err)
+	assert.True(t, created, "an empty file is complete once created")
+
+	require.NoError(t, s.Delete())
+	assert.ErrorIs(t, s.CreateFile(0), ErrUploadNotFound)
+}
+
+// toEarlierLayout turns s into a session as an earlier version created it: no
+// placeholder record, no markers, and no file before it is created.
+func toEarlierLayout(t *testing.T, s *UploadSession) *UploadSession {
+	t.Helper()
+
+	for _, f := range s.Manifest.Files {
+		require.NoError(t, os.Remove(s.dataPath(f.Path)))
+	}
+
+	require.NoError(t, os.RemoveAll(filepath.Join(s.dir, uploadPendingDir)))
+	require.NoError(t, os.Remove(s.completionPath()))
+
+	s.Manifest.Precreated = false
+	data, err := json.Marshal(s.Manifest)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "precreated")
+	require.NoError(t, os.WriteFile(filepath.Join(s.dir, uploadManifestName), data, 0o644))
+
+	opened, err := OpenUploadSession(s.home, s.Manifest.ID)
+	require.NoError(t, err)
+
+	return opened
+}
+
+func TestUploadSession_EarlierLayout(t *testing.T) {
+	home := t.TempDir()
+	files := uploadModel(t)
+
+	s, err := CreateUploadSession(home, manifestOf(files, "m", "v1", false))
+	require.NoError(t, err)
+
+	s = toEarlierLayout(t, s)
+	require.False(t, s.Manifest.Precreated)
+
+	rec, err := s.Completion()
+	require.NoError(t, err)
+	assert.Nil(t, rec)
+
+	status, err := s.Status()
+	require.NoError(t, err)
+
+	for _, f := range status {
+		assert.False(t, f.Created, f.Path)
+	}
+
+	require.NoError(t, s.CreateFile(0))
+	assert.ErrorIs(t, s.CreateFile(0), ErrUploadFileExists)
+	require.NoError(t, os.Remove(s.dataPath(s.Manifest.Files[0].Path)))
+
+	writeAll(t, s, files)
+
+	result, err := complete(s, false)
+	require.NoError(t, err)
+	assert.NotNil(t, result.Model)
+	assert.DirExists(t, ModelDir(home, "m", "v1"))
 }
