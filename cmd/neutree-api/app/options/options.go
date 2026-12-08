@@ -5,12 +5,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/pflag"
-	"k8s.io/klog"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/routes"
-	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/internal/version"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
@@ -90,14 +88,6 @@ func (o *Options) Config() (*config.APIConfig, error) {
 		JwtSecret: o.Storage.JwtSecret,
 	}
 
-	// The Grafana panel will be embedded in the UI, so we need to try converting it to an externally accessible address.
-	grafanaExternalURL, err := util.GetExternalAccessUrl(o.External.GrafanaURL)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get grafana external url: %w", err)
-	}
-
-	klog.Infof("Transformed grafana external url: %s", grafanaExternalURL)
-
 	return &config.APIConfig{
 		Storage:    s,
 		GinEngine:  engine,
@@ -116,7 +106,7 @@ func (o *Options) Config() (*config.APIConfig, error) {
 
 		StorageAccessURL: o.Storage.AccessURL,
 		AuthEndpoint:     o.External.AuthEndpoint,
-		GrafanaURL:       grafanaExternalURL,
+		GrafanaURL:       o.External.GrafanaURL,
 		AITraceStoreURL:  o.External.AITraceStoreURL,
 		MetricsURL:       o.External.MetricsURL,
 		Version:          version.Get().AppVersion,

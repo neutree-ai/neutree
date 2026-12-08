@@ -1,11 +1,52 @@
 package app
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
+	"github.com/neutree-ai/neutree/internal/middleware"
 )
+
+func TestGrafanaProxyDoesNotRequireNeutreeAuthentication(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	router := gin.New()
+	_, err := NewBuilder().WithConfig(&config.APIConfig{
+		GinEngine:    router,
+		AuthConfig:   middleware.AuthConfig{JwtSecret: "test-secret"},
+		StaticConfig: &config.StaticConfig{Dir: t.TempDir()},
+		AuthEndpoint: "http://auth:9999",
+		GrafanaURL:   upstream.URL,
+	}).Build()
+	require.NoError(t, err)
+	server := httptest.NewServer(router)
+	defer server.Close()
+	for _, tc := range []struct {
+		method string
+		path   string
+		status int
+	}{
+		{http.MethodGet, "/api/v1/grafana/d/overview", http.StatusNoContent},
+		{http.MethodGet, "/api/v1/system/info", http.StatusUnauthorized},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, server.URL+tc.path, nil)
+			require.NoError(t, err)
+			res, err := server.Client().Do(req)
+			require.NoError(t, err)
+			defer res.Body.Close()
+			assert.Equal(t, tc.status, res.StatusCode)
+		})
+	}
+}
 
 func TestNewBuilder(t *testing.T) {
 	builder := NewBuilder()

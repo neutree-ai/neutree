@@ -1,22 +1,19 @@
 package system
 
 import (
-	"fmt"
 	"net/http"
-	"net/url"
-	"strings"
 
 	"github.com/gin-gonic/gin"
-	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/internal/middleware"
+	"github.com/neutree-ai/neutree/internal/routes/grafana"
 	"github.com/neutree-ai/neutree/pkg/clustercache"
 )
 
 // Dependencies defines the dependencies for system handlers
 type Dependencies struct {
 	ClusterCacheProviders *clustercache.Providers
-	// GrafanaURL is the URL to the Grafana instance for monitoring
+	// GrafanaURL is the server-side upstream, never returned to the browser.
 	GrafanaURL string
 	// Version is the application version
 	Version string
@@ -57,34 +54,9 @@ func handleSystemInfo(deps *Dependencies) gin.HandlerFunc {
 
 		// Add Grafana URL if configured
 		if deps.GrafanaURL != "" {
-			// Validate and clean the URL
-			if grafanaURL, err := validateAndCleanURL(deps.GrafanaURL); err == nil {
-				info.GrafanaURL = grafanaURL
-			} else {
-				klog.Warningf("Invalid Grafana URL configured: %v", err)
-			}
+			info.GrafanaURL = grafana.ProxyPath
 		}
 
 		c.JSON(http.StatusOK, info)
 	}
-}
-
-// validateAndCleanURL validates and cleans a URL string
-func validateAndCleanURL(rawURL string) (string, error) {
-	// Ensure the URL starts with http:// or https://
-	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
-		return "", fmt.Errorf("URL must start with http:// or https://: %s", rawURL)
-	}
-
-	// Parse the URL to validate it
-	parsedURL, err := url.Parse(rawURL)
-	if err != nil {
-		return "", err
-	}
-
-	// Clean up the URL (remove trailing slashes, etc.)
-	cleanURL := parsedURL.String()
-	cleanURL = strings.TrimSuffix(cleanURL, "/")
-
-	return cleanURL, nil
 }
