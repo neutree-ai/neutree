@@ -23,13 +23,13 @@ func TestControlPlanePeakWithoutNewNodeAgentFields(t *testing.T) {
 		{"no agent or memory label", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			status, devices, metadata, err := transformKubernetesNodeResources(resourceparser.KubernetesNodeResourceContext{
+			status, devices, err := transformKubernetesNodeResources(resourceparser.KubernetesNodeResourceContext{
 				AllocatableResources: quantities, AvailableResources: quantities,
 				Labels:      map[string]string{plugin.NvidiaGPUKubernetesNodeSelectorKey: product, plugin.NvidiaGPUMemoryNodeLabelKey: tc.memory},
 				Annotations: map[string]string{resourceparser.NeutreeAcceleratorDevicesAnnotation: tc.annotation},
 			}, map[string]resourceparser.ResourceParser{"nvidia_gpu": &plugin.GPUResourceParser{}})
 			require.NoError(t, err)
-			result := buildClusterResourcesFromResourceNodes([]ResourceNode{{ID: "node", Status: &v1.NodeResourceStatus{ResourceStatus: *status, Devices: devices}, AcceleratorMetadata: metadata}})
+			result := buildClusterResourcesFromResourceNodes([]ResourceNode{{ID: "node", Status: &v1.NodeResourceStatus{ResourceStatus: *status, Devices: devices}}})
 			spec := result.AcceleratorMetadata[v1.AcceleratorTypeNVIDIAGPU].Products[product]
 			require.NotNil(t, spec.PeakFP16TFLOPS)
 			require.Equal(t, 119.5, *spec.PeakFP16TFLOPS)

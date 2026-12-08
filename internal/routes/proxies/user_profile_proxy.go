@@ -50,6 +50,7 @@ func RegisterUserProfileRoutes(group *gin.RouterGroup, middlewares []gin.Handler
 
 	deletionValidation := middleware.DeletionValidation(
 		storage.USER_PROFILE_TABLE,
+		deletionTarget(deps.StorageAccessURL, storage.USER_PROFILE_TABLE, "user profile"),
 		validateUserProfileDeletion(deps.Storage),
 	)
 	handler := CreateStructProxyHandler[v1.UserProfile](proxyGroup, deps, storage.USER_PROFILE_TABLE)

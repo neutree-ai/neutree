@@ -38,6 +38,7 @@ func RegisterModelRegistryRoutes(group *gin.RouterGroup, middlewares []gin.Handl
 
 	deletionValidation := middleware.DeletionValidation(
 		storage.MODEL_REGISTRY_TABLE,
+		deletionTarget(deps.StorageAccessURL, storage.MODEL_REGISTRY_TABLE, "model registry"),
 		validateModelRegistryDeletion(deps.Storage),
 	)
 	handler := CreateStructProxyHandler[v1.ModelRegistry](proxyGroup, deps, storage.MODEL_REGISTRY_TABLE)

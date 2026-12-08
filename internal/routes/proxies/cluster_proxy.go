@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	clustervalidation "github.com/neutree-ai/neutree/internal/cluster/validation"
@@ -82,7 +81,12 @@ func validateClusterRequest(s storage.Storage, cacheProviders *clustercache.Prov
 		}
 
 		if input.Operation == clusterValidationSoftDelete {
-			if err := validateClusterSoftDelete(s, input); err != nil {
+			workspace, name, ok := deletionTarget(storageURL, storage.CLUSTERS_TABLE, "cluster")(c)
+			if !ok {
+				return
+			}
+
+			if err := validateClusterDeletion(s)(workspace, name); err != nil {
 				writeClusterDeletionError(c, err)
 
 				return
@@ -231,8 +235,7 @@ func prepareClusterValidationInput(c *gin.Context, storageURL string, input *Val
 	if err != nil {
 		var lookupErr *targetLookupError
 		if errors.As(err, &lookupErr) {
-			klog.Warningf("Failed to read the cluster a PATCH targets: %v", err)
-			return lookupErr.validationError()
+			return callerLookupValidationError(err)
 		}
 
 		return clusterPatchValidationResolutionError(err)
@@ -302,14 +305,6 @@ func buildPostgrestClusterPatchValidationNew(current *v1.Cluster, body []byte) (
 	}
 
 	return &next, nil
-}
-
-func validateClusterSoftDelete(s storage.Storage, input *ValidationInput[v1.Cluster]) error {
-	if input.Patch.Metadata == nil || input.Patch.Metadata.Name == "" {
-		return nil
-	}
-
-	return validateClusterDeletion(s)(input.Patch.Metadata.Workspace, input.Patch.Metadata.Name)
 }
 
 func writeClusterDeletionError(c *gin.Context, err error) {

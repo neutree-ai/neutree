@@ -273,6 +273,339 @@ func TestClusterPatchValidationOnlyResolvesRowsVisibleToCaller(t *testing.T) {
 	}
 }
 
+// servePatchAs serves one PATCH, sent with the authorization header, through the
+// routes register installs.
+func servePatchAs(
+	register func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *Dependencies),
+	middlewares []gin.HandlerFunc, authorization string, deps *Dependencies, path, body string,
+) *closeNotifyRecorder {
+	router := gin.New()
+	register(router.Group("/api/v1"), middlewares, deps)
+
+	req := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", authorization)
+
+	recorder := newCloseNotifyRecorder()
+	router.ServeHTTP(recorder, req)
+
+	return recorder
+}
+
+func TestEndpointPatchOnlyResolvesRowsVisibleToCaller(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	endpoint := func(id int, workspace string) map[string]interface{} {
+		return map[string]interface{}{
+			"id":       id,
+			"metadata": map[string]interface{}{"name": "x", "workspace": workspace},
+			"spec": map[string]interface{}{
+				"cluster": "c",
+				"engine":  map[string]interface{}{"engine": "vllm", "version": "v0.1"},
+			},
+		}
+	}
+
+	tests := []struct {
+		name        string
+		rows        []map[string]interface{}
+		path        string
+		wantStatus  int
+		wantCode    string
+		wantPatched bool
+	}{
+		{
+			name:        "a hidden row with the same name does not block the visible one",
+			rows:        []map[string]interface{}{endpoint(1, "a"), endpoint(2, "b")},
+			path:        "/api/v1/endpoints?metadata->>name=eq.x",
+			wantStatus:  http.StatusNoContent,
+			wantPatched: true,
+		},
+		{
+			name:       "a row the caller cannot see is not found",
+			rows:       []map[string]interface{}{endpoint(2, "b")},
+			path:       "/api/v1/endpoints?metadata->>name=eq.x",
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "10221",
+		},
+		{
+			name:       "more than one visible row is refused",
+			rows:       []map[string]interface{}{endpoint(1, "a"), endpoint(3, "a")},
+			path:       "/api/v1/endpoints?metadata->>name=eq.x",
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ambiguousTargetCode,
+		},
+		{
+			name:       "a PATCH without filters is refused",
+			rows:       []map[string]interface{}{endpoint(1, "a")},
+			path:       "/api/v1/endpoints",
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "10221",
+		},
+	}
+
+	for _, auth := range callerAuths {
+		for _, tt := range tests {
+			t.Run(auth.name+"/"+tt.name, func(t *testing.T) {
+				// Strict: any service-role read fails the test.
+				storageMock := storageMocks.NewMockStorage(t)
+
+				fake := &fakeRLSPostgrest{rows: tt.rows}
+				upstream := fake.serve(t)
+
+				recorder := servePatchAs(RegisterEndpointRoutes, auth.middlewares, auth.header,
+					&Dependencies{StorageAccessURL: upstream.URL, Storage: storageMock},
+					tt.path, `{"metadata":{"name":"x","labels":{"k":"v"}}}`)
+
+				require.Equal(t, tt.wantStatus, recorder.ResponseRecorder.Code, recorder.Body.String())
+				assert.Equal(t, tt.wantPatched, fake.patched.Load() == 1)
+
+				if tt.wantCode != "" {
+					assert.Contains(t, recorder.Body.String(), `"code":"`+tt.wantCode+`"`)
+				}
+			})
+		}
+	}
+}
+
+// namesOnly matches storage filters that name the resolved row and never the
+// decoy the request body names.
+func namesOnly(want string) interface{} {
+	return mock.MatchedBy(func(filters []storage.Filter) bool {
+		named := false
+
+		for _, f := range filters {
+			if f.Value == "decoy" || f.Value == "b" {
+				return false
+			}
+
+			if f.Value == want {
+				named = true
+			}
+		}
+
+		return named
+	})
+}
+
+// A soft delete reports the dependents of the row the caller targets and can
+// see, never of a row the request body names.
+func TestSoftDeleteChecksOnlyTargetsVisibleToCaller(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	row := func(id int, workspace string) map[string]interface{} {
+		return map[string]interface{}{
+			"id":       id,
+			"metadata": map[string]interface{}{"name": "x", "workspace": workspace},
+		}
+	}
+
+	resources := []struct {
+		table    string
+		register func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *Dependencies)
+		// blocked sets up the service-role counts that block deleting row x in
+		// workspace a, and returns the code that reports it.
+		blocked func(m *storageMocks.MockStorage) string
+	}{
+		{
+			table:    "workspaces",
+			register: RegisterWorkspaceRoutes,
+			blocked: func(m *storageMocks.MockStorage) string {
+				m.On("Count", mock.Anything, namesOnly("x")).Return(1, nil)
+				m.On("ListModelRegistry", mock.Anything).Return(nil, nil)
+
+				return "10125"
+			},
+		},
+		{
+			table:    "clusters",
+			register: RegisterClusterRoutes,
+			blocked: func(m *storageMocks.MockStorage) string {
+				m.On("Count", storage.ENDPOINT_TABLE, clusterEndpointReferenceFilters("a", "x")).Return(1, nil)
+
+				return "10126"
+			},
+		},
+		{
+			table:    "image_registries",
+			register: RegisterImageRegistryRoutes,
+			blocked: func(m *storageMocks.MockStorage) string {
+				m.On("Count", storage.CLUSTERS_TABLE, namesOnly("x")).Return(1, nil)
+
+				return "10127"
+			},
+		},
+		{
+			table:    "model_registries",
+			register: RegisterModelRegistryRoutes,
+			blocked: func(m *storageMocks.MockStorage) string {
+				m.On("Count", storage.ENDPOINT_TABLE, namesOnly("x")).Return(1, nil)
+
+				return "10128"
+			},
+		},
+		{
+			table:    "roles",
+			register: RegisterRoleRoutes,
+			blocked: func(m *storageMocks.MockStorage) string {
+				m.On("Count", storage.ROLE_ASSIGNMENT_TABLE, namesOnly("x")).Return(1, nil)
+
+				return "10129"
+			},
+		},
+		{
+			table:    "user_profiles",
+			register: RegisterUserProfileRoutes,
+			blocked: func(m *storageMocks.MockStorage) string {
+				m.On("ListUserProfile", mock.MatchedBy(func(o storage.ListOption) bool {
+					return len(o.Filters) == 1 && o.Filters[0].Value == "x"
+				})).Return([]v1.UserProfile{{ID: "u-x"}}, nil)
+				m.On("Count", storage.ROLE_ASSIGNMENT_TABLE, mock.Anything).Return(1, nil)
+
+				return "10130"
+			},
+		},
+	}
+
+	// The body names a row in a workspace the caller cannot see.
+	const body = `{"metadata":{"name":"decoy","workspace":"b","deletion_timestamp":"2026-08-10T00:00:00Z"}}`
+
+	tests := []struct {
+		name       string
+		rows       []map[string]interface{}
+		path       string
+		failLookup bool
+		blocked    bool
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "the visible target's dependents are reported",
+			rows:       []map[string]interface{}{row(1, "a"), row(2, "b")},
+			path:       "?id=eq.1",
+			blocked:    true,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "a target the caller cannot see is not found",
+			rows:       []map[string]interface{}{row(2, "b")},
+			path:       "?id=eq.-1",
+			wantStatus: http.StatusNotFound,
+			wantCode:   targetNotFoundCode,
+		},
+		{
+			name:       "more than one visible target is refused",
+			rows:       []map[string]interface{}{row(1, "a"), row(3, "a")},
+			path:       "?metadata->>name=eq.x",
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ambiguousTargetCode,
+		},
+		{
+			name:       "a soft delete without filters is refused",
+			rows:       []map[string]interface{}{row(1, "a")},
+			path:       "",
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ambiguousTargetCode,
+		},
+		{
+			name:       "a failed lookup is not forwarded",
+			path:       "?id=eq.1",
+			failLookup: true,
+			wantStatus: http.StatusBadGateway,
+			wantCode:   targetLookupFailedCode,
+		},
+	}
+
+	for _, resource := range resources {
+		for _, auth := range callerAuths {
+			for _, tt := range tests {
+				t.Run(resource.table+"/"+auth.name+"/"+tt.name, func(t *testing.T) {
+					// Strict: a service-role read the case does not expect fails the test.
+					storageMock := storageMocks.NewMockStorage(t)
+
+					wantCode := tt.wantCode
+					if tt.blocked {
+						wantCode = resource.blocked(storageMock)
+					}
+
+					fake := &fakeRLSPostgrest{rows: tt.rows, failLookup: tt.failLookup}
+					upstream := fake.serve(t)
+
+					recorder := servePatchAs(resource.register, auth.middlewares, auth.header,
+						&Dependencies{StorageAccessURL: upstream.URL, Storage: storageMock},
+						"/api/v1/"+resource.table+tt.path, body)
+
+					require.Equal(t, tt.wantStatus, recorder.ResponseRecorder.Code, recorder.Body.String())
+					assert.Contains(t, recorder.Body.String(), `"code":"`+wantCode+`"`)
+					assert.NotContains(t, recorder.Body.String(), "decoy")
+					assert.Zero(t, fake.patched.Load())
+				})
+			}
+		}
+	}
+}
+
+// The built-in registry guard judges the registry the caller targets and can
+// see, whatever the body names.
+func TestBuiltinRegistryGuardOnlyResolvesRowsVisibleToCaller(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	builtin := func(id int, workspace string) map[string]interface{} {
+		return map[string]interface{}{
+			"id": id,
+			"metadata": map[string]interface{}{
+				"name": "public-hugging-face", "workspace": workspace,
+				"annotations": map[string]interface{}{v1.BuiltinAnnotationKey: v1.BuiltinAnnotationValue},
+			},
+			"spec": map[string]interface{}{"type": "hugging-face", "url": "https://huggingface.co"},
+		}
+	}
+
+	tests := []struct {
+		name        string
+		rows        []map[string]interface{}
+		body        string
+		wantStatus  int
+		wantPatched bool
+	}{
+		{
+			name:       "a body without metadata cannot slip past the guard",
+			rows:       []map[string]interface{}{builtin(1, "a")},
+			body:       `{"spec":{"url":"https://mirror.example"}}`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:        "a built-in registry the caller cannot see is not reported",
+			rows:        []map[string]interface{}{builtin(2, "b")},
+			body:        `{"metadata":{"name":"public-hugging-face","workspace":"b"},"spec":{"url":"https://mirror.example"}}`,
+			wantStatus:  http.StatusNoContent,
+			wantPatched: true,
+		},
+	}
+
+	for _, auth := range callerAuths {
+		for _, tt := range tests {
+			t.Run(auth.name+"/"+tt.name, func(t *testing.T) {
+				storageMock := storageMocks.NewMockStorage(t)
+
+				fake := &fakeRLSPostgrest{rows: tt.rows}
+				upstream := fake.serve(t)
+
+				recorder := servePatchAs(RegisterModelRegistryRoutes, auth.middlewares, auth.header,
+					&Dependencies{StorageAccessURL: upstream.URL, Storage: storageMock},
+					"/api/v1/model_registries?id=eq.1", tt.body)
+
+				require.Equal(t, tt.wantStatus, recorder.ResponseRecorder.Code, recorder.Body.String())
+				assert.Equal(t, tt.wantPatched, fake.patched.Load() == 1)
+
+				if !tt.wantPatched {
+					assert.Contains(t, recorder.Body.String(), builtinRegistryImmutableCode)
+				}
+			})
+		}
+	}
+}
+
 // A PATCH whose target cannot be read must not be forwarded: without the
 // stored row the backfill would erase masked fields.
 func TestPatchIsNotForwardedWhenTargetLookupFails(t *testing.T) {
@@ -289,6 +622,12 @@ func TestPatchIsNotForwardedWhenTargetLookupFails(t *testing.T) {
 			register: RegisterLogSinkRoutes,
 			path:     "/api/v1/log_sinks?id=eq.1",
 			body:     `{"spec":{"type":"victorialogs","victorialogs":{"url":"https://vl.example.com","auth":{"type":"basic","username":"writer"}}}}`,
+		},
+		{
+			name:     "endpoint target",
+			register: RegisterEndpointRoutes,
+			path:     "/api/v1/endpoints?id=eq.1",
+			body:     `{"metadata":{"name":"x","labels":{"k":"v"}}}`,
 		},
 		{
 			name:     "cluster target",

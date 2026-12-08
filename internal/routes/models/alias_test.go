@@ -202,7 +202,7 @@ func TestPatchModel_SetsAlias(t *testing.T) {
 	// written to at all, so the physical name, version and stored path a running
 	// deployment resolves against cannot have moved.
 	mockRegistry.AssertNotCalled(t, "SetManualModelInfo", mock.Anything, mock.Anything, mock.Anything)
-	mockRegistry.AssertNotCalled(t, "ImportModel", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	mockRegistry.AssertNotCalled(t, "ImportModel", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	mockRegistry.AssertNotCalled(t, "DeleteModel", mock.Anything, mock.Anything)
 	mockRegistry.AssertNotCalled(t, "GetModelPath", mock.Anything, mock.Anything)
 

@@ -2,8 +2,10 @@ package proxies
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -412,4 +414,160 @@ func TestRegisteredRoutesRejectMaskedFieldQueriesBeforeValidators(t *testing.T) 
 			})
 		}
 	}
+}
+
+// csvUpstream answers like PostgREST: CSV when the Accept header asks for it,
+// JSON otherwise. It records the Accept header it last received.
+func csvUpstream(t *testing.T, called *atomic.Int32, accept *atomic.Value, alwaysCSV bool) *httptest.Server {
+	t.Helper()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called.Add(1)
+		accept.Store(r.Header.Get("Accept"))
+
+		body := `[{"id":7,"spec":{"type":"victorialogs"}}]`
+		contentType := "application/json; charset=utf-8"
+
+		if alwaysCSV || strings.Contains(r.Header.Get("Accept"), "text/csv") {
+			body = "id,spec\n7,\"{\"\"type\"\": \"\"victorialogs\"\"}\"\n"
+			contentType = "text/csv; charset=utf-8"
+		}
+
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+
+	return server
+}
+
+// serveOverHTTP runs a GET through the struct proxy behind a real HTTP server,
+// so a stale Content-Length shows up as it does for a client.
+func serveOverHTTP(t *testing.T, upstreamURL, accept string) (*http.Response, []byte) {
+	t.Helper()
+
+	router := gin.New()
+	router.GET("/api/v1/resource", structHandler[v1.LogSink](storage.LOG_SINK_TABLE)(router, &Dependencies{
+		StorageAccessURL: upstreamURL,
+	}))
+
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/api/v1/resource", nil)
+	require.NoError(t, err)
+
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	return resp, body
+}
+
+// Masking only understands JSON, so any other representation of a resource
+// with masked fields is refused before it is requested.
+func TestMaskedResourceOnlyServesJSON(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name       string
+		accept     string
+		wantStatus int
+		// wantForwarded is the Accept header PostgREST receives.
+		wantForwarded string
+	}{
+		{name: "no accept header", accept: "", wantStatus: http.StatusOK, wantForwarded: ""},
+		{name: "any", accept: "*/*", wantStatus: http.StatusOK, wantForwarded: "application/json"},
+		{name: "json", accept: "application/json", wantStatus: http.StatusOK, wantForwarded: "application/json"},
+		{
+			name: "json with charset", accept: "application/json; charset=utf-8",
+			wantStatus: http.StatusOK, wantForwarded: "application/json; charset=utf-8",
+		},
+		{
+			name: "single object", accept: "application/vnd.pgrst.object+json",
+			wantStatus: http.StatusOK, wantForwarded: "application/vnd.pgrst.object+json",
+		},
+		{
+			name: "array", accept: "application/vnd.pgrst.array+json",
+			wantStatus: http.StatusOK, wantForwarded: "application/vnd.pgrst.array+json",
+		},
+		{
+			name: "csv preferred but json acceptable", accept: "text/csv, application/json;q=0.5",
+			wantStatus: http.StatusOK, wantForwarded: "application/json",
+		},
+		{
+			name: "browser default", accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+			wantStatus: http.StatusOK, wantForwarded: "application/json",
+		},
+		{name: "subtype wildcard", accept: "application/*", wantStatus: http.StatusOK, wantForwarded: "application/json"},
+		{
+			name: "json refused but wildcard allows array", accept: "application/json;q=0, */*",
+			wantStatus: http.StatusOK, wantForwarded: "application/vnd.pgrst.array+json",
+		},
+		{
+			name:       "every wildcard candidate refused",
+			accept:     "application/json;q=0, application/vnd.pgrst.array+json;q=0, application/vnd.pgrst.object+json;q=0, */*",
+			wantStatus: http.StatusNotAcceptable,
+		},
+		{name: "subtype wildcard refused", accept: "application/*;q=0, */*", wantStatus: http.StatusNotAcceptable},
+		{name: "csv", accept: "text/csv", wantStatus: http.StatusNotAcceptable},
+		{name: "json refused by q=0", accept: "application/json;q=0, text/csv", wantStatus: http.StatusNotAcceptable},
+		{name: "binary", accept: "application/octet-stream", wantStatus: http.StatusNotAcceptable},
+		{name: "plain text", accept: "text/plain", wantStatus: http.StatusNotAcceptable},
+		{name: "query plan", accept: "application/vnd.pgrst.plan+json", wantStatus: http.StatusNotAcceptable},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var called atomic.Int32
+
+			var accept atomic.Value
+
+			upstream := csvUpstream(t, &called, &accept, false)
+
+			resp, body := serveOverHTTP(t, upstream.URL, tt.accept)
+
+			require.Equal(t, tt.wantStatus, resp.StatusCode, string(body))
+			assert.Contains(t, resp.Header.Get("Content-Type"), "application/json")
+			assert.True(t, json.Valid(body), string(body))
+
+			if tt.wantStatus != http.StatusOK {
+				assert.Zero(t, called.Load())
+				assert.Contains(t, string(body), sensitiveQueryRejectedCode)
+
+				return
+			}
+
+			require.Equal(t, int32(1), called.Load())
+			assert.Equal(t, tt.wantForwarded, accept.Load())
+		})
+	}
+}
+
+// A body that cannot be masked is answered with a well-formed error, not with
+// the upstream's Content-Length and Content-Type.
+func TestMaskedResponseFilterFailureIsWellFormed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var called atomic.Int32
+
+	var accept atomic.Value
+
+	upstream := csvUpstream(t, &called, &accept, true)
+
+	resp, body := serveOverHTTP(t, upstream.URL, "application/json")
+
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode, string(body))
+	assert.Contains(t, resp.Header.Get("Content-Type"), "application/json")
+	assert.True(t, json.Valid(body), string(body))
+	assert.NotContains(t, string(body), "victorialogs")
 }

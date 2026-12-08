@@ -189,3 +189,14 @@ func TestNeedsStatusWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestNextStatusCarriesInbox(t *testing.T) {
+	previous := &v1.ModelRegistryStatus{Phase: v1.ModelRegistryPhaseCONNECTED,
+		Inbox: &v1.ModelRegistryInboxStatus{Ready: false, Message: "permission denied"}}
+
+	next := NextStatus(previous, v1.ModelRegistryPhaseFAILED, "boom", time.Now())
+
+	if next.Inbox != previous.Inbox {
+		t.Fatalf("inbox status was not carried forward: %+v", next.Inbox)
+	}
+}

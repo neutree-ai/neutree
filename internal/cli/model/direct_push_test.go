@@ -105,7 +105,7 @@ func TestImportArchiveToLocalNFSUsesBentoMLLayout(t *testing.T) {
 	defer os.Remove(archivePath)
 
 	destDir := t.TempDir()
-	require.NoError(t, ImportArchiveToLocalNFS(destDir, archivePath, "demo-model", "v1", nil))
+	require.NoError(t, ImportArchiveToLocalNFS(destDir, archivePath, "demo-model", "v1", false, nil))
 
 	require.FileExists(t, filepath.Join(destDir, "models", "demo-model", "v1", "model.yaml"))
 	require.FileExists(t, filepath.Join(destDir, "models", "demo-model", "latest"))
@@ -124,7 +124,7 @@ func TestImportArchiveToLocalNFSWritesProgress(t *testing.T) {
 
 	var progress bytes.Buffer
 	destDir := t.TempDir()
-	require.NoError(t, ImportArchiveToLocalNFS(destDir, archivePath, "demo-model", "v1", &progress))
+	require.NoError(t, ImportArchiveToLocalNFS(destDir, archivePath, "demo-model", "v1", false, &progress))
 
 	require.Equal(t, archiveInfo.Size(), int64(progress.Len()))
 }
@@ -138,7 +138,7 @@ func TestReadImportedModelVersionReturnsLocalMetadata(t *testing.T) {
 	defer os.Remove(archivePath)
 
 	destDir := t.TempDir()
-	require.NoError(t, ImportArchiveToLocalNFS(destDir, archivePath, "Demo-Model", "V1", nil))
+	require.NoError(t, ImportArchiveToLocalNFS(destDir, archivePath, "Demo-Model", "V1", false, nil))
 
 	version, err := ReadImportedModelVersion(destDir, "Demo-Model", "V1")
 	require.NoError(t, err)

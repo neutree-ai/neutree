@@ -2,10 +2,12 @@ package proxies
 
 import (
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -48,7 +50,127 @@ func (g *sensitiveQueryGuard) middleware(c *gin.Context) {
 		return
 	}
 
+	if err := narrowAcceptToJSON(c.Request); err != nil {
+		rejectValidation(c, err)
+		return
+	}
+
 	c.Next()
+}
+
+// maskableMediaTypes are the media types PostgREST answers with JSON, the only
+// body response masking can filter.
+var maskableMediaTypes = map[string]struct{}{
+	"application/json":                  {},
+	"application/vnd.pgrst.object+json": {},
+	"application/vnd.pgrst.array+json":  {},
+}
+
+// wildcardMediaTypes are what a wildcard may stand for, in order of preference.
+// The single-object form is only used when named.
+var wildcardMediaTypes = []string{"application/json", "application/vnd.pgrst.array+json"}
+
+type mediaRange struct {
+	mediaType string
+	params    map[string]string
+	q         float64
+}
+
+func parseAccept(accept string) []mediaRange {
+	var ranges []mediaRange
+
+	for _, item := range strings.Split(accept, ",") {
+		mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+		if err != nil {
+			continue
+		}
+
+		q := 1.0
+
+		if raw, ok := params["q"]; ok {
+			q, err = strconv.ParseFloat(raw, 64)
+			if err != nil {
+				continue
+			}
+
+			delete(params, "q")
+		}
+
+		ranges = append(ranges, mediaRange{mediaType: mediaType, params: params, q: q})
+	}
+
+	return ranges
+}
+
+// preferredJSONType returns the most preferred JSON media type the ranges allow,
+// or "" if they allow none. A type named explicitly, even to refuse it, is not
+// affected by wildcards, and application/* outranks */*.
+func preferredJSONType(ranges []mediaRange) string {
+	named := map[string]bool{}
+	chosen, chosenQ := "", 0.0
+
+	var subtypeWildcard, anyWildcard *mediaRange
+
+	for i, mr := range ranges {
+		switch mr.mediaType {
+		case "application/*":
+			subtypeWildcard = &ranges[i]
+		case "*/*":
+			anyWildcard = &ranges[i]
+		default:
+			if _, ok := maskableMediaTypes[mr.mediaType]; !ok {
+				continue
+			}
+
+			named[mr.mediaType] = true
+
+			if mr.q > chosenQ {
+				chosen, chosenQ = mime.FormatMediaType(mr.mediaType, mr.params), mr.q
+			}
+		}
+	}
+
+	wildcard := subtypeWildcard
+	if wildcard == nil {
+		wildcard = anyWildcard
+	}
+
+	if wildcard == nil || wildcard.q <= chosenQ {
+		return chosen
+	}
+
+	for _, mediaType := range wildcardMediaTypes {
+		if !named[mediaType] {
+			return mediaType
+		}
+	}
+
+	return chosen
+}
+
+// narrowAcceptToJSON replaces Accept with the most preferred JSON media type it
+// allows, so PostgREST cannot pick another format from the list, and refuses a
+// request that allows none.
+func narrowAcceptToJSON(r *http.Request) *validationError {
+	accept := strings.TrimSpace(strings.Join(r.Header.Values("Accept"), ","))
+	if accept == "" {
+		return nil
+	}
+
+	chosen := preferredJSONType(parseAccept(accept))
+	if chosen == "" {
+		return &validationError{
+			Code:    sensitiveQueryRejectedCode,
+			Message: "response format not available on a resource with masked fields",
+			Hint: "accept application/json, application/vnd.pgrst.object+json or " +
+				"application/vnd.pgrst.array+json",
+			HTTPStatus: http.StatusNotAcceptable,
+		}
+	}
+
+	r.Header.Set("Accept", chosen)
+
+	return nil
 }
 
 func (g *sensitiveQueryGuard) check(rawQuery string) *validationError {

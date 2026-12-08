@@ -835,7 +835,7 @@ func TestModelScope_UnsupportedOperationsAreTyped(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotSupported)
 
 	assert.ErrorIs(t, ms.DeleteModel("m", "v"), ErrNotSupported)
-	assert.ErrorIs(t, ms.ImportModel(strings.NewReader(""), "m", "v", io.Discard), ErrNotSupported)
+	assert.ErrorIs(t, ms.ImportModel(strings.NewReader(""), "m", "v", false, io.Discard), ErrNotSupported)
 	assert.ErrorIs(t, ms.ExportModel("m", "v", "/tmp"), ErrNotSupported)
 	assert.ErrorIs(t, ms.SetManualModelInfo("m", "v", &v1.ModelInfo{}), ErrNotSupported)
 

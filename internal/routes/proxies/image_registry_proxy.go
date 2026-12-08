@@ -17,8 +17,6 @@ import (
 
 func validateImageRegistryDeletion(s storage.Storage) middleware.DeletionValidatorFunc {
 	return func(workspace, name string) error {
-		fmt.Println("validateImageRegistryDeletion", workspace, name)
-
 		count, err := s.Count(storage.CLUSTERS_TABLE, []storage.Filter{
 			{Column: "metadata->>workspace", Operator: "eq", Value: workspace},
 			{Column: "spec->>image_registry", Operator: "eq", Value: name},
@@ -83,6 +81,7 @@ func RegisterImageRegistryRoutes(group *gin.RouterGroup, middlewares []gin.Handl
 
 	deletionValidation := middleware.DeletionValidation(
 		storage.IMAGE_REGISTRY_TABLE,
+		deletionTarget(deps.StorageAccessURL, storage.IMAGE_REGISTRY_TABLE, "image registry"),
 		validateImageRegistryDeletion(deps.Storage),
 	)
 	handler := CreateStructProxyHandler[v1.ImageRegistry](proxyGroup, deps, storage.IMAGE_REGISTRY_TABLE)

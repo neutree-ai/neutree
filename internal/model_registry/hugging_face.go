@@ -568,7 +568,7 @@ func (hf *huggingFace) DeleteModel(name, version string) error {
 }
 
 // ImportModel returns an error for HuggingFace as it's read-only
-func (hf *huggingFace) ImportModel(reader io.Reader, name, version string, progress io.Writer) error {
+func (hf *huggingFace) ImportModel(reader io.Reader, name, version string, force bool, progress io.Writer) error {
 	return errHuggingFaceNotSupported
 }
 

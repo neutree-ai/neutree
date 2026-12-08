@@ -1,6 +1,7 @@
 package model_registry
 
 import (
+	"context"
 	"io"
 	"net/url"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -22,7 +24,9 @@ import (
 // readmeFileName is the model card a private registry serves verbatim.
 const readmeFileName = "README.md"
 
-const nfsHealthCheckTimeout = time.Minute
+// NFSHealthCheckTimeout bounds how long a reconcile waits on a store that may
+// hang: with a hard mount an unreachable export blocks file calls indefinitely.
+const NFSHealthCheckTimeout = time.Minute
 
 func convertBentoMLModelsToGeneralModels(bentomlModels []bentoml.Model, options ListOption) *ModelPage {
 	// Convert to GeneralModel format
@@ -215,11 +219,16 @@ func truncateUTF8(content []byte, limit int) []byte {
 }
 
 func (s *bentomlStore) DeleteModel(name, version string) error {
-	return bentoml.DeleteModel(s.path, name, version)
+	err := bentoml.DeleteModel(s.path, name, version)
+	if errors.Is(err, bentoml.ErrModelNotFound) {
+		return errors.Wrap(ErrNotFound, err.Error())
+	}
+
+	return err
 }
 
-func (s *bentomlStore) ImportModel(reader io.Reader, name, version string, progress io.Writer) error {
-	return bentoml.ImportModel(s.path, reader, name, version, true, progress)
+func (s *bentomlStore) ImportModel(reader io.Reader, name, version string, force bool, progress io.Writer) error {
+	return bentoml.ImportModel(s.path, reader, name, version, force, progress)
 }
 
 func (s *bentomlStore) ExportModel(name, version, outputPath string) error {
@@ -228,6 +237,10 @@ func (s *bentomlStore) ExportModel(name, version, outputPath string) error {
 
 func (s *bentomlStore) GetModelPath(name, version string) (string, error) {
 	return bentoml.GetModelPath(s.path, name, version)
+}
+
+func (s *bentomlStore) StoreGeneration() (string, error) {
+	return bentoml.StoreGeneration(s.path)
 }
 
 func (s *bentomlStore) CollectUsage() (*RegistryUsage, error) {
@@ -395,8 +408,13 @@ func (n *nfsFile) GetReadme(name, version string) (*Readme, error) {
 // what it appeared to be. A file that vanished mid-read, or a model that is
 // suddenly not found, is a different answer depending on whether the mount is
 // still there — and "the model does not exist" is the wrong thing to tell a user
-// whose storage dropped out.
+// whose storage dropped out. ESTALE is unavailable storage too: the mount is
+// still listed, but the export behind it was revoked or replaced.
 func (n *nfsFile) explainStorageFailure(err error) error {
+	if errors.Is(err, syscall.ESTALE) {
+		return errors.Wrap(ErrStorageUnavailable, err.Error())
+	}
+
 	if mountErr := n.checkMount(); mountErr != nil {
 		return mountErr
 	}
@@ -427,11 +445,48 @@ func (n *nfsFile) HealthyCheck() error {
 		return errors.Errorf("NFS mount %s to %s does not exist", n.nfsServerPath, n.path)
 	}
 
-	if _, err := bentoml.ListModelsWithTimeout(n.path, nfsHealthCheckTimeout); err != nil {
+	if _, err := bentoml.ListModelsWithTimeout(n.path, NFSHealthCheckTimeout); err != nil {
 		return errors.Wrapf(err, "failed to list models at NFS path %s", n.path)
 	}
 
 	return nil
+}
+
+func (n *nfsFile) EnsureInbox() error {
+	return bentoml.EnsureInbox(n.path)
+}
+
+func (n *nfsFile) CleanupInbox(now time.Time) error {
+	return bentoml.CleanupResidue(n.path, now)
+}
+
+func (n *nfsFile) ListInbox(ctx context.Context) ([]bentoml.InboxEntry, error) {
+	if err := n.checkMount(); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, bentoml.ListTimeout)
+	defer cancel()
+
+	entries, err := bentoml.ListInbox(ctx, n.path)
+	if err != nil {
+		return nil, n.explainStorageFailure(err)
+	}
+
+	return entries, nil
+}
+
+func (n *nfsFile) ImportFromInbox(ctx context.Context, dir, name, version string, force bool) (*v1.ModelVersion, []bentoml.Problem, error) {
+	if err := n.checkMount(); err != nil {
+		return nil, nil, err
+	}
+
+	result, err := bentoml.ImportInbox(ctx, n.path, dir, name, version, force)
+	if err != nil {
+		return nil, nil, n.explainStorageFailure(err)
+	}
+
+	return modelVersionFromYAML(result.Model), result.Warnings, nil
 }
 
 func (n *nfsFile) GetNFSVersion() (string, error) {

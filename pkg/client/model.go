@@ -294,7 +294,7 @@ func (s *ModelsService) Delete(workspace, registry, modelName, version string) e
 // PushWithProgress uploads a model to the registry with progress reporting
 // Returns a reader for import progress updates after upload completes
 func (s *ModelsService) PushWithProgress(
-	workspace, registry, modelPath, name, version, description string, labels map[string]string, progressWriter io.Writer,
+	workspace, registry, modelPath, name, version, description string, labels map[string]string, force bool, progressWriter io.Writer,
 ) (io.Reader, error) {
 	file, err := os.Open(modelPath)
 	if err != nil {
@@ -312,6 +312,10 @@ func (s *ModelsService) PushWithProgress(
 
 		_ = mw.WriteField("name", name)
 		_ = mw.WriteField("version", version)
+
+		if force {
+			_ = mw.WriteField("force", "true")
+		}
 
 		if description != "" {
 			_ = mw.WriteField("description", description)
@@ -443,4 +447,34 @@ func ParseModelTag(modelTag string) (name string, version string, err error) {
 	}
 
 	return "", "", fmt.Errorf("invalid model tag format, expected name:version")
+}
+
+// EndpointsUsing names the endpoints that reference a model version, by the
+// same rule model deletion applies. A forced direct NFS push writes the store
+// itself, so it has to ask before replacing a version in use.
+func (s *ModelsService) EndpointsUsing(workspace, registry, modelName, version string) ([]string, error) {
+	params := url.Values{}
+	params.Set("metadata->>workspace", "eq."+workspace)
+	params.Set("spec->model->>registry", "eq."+registry)
+	params.Set("spec->model->>name", "eq."+modelName)
+	params.Set("metadata->>deletion_timestamp", "is.null")
+
+	var endpoints []v1.Endpoint
+	if err := newResourceService(s.client, "endpoints", "endpoint").list(params, &endpoints); err != nil {
+		return nil, err
+	}
+
+	var names []string
+
+	for _, endpoint := range endpoints {
+		if endpoint.Spec == nil || endpoint.Spec.Model == nil {
+			continue
+		}
+
+		if v1.ModelVersionsOverlap(endpoint.Spec.Model.Version, version) {
+			names = append(names, endpoint.GetName())
+		}
+	}
+
+	return names, nil
 }

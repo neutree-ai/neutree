@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -1376,84 +1375,6 @@ func Test_isEmptyValue(t *testing.T) {
 	t.Run("number is not empty", func(t *testing.T) {
 		assert.False(t, isEmptyValue(0))
 		assert.False(t, isEmptyValue(42))
-	})
-}
-
-func Test_queryParamsToFilters(t *testing.T) {
-	t.Run("convert simple filter", func(t *testing.T) {
-		params := url.Values{
-			"id": []string{"eq.123"},
-		}
-
-		filters := queryParamsToFilters(params)
-
-		assert.Len(t, filters, 1)
-		assert.Equal(t, "id", filters[0].Column)
-		assert.Equal(t, "eq", filters[0].Operator)
-		assert.Equal(t, "123", filters[0].Value)
-	})
-
-	t.Run("convert multiple filters", func(t *testing.T) {
-		params := url.Values{
-			"id":                   []string{"eq.123"},
-			"metadata->>name":      []string{"eq.test"},
-			"metadata->>workspace": []string{"eq.default"},
-		}
-
-		filters := queryParamsToFilters(params)
-
-		assert.Len(t, filters, 3)
-	})
-
-	t.Run("skip reserved parameters", func(t *testing.T) {
-		params := url.Values{
-			"id":     []string{"eq.123"},
-			"select": []string{"spec,status"},
-			"order":  []string{"id.desc"},
-			"limit":  []string{"10"},
-			"offset": []string{"0"},
-		}
-
-		filters := queryParamsToFilters(params)
-
-		// Should only have the id filter, not the reserved params
-		assert.Len(t, filters, 1)
-		assert.Equal(t, "id", filters[0].Column)
-	})
-
-	t.Run("handle value without operator", func(t *testing.T) {
-		params := url.Values{
-			"id": []string{"123"},
-		}
-
-		filters := queryParamsToFilters(params)
-
-		assert.Len(t, filters, 1)
-		assert.Equal(t, "id", filters[0].Column)
-		assert.Equal(t, "eq", filters[0].Operator)
-		assert.Equal(t, "123", filters[0].Value)
-	})
-
-	t.Run("handle different operators", func(t *testing.T) {
-		params := url.Values{
-			"id":   []string{"gt.100"},
-			"name": []string{"like.*test*"},
-			"age":  []string{"lte.30"},
-		}
-
-		filters := queryParamsToFilters(params)
-
-		assert.Len(t, filters, 3)
-
-		// Verify operators
-		operatorMap := make(map[string]string)
-		for _, f := range filters {
-			operatorMap[f.Column] = f.Operator
-		}
-
-		assert.Equal(t, "gt", operatorMap["id"])
-		assert.Equal(t, "like", operatorMap["name"])
-		assert.Equal(t, "lte", operatorMap["age"])
 	})
 }
 

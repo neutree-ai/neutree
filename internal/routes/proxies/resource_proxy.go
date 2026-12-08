@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"reflect"
 	"strings"
 
@@ -15,7 +14,6 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/internal/utils/request"
-	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
 // FieldSelector defines which fields to include or exclude in responses
@@ -581,44 +579,6 @@ func filterPatchPayloadToTopLevelFields(req *http.Request, topLevelFields []stri
 	return nil
 }
 
-// queryParamsToFilters converts URL query params to storage.Filter array
-func queryParamsToFilters(queryParams url.Values) []storage.Filter {
-	filters := make([]storage.Filter, 0)
-
-	for key, values := range queryParams {
-		if len(values) == 0 {
-			continue
-		}
-
-		// Skip PostgREST reserved parameters
-		if _, isReserved := postgrestReservedParams[key]; isReserved {
-			continue
-		}
-
-		// PostgREST uses format like: column=operator.value or column=eq.value
-		// For example: id=eq.123 or metadata->>name=eq.my-registry
-		parts := strings.SplitN(values[0], ".", 2)
-		if len(parts) == 2 {
-			filters = append(filters, storage.Filter{
-				Column:   key,
-				Operator: parts[0],
-				Value:    parts[1],
-			})
-		} else {
-			// Default to eq operator if not specified
-			filters = append(filters, storage.Filter{
-				Column:   key,
-				Operator: "eq",
-				Value:    values[0],
-			})
-		}
-	}
-
-	return filters
-}
-
-const ambiguousBackfillCode = "10331"
-
 var errAmbiguousBackfill = errors.New("the filters match more than one resource")
 
 // maskedResource is what the PATCH backfill needs to know about a resource
@@ -750,6 +710,9 @@ func proxyWithMaskedResponse(c *gin.Context, proxyHandler gin.HandlerFunc, exclu
 
 	filteredBody, err := filterResponseBody(io.NopCloser(responseWriter.body), excludeFields)
 	if err != nil {
+		// Both still describe the upstream body; gin keeps an existing Content-Type.
+		c.Writer.Header().Del("Content-Length")
+		c.Writer.Header().Del("Content-Type")
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": fmt.Sprintf("Failed to filter response: %v", err),
 		})
@@ -805,7 +768,7 @@ func handlePatchWithBackfill(c *gin.Context, deps *Dependencies, r *maskedResour
 		switch {
 		case errors.Is(err, errAmbiguousBackfill):
 			c.JSON(http.StatusBadRequest, &validationError{
-				Code:    ambiguousBackfillCode,
+				Code:    ambiguousTargetCode,
 				Message: "cannot preserve masked fields",
 				Hint:    "a PATCH that writes fields holding secrets must target exactly one resource",
 			})
@@ -813,14 +776,7 @@ func handlePatchWithBackfill(c *gin.Context, deps *Dependencies, r *maskedResour
 			return
 		case err != nil:
 			// Forwarding without the stored row would erase its masked fields.
-			klog.Warningf("Failed to fetch current resource for backfill: %v", err)
-
-			var lookupErr *targetLookupError
-			if errors.As(err, &lookupErr) {
-				rejectValidation(c, lookupErr.validationError())
-			} else {
-				c.JSON(http.StatusInternalServerError, internalServerValidationError())
-			}
+			rejectValidation(c, callerLookupValidationError(err))
 
 			return
 		case currentResource != nil:

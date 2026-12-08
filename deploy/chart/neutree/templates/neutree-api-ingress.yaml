@@ -31,5 +31,5 @@ spec:
               service:
                 name: {{ include "neutree.fullname" . }}-api-service
                 port:
-                  number: 3000
+                  number: 80
 {{- end -}}
