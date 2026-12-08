@@ -21,6 +21,18 @@ The file-based registry stores models on filesystem using BentoML's model format
 
 For NFS, Neutree automatically mounts the remote path to a local mount point during registry connection.
 
+### NFS Server Settings for Uploads
+
+Browser uploads stage files under `.staging/` in the registry and publish them by rename. If an API replica dies while it completes an upload, the NFS server keeps that client's state until its NFSv4 lease expires. Until then, other replicas block on the session's files: completing the upload again waits for the lease to expire, and the session status answers `503 storage_slow` after 5 seconds. Clients keep polling.
+
+On a Linux NFS server (nfsd), these settings control how long this lasts:
+
+- **Lease time** (default 90 seconds, range 10–3600): `lease-time` in the `[nfsd]` section of `/etc/nfs.conf`, or `rpc.nfsd --lease-time`; it is `/proc/fs/nfsd/nfsv4leasetime`, which can only be changed while nfsd is stopped. A shorter lease ends the wait sooner, but clients renew more often and lose their state after shorter network outages. Do not set `grace-time` below the previous lease time.
+- **Delegations**: nfsd grants delegations through kernel file leases, so `sysctl fs.leases-enable=0` stops it from granting any. This applies to every file lease on the server, not only NFS.
+- **Manual recovery**: writing `expire` to `/proc/fs/nfsd/clients/<id>/ctl` revokes a dead client's state at once (see `clients/<id>/info` to find it).
+
+See rpc.nfsd(8), nfs.conf(5), nfsd(7) and proc_sys_fs(5).
+
 ## Directory Structure
 
 Models are stored following BentoML's directory layout:
