@@ -41,6 +41,7 @@ func newTusHandler(locker *leaseLocker) http.Handler {
 		Cors:                    &handler.CorsConfig{Disable: true},
 		Logger:                  slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		PreUploadCreateCallback: preUploadCreate,
+		AcquireLockTimeout:      locker.lockTimeout(),
 	})
 	if err != nil {
 		// The config is static; this cannot fail at run time.

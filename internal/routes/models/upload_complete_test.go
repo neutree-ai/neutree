@@ -155,6 +155,48 @@ func TestUpload_CompleteAfterRestart(t *testing.T) {
 	assert.Equal(t, "m", result["name"])
 }
 
+// A complete whose replica went away without recording an end is taken over by
+// the next complete or delete, which waits for its lease to expire instead of
+// answering busy, so one call is enough.
+func TestUpload_CompleteAfterCrashInOneCall(t *testing.T) {
+	for _, action := range []string{"complete", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			backend := newKillableBackend()
+			backend.takeoverAfter = testLeaseOptions.TTL
+			leases := lease.NewClient(backend)
+			store := newUploadStore(t, v1.BentoMLModelRegistryType)
+			srv, _ := store.serve(t, leases)
+
+			f := newFixture()
+			id := createSession(t, srv, f.createBody("m", "v1", false))
+			uploadWhole(t, srv, id, f, "")
+
+			_, err := leases.Hold(context.Background(), uploadLeasePrefix+id, "dead-host/1/x", testLeaseOptions)
+			require.NoError(t, err)
+
+			now := time.Now().UTC()
+			writeCompletion(t, store.home, id, bentoml.UploadCompletion{
+				Phase: bentoml.UploadPhaseCompleting, Step: bentoml.CompleteStepHashing,
+				Owner: "dead-host/1", StartedAt: now, UpdatedAt: now,
+			})
+			backend.kill("dead-host/1")
+
+			if action == "delete" {
+				resp, out := doJSON(t, http.MethodDelete, srv.URL+uploadsPath+"/"+id, "")
+				assert.Equal(t, http.StatusNoContent, resp.StatusCode, out)
+
+				return
+			}
+
+			resp, out := doJSON(t, http.MethodPost, srv.URL+uploadsPath+"/"+id+"/complete", "")
+			require.Equal(t, http.StatusAccepted, resp.StatusCode, out)
+
+			out = waitComplete(t, srv, id)
+			assert.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"], out)
+		})
+	}
+}
+
 // Two replicas share the leases but not the set of completes each runs. A
 // complete on A shows as running on B; once A's leases are lost, B reports it
 // interrupted, A's run stops before publishing, and B can complete the session.

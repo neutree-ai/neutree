@@ -17,13 +17,18 @@ import (
 )
 
 // killableBackend is an in-memory backend in which a process can die: its
-// renews fail, its releases do nothing, and others take its leases at once.
+// renews fail, its releases do nothing, and others take its leases at once,
+// or, with takeoverAfter set, that long after a lease of a dead owner is first
+// seen, as the Kubernetes backend does.
 type killableBackend struct {
 	*lease.InMemory
 
-	mu      sync.Mutex
-	dead    []string
-	refused atomic.Int64
+	takeoverAfter time.Duration
+
+	mu        sync.Mutex
+	dead      []string
+	firstSeen map[string]time.Time
+	refused   atomic.Int64
 }
 
 func newKillableBackend() *killableBackend {
@@ -53,7 +58,7 @@ func (b *killableBackend) isDead(owner string) bool {
 
 func (b *killableBackend) Acquire(ctx context.Context, key, owner string, ttl time.Duration) (lease.State, error) {
 	state, err := b.InMemory.Acquire(ctx, key, owner, ttl)
-	if err == nil && !state.Acquired && b.isDead(state.Holder) {
+	if err == nil && !state.Acquired && b.isDead(state.Holder) && b.takeOver(key) {
 		if _, err := b.InMemory.Release(ctx, key, state.Holder); err != nil {
 			return lease.State{}, err
 		}
@@ -62,6 +67,29 @@ func (b *killableBackend) Acquire(ctx context.Context, key, owner string, ttl ti
 	}
 
 	return state, err
+}
+
+// takeOver reports whether the dead holder of key may be replaced now.
+func (b *killableBackend) takeOver(key string) bool {
+	if b.takeoverAfter == 0 {
+		return true
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.firstSeen == nil {
+		b.firstSeen = map[string]time.Time{}
+	}
+
+	seen, ok := b.firstSeen[key]
+	if !ok {
+		b.firstSeen[key] = time.Now()
+
+		return false
+	}
+
+	return time.Since(seen) >= b.takeoverAfter
 }
 
 func (b *killableBackend) Renew(ctx context.Context, key, owner string, ttl time.Duration) (lease.RenewResult, error) {
@@ -121,6 +149,21 @@ func waitFired(t *testing.T, fired <-chan struct{}, what string) {
 	case <-time.After(5 * time.Second):
 		t.Fatal(what)
 	}
+}
+
+// The production values: a takeover after a crash fits in the lock wait, which
+// is tusd's own default, and the lease library accepts them.
+func TestUploadLeaseOptions(t *testing.T) {
+	opts := uploadLeaseOptions
+	assert.Less(t, opts.RenewInterval, opts.TTL/2, "the lease library needs renews within TTL/2")
+
+	locker := newLeaseLocker(lease.NewClient(lease.NewInMemory()), "host-a/1")
+	assert.Equal(t, 20*time.Second, locker.lockTimeout(), "tusd's default AcquireLockTimeout")
+	assert.Greater(t, locker.lockTimeout(), opts.TTL+opts.PollInterval, "a takeover after a crash fits in the wait")
+
+	held, err := locker.client.Hold(context.Background(), "k", "o", opts)
+	require.NoError(t, err)
+	require.NoError(t, held.Release())
 }
 
 func TestLeaseLocker_WaiterTimesOutAndAsksHolder(t *testing.T) {

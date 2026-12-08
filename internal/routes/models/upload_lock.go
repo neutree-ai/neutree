@@ -14,10 +14,11 @@ import (
 const uploadLeasePrefix = "model-upload/"
 
 // A resumed PATCH may land on another replica and must get the file's lock
-// within tusd's 20s AcquireLockTimeout. The holder only sees a release request
-// when it renews, so the renew interval bounds how long the waiter waits.
+// within lockTimeout. A live holder lets go at its next renew after a release
+// request, so within RenewInterval. A dead holder is taken over one TTL after
+// the waiter first sees its lease, so TTL bounds the wait after a crash.
 var uploadLeaseOptions = lease.HoldOptions{
-	TTL:           30 * time.Second,
+	TTL:           15 * time.Second,
 	RenewInterval: 3 * time.Second,
 	PollInterval:  time.Second,
 }
@@ -34,6 +35,12 @@ var _ handler.Locker = (*leaseLocker)(nil)
 
 func newLeaseLocker(client *lease.Client, owner string) *leaseLocker {
 	return &leaseLocker{client: client, owner: owner, opts: uploadLeaseOptions}
+}
+
+// lockTimeout bounds every wait for an upload lock: a takeover of one TTL and
+// a third of it again for polls and API latency, 20s with uploadLeaseOptions.
+func (l *leaseLocker) lockTimeout() time.Duration {
+	return l.opts.TTL + l.opts.TTL/3
 }
 
 func (l *leaseLocker) UseIn(composer *handler.StoreComposer) {
