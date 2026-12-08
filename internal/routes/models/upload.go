@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -30,8 +31,11 @@ const (
 	// session can be completed again.
 	reasonCompleteInterrupted = "complete_interrupted"
 	reasonCompleteFailed      = "complete_failed"
-	uploadOnlyFileText        = "uploads are only available on BentoML registries backed by file:// or nfs://"
-	uploadPermissionHint      = "the owner of .staging/ and models/"
+	// reasonStorageSlow — the registry's storage did not answer a status read in
+	// time; the read goes on and a later poll gets its answer.
+	reasonStorageSlow    = "storage_slow"
+	uploadOnlyFileText   = "uploads are only available on BentoML registries backed by file:// or nfs://"
+	uploadPermissionHint = "the owner of .staging/ and models/"
 )
 
 var (
@@ -41,7 +45,12 @@ var (
 	errCompleteLost    = stderrors.New("this server lost its hold on the upload session; complete the upload again")
 	errServerStopping  = stderrors.New("this server is shutting down; try again")
 	errCompleteStopped = stderrors.New("the server running the complete shut down; complete the upload again")
+	errStorageSlow     = stderrors.New("the model registry storage is slow to answer; try again")
 )
+
+// statusReadTimeout is far above a healthy NFS read (milliseconds) and well
+// below the 60-second timeouts of the proxies in front of the API.
+const statusReadTimeout = 5 * time.Second
 
 var uploadErrorStatus = storeErrorStatus{
 	{bentoml.ErrInvalidArgument, http.StatusBadRequest, reasonInvalid},
@@ -54,6 +63,7 @@ var uploadErrorStatus = storeErrorStatus{
 	{errCompleteLost, http.StatusConflict, reasonCompleteInterrupted},
 	{errCompleteStopped, http.StatusConflict, reasonCompleteInterrupted},
 	{errServerStopping, http.StatusServiceUnavailable, reasonUnavailable},
+	{errStorageSlow, http.StatusServiceUnavailable, reasonStorageSlow},
 	{bentoml.ErrModelExists, http.StatusConflict, reasonAlreadyExists},
 }
 
@@ -75,6 +85,12 @@ type uploads struct {
 	running sync.Map
 	// stopper ends PATCHes, lock waits and completes when the server stops.
 	stopper *lifecycle.Stopper
+
+	statusTimeout time.Duration
+	// readStatus is sessionView; tests swap it to hold a read.
+	readStatus func(*registryHandle, *bentoml.UploadSession) (*uploadSessionResponse, error)
+	readsMu    sync.Mutex
+	reads      map[string]*statusRead
 }
 
 func newUploads(deps *Dependencies) *uploads {
@@ -90,7 +106,11 @@ func newUploads(deps *Dependencies) *uploads {
 		stopper = lifecycle.NewStopper()
 	}
 
-	u := &uploads{deps: deps, locker: newLeaseLocker(deps.Leases, owner), owner: owner, stopper: stopper}
+	u := &uploads{
+		deps: deps, locker: newLeaseLocker(deps.Leases, owner), owner: owner, stopper: stopper,
+		statusTimeout: statusReadTimeout, reads: map[string]*statusRead{},
+	}
+	u.readStatus = u.sessionView
 
 	u.tus = newTusHandler(u.locker)
 
@@ -221,13 +241,7 @@ func openUploadSession(c *gin.Context, deps *Dependencies) (*registryHandle, *be
 		return nil, nil
 	}
 
-	id := c.Param("upload")
-
-	session, err := bentoml.OpenUploadSession(root, id)
-	if err == nil && (session.Manifest.Workspace != c.Param("workspace") || session.Manifest.Registry != c.Param("registry")) {
-		err = fmt.Errorf("%w: %s", bentoml.ErrUploadNotFound, id)
-	}
-
+	session, err := findUploadSession(root, c.Param("workspace"), c.Param("registry"), c.Param("upload"))
 	if err != nil {
 		handle.client.Disconnect() //nolint:errcheck
 		respondUploadError(c, "Failed to open upload session", err)
@@ -236,6 +250,15 @@ func openUploadSession(c *gin.Context, deps *Dependencies) (*registryHandle, *be
 	}
 
 	return handle, session
+}
+
+func findUploadSession(root, workspace, registry, id string) (*bentoml.UploadSession, error) {
+	session, err := bentoml.OpenUploadSession(root, id)
+	if err == nil && (session.Manifest.Workspace != workspace || session.Manifest.Registry != registry) {
+		err = fmt.Errorf("%w: %s", bentoml.ErrUploadNotFound, id)
+	}
+
+	return session, err
 }
 
 func (u *uploads) create(c *gin.Context) {
@@ -362,11 +385,20 @@ func (u *uploads) completeAlive(id string) bool {
 }
 
 func (u *uploads) respondSession(c *gin.Context, status int, handle *registryHandle, session *bentoml.UploadSession) {
-	rec, err := u.completion(session)
+	resp, err := u.sessionView(handle, session)
 	if err != nil {
 		respondUploadError(c, "Failed to read upload session", err)
 
 		return
+	}
+
+	c.JSON(status, resp)
+}
+
+func (u *uploads) sessionView(handle *registryHandle, session *bentoml.UploadSession) (*uploadSessionResponse, error) {
+	rec, err := u.completion(session)
+	if err != nil {
+		return nil, err
 	}
 
 	m := session.Manifest
@@ -393,15 +425,12 @@ func (u *uploads) respondSession(c *gin.Context, status int, handle *registryHan
 
 		resp.Complete = true
 		resp.Result = publishedModel(handle, m, rec.Warnings)
-		c.JSON(status, resp)
 
-		return
+		return &resp, nil
 	}
 
 	if resp.Files, err = session.Status(); err != nil {
-		respondUploadError(c, "Failed to read upload session", err)
-
-		return
+		return nil, err
 	}
 
 	resp.Complete = true
@@ -409,7 +438,7 @@ func (u *uploads) respondSession(c *gin.Context, status int, handle *registryHan
 		resp.Complete = resp.Complete && f.Complete
 	}
 
-	c.JSON(status, resp)
+	return &resp, nil
 }
 
 func publishedModel(handle *registryHandle, m bentoml.UploadManifest, warnings []bentoml.Problem) *importInboxResponse {
@@ -427,14 +456,78 @@ func publishedModel(handle *registryHandle, m bentoml.UploadManifest, warnings [
 	return &importInboxResponse{Name: m.Name, Version: m.Version, Model: model, Warnings: warnings}
 }
 
+// statusRead is one read of a session's status, shared by the polls that
+// arrive while it runs.
+type statusRead struct {
+	done chan struct{}
+	resp *uploadSessionResponse
+	what string
+	err  error
+}
+
+// status answers within statusTimeout. After a replica dies mid-complete, NFS
+// can hold reads of the session until the server's lease time runs out; such a
+// read cannot be cancelled, so it runs on and later polls join it.
 func (u *uploads) status(c *gin.Context) {
-	handle, session := openUploadSession(c, u.deps)
-	if session == nil {
+	handle, root := openUploadStore(c, u.deps)
+	if handle == nil {
 		return
 	}
-	defer handle.client.Disconnect() //nolint:errcheck
 
-	u.respondSession(c, http.StatusOK, handle, session)
+	workspace, registry, id := c.Param("workspace"), c.Param("registry"), c.Param("upload")
+	key := workspace + "/" + registry + "/" + id
+
+	u.readsMu.Lock()
+	read, joined := u.reads[key]
+
+	if !joined {
+		read = &statusRead{done: make(chan struct{})}
+		u.reads[key] = read
+
+		// The read owns this request's handle, so the mount stays held until it returns.
+		go func() {
+			defer handle.client.Disconnect() //nolint:errcheck
+
+			read.what = "Failed to open upload session"
+
+			session, err := findUploadSession(root, workspace, registry, id)
+			if err == nil {
+				read.what = "Failed to read upload session"
+				read.resp, err = u.readStatus(handle, session)
+			}
+
+			read.err = err
+
+			u.readsMu.Lock()
+			delete(u.reads, key)
+			u.readsMu.Unlock()
+			close(read.done)
+		}()
+	}
+	u.readsMu.Unlock()
+
+	if joined {
+		handle.client.Disconnect() //nolint:errcheck
+	}
+
+	timer := time.NewTimer(u.statusTimeout)
+	defer timer.Stop()
+
+	select {
+	case <-read.done:
+		if read.err != nil {
+			respondUploadError(c, read.what, read.err)
+
+			return
+		}
+
+		c.JSON(http.StatusOK, read.resp)
+	case <-timer.C:
+		klog.Warningf("upload %s: status read still waiting on storage after %s", id, u.statusTimeout)
+		c.Header("Retry-After", strconv.Itoa(int(max(time.Second, u.statusTimeout).Seconds())))
+		respondUploadError(c, "Failed to read upload session", errStorageSlow)
+	case <-c.Request.Context().Done():
+	}
 }
 
 func (u *uploads) delete(c *gin.Context) {
