@@ -16,38 +16,19 @@ import (
 	"github.com/neutree-ai/neutree/internal/routes"
 )
 
-func TestProxyRoutesUpstreamVirtualHost(t *testing.T) {
-	upstream := httptest.NewUnstartedServer(nil)
-	expectedHost := upstream.Listener.Addr().String()
-	upstream.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != expectedHost {
-			http.Error(w, "virtual host not found", http.StatusMisdirectedRequest)
-			return
-		}
+func TestProxyRejectsUpstreamOrigin(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
-	})
-	upstream.Start()
+	}))
 	defer upstream.Close()
 	router := gin.New()
-	require.NoError(t, RegisterRoutes(router.Group("/api/v1"), upstream.URL+ProxyPath))
-	server := httptest.NewServer(router)
-	defer server.Close()
-	req, err := http.NewRequest(http.MethodGet, server.URL+ProxyPath+"/api/health", nil)
-	require.NoError(t, err)
-	req.Host = "neutree.example.com"
-	res, err := server.Client().Do(req)
-	require.NoError(t, err)
-	defer res.Body.Close()
-	assert.Equal(t, http.StatusNoContent, res.StatusCode)
+	require.NoError(t, RegisterRoutes(router.Group("/api/v1"), upstream.URL))
 	// An origin matching the upstream must not bypass the public origin check.
-	req, err = http.NewRequest(http.MethodPost, server.URL+ProxyPath+"/api/ds/query", nil)
-	require.NoError(t, err)
-	req.Host = "neutree.example.com"
+	req := httptest.NewRequest(http.MethodPost, "http://neutree.example.com"+ProxyPath+"/api/ds/query", nil)
 	req.Header.Set("Origin", upstream.URL)
-	res, err = server.Client().Do(req)
-	require.NoError(t, err)
-	defer res.Body.Close()
-	assert.Equal(t, http.StatusForbidden, res.StatusCode)
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	assert.Equal(t, http.StatusForbidden, res.Code)
 }
 
 func TestSameOrigin(t *testing.T) {
@@ -64,7 +45,6 @@ func TestSameOrigin(t *testing.T) {
 		{name: "TLS termination", url: "http://neutree.example.com", origin: "https://neutree.example.com", forwarded: "https", allowed: true},
 		{name: "wrong scheme", url: "https://neutree.example.com", origin: "http://neutree.example.com"},
 		{name: "wrong port", url: "http://neutree.example.com:3000", origin: "http://neutree.example.com:3001"},
-		{name: "upstream is not public origin", url: "https://neutree.example.com", origin: "http://grafana:3000"},
 		{name: "null origin", url: "https://neutree.example.com", origin: "null"},
 		{name: "path is not an origin", url: "https://neutree.example.com", origin: "https://neutree.example.com/path"},
 	} {

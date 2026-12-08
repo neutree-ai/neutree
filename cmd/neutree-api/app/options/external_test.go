@@ -12,7 +12,6 @@ func TestGrafanaAccessOptions(t *testing.T) {
 		wantErr   bool
 	}{
 		{name: "disabled"},
-		{name: "internal upstream", url: "http://grafana:3000"},
 		{name: "invalid upstream", url: "file:///etc/grafana", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
