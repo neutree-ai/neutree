@@ -66,7 +66,7 @@ func TestKubernetesRejectsHashCollision(t *testing.T) {
 	assert.ErrorContains(t, err, "belongs to key")
 }
 
-// Expiry is measured from when this process first sees a version of the
+// Expiry is measured from when this process first sees a new spec of the
 // Lease, so neither renewTime nor the holder's clock matters, and a replica
 // that starts late waits a full TTL.
 func TestKubernetesExpiryIgnoresRenewTime(t *testing.T) {
@@ -99,6 +99,30 @@ func TestKubernetesExpiryIgnoresRenewTime(t *testing.T) {
 
 	clk.Step(time.Second)
 	mustAcquire(t, late, "k", "late")
+}
+
+// A holder whose clock does not move still makes progress on every renew, so
+// others do not take over while it holds the lease.
+func TestKubernetesRenewWithStoppedClockCounts(t *testing.T) {
+	ctx := context.Background()
+	stopped := clocktesting.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	clk := clocktesting.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	cs := leasetest.NewCASClientset()
+	a := newKubernetes(cs, "ns", stopped)
+	b := newKubernetes(cs, "ns", clk)
+
+	mustAcquire(t, a, "k", "a")
+	assertHeld(t, b, "k")
+
+	for range 4 {
+		clk.Step(semTTL / 2)
+
+		r, err := a.Renew(ctx, "k", "a", semTTL)
+		require.NoError(t, err)
+		require.True(t, r.Renewed)
+
+		assertHeld(t, b, "k")
+	}
 }
 
 // Hold over the Kubernetes backend with real time: renews keep the lease,
