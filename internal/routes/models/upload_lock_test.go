@@ -12,8 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tus/tusd/v2/pkg/handler"
 
+	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/lease"
 	"github.com/neutree-ai/neutree/internal/lease/leasetest"
+	"github.com/neutree-ai/neutree/internal/model_registry/bentoml"
 )
 
 // killableBackend is an in-memory backend in which a process can die: its
@@ -96,6 +98,13 @@ func (b *killableBackend) Renew(ctx context.Context, key, owner string, ttl time
 	if b.isDead(owner) {
 		b.refused.Add(1)
 
+		// Kept in place until takeOver lets someone in, however late that is.
+		if b.takeoverAfter > 0 {
+			if _, err := b.InMemory.Renew(ctx, key, owner, time.Hour); err != nil {
+				return lease.RenewResult{}, err
+			}
+		}
+
 		return lease.RenewResult{}, nil
 	}
 
@@ -164,6 +173,100 @@ func TestUploadLeaseOptions(t *testing.T) {
 	held, err := locker.client.Hold(context.Background(), "k", "o", opts)
 	require.NoError(t, err)
 	require.NoError(t, held.Release())
+}
+
+// A dead process holds a session's lease and every file's lease, as a complete
+// whose replica went away does. lockSession takes them all in about one TTL,
+// under one deadline, instead of one TTL per lock.
+func TestLockSession_TakesOverDeadHolderTogether(t *testing.T) {
+	backend := newKillableBackend()
+	backend.takeoverAfter = testLeaseOptions.TTL
+	client := lease.NewClient(backend)
+	store := newUploadStore(t, v1.BentoMLModelRegistryType)
+	srv, u := store.serve(t, client)
+
+	f := newFixture()
+	session := openTestSession(t, store, createSession(t, srv, f.createBody("m", "v1", false)))
+
+	ids := []string{session.Manifest.ID}
+	for i := range session.Manifest.Files {
+		ids = append(ids, tusUploadID(session.Manifest.ID, i))
+	}
+
+	for _, id := range ids {
+		_, err := client.Hold(context.Background(), uploadLeasePrefix+id, "dead-host/1/x", testLeaseOptions)
+		require.NoError(t, err)
+	}
+
+	backend.kill("dead-host/1")
+
+	start := time.Now()
+	lock, err := u.lockSession(context.Background(), session)
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), 2*testLeaseOptions.TTL, "taken over together")
+
+	lock.Unlock()
+
+	for _, id := range ids {
+		assertFree(t, client, id)
+	}
+}
+
+// When one lock cannot be had, lockSession lets go of every lock it took and
+// names the file without guessing who holds it.
+func TestLockSession_ReleasesAllOnFailure(t *testing.T) {
+	client := lease.NewClient(lease.NewInMemory())
+	store := newUploadStore(t, v1.BentoMLModelRegistryType)
+	srv, u := store.serve(t, client)
+
+	f := newFixture()
+	session := openTestSession(t, store, createSession(t, srv, f.createBody("m", "v1", false)))
+
+	// A holder that ignores release requests, as a running complete does.
+	blocked := tusUploadID(session.Manifest.ID, 1)
+	other, err := client.Hold(context.Background(), uploadLeasePrefix+blocked, "live-host/1/x", testLeaseOptions)
+	require.NoError(t, err)
+
+	defer other.Release() //nolint:errcheck
+
+	start := time.Now()
+	_, err = u.lockSession(context.Background(), session)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errUploadBusy)
+	assert.Contains(t, err.Error(), "another request still holds file "+session.Manifest.Files[1].Path+"; try again")
+	assert.NotContains(t, err.Error(), "being written")
+	assert.Less(t, time.Since(start), 2*u.locker.lockTimeout(), "one shared deadline")
+
+	assertFree(t, client, session.Manifest.ID)
+
+	for i := range session.Manifest.Files {
+		if id := tusUploadID(session.Manifest.ID, i); id != blocked {
+			assertFree(t, client, id)
+		}
+	}
+}
+
+func openTestSession(t *testing.T, store *uploadStore, id string) *bentoml.UploadSession {
+	t.Helper()
+
+	session, err := bentoml.OpenUploadSession(store.home, id)
+	require.NoError(t, err)
+
+	return session
+}
+
+// assertFree checks that nobody holds the upload lock id.
+func assertFree(t *testing.T, client *lease.Client, id string) {
+	t.Helper()
+
+	state, err := client.Acquire(context.Background(), uploadLeasePrefix+id, "checker/1/x", time.Second)
+	require.NoError(t, err)
+	assert.True(t, state.Acquired, "%s is still held by %s", id, state.Holder)
+
+	if state.Acquired {
+		_, err = client.Release(context.Background(), uploadLeasePrefix+id, "checker/1/x")
+		require.NoError(t, err)
+	}
 }
 
 func TestLeaseLocker_WaiterTimesOutAndAsksHolder(t *testing.T) {

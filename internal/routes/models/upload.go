@@ -11,6 +11,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/tus/tusd/v2/pkg/handler"
+	"golang.org/x/sync/errgroup"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -671,40 +673,89 @@ func (l *sessionLock) Unlock() {
 	l.cancel(lease.ErrReleased)
 }
 
+// lockSessionConcurrency bounds how many locks one lockSession waits for at
+// once. Each waiter polls the lease backend every PollInterval, and on
+// Kubernetes all of them share one rate-limited client with the renews of
+// every lease this process holds.
+const lockSessionConcurrency = 16
+
+// lockBusyError says which lock a wait gave up on. It is errUploadBusy to the
+// error table, but names no holder: a slow PATCH, a running complete and one
+// whose replica is gone all look the same from here.
+type lockBusyError struct {
+	what string
+	err  error
+}
+
+func (e *lockBusyError) Error() string {
+	return fmt.Sprintf("another request still holds %s; try again (%v)", e.what, e.err)
+}
+
+func (e *lockBusyError) Unwrap() []error { return []error{errUploadBusy, e.err} }
+
 // lockSession keeps uploads, complete and delete of one session apart. Taking
 // each file's lock interrupts a PATCH still writing it; complete has already
 // found every file in full by then, and delete wants it stopped.
+//
+// The locks are taken together under one deadline, so the leases of a dead
+// complete are taken over in one TTL rather than one TTL after another. Locks
+// past lockSessionConcurrency extend the deadline by one wait per batch.
 func (u *uploads) lockSession(ctx context.Context, session *bentoml.UploadSession) (*sessionLock, error) {
-	lockCtx, cancel := context.WithCancelCause(context.Background())
-	lock := &sessionLock{id: session.Manifest.ID, ctx: lockCtx, cancel: cancel}
+	m := session.Manifest
+	ids := make([]string, 0, 1+len(m.Files))
+	ids = append(ids, m.ID)
 
-	take := func(id string) error {
-		l := u.locker.newLock(id)
-
-		waitCtx, cancel := context.WithTimeout(ctx, u.locker.lockTimeout())
-		defer cancel()
-
-		if err := l.Lock(waitCtx, func() {}); err != nil {
-			return err
-		}
-
-		lock.add(l)
-
-		return nil
+	for i := range m.Files {
+		ids = append(ids, tusUploadID(m.ID, i))
 	}
 
-	if err := take(session.Manifest.ID); err != nil {
+	batches := (len(ids) + lockSessionConcurrency - 1) / lockSessionConcurrency
+
+	waitCtx, cancelWait := context.WithTimeout(ctx, time.Duration(batches)*u.locker.lockTimeout())
+	defer cancelWait()
+
+	held := make([]*leaseLock, len(ids))
+
+	g, gctx := errgroup.WithContext(waitCtx)
+	g.SetLimit(lockSessionConcurrency)
+
+	for i, id := range ids {
+		g.Go(func() error {
+			l := u.locker.newLock(id)
+			if err := l.Lock(gctx, func() {}); err != nil {
+				what := "this upload session"
+				if i > 0 {
+					what = "file " + m.Files[i-1].Path
+				}
+
+				if stderrors.Is(err, handler.ErrLockTimeout) || stderrors.Is(err, context.Canceled) {
+					return &lockBusyError{what: what, err: err}
+				}
+
+				return fmt.Errorf("lock %s: %w", what, err)
+			}
+
+			held[i] = l
+
+			return nil
+		})
+	}
+
+	err := g.Wait()
+
+	lockCtx, cancel := context.WithCancelCause(context.Background())
+	lock := &sessionLock{id: m.ID, ctx: lockCtx, cancel: cancel}
+
+	for _, l := range held {
+		if l != nil {
+			lock.add(l)
+		}
+	}
+
+	if err != nil {
 		lock.Unlock()
 
-		return nil, fmt.Errorf("%w: %v", errUploadBusy, err)
-	}
-
-	for i := range session.Manifest.Files {
-		if err := take(tusUploadID(session.Manifest.ID, i)); err != nil {
-			lock.Unlock()
-
-			return nil, fmt.Errorf("%w: file %s is still being written: %v", errUploadBusy, session.Manifest.Files[i].Path, err)
-		}
+		return nil, err
 	}
 
 	return lock, nil
