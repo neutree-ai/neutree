@@ -76,6 +76,7 @@ func (s *uploadStore) serve(t *testing.T, leases *lease.Client) (*httptest.Serve
 
 	u := newUploads(&Dependencies{Storage: s.storage, Leases: leases})
 	u.locker.opts = testLeaseOptions
+	u.tus = newTusHandler(u.locker)
 
 	engine := gin.New()
 	u.register(engine.Group("/api/v1/workspaces/:workspace/model_registries/:registry/uploads"))
@@ -525,7 +526,7 @@ func TestUpload_DeleteInterruptsPatch(t *testing.T) {
 	require.NoError(t, err)
 	delResp.Body.Close()
 	assert.Equal(t, http.StatusNoContent, delResp.StatusCode)
-	assert.Less(t, time.Since(start), fileLockTimeout)
+	assert.Less(t, time.Since(start), testLeaseOptions.TTL, "the PATCH let go at once")
 
 	pw.Close()
 	<-done

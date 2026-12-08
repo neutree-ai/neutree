@@ -29,14 +29,6 @@ const (
 	reasonCompleteFailed      = "complete_failed"
 	uploadOnlyFileText        = "uploads are only available on BentoML registries backed by file:// or nfs://"
 	uploadPermissionHint      = "the owner of .staging/ and models/"
-
-	// A second complete or delete of the same session gives up quickly; the
-	// first may legitimately run for minutes. Long enough for a few lease polls,
-	// since a status read on another replica may hold the lease for a moment.
-	sessionLockTimeout = 3 * time.Second
-	// Taking a file's lock interrupts the PATCH holding it, which then has to
-	// notice and return.
-	fileLockTimeout = 20 * time.Second
 )
 
 var (
@@ -420,8 +412,9 @@ func (u *uploads) delete(c *gin.Context) {
 	}
 	defer handle.client.Disconnect() //nolint:errcheck
 
-	// Answered as busy rather than as a lock timeout.
-	if rec, err := u.completion(session); err == nil && rec != nil && rec.Phase == bentoml.UploadPhaseCompleting {
+	// Answered as busy rather than as a lock timeout. A complete on another
+	// replica is waited for: if it is dead, its leases are taken over.
+	if _, ok := u.running.Load(session.Manifest.ID); ok {
 		respondUploadError(c, "Failed to delete upload session", errUploadBusy)
 
 		return
@@ -473,7 +466,7 @@ func (u *uploads) complete(c *gin.Context) {
 		}
 	}()
 
-	if u.answerIfStarted(c, handle, session) {
+	if u.answerIfStarted(c, handle, session, false) {
 		return
 	}
 
@@ -484,14 +477,26 @@ func (u *uploads) complete(c *gin.Context) {
 		return
 	}
 
+	// A complete that another replica runs holds the leases, and the wait ends
+	// in busy. One whose replica went away is taken over within the wait, so a
+	// retry after a crash succeeds in one call.
 	lock, err := u.lockSession(c.Request.Context(), session)
 	if err != nil {
-		// Lost a race with another complete of the same session.
-		if stderrors.Is(err, errUploadBusy) && u.answerIfStarted(c, handle, session) {
+		if stderrors.Is(err, errUploadBusy) && u.answerIfStarted(c, handle, session, true) {
 			return
 		}
 
 		respondUploadError(c, "Failed to complete upload", err)
+
+		return
+	}
+
+	// The complete waited for may have published before it went away.
+	if rec, err := session.Completion(); err == nil && rec != nil && (rec.Phase == bentoml.UploadPhaseCompleted ||
+		rec.Phase == bentoml.UploadPhaseCompleting && rec.Step == bentoml.CompleteStepPublishing && session.Published()) {
+		// Released first, so the status does not take this hold for a running complete.
+		lock.Unlock()
+		u.respondSession(c, http.StatusOK, handle, session)
 
 		return
 	}
@@ -518,9 +523,9 @@ func (u *uploads) complete(c *gin.Context) {
 	go u.runComplete(handle, session, completion, lock, force, c.Param("workspace"), c.Param("registry"))
 }
 
-// answerIfStarted answers a complete of a session that is already completing
-// (202) or published (200) with its status.
-func (u *uploads) answerIfStarted(c *gin.Context, handle *registryHandle, session *bentoml.UploadSession) bool {
+// answerIfStarted answers a complete of a session that is already published
+// (200), or completing (202) here or, when remote is set, on another replica.
+func (u *uploads) answerIfStarted(c *gin.Context, handle *registryHandle, session *bentoml.UploadSession, remote bool) bool {
 	rec, err := u.completion(session)
 	if err != nil {
 		respondUploadError(c, "Failed to read upload session", err)
@@ -532,6 +537,10 @@ func (u *uploads) answerIfStarted(c *gin.Context, handle *registryHandle, sessio
 	case rec == nil:
 		return false
 	case rec.Phase == bentoml.UploadPhaseCompleting:
+		if _, here := u.running.Load(session.Manifest.ID); !here && !remote {
+			return false
+		}
+
 		u.respondSession(c, http.StatusAccepted, handle, session)
 	case rec.Phase == bentoml.UploadPhaseCompleted:
 		u.respondSession(c, http.StatusOK, handle, session)
@@ -669,10 +678,10 @@ func (u *uploads) lockSession(ctx context.Context, session *bentoml.UploadSessio
 	lockCtx, cancel := context.WithCancelCause(context.Background())
 	lock := &sessionLock{id: session.Manifest.ID, ctx: lockCtx, cancel: cancel}
 
-	take := func(id string, timeout time.Duration) error {
+	take := func(id string) error {
 		l := u.locker.newLock(id)
 
-		waitCtx, cancel := context.WithTimeout(ctx, timeout)
+		waitCtx, cancel := context.WithTimeout(ctx, u.locker.lockTimeout())
 		defer cancel()
 
 		if err := l.Lock(waitCtx, func() {}); err != nil {
@@ -684,14 +693,14 @@ func (u *uploads) lockSession(ctx context.Context, session *bentoml.UploadSessio
 		return nil
 	}
 
-	if err := take(session.Manifest.ID, sessionLockTimeout); err != nil {
+	if err := take(session.Manifest.ID); err != nil {
 		lock.Unlock()
 
 		return nil, fmt.Errorf("%w: %v", errUploadBusy, err)
 	}
 
 	for i := range session.Manifest.Files {
-		if err := take(tusUploadID(session.Manifest.ID, i), fileLockTimeout); err != nil {
+		if err := take(tusUploadID(session.Manifest.ID, i)); err != nil {
 			lock.Unlock()
 
 			return nil, fmt.Errorf("%w: file %s is still being written: %v", errUploadBusy, session.Manifest.Files[i].Path, err)
