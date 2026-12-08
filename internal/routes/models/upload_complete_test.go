@@ -199,9 +199,11 @@ func TestUpload_CompleteAfterCrashInOneCall(t *testing.T) {
 
 // Two replicas share the leases but not the set of completes each runs. A
 // complete on A shows as running on B; once A's leases are lost, B reports it
-// interrupted, A's run stops before publishing, and B can complete the session.
+// interrupted, A's run stops before publishing, and B completes the session in
+// one call, taking over A's leases one TTL after it first sees them.
 func TestUpload_CompleteAcrossReplicas(t *testing.T) {
 	backend := newKillableBackend()
+	backend.takeoverAfter = testLeaseOptions.TTL
 	leases := lease.NewClient(backend)
 	store := newUploadStore(t, v1.BentoMLModelRegistryType)
 
@@ -244,9 +246,11 @@ func TestUpload_CompleteAcrossReplicas(t *testing.T) {
 	// A stops renewing: the session lease and one lease per file.
 	backend.kill(uA.owner)
 
-	resp, out = doJSON(t, http.MethodGet, srvB.URL+uploadsPath+"/"+id, "")
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	assert.Equal(t, string(bentoml.UploadPhaseFailed), out["phase"])
+	require.Eventually(t, func() bool {
+		resp, out = doJSON(t, http.MethodGet, srvB.URL+uploadsPath+"/"+id, "")
+
+		return resp.StatusCode == http.StatusOK && out["phase"] == string(bentoml.UploadPhaseFailed)
+	}, 5*time.Second, 50*time.Millisecond, "B reports the complete interrupted once A's lease expires")
 
 	failure, _ := out["error"].(map[string]any)
 	assert.Equal(t, reasonCompleteInterrupted, failure["reason"])
@@ -262,6 +266,13 @@ func TestUpload_CompleteAcrossReplicas(t *testing.T) {
 	assert.Equal(t, reasonCompleteInterrupted, failure["reason"], out)
 	assert.NoDirExists(t, bentoml.ModelDir(store.home, "m", "v1"), "a lost complete does not publish")
 
-	out = completeUpload(t, srvB, id, "")
+	// A's file leases are still held by the dead owner; B sees them first now
+	// and takes them over together, not one TTL after another.
+	start := time.Now()
+	resp, out = doJSON(t, http.MethodPost, srvB.URL+uploadsPath+"/"+id+"/complete", "")
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, "one call is enough: %v", out)
+	assert.Less(t, time.Since(start), 2*testLeaseOptions.TTL, "the file leases were taken over together")
+
+	out = waitComplete(t, srvB, id)
 	assert.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"], out)
 }
