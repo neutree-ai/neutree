@@ -45,6 +45,7 @@ func ModelsRouteFactory(register ModelRegisterFunc) RouteFactory {
 			// entries as the handler that filled it.
 			QueryCache: model_registry.NewQueryCache(deps.Config.PublicRegistryQueryCacheTTL),
 			Leases:     deps.Config.Leases,
+			Stopper:    deps.Config.Stopper,
 		})
 
 		return nil
