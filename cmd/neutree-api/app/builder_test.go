@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -27,23 +28,21 @@ func TestGrafanaProxyDoesNotRequireNeutreeAuthentication(t *testing.T) {
 		GrafanaURL:   upstream.URL,
 	}).Build()
 	require.NoError(t, err)
-	server := httptest.NewServer(router)
-	defer server.Close()
+	// Avoid Gin's CloseNotify fallback when the proxy writes to a response recorder.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	for _, tc := range []struct {
-		method string
 		path   string
 		status int
 	}{
-		{http.MethodGet, "/api/v1/grafana/d/overview", http.StatusNoContent},
-		{http.MethodGet, "/api/v1/system/info", http.StatusUnauthorized},
+		{"/api/v1/grafana/d/overview", http.StatusNoContent},
+		{"/api/v1/system/info", http.StatusUnauthorized},
 	} {
-		t.Run(tc.method+tc.path, func(t *testing.T) {
-			req, err := http.NewRequest(tc.method, server.URL+tc.path, nil)
-			require.NoError(t, err)
-			res, err := server.Client().Do(req)
-			require.NoError(t, err)
-			defer res.Body.Close()
-			assert.Equal(t, tc.status, res.StatusCode)
+		t.Run(tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil).WithContext(ctx)
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+			assert.Equal(t, tc.status, res.Code)
 		})
 	}
 }

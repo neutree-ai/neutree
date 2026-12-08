@@ -16,21 +16,6 @@ import (
 	"github.com/neutree-ai/neutree/internal/routes"
 )
 
-func TestProxyRejectsUpstreamOrigin(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer upstream.Close()
-	router := gin.New()
-	require.NoError(t, RegisterRoutes(router.Group("/api/v1"), upstream.URL))
-	// An origin matching the upstream must not bypass the public origin check.
-	req := httptest.NewRequest(http.MethodPost, "http://neutree.example.com"+ProxyPath+"/api/ds/query", nil)
-	req.Header.Set("Origin", upstream.URL)
-	res := httptest.NewRecorder()
-	router.ServeHTTP(res, req)
-	assert.Equal(t, http.StatusForbidden, res.Code)
-}
-
 func TestSameOrigin(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -173,25 +158,28 @@ func TestProxyRedirects(t *testing.T) {
 	}
 }
 
-func TestProxyUnavailableAndPathBoundary(t *testing.T) {
+func TestProxyRequestBoundaries(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	upstream.Close()
 	router := gin.New()
 	routes.ConfigureEngine(router)
 	require.NoError(t, RegisterRoutes(router.Group("/api/v1"), upstream.URL))
 	for _, tc := range []struct {
-		path string
-		code int
+		method, path, origin string
+		code                 int
 	}{
-		{ProxyPath + "?orgId=1", http.StatusPermanentRedirect},
-		{ProxyPath + "/api/health", http.StatusBadGateway},
-		{ProxyPath + "/%2e%2e/system/info", http.StatusBadRequest},
+		{http.MethodGet, ProxyPath + "?orgId=1", "", http.StatusPermanentRedirect},
+		{http.MethodGet, ProxyPath + "/api/health", "", http.StatusBadGateway},
+		{http.MethodGet, ProxyPath + "/%2e%2e/system/info", "", http.StatusBadRequest},
+		{http.MethodPost, ProxyPath + "/api/ds/query", upstream.URL, http.StatusForbidden},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			res := httptest.NewRecorder()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, tc.path, nil).WithContext(ctx))
+			req := httptest.NewRequest(tc.method, tc.path, nil).WithContext(ctx)
+			req.Header.Set("Origin", tc.origin)
+			router.ServeHTTP(res, req)
 			assert.Equal(t, tc.code, res.Code)
 			if tc.code == http.StatusPermanentRedirect {
 				assert.Equal(t, ProxyPath+"/?orgId=1", res.Header().Get("Location"))
