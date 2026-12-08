@@ -16,6 +16,7 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/lease"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/model_registry/bentoml"
@@ -30,6 +31,8 @@ type Dependencies struct {
 	// QueryCache holds recent listings from public registries. Nil disables
 	// caching.
 	QueryCache *model_registry.QueryCache
+	// Leases coordinate uploads across replicas. Required.
+	Leases *lease.Client
 }
 
 const modelReferencedByEndpointCode = "10131"

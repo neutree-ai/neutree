@@ -1,10 +1,12 @@
 package models
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/lease"
 	"github.com/neutree-ai/neutree/internal/model_registry/bentoml"
 )
 
@@ -72,13 +75,19 @@ func TestUpload_CompleteRefusesUpFront(t *testing.T) {
 	assert.Equal(t, string(bentoml.UploadPhaseUploading), out["phase"], "a refused complete leaves no record")
 }
 
-// A complete run by another replica is waited for while its record is fresh,
-// and reported as interrupted once it is not.
+// A complete is running while some replica holds the session's lease, and is
+// reported as interrupted once nobody does.
 func TestUpload_CompleteOnAnotherReplica(t *testing.T) {
-	srv, store := setupUploads(t, v1.BentoMLModelRegistryType)
+	leases := lease.NewClient(lease.NewInMemory())
+	store := newUploadStore(t, v1.BentoMLModelRegistryType)
+	srv, _ := store.serve(t, leases)
+
 	f := newFixture()
 	id := createSession(t, srv, f.createBody("m", "v1", false))
 	uploadWhole(t, srv, id, f, "")
+
+	other, err := leases.Hold(context.Background(), uploadLeasePrefix+id, "another-host/1/x", testLeaseOptions)
+	require.NoError(t, err)
 
 	now := time.Now().UTC()
 	writeCompletion(t, store.home, id, bentoml.UploadCompletion{
@@ -97,11 +106,8 @@ func TestUpload_CompleteOnAnotherReplica(t *testing.T) {
 	patch := tusPatch(t, srv.URL+uploadsPath+"/"+id+"/files/0", 0, f.data["config.json"])
 	assert.Equal(t, http.StatusConflict, patch.StatusCode, "no writes while it runs")
 
-	stale := now.Add(-2 * bentoml.CompleteStaleAfter)
-	writeCompletion(t, store.home, id, bentoml.UploadCompletion{
-		Phase: bentoml.UploadPhaseCompleting, Step: bentoml.CompleteStepHashing,
-		Owner: "another-host/1", StartedAt: stale, UpdatedAt: stale,
-	})
+	// Gone without recording an end, as when its replica stopped.
+	require.NoError(t, other.Release())
 
 	resp, out = doJSON(t, http.MethodGet, srv.URL+uploadsPath+"/"+id, "")
 	require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -114,12 +120,9 @@ func TestUpload_CompleteOnAnotherReplica(t *testing.T) {
 	assert.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"], out)
 }
 
-// A record left by an earlier run of this server is not waited out: that
-// process is gone, whatever the record's age.
+// A record that no lease backs, e.g. left by an earlier run of this server, is
+// not waited out.
 func TestUpload_CompleteAfterRestart(t *testing.T) {
-	host, err := os.Hostname()
-	require.NoError(t, err)
-
 	srv, store := setupUploads(t, v1.BentoMLModelRegistryType)
 	f := newFixture()
 	id := createSession(t, srv, f.createBody("m", "v1", false))
@@ -128,7 +131,7 @@ func TestUpload_CompleteAfterRestart(t *testing.T) {
 	now := time.Now().UTC()
 	writeCompletion(t, store.home, id, bentoml.UploadCompletion{
 		Phase: bentoml.UploadPhaseCompleting, Step: bentoml.CompleteStepHashing,
-		Owner: host + "/earlier", StartedAt: now, UpdatedAt: now,
+		Owner: "earlier-host/1", StartedAt: now, UpdatedAt: now,
 	})
 
 	resp, out := doJSON(t, http.MethodGet, srv.URL+uploadsPath+"/"+id, "")
@@ -141,7 +144,7 @@ func TestUpload_CompleteAfterRestart(t *testing.T) {
 	// Died right after the rename: the tree is gone, so it did publish.
 	writeCompletion(t, store.home, id, bentoml.UploadCompletion{
 		Phase: bentoml.UploadPhaseCompleting, Step: bentoml.CompleteStepPublishing,
-		Owner: host + "/earlier", StartedAt: now, UpdatedAt: now,
+		Owner: "earlier-host/1", StartedAt: now, UpdatedAt: now,
 	})
 
 	resp, out = doJSON(t, http.MethodGet, srv.URL+uploadsPath+"/"+id, "")
@@ -150,4 +153,73 @@ func TestUpload_CompleteAfterRestart(t *testing.T) {
 
 	result, _ := out["result"].(map[string]any)
 	assert.Equal(t, "m", result["name"])
+}
+
+// Two replicas share the leases but not the set of completes each runs. A
+// complete on A shows as running on B; once A's leases are lost, B reports it
+// interrupted, A's run stops before publishing, and B can complete the session.
+func TestUpload_CompleteAcrossReplicas(t *testing.T) {
+	backend := newKillableBackend()
+	leases := lease.NewClient(backend)
+	store := newUploadStore(t, v1.BentoMLModelRegistryType)
+
+	// The complete handler lists endpoints once; the background run's check
+	// before publishing is the second call, and is held there.
+	var calls atomic.Int32
+
+	entered, proceed := make(chan struct{}), make(chan struct{})
+	store.onListEndpoint = func() {
+		if calls.Add(1) == 2 {
+			close(entered)
+			<-proceed
+		}
+	}
+
+	srvA, uA := store.serve(t, leases)
+	srvB, _ := store.serve(t, leases)
+
+	f := newFixture()
+	id := createSession(t, srvA, f.createBody("m", "v1", false))
+	uploadWhole(t, srvB, id, f, "")
+
+	resp, out := doJSON(t, http.MethodPost, srvA.URL+uploadsPath+"/"+id+"/complete", `{"force":true}`)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, out)
+
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the complete did not reach its check before publishing")
+	}
+
+	resp, out = doJSON(t, http.MethodGet, srvB.URL+uploadsPath+"/"+id, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, string(bentoml.UploadPhaseCompleting), out["phase"])
+
+	resp, out = doJSON(t, http.MethodDelete, srvB.URL+uploadsPath+"/"+id, "")
+	assert.Equal(t, http.StatusConflict, resp.StatusCode)
+	assert.Equal(t, reasonUploadBusy, out["reason"])
+
+	// A stops renewing: the session lease and one lease per file.
+	backend.kill(uA.owner)
+
+	resp, out = doJSON(t, http.MethodGet, srvB.URL+uploadsPath+"/"+id, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, string(bentoml.UploadPhaseFailed), out["phase"])
+
+	failure, _ := out["error"].(map[string]any)
+	assert.Equal(t, reasonCompleteInterrupted, failure["reason"])
+
+	require.Eventually(t, func() bool { return backend.refused.Load() >= int64(1+len(f.paths)) },
+		5*time.Second, 10*time.Millisecond, "A notices every lease is lost")
+	close(proceed)
+
+	out = waitComplete(t, srvA, id)
+	assert.Equal(t, string(bentoml.UploadPhaseFailed), out["phase"])
+
+	failure, _ = out["error"].(map[string]any)
+	assert.Equal(t, reasonCompleteInterrupted, failure["reason"], out)
+	assert.NoDirExists(t, bentoml.ModelDir(store.home, "m", "v1"), "a lost complete does not publish")
+
+	out = completeUpload(t, srvB, id, "")
+	assert.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"], out)
 }

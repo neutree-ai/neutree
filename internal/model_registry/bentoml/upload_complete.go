@@ -27,11 +27,11 @@ const (
 	// serve other requests and keeps the readers on a shared store bounded.
 	CompleteConcurrency = 4
 
-	// CompleteHeartbeat is how often a running complete rewrites its record.
-	// A record not rewritten for CompleteStaleAfter belongs to a process that
-	// is gone (or wedged on its storage).
-	CompleteHeartbeat  = 10 * time.Second
-	CompleteStaleAfter = time.Minute
+	// CompleteHeartbeat is how often a running complete rewrites its record,
+	// so its progress shows on every replica.
+	CompleteHeartbeat = 10 * time.Second
+	// heartbeatStopTimeout bounds the wait for a progress write hung on storage.
+	heartbeatStopTimeout = time.Minute
 )
 
 type UploadPhase string
@@ -116,7 +116,7 @@ func (s *UploadSession) Published() bool {
 }
 
 // Completion is a complete in progress. Its record is rewritten every
-// CompleteHeartbeat, so other processes can tell it is still running.
+// CompleteHeartbeat with the progress so far.
 type Completion struct {
 	s      *UploadSession
 	force  bool
@@ -219,7 +219,7 @@ func (c *Completion) stopHeartbeat() {
 
 		select {
 		case <-c.stopped:
-		case <-time.After(CompleteStaleAfter):
+		case <-time.After(heartbeatStopTimeout):
 			klog.Warningf("upload %s: a progress write is still hanging", c.s.Manifest.ID)
 		}
 	})
@@ -297,6 +297,12 @@ func (c *Completion) run(ctx context.Context, beforePublish func() error) (*Uplo
 		r.Step, r.Rehashed = CompleteStepPublishing, rehashed
 	}); err != nil {
 		return nil, errors.Wrap(err, "record the complete")
+	}
+
+	// The caller's hold on the session may have ended while recording the step;
+	// after the rename the publish cannot be undone.
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
 	}
 
 	m := s.Manifest

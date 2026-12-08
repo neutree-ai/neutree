@@ -1,0 +1,146 @@
+package models
+
+import (
+	"context"
+	stderrors "errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/tus/tusd/v2/pkg/handler"
+
+	"github.com/neutree-ai/neutree/internal/lease"
+)
+
+const uploadLeasePrefix = "model-upload/"
+
+// A resumed PATCH may land on another replica and must get the file's lock
+// within tusd's 20s AcquireLockTimeout. The holder only sees a release request
+// when it renews, so the renew interval bounds how long the waiter waits.
+var uploadLeaseOptions = lease.HoldOptions{
+	TTL:           30 * time.Second,
+	RenewInterval: 3 * time.Second,
+	PollInterval:  time.Second,
+}
+
+// leaseLocker is a tusd Locker whose locks are leases shared by every replica.
+type leaseLocker struct {
+	client *lease.Client
+	// owner names this process; each lock adds a suffix of its own.
+	owner string
+	opts  lease.HoldOptions
+}
+
+var _ handler.Locker = (*leaseLocker)(nil)
+
+func newLeaseLocker(client *lease.Client, owner string) *leaseLocker {
+	return &leaseLocker{client: client, owner: owner, opts: uploadLeaseOptions}
+}
+
+func (l *leaseLocker) UseIn(composer *handler.StoreComposer) {
+	composer.UseLocker(l)
+}
+
+func (l *leaseLocker) NewLock(id string) (handler.Lock, error) {
+	return l.newLock(id), nil
+}
+
+func (l *leaseLocker) newLock(id string) *leaseLock {
+	return &leaseLock{locker: l, key: uploadLeasePrefix + id}
+}
+
+// uniqueOwner names one hold; two holds by this process never share an owner.
+func (l *leaseLocker) uniqueOwner() string {
+	return l.owner + "/" + uuid.NewString()
+}
+
+type leaseLock struct {
+	locker *leaseLocker
+	key    string
+
+	held *lease.Lease
+	stop chan struct{}
+	done chan struct{}
+}
+
+var _ handler.Lock = (*leaseLock)(nil)
+
+// Lock asks the current holder to let go while it waits, as tusd's in-memory
+// locker does, so a resumed upload interrupts a PATCH that is still running.
+// requestRelease is called once when another process asks for the lock or the
+// lease is lost.
+func (l *leaseLock) Lock(ctx context.Context, requestRelease func()) error {
+	client, owner, opts := l.locker.client, l.locker.uniqueOwner(), l.locker.opts
+
+	for {
+		// ctx only bounds the wait: the lease must outlive the request that took
+		// it, e.g. for a complete that runs in the background.
+		held, err := client.Hold(context.Background(), l.key, owner, opts)
+		if err == nil {
+			l.watch(held, requestRelease)
+
+			return nil
+		}
+
+		if !stderrors.Is(err, lease.ErrHeld) {
+			return err
+		}
+
+		// Asked on every attempt, so a holder that took over meanwhile is asked too.
+		if _, err := client.RequestRelease(ctx, l.key); err != nil && ctx.Err() == nil {
+			return err
+		}
+
+		timer := time.NewTimer(opts.PollInterval)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			if stderrors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return handler.ErrLockTimeout
+			}
+
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (l *leaseLock) watch(held *lease.Lease, requestRelease func()) {
+	l.held = held
+	l.stop = make(chan struct{})
+	l.done = make(chan struct{})
+
+	go func() {
+		defer close(l.done)
+
+		select {
+		case <-l.stop:
+			return
+		case <-held.ReleaseRequested():
+		case <-held.Context().Done():
+		}
+
+		requestRelease()
+	}()
+}
+
+// Context is cancelled when the lease ends; context.Cause tells whether it
+// was lost (lease.ErrLost) or released.
+func (l *leaseLock) Context() context.Context {
+	return l.held.Context()
+}
+
+func (l *leaseLock) Unlock() error {
+	if l.held == nil {
+		return nil
+	}
+
+	close(l.stop)
+	<-l.done
+
+	err := l.held.Release()
+	l.held = nil
+
+	return err
+}

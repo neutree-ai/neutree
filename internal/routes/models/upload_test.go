@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/lease"
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/model_registry/bentoml"
 	model_registry_mocks "github.com/neutree-ai/neutree/internal/model_registry/mocks"
@@ -35,7 +36,11 @@ import (
 // uploadStore is a file registry rooted at a temp directory.
 type uploadStore struct {
 	*model_registry_mocks.MockModelRegistry
-	home string
+	home    string
+	storage *mocks.MockStorage
+	// onListEndpoint, if set before the first request, runs on every endpoint
+	// listing, e.g. to hold a complete before it publishes.
+	onListEndpoint func()
 }
 
 func (s *uploadStore) UploadRoot() (string, error) { return s.home, nil }
@@ -53,7 +58,35 @@ func (s *uploadStore) GetModelVersion(name, version string) (*v1.ModelVersion, e
 
 const uploadsPath = "/api/v1/workspaces/default/model_registries/test-registry/uploads"
 
+// testLeaseOptions keep release requests and losses quick to notice.
+var testLeaseOptions = lease.HoldOptions{TTL: 2 * time.Second, RenewInterval: 50 * time.Millisecond, PollInterval: 50 * time.Millisecond}
+
 func setupUploads(t *testing.T, registryType v1.ModelRegistryType) (*httptest.Server, *uploadStore) {
+	t.Helper()
+
+	store := newUploadStore(t, registryType)
+	srv, _ := store.serve(t, lease.NewClient(lease.NewInMemory()))
+
+	return srv, store
+}
+
+// serve starts a replica of the upload API over the store.
+func (s *uploadStore) serve(t *testing.T, leases *lease.Client) (*httptest.Server, *uploads) {
+	t.Helper()
+
+	u := newUploads(&Dependencies{Storage: s.storage, Leases: leases})
+	u.locker.opts = testLeaseOptions
+
+	engine := gin.New()
+	u.register(engine.Group("/api/v1/workspaces/:workspace/model_registries/:registry/uploads"))
+
+	srv := httptest.NewServer(engine)
+	t.Cleanup(srv.Close)
+
+	return srv, u
+}
+
+func newUploadStore(t *testing.T, registryType v1.ModelRegistryType) *uploadStore {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -74,22 +107,19 @@ func setupUploads(t *testing.T, registryType v1.ModelRegistryType) (*httptest.Se
 
 	t.Cleanup(func() { model_registry.NewModelRegistry = orig })
 
-	mockStorage := &mocks.MockStorage{}
-	mockStorage.On("ListEndpoint", mock.Anything).Return([]v1.Endpoint{}, nil).Maybe()
-	mockStorage.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{{
+	store.storage = &mocks.MockStorage{}
+	store.storage.On("ListEndpoint", mock.Anything).Return([]v1.Endpoint{}, nil).Run(func(mock.Arguments) {
+		if store.onListEndpoint != nil {
+			store.onListEndpoint()
+		}
+	}).Maybe()
+	store.storage.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{{
 		ID:       7,
 		Metadata: &v1.Metadata{Name: "test-registry", Workspace: "default"},
 		Spec:     &v1.ModelRegistrySpec{Type: registryType, Url: "file:///unused"},
 	}}, nil)
 
-	engine := gin.New()
-	newUploads(&Dependencies{Storage: mockStorage}).register(
-		engine.Group("/api/v1/workspaces/:workspace/model_registries/:registry/uploads"))
-
-	srv := httptest.NewServer(engine)
-	t.Cleanup(srv.Close)
-
-	return srv, store
+	return store
 }
 
 func safetensors(dataLen int, seed byte) []byte {

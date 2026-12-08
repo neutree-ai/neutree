@@ -13,7 +13,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/tus/tusd/v2/pkg/handler"
-	"github.com/tus/tusd/v2/pkg/memorylocker"
 	"golang.org/x/exp/slog"
 
 	"github.com/neutree-ai/neutree/internal/model_registry/bentoml"
@@ -28,7 +27,7 @@ type uploadSessionKey struct{}
 // newTusHandler serves the tus protocol for files of the session the request
 // context carries. The handler is shared by every registry; requests reach it
 // only through serveTus, after authentication and the session lookup.
-func newTusHandler(locker *memorylocker.MemoryLocker) http.Handler {
+func newTusHandler(locker *leaseLocker) http.Handler {
 	composer := handler.NewStoreComposer()
 	composer.UseCore(tusStore{})
 	locker.UseIn(composer)

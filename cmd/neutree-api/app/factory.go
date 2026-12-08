@@ -44,6 +44,7 @@ func ModelsRouteFactory(register ModelRegisterFunc) RouteFactory {
 			// it: the handler that invalidates it has to be looking at the same
 			// entries as the handler that filled it.
 			QueryCache: model_registry.NewQueryCache(deps.Config.PublicRegistryQueryCacheTTL),
+			Leases:     deps.Config.Leases,
 		})
 
 		return nil
