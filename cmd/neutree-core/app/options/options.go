@@ -11,6 +11,7 @@ import (
 
 	"github.com/neutree-ai/neutree/cmd/neutree-core/app/config"
 	"github.com/neutree-ai/neutree/internal/gateway"
+	"github.com/neutree-ai/neutree/internal/lease"
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/observability/logsink"
 	"github.com/neutree-ai/neutree/internal/observability/manager"
@@ -156,6 +157,18 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 	c.LeaderElector, err = o.LeaderElect.Elector(rest.InClusterConfig)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to init leader election")
+	}
+
+	// Not --leader-elect-namespace: neutree-api writes leases in the namespace
+	// util.CurrentNamespace resolves, and it cannot see core's flags.
+	leaseBackend, err := lease.NewBackend(rest.InClusterConfig, util.CurrentNamespace(""))
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to init leases")
+	}
+
+	// In-process leases end with the process and need no cleanup.
+	if k, ok := leaseBackend.(*lease.Kubernetes); ok {
+		c.LeaseCleaner = k
 	}
 
 	obsCollectConfigManager, err := manager.NewObsCollectConfigManager(manager.ObsCollectConfigOptions{

@@ -250,7 +250,7 @@ db-test: ## Run database tests with isolated PostgreSQL
 	@echo "Starting PostgREST..."
 	@cd db && docker compose -f docker-compose.test.yml up -d postgrest
 	@echo "Running database tests..."
-	@cd db/dbtest && go test -v ./... || (cd .. && docker compose -f docker-compose.test.yml down -v && exit 1)
+	@cd db/dbtest && go test -count=1 -v ./... || (cd .. && docker compose -f docker-compose.test.yml down -v && exit 1)
 	@echo "Cleaning up test database..."
 	@cd db && docker compose -f docker-compose.test.yml down -v
 
