@@ -17,6 +17,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/lease"
+	"github.com/neutree-ai/neutree/internal/lifecycle"
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/model_registry/bentoml"
 )
@@ -38,6 +39,8 @@ var (
 	errUploadCompleted = stderrors.New("this upload session is already published")
 	errModelInUse      = stderrors.New("the model version is used by an endpoint and cannot be replaced")
 	errCompleteLost    = stderrors.New("this server lost its hold on the upload session; complete the upload again")
+	errServerStopping  = stderrors.New("this server is shutting down; try again")
+	errCompleteStopped = stderrors.New("the server running the complete shut down; complete the upload again")
 )
 
 var uploadErrorStatus = storeErrorStatus{
@@ -49,6 +52,8 @@ var uploadErrorStatus = storeErrorStatus{
 	{errUploadCompleted, http.StatusConflict, reasonUploadCompleted},
 	{errModelInUse, http.StatusConflict, reasonInUse},
 	{errCompleteLost, http.StatusConflict, reasonCompleteInterrupted},
+	{errCompleteStopped, http.StatusConflict, reasonCompleteInterrupted},
+	{errServerStopping, http.StatusServiceUnavailable, reasonUnavailable},
 	{bentoml.ErrModelExists, http.StatusConflict, reasonAlreadyExists},
 }
 
@@ -68,6 +73,8 @@ type uploads struct {
 	// owner names this process in the completion records and leases it writes.
 	owner   string
 	running sync.Map
+	// stopper ends PATCHes, lock waits and completes when the server stops.
+	stopper *lifecycle.Stopper
 }
 
 func newUploads(deps *Dependencies) *uploads {
@@ -77,10 +84,33 @@ func newUploads(deps *Dependencies) *uploads {
 	}
 
 	owner := host + "/" + uuid.NewString()
-	u := &uploads{deps: deps, locker: newLeaseLocker(deps.Leases, owner), owner: owner}
+
+	stopper := deps.Stopper
+	if stopper == nil {
+		stopper = lifecycle.NewStopper()
+	}
+
+	u := &uploads{deps: deps, locker: newLeaseLocker(deps.Leases, owner), owner: owner, stopper: stopper}
+
 	u.tus = newTusHandler(u.locker)
 
 	return u
+}
+
+// stoppable is parent, also cancelled with cause when the server starts to
+// stop, so a long wait or transfer ends and lets go of its leases before exit.
+func (u *uploads) stoppable(parent context.Context, cause error) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(parent)
+	stop := context.AfterFunc(u.stopper.Context(), func() { cancel(cause) })
+
+	return ctx, func() {
+		stop()
+		cancel(nil)
+	}
+}
+
+func (u *uploads) stopping() bool {
+	return u.stopper.Context().Err() != nil
 }
 
 func (u *uploads) register(group *gin.RouterGroup) {
@@ -422,8 +452,15 @@ func (u *uploads) delete(c *gin.Context) {
 		return
 	}
 
-	lock, err := u.lockSession(c.Request.Context(), session)
+	ctx, cancel := u.stoppable(c.Request.Context(), errServerStopping)
+	defer cancel()
+
+	lock, err := u.lockSession(ctx, session)
 	if err != nil {
+		if u.stopping() {
+			err = errServerStopping
+		}
+
 		respondUploadError(c, "Failed to delete upload session", err)
 
 		return
@@ -479,12 +516,33 @@ func (u *uploads) complete(c *gin.Context) {
 		return
 	}
 
+	// Registered before the wait, so a shutdown either refuses the complete or
+	// waits for it to record its end and let go of its leases.
+	done, ok := u.stopper.Add()
+	if !ok {
+		respondUploadError(c, "Failed to complete upload", errServerStopping)
+
+		return
+	}
+
+	defer func() {
+		if !handedOff {
+			done()
+		}
+	}()
+
 	// A complete that another replica runs holds the leases, and the wait ends
 	// in busy. One whose replica went away is taken over within the wait, so a
 	// retry after a crash succeeds in one call.
-	lock, err := u.lockSession(c.Request.Context(), session)
+	ctx, cancel := u.stoppable(c.Request.Context(), errServerStopping)
+	lock, err := u.lockSession(ctx, session)
+
+	cancel()
+
 	if err != nil {
-		if stderrors.Is(err, errUploadBusy) && u.answerIfStarted(c, handle, session, true) {
+		if u.stopping() {
+			err = errServerStopping
+		} else if stderrors.Is(err, errUploadBusy) && u.answerIfStarted(c, handle, session, true) {
 			return
 		}
 
@@ -522,7 +580,7 @@ func (u *uploads) complete(c *gin.Context) {
 	// lease this request took, until it is done.
 	handedOff = true
 
-	go u.runComplete(handle, session, completion, lock, force, c.Param("workspace"), c.Param("registry"))
+	go u.runComplete(handle, session, completion, lock, done, force, c.Param("workspace"), c.Param("registry"))
 }
 
 // answerIfStarted answers a complete of a session that is already published
@@ -554,10 +612,12 @@ func (u *uploads) answerIfStarted(c *gin.Context, handle *registryHandle, sessio
 }
 
 func (u *uploads) runComplete(handle *registryHandle, session *bentoml.UploadSession, completion *bentoml.Completion,
-	lock *sessionLock, force bool, workspace, registry string) {
+	lock *sessionLock, done func(), force bool, workspace, registry string) {
 	m := session.Manifest
 	what := fmt.Sprintf("Failed to publish upload %s as %s:%s", m.ID, m.Name, m.Version)
 
+	// Last, so a shutdown waits until the leases are released.
+	defer done()
 	defer handle.client.Disconnect() //nolint:errcheck
 	defer lock.Unlock()
 	defer u.running.Delete(m.ID)
@@ -590,14 +650,20 @@ func (u *uploads) runComplete(handle *registryHandle, session *bentoml.UploadSes
 	started := time.Now()
 
 	// Release requests are ignored: PATCHes are refused while completing, and a
-	// second complete or delete gives up. Only a lost lease stops the run,
-	// since another replica may then take the session.
-	ctx := lock.Context()
+	// second complete or delete gives up. A lost lease stops the run, since
+	// another replica may then take the session, and so does a shutdown, which
+	// records the complete as interrupted for the client to retry.
+	ctx, cancel := u.stoppable(lock.Context(), errServerStopping)
+	defer cancel()
 
 	result, err := completion.Run(ctx, beforePublish)
 	if err != nil {
 		if ctx.Err() != nil {
-			err = fmt.Errorf("%w: %v", errCompleteLost, context.Cause(ctx))
+			if cause := context.Cause(ctx); stderrors.Is(cause, errServerStopping) {
+				err = errCompleteStopped
+			} else {
+				err = fmt.Errorf("%w: %v", errCompleteLost, cause)
+			}
 		}
 
 		_, body := storeError(what, err, uploadErrorStatus, uploadPermissionHint)

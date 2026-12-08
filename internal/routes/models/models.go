@@ -17,6 +17,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/lease"
+	"github.com/neutree-ai/neutree/internal/lifecycle"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/model_registry/bentoml"
@@ -33,6 +34,9 @@ type Dependencies struct {
 	QueryCache *model_registry.QueryCache
 	// Leases coordinate uploads across replicas. Required.
 	Leases *lease.Client
+	// Stopper interrupts uploads and running completes when the server stops,
+	// so they let go of their leases before exit. Nil means never stopped.
+	Stopper *lifecycle.Stopper
 }
 
 const modelReferencedByEndpointCode = "10131"

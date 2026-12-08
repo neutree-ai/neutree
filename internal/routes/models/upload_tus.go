@@ -73,6 +73,12 @@ func (u *uploads) serveTus(c *gin.Context) {
 	}
 	defer handle.client.Disconnect() //nolint:errcheck
 
+	if u.stopping() {
+		respondUploadError(c, "Failed to upload the file", errServerStopping)
+
+		return
+	}
+
 	// A running complete holds the files' locks, and tusd would wait them out.
 	rec, err := u.completion(session)
 	if err == nil && rec != nil {
@@ -90,7 +96,12 @@ func (u *uploads) serveTus(c *gin.Context) {
 		return
 	}
 
-	r := c.Request.WithContext(context.WithValue(c.Request.Context(), uploadSessionKey{}, session))
+	// On shutdown tusd stops reading the body, saves what it has and unlocks;
+	// the client resumes on another replica.
+	ctx, cancel := u.stoppable(c.Request.Context(), handler.ErrServerShutdown)
+	defer cancel()
+
+	r := c.Request.WithContext(context.WithValue(ctx, uploadSessionKey{}, session))
 	target := *r.URL
 	target.RawPath = ""
 
