@@ -165,6 +165,49 @@ func TestBackendSemantics(t *testing.T) {
 			},
 		},
 		{
+			name: "release requests do not delay takeover of a dead holder",
+			run: func(t *testing.T, clk *clocktesting.FakeClock, a, b Backend) {
+				mustAcquire(t, a, "k", "a")
+				assertHeld(t, b, "k")
+
+				// The waiter asks again on every poll, as callers do.
+				for range 3 {
+					clk.Step(semTTL / 4)
+
+					requested, err := b.RequestRelease(ctx, "k")
+					require.NoError(t, err)
+					require.True(t, requested)
+					assertHeld(t, b, "k")
+				}
+
+				clk.Step(semTTL / 4)
+				mustAcquire(t, b, "k", "b")
+			},
+		},
+		{
+			name: "a renewing holder keeps the lease while others request release",
+			run: func(t *testing.T, clk *clocktesting.FakeClock, a, b Backend) {
+				mustAcquire(t, a, "k", "a")
+
+				for range 8 {
+					requested, err := b.RequestRelease(ctx, "k")
+					require.NoError(t, err)
+					require.True(t, requested)
+					assertHeld(t, b, "k")
+
+					clk.Step(semTTL / 4)
+
+					r, err := a.Renew(ctx, "k", "a", semTTL)
+					require.NoError(t, err)
+					require.True(t, r.Renewed)
+					assert.True(t, r.ReleaseRequested)
+
+					clk.Step(semTTL / 4)
+					assertHeld(t, b, "k")
+				}
+			},
+		},
+		{
 			name: "release deletes only the caller's own lease",
 			run: func(t *testing.T, _ *clocktesting.FakeClock, a, b Backend) {
 				mustAcquire(t, a, "k", "a")

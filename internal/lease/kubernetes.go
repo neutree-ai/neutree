@@ -12,8 +12,10 @@ import (
 
 	"github.com/pkg/errors"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	coordinationclient "k8s.io/client-go/kubernetes/typed/coordination/v1"
 	"k8s.io/client-go/rest"
@@ -47,11 +49,13 @@ const (
 // changes it only with compare-and-swap on resourceVersion.
 //
 // Expiry does not depend on synchronized clocks, the same as client-go leader
-// election: this process treats a lease as expired only after its
-// resourceVersion has stayed the same for leaseDurationSeconds, counted on the
-// local clock from when this process first saw that version. spec.renewTime is
-// written for people and is not read. The cost is takeover delay: a process
-// that sees a dead holder's Lease for the first time waits a full TTL from then.
+// election: this process treats a lease as expired only after its spec has
+// stayed the same for leaseDurationSeconds, counted on the local clock from when
+// this process first saw that spec. Only the holder's acquire and renew write
+// the spec, so a release request, which writes an annotation, does not delay
+// takeover. spec.renewTime is compared for change only, never against a clock.
+// The cost is takeover delay: a process that sees a dead holder's Lease for the
+// first time waits a full TTL from then.
 //
 // The observations live in this value, so callers should keep one Kubernetes
 // for the life of the process.
@@ -64,8 +68,9 @@ type Kubernetes struct {
 }
 
 type observation struct {
-	resourceVersion string
-	at              time.Time
+	uid  types.UID
+	spec coordinationv1.LeaseSpec
+	at   time.Time
 }
 
 var _ Backend = (*Kubernetes)(nil)
@@ -157,20 +162,28 @@ func holderOf(l *coordinationv1.Lease) string {
 func extended(l *coordinationv1.Lease, ttl time.Duration, now time.Time) *coordinationv1.Lease {
 	next := l.DeepCopy()
 	next.Spec.LeaseDurationSeconds = ptr.To(durationSeconds(ttl))
-	next.Spec.RenewTime = ptr.To(metav1.NewMicroTime(now))
+
+	// The apiserver keeps microseconds. A renew must change the spec, or
+	// others would not count it and could take over while this holder runs.
+	renew := now.Truncate(time.Microsecond)
+	if prev := l.Spec.RenewTime; prev != nil && renew.Equal(prev.Truncate(time.Microsecond)) {
+		renew = renew.Add(time.Microsecond)
+	}
+
+	next.Spec.RenewTime = ptr.To(metav1.NewMicroTime(renew))
 
 	return next
 }
 
-// observe records l's resourceVersion if it is new to this process, and
-// returns when the lease expires as seen from here.
+// observe records l's spec if it is new to this process, and returns when the
+// lease expires as seen from here.
 func (k *Kubernetes) observe(l *coordinationv1.Lease) time.Time {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
 	o, ok := k.observed[l.Name]
-	if !ok || o.resourceVersion != l.ResourceVersion {
-		o = observation{resourceVersion: l.ResourceVersion, at: k.clock.Now()}
+	if !ok || o.uid != l.UID || !apiequality.Semantic.DeepEqual(o.spec, l.Spec) {
+		o = observation{uid: l.UID, spec: *l.Spec.DeepCopy(), at: k.clock.Now()}
 		k.observed[l.Name] = o
 	}
 
@@ -183,7 +196,7 @@ func (k *Kubernetes) wrote(l *coordinationv1.Lease, start time.Time) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
-	k.observed[l.Name] = observation{resourceVersion: l.ResourceVersion, at: start}
+	k.observed[l.Name] = observation{uid: l.UID, spec: *l.Spec.DeepCopy(), at: start}
 }
 
 func (k *Kubernetes) forget(name string) {
