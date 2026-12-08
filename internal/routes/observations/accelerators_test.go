@@ -134,6 +134,8 @@ func TestEndpointOnlyReaderGetsAssignedHardware(t *testing.T) {
 		require.NotContains(t, q, "[90s:]")
 		if len(queries) == 1 {
 			require.Contains(t, q, `endpoint="model"`)
+			require.Contains(t, q, runtimeCPUCounter)
+			require.Contains(t, q, runtimeMemoryWorkingSet)
 		} else {
 			require.NotContains(t, q, `endpoint=`)
 			require.NotContains(t, q, "neutree_accelerator_memory_used_bytes")
@@ -224,4 +226,49 @@ func (resourceObserver) ResourceQueries(scope cacheobservations.Scope) []cacheob
 	return []cacheobservations.Query{{Expression: fmt.Sprintf(`example_cache{workspace=%s,neutree_cluster=%s,node=~%s}`, strconv.Quote(scope.Workspace), strconv.Quote(scope.Cluster), strconv.Quote(strings.Join(nodes, "|"))), Decode: func([]byte, time.Time) ([]cacheobservations.Sample, error) {
 		return []cacheobservations.Sample{{Metric: "example_cache", Value: 0, ObservedAt: 123}}, nil
 	}}}
+}
+
+func TestRuntimeSamplesWithoutAcceleratorUUID(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name     string
+		previous string
+		latest   string
+		offset   int64
+		wantRate float64
+		hasRate  bool
+	}{
+		{name: "CPU cores from the last scrape interval", previous: "10", latest: "13", offset: 15, wantRate: 0.2, hasRate: true},
+		{name: "counter reset", previous: "10", latest: "3", offset: 15, wantRate: 0.2, hasRate: true},
+		{name: "zero CPU rate remains known", previous: "3", latest: "3", offset: 15, hasRate: true},
+		{name: "first scrape has no rate", latest: "3", offset: 15},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			points := fmt.Sprintf(`[%d,%q]`, now.Unix()-tc.offset, tc.latest)
+			if tc.previous != "" {
+				points = fmt.Sprintf(`[%d,%q],`, now.Unix()-tc.offset-15, tc.previous) + points
+			}
+			body := fmt.Sprintf(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"neutree_endpoint_replica_cpu_usage_seconds_total","node":"worker","endpoint":"model","replica":"replica-a","instance_id":"actor-a","container":"Backend","container_id":"container-a","workload_role":"backend","private":"hidden"},"values":[%s]}]}}`, points)
+			samples, err := decodeSamples([]byte(body), now)
+			require.NoError(t, err)
+			want := 1
+			if tc.hasRate {
+				want++
+			}
+			require.Len(t, samples, want)
+			require.Equal(t, "neutree_endpoint_replica_cpu_usage_seconds_total", samples[0].Metric)
+			require.Equal(t, "container-a", samples[0].Labels["container_id"])
+			require.NotContains(t, samples[0].Labels, "private")
+			if tc.hasRate {
+				require.Equal(t, "neutree_endpoint_replica_cpu_usage_cores", samples[1].Metric)
+				require.InDelta(t, tc.wantRate, samples[1].Value, 1e-12)
+				require.Equal(t, float64(now.Unix()-tc.offset), samples[1].ObservedAt)
+			}
+		})
+	}
+	body := fmt.Sprintf(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"neutree_endpoint_replica_memory_working_set_bytes","node":"worker","replica":"replica-a","container":"Backend","workload_role":"backend"},"values":[[%d,"0"]]}]}}`, now.Unix()-15)
+	samples, err := decodeSamples([]byte(body), now)
+	require.NoError(t, err)
+	require.Len(t, samples, 1)
+	require.Zero(t, samples[0].Value)
 }
