@@ -24,6 +24,7 @@ import (
 )
 
 type Server struct {
+	leases     targetLeases
 	Options    Options
 	Store      *state.Store
 	Runtime    *state.RuntimeTable
@@ -220,7 +221,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if out.Method == "GET" && strings.TrimSuffix(suffix, "/") == "/v1/models" {
+		if out.Method == "GET" && strings.TrimSuffix(suffix, "/") == modelsPath {
 			x.Status = s.models(w, out, endpoint)
 			return
 		}
@@ -269,6 +270,14 @@ func requestRoute(mode, path string) (suffix, key, endpoint string, err error) {
 func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix, routeKey, media, boundary string) {
 	var view state.RuntimeView
 	passthrough := false
+
+	route, known := x.Config.Routes[routeKey]
+	direct := s.Options.Mode == Front && s.Options.BackendMode == backendDirect
+
+	if direct && (!known || routeKey == "") {
+		x.fail(w, &HTTPError{Status: 404, Code: "not_found", Message: "unknown inference route"})
+		return
+	}
 
 	if s.Options.Mode == Cluster {
 		view = s.Runtime.View(x.Signals.Endpoint, time.Now())
@@ -323,7 +332,15 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 		out.Header.Set("Accept-Encoding", "identity")
 	}
 
-	if err := s.dispatch(w, out, x, path, suffix, x.Config.Routes[routeKey], view); err != nil {
+	if direct {
+		if err := s.forwardDirect(w, out, x, routeKey, suffix, route); err != nil {
+			x.fail(w, err)
+		}
+
+		return
+	}
+
+	if err := s.dispatch(w, out, x, path, suffix, route, view); err != nil {
 		x.fail(w, err)
 	}
 }

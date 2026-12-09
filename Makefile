@@ -98,6 +98,10 @@ prepare-build-cli: sync-deploy-manifests
 build-neutree-cli: prepare-build-cli
 	$(GO) build ${GO_BUILD_ARGS} -o bin/neutree-cli ./cmd/neutree-cli/neutree-cli.go
 
+.PHONY: build-neutree-gateway
+build-neutree-gateway: ## Build the inference gateway binary
+	CGO_ENABLED=0 $(GO) build -trimpath -o bin/neutree-gateway ./cmd/neutree-gateway
+
 build-neutree-api:
 	$(GO) build ${GO_BUILD_ARGS} -o bin/neutree-api ./cmd/neutree-api/neutree-api.go
 
@@ -117,6 +121,10 @@ docker-build-%:
 .PHONY: docker-build
 docker-build: ## Run docker-build-* targets for all the images
 	$(MAKE) ARCH=$(ARCH) $(addprefix docker-build-,$(ALL_DOCKER_BUILD))
+
+.PHONY: docker-build-router
+docker-build-router: ## Build the cluster router image for the selected architecture
+	docker build --platform linux/$(ARCH) -f Dockerfile.gateway -t $(IMAGE_PREFIX)router:$(IMAGE_TAG) .
 
 .PHONY: docker-build-core
 docker-build-core: # build core docker image

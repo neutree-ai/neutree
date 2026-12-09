@@ -52,7 +52,7 @@ func TestResolveExternalEndpointUpstreams(t *testing.T) {
 			externalUpstream("https://api.openai.com/v1", map[string]string{"fast": "gpt-4o-mini"}),
 		)
 
-		resolved := k.resolveExternalEndpointUpstreams(ee)
+		resolved := resolveExternalEndpointUpstreams(k.storage, ee)
 		require.Len(t, resolved, 1)
 		require.NoError(t, resolved[0].err)
 		assert.Equal(t, "https", resolved[0].scheme)
@@ -68,7 +68,7 @@ func TestResolveExternalEndpointUpstreams(t *testing.T) {
 			externalUpstream("https://api.openai.com/v1", map[string]string{"fast": "gpt-4o-mini"}),
 		)
 
-		resolved := k.resolveExternalEndpointUpstreams(ee)
+		resolved := resolveExternalEndpointUpstreams(k.storage, ee)
 		require.Len(t, resolved, 2)
 		assert.Error(t, resolved[0].err)
 		assert.NoError(t, resolved[1].err)
@@ -81,7 +81,7 @@ func TestResolveExternalEndpointUpstreams(t *testing.T) {
 			externalUpstream("https://api.openai.com/v1", map[string]string{"fast": "gpt-4o-mini"}),
 		)
 
-		resolved := k.resolveExternalEndpointUpstreams(ee)
+		resolved := resolveExternalEndpointUpstreams(k.storage, ee)
 		require.Len(t, resolved, 2)
 		assert.ErrorContains(t, resolved[0].err, "neither endpoint_ref nor upstream")
 		assert.NoError(t, resolved[1].err)
@@ -180,23 +180,17 @@ func TestCompileExternalEndpointModelRoutes(t *testing.T) {
 
 	compiled, err := compileExternalEndpointModelRoutes(ee, []resolvedUpstream{{
 		entry: ee.Spec.Upstreams[0], scheme: "https", host: "api.openai.com", port: 443, path: "/v1",
-	}})
+	}}, true)
 	require.NoError(t, err)
-	routes := compiled.kongRoutes
+	routes := compiled.models
 	require.Len(t, routes, 1)
-	assert.Equal(t, "company-chat", routes[0]["model"])
-	assert.Equal(t, []string{"http_429", "timeout"}, routes[0]["retryable_conditions"])
-	assert.Equal(t, 1, routes[0]["max_attempts"])
-	targets := routes[0]["targets"].([]map[string]interface{})
+	assert.Equal(t, "company-chat", routes[0].Model)
+	assert.Equal(t, []string{"http_429", "timeout"}, routes[0].RetryableConditions)
+	assert.Equal(t, 1, routes[0].MaxAttempts)
+	targets := routes[0].Targets
 	require.Len(t, targets, 1)
-	assert.Equal(t, "gpt-4o", targets[0]["upstream_model"])
-	assert.Equal(t, 100, targets[0]["weight"])
-	assert.NotContains(t, targets[0], "scheme")
-	assert.NotContains(t, targets[0], "host")
-	assert.NotContains(t, targets[0], "port")
-	assert.NotContains(t, targets[0], "path")
-	assert.NotContains(t, targets[0], "internal")
-	assert.NotContains(t, targets[0], "auth_header")
+	assert.Equal(t, "gpt-4o", targets[0].UpstreamModel)
+	assert.Equal(t, 100, targets[0].Weight)
 }
 
 func TestCompileExternalEndpointModelRoutesFiltersZeroWeightTargets(t *testing.T) {
@@ -218,12 +212,11 @@ func TestCompileExternalEndpointModelRoutesFiltersZeroWeightTargets(t *testing.T
 	compiled, err := compileExternalEndpointModelRoutes(ee, []resolvedUpstream{
 		{entry: first, scheme: "https", host: "first.example", port: 443, path: "/v1"},
 		{entry: second, scheme: "https", host: "second.example", port: 443, path: "/v1"},
-	})
+	}, true)
 	require.NoError(t, err)
-	routes := compiled.kongRoutes
-	targets := routes[0]["targets"].([]map[string]interface{})
+	targets := compiled.models[0].Targets
 	require.Len(t, targets, 1)
-	assert.Equal(t, "second", targets[0]["upstream"])
+	assert.Equal(t, "second", targets[0].Upstream)
 }
 
 func TestCompileExternalEndpointModelRoutesRejectsAllExplicitZeroWeights(t *testing.T) {
@@ -240,7 +233,7 @@ func TestCompileExternalEndpointModelRoutesRejectsAllExplicitZeroWeights(t *test
 
 	_, err := compileExternalEndpointModelRoutes(ee, []resolvedUpstream{{
 		entry: entry, scheme: "https", host: "example.com", port: 443, path: "/v1",
-	}})
+	}}, true)
 	assert.ErrorContains(t, err, "must have at least one target with a positive weight")
 }
 
@@ -252,7 +245,7 @@ func TestCompileExternalEndpointModelRoutesRejectsUnknownProvider(t *testing.T) 
 		Targets: []v1.ExternalEndpointModelRouteTarget{{Upstream: "missing", UpstreamModel: "gpt-4o"}},
 	}}
 
-	_, err := compileExternalEndpointModelRoutes(ee, []resolvedUpstream{{entry: ee.Spec.Upstreams[0]}})
+	_, err := compileExternalEndpointModelRoutes(ee, []resolvedUpstream{{entry: ee.Spec.Upstreams[0]}}, true)
 	assert.ErrorContains(t, err, `references unknown upstream "missing"`)
 }
 
@@ -273,14 +266,14 @@ func TestCompileExternalEndpointModelRoutesSkipsFailedProvider(t *testing.T) {
 	compiled, err := compileExternalEndpointModelRoutes(ee, []resolvedUpstream{
 		{entry: healthy, scheme: "https", host: "healthy.example", port: 443, path: "/v1"},
 		{entry: failed, err: errors.New("provider unavailable")},
-	})
+	}, true)
 	require.NoError(t, err)
-	routes := compiled.kongRoutes
+	routes := compiled.models
 	require.Len(t, routes, 1)
-	targets := routes[0]["targets"].([]map[string]interface{})
+	targets := routes[0].Targets
 	require.Len(t, targets, 1)
-	assert.Equal(t, "healthy", targets[0]["upstream"])
-	assert.Equal(t, 1, targets[0]["weight"])
+	assert.Equal(t, "healthy", targets[0].Upstream)
+	assert.Equal(t, 1, targets[0].Weight)
 }
 
 func TestGenerateExternalEndpointAIGatewayPluginPreservesEmptyModelRoutes(t *testing.T) {
@@ -297,7 +290,7 @@ func TestGenerateExternalEndpointAIGatewayPluginPreservesEmptyModelRoutes(t *tes
 		ee,
 		&kong.Route{ID: pointy.String("r")},
 		[]resolvedUpstream{{entry: ee.Spec.Upstreams[0]}},
-		[]map[string]interface{}{},
+		[]state.ModelRoute{},
 	)
 
 	assert.Contains(t, plugin.Config, "model_routes")
@@ -526,7 +519,7 @@ func TestResolveEndpointRefAvailability(t *testing.T) {
 			if tc.wantOK || tc.clusterPhase != "" {
 				s.On("ListCluster", mock.Anything).Return([]v1.Cluster{cluster}, nil)
 			}
-			_, err := (&Kong{storage: s}).resolveEndpointRef("ws", "ep")
+			_, err := resolveEndpointRef(s, "ws", "ep")
 			if tc.wantOK {
 				require.NoError(t, err)
 			} else {
@@ -566,7 +559,7 @@ func TestCompiledModelProtocolIntersection(t *testing.T) {
 	ee := testExternalEndpoint(main, backup)
 	k := &Kong{}
 	compile := func() (*compiledExternalEndpoint, error) {
-		return compileExternalEndpointModelRoutes(ee, k.resolveExternalEndpointUpstreams(ee))
+		return compileExternalEndpointModelRoutes(ee, resolveExternalEndpointUpstreams(k.storage, ee), true)
 	}
 
 	compiled, err := compile()
@@ -594,7 +587,7 @@ func TestCompiledModelProtocolIntersection(t *testing.T) {
 	compiled, err = compile()
 	require.NoError(t, err)
 	require.Empty(t, compiled.modelProtocols)
-	require.Empty(t, compiled.kongRoutes[0]["targets"])
+	require.Empty(t, compiled.models[0].Targets)
 }
 
 func TestEndpointProtocolsDuringRouterRollout(t *testing.T) {
@@ -616,7 +609,6 @@ func TestEndpointProtocolsDuringRouterRollout(t *testing.T) {
 	s.On("ListCluster", mock.Anything).Return([]v1.Cluster{cluster}, nil)
 	s.On("ListEndpoint", mock.Anything).Return([]v1.Endpoint{ep}, nil)
 	s.On("ListEngine", mock.Anything).Return([]v1.Engine{{Spec: &v1.EngineSpec{Versions: []*v1.EngineVersion{engine}}}}, nil)
-	k := &Kong{storage: s}
 	ee := testExternalEndpoint(endpointRefUpstream("ep", map[string]string{"alias": "m"}))
 	for _, tc := range []struct {
 		name, clusterVersion, pin, observed string
@@ -637,24 +629,24 @@ func TestEndpointProtocolsDuringRouterRollout(t *testing.T) {
 			if tc.observed != "" {
 				cluster.Status.ComponentStatus = map[string]*v1.ComponentStatus{v1.ComponentStatusRouterKey: {Version: tc.observed}}
 			}
-			target, err := k.resolveEndpointTarget(&ep)
+			target, err := resolveEndpointTarget(s, &ep)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, target.protocols)
-			compiled, err := compileExternalEndpointModelRoutes(ee, k.resolveExternalEndpointUpstreams(ee))
+			compiled, err := compileExternalEndpointModelRoutes(ee, resolveExternalEndpointUpstreams(s, ee), true)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, compiled.modelProtocols["alias"])
 		})
 	}
 	engine.Capabilities.SupportedProtocols[v1.KubernetesClusterType] = []string{v1.ProtocolOpenAIResponses}
 	cluster.Spec.Version, config.Router.Version = legacy, ""
-	_, err := k.resolveEndpointTarget(&ep)
+	_, err := resolveEndpointTarget(s, &ep)
 	require.ErrorIs(t, err, ErrIncompatibleProtocols)
-	resolved := k.resolveExternalEndpointUpstreams(ee)
+	resolved := resolveExternalEndpointUpstreams(s, ee)
 	require.ErrorIs(t, resolved[0].err, ErrIncompatibleProtocols)
 	require.Equal(t, v1.ExternalEndpointUpstreamPhaseFailed, externalEndpointUpstreamStatuses(ee, resolved)[0].Phase)
-	compiled, err := compileExternalEndpointModelRoutes(ee, resolved)
+	compiled, err := compileExternalEndpointModelRoutes(ee, resolved, true)
 	require.NoError(t, err)
-	require.Empty(t, compiled.kongRoutes[0]["targets"])
+	require.Empty(t, compiled.models[0].Targets)
 }
 
 type recordingDeltas struct {
@@ -712,9 +704,13 @@ func TestKongPublishesRouteDeltas(t *testing.T) {
 	require.Len(t, statuses, 1)
 	require.Equal(t, v1.ExternalEndpointUpstreamPhaseReady, statuses[0].Phase)
 	require.NotEmpty(t, pushed)
-	require.Equal(t, []event.Event{state.RouteUpsertEvent(key, state.Route{
-		ModelProtocols: map[string][]string{"alias": {v1.ProtocolOpenAIResponses, v1.ProtocolOpenAIChat}},
-	})}, writer.events)
+	require.Len(t, writer.events, 1)
+	require.Equal(t, key, writer.events[0].Key)
+	projected := writer.events[0].Value.(state.Route)
+	require.Equal(t, ee.Spec.Upstreams[0].Upstream.SupportedProtocols, projected.ModelProtocols["alias"])
+	require.Equal(t, projected.ModelProtocols["alias"], projected.Upstreams["provider-1"].SupportedProtocols)
+	require.Equal(t, "engine", projected.ModelRoutes[0].Targets[0].UpstreamModel)
+	require.Equal(t, "https://api.example.com:443/v1", projected.Upstreams["provider-1"].URL)
 
 	writer.err = nil
 	ep := &v1.Endpoint{
@@ -727,9 +723,8 @@ func TestKongPublishesRouteDeltas(t *testing.T) {
 	}
 	epKey := getEndpointRoutePath(ep)
 	require.NoError(t, k.SyncEndpoint(ep))
-	require.Equal(t, state.RouteUpsertEvent(epKey, state.Route{
-		SupportedProtocols: []string{v1.ProtocolOpenAIChat, v1.ProtocolOpenAIResponses, v1.ProtocolAnthropicMessages},
-	}), writer.events[1])
+	require.Equal(t, epKey, writer.events[1].Key)
+	require.Equal(t, []string{v1.ProtocolOpenAIChat, v1.ProtocolOpenAIResponses, v1.ProtocolAnthropicMessages}, writer.events[1].Value.(state.Route).SupportedProtocols)
 
 	require.NoError(t, k.DeleteExternalEndpoint(ee))
 	require.NoError(t, k.DeleteEndpoint(ep))
