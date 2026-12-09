@@ -125,6 +125,7 @@ func (o *Options) Config() (*config.APIConfig, error) {
 		},
 
 		PublicRegistryQueryCacheTTL: o.API.PublicRegistryQueryCacheTTL,
+		UploadStreams:               o.API.UploadStreams,
 
 		StorageAccessURL: o.Storage.AccessURL,
 		AuthEndpoint:     o.External.AuthEndpoint,

@@ -37,6 +37,9 @@ type Dependencies struct {
 	// Stopper interrupts uploads and running completes when the server stops,
 	// so they let go of their leases before exit. Nil means never stopped.
 	Stopper *lifecycle.Stopper
+	// UploadStreams caps the upload PATCHes this process serves at once. Zero
+	// or less means DefaultUploadStreams.
+	UploadStreams int
 }
 
 const modelReferencedByEndpointCode = "10131"

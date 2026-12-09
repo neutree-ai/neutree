@@ -48,6 +48,10 @@ type APIConfig struct {
 	// results are reused. Zero uses the model registry package's default.
 	PublicRegistryQueryCacheTTL time.Duration
 
+	// UploadStreams caps the model upload PATCHes this process serves at once.
+	// Zero uses the models package's default.
+	UploadStreams int
+
 	// External services
 	StorageAccessURL        string
 	AuthEndpoint            string

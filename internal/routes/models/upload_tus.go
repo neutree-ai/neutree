@@ -67,6 +67,23 @@ func newTusHandler(locker *leaseLocker) http.Handler {
 // The NFS lease taken by openUploadSession lasts as long as the request, so a
 // long PATCH keeps the mount in place and an idle session holds nothing.
 func (u *uploads) serveTus(c *gin.Context) {
+	if c.Request.Method == http.MethodPatch {
+		// Refused at once rather than queued: a proxy may time out a request
+		// whose body nobody reads.
+		select {
+		case u.streams <- struct{}{}:
+			defer func() { <-u.streams }()
+		default:
+			c.Header("Retry-After", strconv.Itoa(int(uploadStreamsRetryAfter.Seconds())))
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"message": "this server is busy with other uploads; try again",
+				"reason":  reasonTooManyUploads,
+			})
+
+			return
+		}
+	}
+
 	handle, session := openUploadSession(c, u.deps)
 	if session == nil {
 		return

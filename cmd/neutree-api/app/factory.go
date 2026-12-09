@@ -46,6 +46,8 @@ func ModelsRouteFactory(register ModelRegisterFunc) RouteFactory {
 			QueryCache: model_registry.NewQueryCache(deps.Config.PublicRegistryQueryCacheTTL),
 			Leases:     deps.Config.Leases,
 			Stopper:    deps.Config.Stopper,
+
+			UploadStreams: deps.Config.UploadStreams,
 		})
 
 		return nil

@@ -33,6 +33,10 @@ On a Linux NFS server (nfsd), these settings control how long this lasts:
 
 See rpc.nfsd(8), nfs.conf(5), nfsd(7) and proc_sys_fs(5).
 
+### Concurrent Uploads per API Replica
+
+Each neutree-api replica serves at most 3 file transfers (tus `PATCH` requests) at a time. It computes each file's SHA-256 while the data arrives, which can take up to one CPU core per transfer. A transfer over the limit gets `503 too_many_uploads` with a `Retry-After` header, and the client tries again after that time. To change the limit, set the neutree-api flag `--model-upload-streams`.
+
 ## Directory Structure
 
 Models are stored following BentoML's directory layout:
