@@ -115,6 +115,7 @@ func TestSignedThinkingHistory(t *testing.T) {
 }
 
 func TestUnsupportedRequestFeatures(t *testing.T) {
+	const invalid = "invalid request"
 	for _, tc := range []struct {
 		wire    ID
 		feature string
@@ -137,13 +138,23 @@ func TestUnsupportedRequestFeatures(t *testing.T) {
 		wire               ID
 		field, value, want string
 	}{
-		{OpenAIChat, "response_format", `{"type":"json_object"}`, "response_format"},
+		{OpenAIChat, "response_format", `{"type":"json_object"}`, ""},
 		{OpenAIChat, "response_format", `{"type":"text"}`, ""},
-		{OpenAIResponses, "text", `{"format":{"type":"json_schema"}}`, "text.format"},
+		{OpenAIResponses, "text", `{"format":{"type":"json_schema"}}`, invalid},
 		{OpenAIResponses, "text", `{"format":{"type":"text"},"verbosity":"high"}`, "text.verbosity"},
 		{OpenAIResponses, "text", `{"format":{"type":"text"},"verbosity":null}`, ""},
-		{AnthropicMessages, "output_config", `{"format":{"type":"json_schema"}}`, "output_config.format"},
+		{AnthropicMessages, "output_config", `{"format":{"type":"json_schema"}}`, invalid},
 		{AnthropicMessages, "output_config", `{"future_option":true}`, "output_config.future_option"},
+		{OpenAIChat, "response_format", `{}`, invalid},
+		{OpenAIChat, "response_format", `{"type":null}`, invalid},
+		{OpenAIChat, "response_format", `{"type":1}`, invalid},
+		{OpenAIChat, "response_format", `{"type":"unknown"}`, "response_format.type"},
+		{OpenAIChat, "response_format", `{"type":"json_object","schema":{}}`, "response_format.schema"},
+		{OpenAIChat, "response_format", `{"type":"json_schema","json_schema":{"name":"n","schema":null}}`, invalid},
+		{OpenAIResponses, "text", `{"format":{"type":"json_schema","name":"n","schema":[]}}`, invalid},
+		{OpenAIResponses, "text", `{"format":{"type":"json_schema","schema":{}}}`, invalid},
+		{OpenAIResponses, "text", `{"verbosity":""}`, "text.verbosity"},
+		{AnthropicMessages, "output_config", `{"format":{"type":"text"}}`, "output_config.format.type"},
 		{OpenAIResponses, "reasoning", `{"summary":"verbose"}`, "reasoning.summary"},
 		{OpenAIResponses, "include", `["reasoning.encrypted_content","file_search_call.results"]`, "include"},
 		{OpenAIResponses, "truncation", `"auto"`, "truncation"},
@@ -165,8 +176,14 @@ func TestUnsupportedRequestFeatures(t *testing.T) {
 		}
 		_, err = wireCodec(tc.wire).DecodeRequest(env)
 		var unsupported *UnsupportedError
-		if tc.want == "" && err != nil || tc.want != "" && (!errors.As(err, &unsupported) || unsupported.Feature != tc.want) {
-			t.Fatal(tc, err)
+		got := ""
+		if errors.As(err, &unsupported) {
+			got = unsupported.Feature
+		} else if err != nil {
+			got = invalid
+		}
+		if got != tc.want {
+			t.Fatalf("%s %s: got %q (%v), want %q", tc.wire, tc.value, got, err, tc.want)
 		}
 		native, err := RewriteSame(tc.wire, env, nil)
 		if err != nil || !bytes.Contains(native, []byte(tc.value)) {
@@ -416,6 +433,27 @@ func TestCrossRequestClientDefaults(t *testing.T) {
 			if key != "messages" && key != "input" && out.Fields[key] != nil {
 				t.Fatalf("%s leaked %s to %s", wire, key, body)
 			}
+		}
+	}
+}
+
+func TestUnsupportedAnthropicOutputFormat(t *testing.T) {
+	for _, format := range []string{
+		`{"type":"json_object"}`,
+		`{"type":"json_schema","name":"bill","description":"in cents","schema":{"description":"in dollars"}}`,
+	} {
+		env, err := Inspect([]byte(`{"input":"total","text":{"format":` + format + `}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := wireCodec(OpenAIResponses).DecodeRequest(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = wireCodec(AnthropicMessages).EncodeRequest(req, EncodeOpts{})
+		var unsupported *UnsupportedError
+		if !errors.As(err, &unsupported) {
+			t.Fatalf("format %s: expected unsupported_feature, got %v", format, err)
 		}
 	}
 }

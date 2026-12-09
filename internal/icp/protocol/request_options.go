@@ -7,13 +7,13 @@ import (
 
 // Cross-wire conversion can drop sampling hints, but must reject an output or
 // execution contract the target request cannot express.
-func validateCrossOptions(wire ID, fields map[string]json.RawMessage) error {
+func validateCrossOptions(fields map[string]json.RawMessage) error {
 	for key, raw := range fields {
 		if isNull(raw) {
 			continue
 		}
 
-		if err := checkCrossOption(wire, key, raw); err != nil {
+		if err := checkCrossOption(key, raw); err != nil {
 			return err
 		}
 	}
@@ -21,27 +21,8 @@ func validateCrossOptions(wire ID, fields map[string]json.RawMessage) error {
 	return nil
 }
 
-func checkCrossOption(wire ID, key string, raw json.RawMessage) error {
+func checkCrossOption(key string, raw json.RawMessage) error {
 	switch key {
-	case "response_format":
-		if wire == OpenAIChat {
-			return plainTextFormat(key, raw)
-		}
-	case blockText:
-		if wire == OpenAIResponses {
-			options, err := optionObject(raw, key, "format", "verbosity")
-			if err != nil {
-				return err
-			}
-
-			if err := plainTextFormat("text.format", options["format"]); err != nil {
-				return err
-			}
-
-			_, err = enumOption(options["verbosity"], "text.verbosity", "medium")
-
-			return err
-		}
 	case "audio", "functions", itemCall, "web_search_options", "prediction", "prompt", "max_tool_calls":
 		return &UnsupportedError{key}
 	case "truncation":
@@ -160,13 +141,17 @@ func optionObject(raw json.RawMessage, path string, allowed ...string) (map[stri
 		return nil, err
 	}
 
+	return obj, checkOptionKeys(obj, path, allowed...)
+}
+
+func checkOptionKeys(obj map[string]json.RawMessage, path string, allowed ...string) error {
 	for k, v := range obj {
 		if !isNull(v) && !slices.Contains(allowed, k) {
-			return nil, &UnsupportedError{path + "." + k}
+			return &UnsupportedError{path + "." + k}
 		}
 	}
 
-	return obj, nil
+	return nil
 }
 
 func enumOption(raw json.RawMessage, path string, allowed ...string) (string, error) {
@@ -184,17 +169,4 @@ func enumOption(raw json.RawMessage, path string, allowed ...string) (string, er
 	}
 
 	return value, nil
-}
-
-func plainTextFormat(path string, raw json.RawMessage) error {
-	if isNull(raw) {
-		return nil
-	}
-
-	var spec map[string]string
-	if err := json.Unmarshal(raw, &spec); err != nil || len(spec) != 1 || spec["type"] != blockText {
-		return &UnsupportedError{path}
-	}
-
-	return nil
 }

@@ -159,10 +159,6 @@ func (d *streamDecoder) block(index int, b Block) Event {
 		d.sawTool = true
 	}
 
-	if d.wire == OpenAIResponses && b.Kind == blockRefusal {
-		d.meta.FinishReason = finishFilter
-	}
-
 	return Event{Kind: evBlock, Index: index, Block: b}
 }
 

@@ -186,16 +186,13 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 		return r, err
 	}
 
-	if err := validateCrossOptions(wire, e.Fields); err != nil {
+	if err := validateCrossOptions(e.Fields); err != nil {
 		return r, err
 	}
 
-	reasoning, err := readReasoning(wire, e.Fields)
-	if err != nil {
+	if err := r.readOutputOptions(wire, e.Fields); err != nil {
 		return r, err
 	}
-
-	r.Reasoning = reasoning
 
 	tools, err := parseTools(wire, e.Fields["tools"])
 	if err != nil {
@@ -462,7 +459,7 @@ func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 		fields[k] = v
 	}
 
-	if _, err := applyModelDefaults(wire, fields, opts.Defaults, r.Reasoning); err != nil {
+	if _, err := applyModelDefaults(wire, fields, opts.Defaults, r.Reasoning, r.OutputFormat); err != nil {
 		return nil, err
 	}
 

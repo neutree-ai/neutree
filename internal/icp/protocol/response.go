@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 const (
@@ -146,11 +147,9 @@ func (c wireCodec) DecodeResponse(raw []byte) (Response, error) {
 
 		if r.FinishReason == finishStop {
 			for _, b := range r.Blocks {
-				switch b.Kind {
-				case blockCall:
+				if b.Kind == blockCall {
 					r.FinishReason = finishTools
-				case blockRefusal:
-					r.FinishReason = finishFilter
+					break
 				}
 			}
 		}
@@ -212,6 +211,10 @@ func (c wireCodec) EncodeResponse(r Response, opts EncodeOpts) ([]byte, error) {
 		}
 
 		if wire == AnthropicMessages {
+			if (r.FinishReason == "" || r.FinishReason == finishStop) && slices.ContainsFunc(r.Blocks, func(b Block) bool { return b.Kind == blockRefusal }) {
+				reason = blockRefusal
+			}
+
 			if msg["content"] == nil {
 				msg["content"] = []wireObject{{"type": blockText, "text": ""}}
 			}

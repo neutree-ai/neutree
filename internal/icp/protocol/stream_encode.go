@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -321,6 +322,10 @@ func (w *frameWriter) finishStream() {
 
 	switch w.wire {
 	case AnthropicMessages:
+		if (w.finish == "" || w.finish == finishStop) && slices.ContainsFunc(w.order, func(b *streamBlock) bool { return b.kind == blockRefusal }) {
+			reason = blockRefusal
+		}
+
 		w.send("message_delta", wireObject{"delta": wireObject{"stop_reason": reason, "stop_sequence": nil}, "usage": w.anthUsage()})
 		w.send("message_stop", wireObject{})
 	case OpenAIResponses:

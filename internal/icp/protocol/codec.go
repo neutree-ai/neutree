@@ -15,16 +15,25 @@ type Message struct {
 	Blocks []Block
 }
 
+type OutputFormat struct {
+	Type        string          `json:"type,omitempty"`
+	Name        string          `json:"name,omitempty"`
+	Description string          `json:"description,omitempty"`
+	Schema      json.RawMessage `json:"schema,omitempty"`
+	Strict      *bool           `json:"strict,omitempty"`
+}
+
 type Request struct {
-	Reasoning  Reasoning
-	Model      string
-	Stream     bool
-	Messages   []Message
-	Tools      []Tool
-	ToolChoice string
-	ToolName   string
-	Parallel   *bool
-	Params     map[string]json.RawMessage // canonical keys: temperature, top_p, max_tokens, stop
+	OutputFormat OutputFormat
+	Reasoning    Reasoning
+	Model        string
+	Stream       bool
+	Messages     []Message
+	Tools        []Tool
+	ToolChoice   string
+	ToolName     string
+	Parallel     *bool
+	Params       map[string]json.RawMessage // canonical keys: temperature, top_p, max_tokens, stop
 }
 
 type Tool struct {

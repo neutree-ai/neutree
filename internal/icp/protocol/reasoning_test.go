@@ -1,20 +1,42 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
-func TestReasoningOnTargetWire(t *testing.T) {
+func TestRequestOptionsOnTargetWire(t *testing.T) {
 	const manual = `{"thinking":{"type":"enabled","budget_tokens":1500}}`
 	const mixed = `{"reasoning_effort":"medium","thinking":{"type":"disabled"},"reasoning":{"effort":"high"}}`
+	const schema = `{"type":"object","properties":{"total":{"minimum":9007199254740993}}}`
+	const chat = `"response_format":{"type":"json_schema","json_schema":{"name":"bill","description":"in cents","schema":` + schema + `,"strict":false}}`
+	const responses = `"text":{"format":{"type":"json_schema","name":"bill","description":"in cents","schema":` + schema + `,"strict":false}}`
+	const anthropic = `"output_config":{"format":{"type":"json_schema","schema":` + schema + `}}`
+	const nativeDefaults = `{"response_format":{"type":"json_object"},"text":{"format":{"type":"json_object"},"verbosity":"low"},"output_config":{"effort":"medium","format":{"type":"json_schema","schema":{}}}}`
 	for _, tc := range []struct {
 		name                  string
 		from, to              ID
 		input, defaults, want string
 	}{
+		{"schema chat to responses", OpenAIChat, OpenAIResponses, chat, "", "{" + responses + "}"},
+		{"schema responses to chat", OpenAIResponses, OpenAIChat, responses, "", "{" + chat + "}"},
+		{"schema to anthropic with outer description", OpenAIChat, AnthropicMessages, chat, "", `{"max_tokens":4096,"output_config":{"format":{"type":"json_schema","schema":{"description":"in cents","type":"object","properties":{"total":{"minimum":9007199254740993}}}}}}`},
+		{"matching descriptions", OpenAIResponses, AnthropicMessages, `"text":{"format":{"type":"json_schema","name":"n","description":"amount","schema":{"description":"amount"}}}`, "", `{"max_tokens":4096,"output_config":{"format":{"type":"json_schema","schema":{"description":"amount"}}}}`},
+		{"constrained schema to responses", AnthropicMessages, OpenAIResponses, anthropic, "", `{"text":{"format":{"type":"json_schema","name":"output","strict":true,"schema":` + schema + `}}}`},
+		{"constrained schema to chat", AnthropicMessages, OpenAIChat, anthropic, "", `{"response_format":{"type":"json_schema","json_schema":{"name":"output","strict":true,"schema":` + schema + `}}}`},
+		{"object to responses", OpenAIChat, OpenAIResponses, `"response_format":{"type":"json_object"}`, "", `{"text":{"format":{"type":"json_object"}}}`},
+		{"object to chat", OpenAIResponses, OpenAIChat, `"text":{"format":{"type":"json_object"}}`, "", `{"response_format":{"type":"json_object"}}`},
+		{"omitted strict replaces whole default format", OpenAIChat, OpenAIResponses, `"response_format":{"type":"json_schema","json_schema":{"name":"n","schema":{}}}`, nativeDefaults, `{"text":{"format":{"type":"json_schema","name":"n","schema":{}},"verbosity":"low"}}`},
+		{"explicit text keeps effort", OpenAIResponses, AnthropicMessages, `"text":{"format":{"type":"text"}}`, nativeDefaults, `{"max_tokens":4096,"output_config":{"effort":"medium"}}`},
+		{"explicit text keeps verbosity", OpenAIChat, OpenAIResponses, `"response_format":{"type":"text"}`, nativeDefaults, `{"text":{"format":{"type":"text"},"verbosity":"low"}}`},
+		{"explicit text to chat", OpenAIResponses, OpenAIChat, `"text":{"format":{"type":"text"}}`, nativeDefaults, `{"response_format":{"type":"text"}}`},
+		{"null uses target default", OpenAIResponses, OpenAIChat, `"text":{"format":null}`, nativeDefaults, `{"response_format":{"type":"json_object"}}`},
+		{"native responses keeps verbosity and extensions", OpenAIResponses, OpenAIResponses, `"text":{"verbosity":"high","extra":1}`, nativeDefaults, `{"text":{"format":{"type":"json_object"},"verbosity":"high","extra":1}}`},
+		{"native responses keeps format", OpenAIResponses, OpenAIResponses, `"text":{"format":{"type":"text"}}`, nativeDefaults, `{"text":{"format":{"type":"text"},"verbosity":"low"}}`},
 		{"chat to responses", OpenAIChat, OpenAIResponses, `"reasoning_effort":"xhigh"`, mixed, `{"reasoning":{"effort":"xhigh"}}`},
 		{"responses to chat", OpenAIResponses, OpenAIChat, `"reasoning":{"effort":"max","summary":"detailed"},"max_output_tokens":4096`, mixed, `{"reasoning_effort":"max","max_completion_tokens":4096}`},
 		{"summary only to chat", OpenAIResponses, OpenAIChat, `"reasoning":{"summary":"concise"}`, mixed, `{}`},
@@ -68,10 +90,14 @@ func TestReasoningOnTargetWire(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got, want map[string]any
-			if err := json.Unmarshal(body, &got); err != nil {
+			decoder := json.NewDecoder(bytes.NewReader(body))
+			decoder.UseNumber()
+			if err := decoder.Decode(&got); err != nil {
 				t.Fatal(err)
 			}
-			if err := json.Unmarshal([]byte(tc.want), &want); err != nil {
+			decoder = json.NewDecoder(strings.NewReader(tc.want))
+			decoder.UseNumber()
+			if err := decoder.Decode(&want); err != nil {
 				t.Fatal(err)
 			}
 			for _, key := range []string{"model", "stream", "messages", "input", "store"} {

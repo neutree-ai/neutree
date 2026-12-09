@@ -23,44 +23,63 @@ func effortValue(raw json.RawMessage, path string) (string, error) {
 	return enumOption(raw, path, optionNone, "minimal", "low", "medium", "high", "xhigh", "max")
 }
 
-func readReasoning(wire ID, fields map[string]json.RawMessage) (Reasoning, error) {
-	var r Reasoning
-
+func (req *Request) readOutputOptions(wire ID, fields map[string]json.RawMessage) error {
 	var err error
 
 	switch wire {
 	case OpenAIChat:
-		r.Effort, err = effortValue(fields[effortKey], effortKey)
+		req.Reasoning.Effort, err = effortValue(fields[effortKey], effortKey)
+		if err != nil {
+			return err
+		}
+
+		return req.OutputFormat.decode(wire, responseFormat, fields[responseFormat])
 	case OpenAIResponses:
-		options, err := optionObject(fields[itemReason], itemReason, "effort", "summary")
+		options, err := optionObject(fields[blockText], blockText, "format", "verbosity")
 		if err != nil {
-			return r, err
+			return err
 		}
 
-		r.Effort, err = effortValue(options["effort"], "reasoning.effort")
-		if err != nil {
-			return r, err
+		if _, err := enumOption(options["verbosity"], "text.verbosity", "medium"); err != nil {
+			return err
 		}
 
-		r.Summary, err = enumOption(options["summary"], "reasoning.summary", optionAuto, "concise", "detailed")
+		reasoning, err := optionObject(fields[itemReason], itemReason, "effort", "summary")
+		if err != nil {
+			return err
+		}
 
-		return r, err
+		req.Reasoning.Effort, err = effortValue(reasoning["effort"], "reasoning.effort")
+		if err != nil {
+			return err
+		}
+
+		if req.Reasoning.Summary, err = enumOption(reasoning["summary"], "reasoning.summary", optionAuto, "concise", "detailed"); err != nil {
+			return err
+		}
+
+		return req.OutputFormat.decode(wire, "text.format", options["format"])
 	case AnthropicMessages:
-		return readAnthropicReasoning(fields)
+		options, err := optionObject(fields[outputConfig], outputConfig, "effort", "format")
+		if err != nil {
+			return err
+		}
+
+		if req.Reasoning, err = readAnthropicReasoning(fields, options["effort"]); err != nil {
+			return err
+		}
+
+		return req.OutputFormat.decode(wire, "output_config.format", options["format"])
 	}
 
-	return r, err
+	return nil
 }
 
-func readAnthropicReasoning(fields map[string]json.RawMessage) (Reasoning, error) {
+func readAnthropicReasoning(fields map[string]json.RawMessage, effort json.RawMessage) (Reasoning, error) {
 	var r Reasoning
+	var err error
 
-	options, err := optionObject(fields[outputConfig], outputConfig, "effort")
-	if err != nil {
-		return r, err
-	}
-
-	r.Effort, err = enumOption(options["effort"], "output_config.effort", "low", "medium", "high", "xhigh", "max")
+	r.Effort, err = enumOption(effort, "output_config.effort", "low", "medium", "high", "xhigh", "max")
 	if err != nil || isNull(fields[blockThink]) {
 		return r, err
 	}
@@ -130,11 +149,7 @@ func isReasoningDefault(key string) bool {
 
 // Client reasoning overrides the model's reasoning group as a unit. A model
 // can specify target-native defaults or use reasoning_effort across protocols.
-func applyReasoning(wire ID, fields, defaults map[string]json.RawMessage, r Reasoning) (bool, error) {
-	if wire == AnthropicMessages {
-		return applyAnthropicReasoning(fields, defaults, r)
-	}
-
+func applyOpenAIReasoning(wire ID, fields, defaults map[string]json.RawMessage, r Reasoning) (bool, error) {
 	key := effortKey
 	if wire == OpenAIResponses {
 		key = itemReason
@@ -180,8 +195,8 @@ func applyReasoning(wire ID, fields, defaults map[string]json.RawMessage, r Reas
 	return changed, nil
 }
 
-func applyAnthropicReasoning(fields, defaults map[string]json.RawMessage, r Reasoning) (bool, error) {
-	if r == (Reasoning{}) && isNull(defaults[blockThink]) && isNull(defaults[effortKey]) && isNull(defaults[outputConfig]) {
+func applyAnthropicReasoning(fields, defaults map[string]json.RawMessage, r Reasoning, format OutputFormat) (bool, error) {
+	if format.Type == "" && r == (Reasoning{}) && isNull(defaults[blockThink]) && isNull(defaults[effortKey]) && isNull(defaults[outputConfig]) {
 		return false, nil
 	}
 
@@ -194,7 +209,7 @@ func applyAnthropicReasoning(fields, defaults map[string]json.RawMessage, r Reas
 
 	clientReasoning := r != (Reasoning{}) || !isNull(fields[blockThink]) || !isNull(output["effort"])
 
-	changed, err := mergeOutputDefaults(output, defaults[outputConfig], clientReasoning)
+	changed, err := mergeOutputDefaults(AnthropicMessages, output, defaults[outputConfig], format, clientReasoning)
 	if err != nil {
 		return false, err
 	}
@@ -249,29 +264,6 @@ func applyAnthropicReasoning(fields, defaults map[string]json.RawMessage, r Reas
 	}
 
 	return true, r.writeAnthropic(fields, manual, output)
-}
-
-// output_config also carries format, which defaults independently of thinking.
-func mergeOutputDefaults(output map[string]json.RawMessage, raw json.RawMessage, clientReasoning bool) (bool, error) {
-	if isNull(raw) {
-		return false, nil
-	}
-
-	var defaults map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &defaults); err != nil {
-		return false, err
-	}
-
-	changed := false
-
-	for k, v := range defaults {
-		if !isNull(v) && isNull(output[k]) && !(k == "effort" && clientReasoning) {
-			output[k] = v
-			changed = true
-		}
-	}
-
-	return changed, nil
 }
 
 func applyNativeBudget(fields, thinking map[string]json.RawMessage) error {

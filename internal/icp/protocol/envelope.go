@@ -225,11 +225,11 @@ func (e *Envelope) inspectPrefix() error {
 	return nil
 }
 
-func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, reasoning Reasoning) (bool, error) {
+func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, reasoning Reasoning, format OutputFormat) (bool, error) {
 	changed := false
 
 	for k, v := range defaults {
-		if isNull(v) || (wire.Path() != "" && isReasoningDefault(k)) {
+		if isNull(v) || (wire.Path() != "" && (isReasoningDefault(k) || k == responseFormat || k == blockText)) {
 			continue
 		}
 
@@ -256,18 +256,28 @@ func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, re
 		}
 	}
 
-	if wire.Path() != "" {
-		updated, err := applyReasoning(wire, fields, defaults, reasoning)
+	switch wire {
+	case AnthropicMessages:
+		updated, err := applyAnthropicReasoning(fields, defaults, reasoning, format)
 		if err != nil {
 			return false, err
 		}
 
-		changed = changed || updated
-	}
+		if isNull(fields[maxTokens]) {
+			fields[maxTokens] = json.RawMessage("4096")
+			updated = true
+		}
 
-	if wire == AnthropicMessages && isNull(fields[maxTokens]) {
-		fields[maxTokens] = json.RawMessage("4096")
-		changed = true
+		return changed || updated, nil
+	case OpenAIChat, OpenAIResponses:
+		updated, err := applyOpenAIReasoning(wire, fields, defaults, reasoning)
+		if err != nil {
+			return false, err
+		}
+
+		formatted, err := applyOpenAIFormat(wire, fields, defaults, format)
+
+		return changed || updated || formatted, err
 	}
 
 	return changed, nil
@@ -276,7 +286,7 @@ func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, re
 func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]byte, error) {
 	e.Fields = maps.Clone(e.Fields)
 
-	changed, err := applyModelDefaults(wire, e.Fields, defaults, Reasoning{})
+	changed, err := applyModelDefaults(wire, e.Fields, defaults, Reasoning{}, OutputFormat{})
 	if err != nil {
 		return nil, err
 	}

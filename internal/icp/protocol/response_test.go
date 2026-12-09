@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -147,5 +148,67 @@ func TestObserveNativeConversationMetadata(t *testing.T) {
 		if err != nil || r.ID != "up" || r.Model != "served" || r.Usage == nil || r.Usage.Total != 7 || r.FinishReason != finishLength {
 			t.Fatal(wire, r, err)
 		}
+	}
+}
+
+func TestRefusalConversion(t *testing.T) {
+	const chat = `{"choices":[{"message":{"role":"assistant","content":null,"refusal":"Sorry"},"finish_reason":"stop"}]}`
+	const responses = `{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"Sorry"}]}]}`
+	const partial = `{"content":[{"type":"text","text":"{"}],"stop_reason":"refusal"}`
+	streams := map[ID][]string{
+		OpenAIChat:      {`{"choices":[{"delta":{"refusal":"Sorry"}}]}`, `{"choices":[{"finish_reason":"stop"}]}`, "[DONE]"},
+		OpenAIResponses: {`{"type":"response.refusal.delta","delta":"Sorry"}`, `{"type":"response.completed"}`},
+		AnthropicMessages: {`{"type":"content_block_start","content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","delta":{"type":"text_delta","text":"{"}}`,
+			`{"type":"message_delta","delta":{"stop_reason":"refusal"}}`, `{"type":"message_stop"}`},
+	}
+	for _, tc := range []struct {
+		from, to             ID
+		body                 string
+		wantBody, wantStream []string
+	}{
+		{OpenAIResponses, OpenAIChat, responses, []string{`"refusal":"Sorry"`, `"finish_reason":"stop"`}, []string{`"delta":{"refusal":"Sorry"}`, `"finish_reason":"stop"`}},
+		{OpenAIChat, AnthropicMessages, chat, []string{`"text":"Sorry"`, `"stop_reason":"refusal"`}, []string{`"type":"text_delta"`, `"text":"Sorry"`, `"stop_reason":"refusal"`}},
+		{OpenAIChat, OpenAIResponses, chat, []string{`"refusal":"Sorry"`, `"incomplete_details":null`, `"status":"completed"`}, []string{"event: response.refusal.delta", "event: response.refusal.done", "event: response.completed", `"refusal":"Sorry"`}},
+		{AnthropicMessages, OpenAIChat, partial, []string{`"content":"{"`, `"finish_reason":"content_filter"`}, []string{`"content":"{"`, `"finish_reason":"content_filter"`}},
+		{AnthropicMessages, OpenAIResponses, partial, []string{`"text":"{"`, `"status":"incomplete"`, `"reason":"content_filter"`}, []string{`"text":"{"`, "event: response.incomplete", `"reason":"content_filter"`}},
+	} {
+		t.Run(string(tc.from)+"_to_"+string(tc.to), func(t *testing.T) {
+			src, dst := wireCodec(tc.from), wireCodec(tc.to)
+			r, err := src.DecodeResponse([]byte(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := dst.EncodeResponse(r, EncodeOpts{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tc.wantBody {
+				if !bytes.Contains(body, []byte(want)) {
+					t.Fatalf("missing %s in %s", want, body)
+				}
+			}
+			d, e := src.NewStreamDecoder(), dst.NewStreamEncoder(EncodeOpts{})
+			var stream bytes.Buffer
+			for _, frame := range streams[tc.from] {
+				err := d.Push(Frame{HasData: true, Data: []byte(frame)}, func(ev Event) error {
+					return e.Push(ev, func(out Frame) error {
+						_, err := stream.Write(out.Raw)
+						return err
+					})
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := d.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tc.wantStream {
+				if !bytes.Contains(stream.Bytes(), []byte(want)) {
+					t.Fatalf("missing %s in %s", want, stream.Bytes())
+				}
+			}
+		})
 	}
 }
