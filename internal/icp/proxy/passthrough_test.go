@@ -64,6 +64,9 @@ func TestRouterAggregatesModelsDuringRollout(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
+	if rec.Result().Header.Get("X-Request-Id") == "" {
+		t.Fatal("model list response missing X-Request-Id")
+	}
 	for _, id := range []string{"a", "b", "c"} {
 		if bytes.Count(rec.Body.Bytes(), []byte(`"id":"`+id+`"`)) != 1 {
 			t.Fatal(rec.Body.String())

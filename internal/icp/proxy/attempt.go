@@ -176,6 +176,7 @@ func (x *exchange) commit(w http.ResponseWriter, resp *http.Response, a *Attempt
 
 	x.committed = true
 	x.Status = resp.StatusCode
+	w.Header().Set("X-Request-Id", x.ID)
 	w.WriteHeader(x.Status)
 
 	return nil

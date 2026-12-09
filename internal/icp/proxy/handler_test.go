@@ -454,6 +454,48 @@ type recordSink chan Record
 func (s recordSink) Enqueue(r Record) bool       { s <- r; return true }
 func (s recordSink) Drain(context.Context) error { return nil }
 
+func TestProxyResponseRequestID(t *testing.T) {
+	for _, tc := range []struct {
+		media, body string
+		stream      bool
+	}{
+		{"application/json", `{"choices":[]}`, false},
+		{"text/event-stream", "data: {\"choices\":[]}\n\ndata: [DONE]\n\n", true},
+	} {
+		t.Run(tc.media, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Add("X-Request-Id", "upstream-1")
+				w.Header().Add("X-Request-Id", "upstream-2")
+				w.Header().Set("request-id", "vendor-id")
+				w.Header().Set("Content-Type", tc.media)
+				io.WriteString(w, tc.body)
+			}))
+			defer upstream.Close()
+			s := appFor(t, Front, upstream.URL)
+			records := make(recordSink, 1)
+			s.Sink = records
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, post(chatPath, fmt.Sprintf(`{"model":"m","stream":%t}`, tc.stream)))
+			if rec.Code != http.StatusOK {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+			headers := rec.Result().Header
+			select {
+			case record := <-records:
+				want := record["request"].(Record)["id"].(string)
+				if got := headers.Values("X-Request-Id"); want == "" || !slices.Equal(got, []string{want}) {
+					t.Fatalf("X-Request-Id = %q, recorded ID = %q", got, want)
+				}
+			default:
+				t.Fatal("missing request record")
+			}
+			if got := headers.Get("request-id"); got != "vendor-id" {
+				t.Fatalf("request-id = %q, want vendor-id", got)
+			}
+		})
+	}
+}
+
 func TestFrontManagedInferenceRoutes(t *testing.T) {
 	const usage = `{"model":"served","usage":{"total_tokens":12}}`
 	for _, tc := range []struct {

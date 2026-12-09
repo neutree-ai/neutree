@@ -146,6 +146,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer done()
 
 	x := exchange{RequestContext: RequestContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()}, started: time.Now(), downstream: r.Context()}
+	w.Header().Set("X-Request-Id", x.ID)
 
 	if s.Options.Mode == Cluster {
 		readAffinity(out.Header, &x.Signals)
