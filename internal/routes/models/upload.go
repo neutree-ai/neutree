@@ -33,7 +33,10 @@ const (
 	reasonCompleteFailed      = "complete_failed"
 	// reasonStorageSlow — the registry's storage did not answer a status read in
 	// time; the read goes on and a later poll gets its answer.
-	reasonStorageSlow    = "storage_slow"
+	reasonStorageSlow = "storage_slow"
+	// reasonTooManyUploads — this process already serves as many file
+	// transfers as it takes; the client tries again after Retry-After.
+	reasonTooManyUploads = "too_many_uploads"
 	uploadOnlyFileText   = "uploads are only available on BentoML registries backed by file:// or nfs://"
 	uploadPermissionHint = "the owner of .staging/ and models/"
 )
@@ -47,6 +50,14 @@ var (
 	errCompleteStopped = stderrors.New("the server running the complete shut down; complete the upload again")
 	errStorageSlow     = stderrors.New("the model registry storage is slow to answer; try again")
 )
+
+// DefaultUploadStreams matches the browser's three files at a time, so one
+// tab gets a replica's full rate.
+const DefaultUploadStreams = 3
+
+// uploadStreamsRetryAfter is short next to a 256 MiB PATCH, so a freed slot is
+// not left idle long.
+const uploadStreamsRetryAfter = 5 * time.Second
 
 // statusReadTimeout is far above a healthy NFS read (milliseconds) and well
 // below the 60-second timeouts of the proxies in front of the API.
@@ -86,6 +97,10 @@ type uploads struct {
 	// stopper ends PATCHes, lock waits and completes when the server stops.
 	stopper *lifecycle.Stopper
 
+	// streams holds a token per PATCH being served; sha256 runs inline on each
+	// stream, so this bounds the cores uploads take.
+	streams chan struct{}
+
 	statusTimeout time.Duration
 	// readStatus is sessionView; tests swap it to hold a read.
 	readStatus func(*registryHandle, *bentoml.UploadSession) (*uploadSessionResponse, error)
@@ -106,8 +121,14 @@ func newUploads(deps *Dependencies) *uploads {
 		stopper = lifecycle.NewStopper()
 	}
 
+	streams := deps.UploadStreams
+	if streams <= 0 {
+		streams = DefaultUploadStreams
+	}
+
 	u := &uploads{
 		deps: deps, locker: newLeaseLocker(deps.Leases, owner), owner: owner, stopper: stopper,
+		streams:       make(chan struct{}, streams),
 		statusTimeout: statusReadTimeout, reads: map[string]*statusRead{},
 	}
 	u.readStatus = u.sessionView
