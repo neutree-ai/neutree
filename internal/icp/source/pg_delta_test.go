@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -30,15 +31,20 @@ func deltaRows() *sqlmock.Rows {
 }
 
 func TestPublishSnapshot(t *testing.T) {
+	key := state.APIKey{ID: "live", SecretHash: state.HashSecret("rotated"), AllowedModels: []state.AllowedModel{}}
+	payload, err := json.Marshal(key)
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		name string
 		rev  int64
 		rows *sqlmock.Rows
 	}{
 		{"empty", 0, deltaRows()},
-		{"folded", 6, deltaRows().
+		{"folded", 9, deltaRows().
 			AddRow(4, "route", "delete", "old", nil).
-			AddRow(6, "route", "upsert", "new", []byte(`{"routing_logic":"custom"}`))},
+			AddRow(6, "route", "upsert", "new", []byte(`{"routing_logic":"custom"}`)).
+			AddRow(8, "apikey", "upsert", "live", payload).
+			AddRow(9, "apikey", "delete", "gone", nil)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := deltaDB(t)
@@ -48,6 +54,7 @@ func TestPublishSnapshot(t *testing.T) {
 			mock.ExpectCommit()
 
 			base := state.ConfigSnapshot{Kong: "http://base:8000", Routes: map[string]state.Route{"old": {}, "static": {}}}
+			base.APIKeys = map[string]state.APIKey{"gone": {ID: "gone", SecretHash: state.HashSecret("old")}}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			src := PGDeltaSource{}
@@ -65,6 +72,9 @@ func TestPublishSnapshot(t *testing.T) {
 				require.Contains(t, cfg.Routes, "old")
 				return
 			}
+			require.Nil(t, cfg.LookupAPIKey("old"))
+			require.NotNil(t, cfg.LookupAPIKey("rotated"))
+			require.NotNil(t, cfg.LookupAPIKey("rotated").AllowedModels)
 			require.NotContains(t, cfg.Routes, "old")
 			require.Equal(t, "custom", cfg.Routes["new"].RoutingLogic)
 		})

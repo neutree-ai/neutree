@@ -118,9 +118,10 @@ func (r Route) ValidateProtocols() error {
 }
 
 type ConfigSnapshot struct {
-	Kong   string           `json:"kong"`
-	Routes map[string]Route `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
-
+	APIKeys map[string]APIKey `json:"api_keys,omitempty"`
+	byHash  map[string]*APIKey
+	Kong    string           `json:"kong"`
+	Routes  map[string]Route `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
 }
 
 type Store struct {
@@ -183,6 +184,7 @@ func validBackendURL(raw string) bool {
 // Clone copies the configuration maps so a source can fold deltas into a private snapshot.
 func (c ConfigSnapshot) Clone() ConfigSnapshot {
 	c.Routes = maps.Clone(c.Routes)
+	c.APIKeys = maps.Clone(c.APIKeys)
 
 	return c
 }
@@ -211,6 +213,22 @@ func (c *ConfigSnapshot) Fold(e event.Event) error {
 		}
 
 		c.Routes[e.Key] = route
+	case APIKeyUpsert, APIKeyDelete:
+		if c.APIKeys == nil {
+			c.APIKeys = make(map[string]APIKey)
+		}
+
+		if e.Kind == APIKeyDelete {
+			delete(c.APIKeys, e.Key)
+			return nil
+		}
+
+		key, ok := e.Value.(APIKey)
+		if !ok {
+			return errors.New("expected API key")
+		}
+
+		c.APIKeys[e.Key] = key
 	default:
 		return fmt.Errorf("unknown config event %q", e.Kind)
 	}
@@ -249,6 +267,10 @@ func (s *Store) Apply(e event.Event) error {
 			cfg.Routes[k] = r
 		}
 
+		if err := cfg.indexKeys(); err != nil {
+			return err
+		}
+
 		next = cfg
 	} else {
 		cur := s.Config()
@@ -259,6 +281,10 @@ func (s *Store) Apply(e event.Event) error {
 		next = cur.Clone()
 
 		if err := next.Fold(e); err != nil {
+			return err
+		}
+
+		if err := next.indexKeys(); err != nil {
 			return err
 		}
 	}

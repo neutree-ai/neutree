@@ -10,8 +10,11 @@ import (
 )
 
 const (
-	Channel       = "neutree_icp_delta"
-	routeResource = "route"
+	Channel        = "neutree_icp_delta"
+	routeResource  = "route"
+	apiKeyResource = "apikey"
+	upsert         = "upsert"
+	remove         = "delete"
 )
 
 type Record struct {
@@ -28,10 +31,17 @@ func FromEvent(e event.Event) (Record, error) {
 
 	switch e.Kind {
 	case state.RouteUpsert:
-		r.Resource, r.Op = routeResource, "upsert"
+		r.Resource, r.Op = routeResource, upsert
 		_, valid = e.Value.(state.Route)
+	case state.APIKeyUpsert:
+		r.Resource, r.Op = apiKeyResource, upsert
+		k, ok := e.Value.(state.APIKey)
+		valid = ok && k.ValidFor(e.Key)
+	case state.APIKeyDelete:
+		r.Resource, r.Op = apiKeyResource, remove
+		valid = e.Value == nil
 	case state.RouteDelete:
-		r.Resource, r.Op = routeResource, "delete"
+		r.Resource, r.Op = routeResource, remove
 		valid = e.Value == nil
 	}
 
@@ -53,7 +63,7 @@ func (r Record) Event() (event.Event, error) {
 	var e event.Event
 
 	switch {
-	case r.Resource == routeResource && r.Op == "upsert":
+	case r.Resource == routeResource && r.Op == upsert:
 		var route *state.Route
 		if err := json.Unmarshal(r.Payload, &route); err != nil {
 			return e, err
@@ -64,8 +74,17 @@ func (r Record) Event() (event.Event, error) {
 		}
 
 		e = state.RouteUpsertEvent(r.Key, *route)
-	case r.Resource == routeResource && r.Op == "delete":
+	case r.Resource == routeResource && r.Op == remove:
 		e = state.RouteDeleteEvent(r.Key)
+	case r.Resource == apiKeyResource && r.Op == upsert:
+		var key state.APIKey
+		if err := json.Unmarshal(r.Payload, &key); err != nil || !key.ValidFor(r.Key) {
+			return e, fmt.Errorf("invalid API key delta for %q", r.Key)
+		}
+
+		e = state.APIKeyUpsertEvent(r.Key, key)
+	case r.Resource == apiKeyResource && r.Op == remove:
+		e = state.APIKeyDeleteEvent(r.Key)
 	default:
 		return e, fmt.Errorf("unknown configuration change %q/%q", r.Resource, r.Op)
 	}

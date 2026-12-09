@@ -38,8 +38,8 @@ func TestDirectFailover(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := appFor(t, Front, "http://unused.invalid")
-			app.Options.BackendMode = backendDirect
-			app.Plugins = []Plugin{func(*RequestContext) any { return requestIdentity{} }}
+			directTestKey(t, app)
+
 			if tc.condition == "timeout" {
 				app.Options.First = 250 * time.Millisecond
 			}
@@ -175,27 +175,28 @@ func TestDirectFailover(t *testing.T) {
 	}
 }
 
-// Stand-in for the authenticated ingress identity ahead of the access-control layer.
-type requestIdentity struct{}
-
-func (requestIdentity) OnIngress(rc *RequestContext) error {
-	rc.Consumer = "test-key"
-	return nil
+func directTestKey(t *testing.T, app *Server) {
+	t.Helper()
+	app.Options.BackendMode = backendDirect
+	key := state.APIKey{ID: "test-key", Workspace: "ws", SecretHash: state.HashSecret("client"), CanInvoke: true}
+	require.NoError(t, app.Store.Apply(state.APIKeyUpsertEvent(key.ID, key)))
 }
 
 func TestDirectDiscoveryAndAvailability(t *testing.T) {
 	app := appFor(t, Front, "http://unused.invalid")
-	app.Options.BackendMode = backendDirect
+	directTestKey(t, app)
 	route := state.Route{EndpointType: "external", ModelRoutes: []state.ModelRoute{{Model: "one"}, {Model: "two"}}}
 	require.NoError(t, app.Store.Apply(state.RouteUpsertEvent(eePath, route)))
-	invoke := func(r *http.Request, status int) string {
+	invoke := func(r *http.Request, status int) *httptest.ResponseRecorder {
+		r.Header.Set("Authorization", "Bearer client")
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, r)
 		require.Equal(t, status, w.Code, w.Body.String())
-		return w.Body.String()
+		return w
 	}
 	for _, path := range []string{modelsPath, "/anthropic/v1/models/"} {
-		raw := invoke(httptest.NewRequest("GET", eePath+path, nil), 200)
+		res := invoke(httptest.NewRequest("GET", eePath+path, nil), 200)
+		require.NotEmpty(t, res.Result().Header.Get("X-Request-Id"), path)
 		var list struct {
 			Data   []struct{ ID string }
 			First  string `json:"first_id"`
@@ -203,7 +204,7 @@ func TestDirectDiscoveryAndAvailability(t *testing.T) {
 			More   *bool  `json:"has_more"`
 			Object string
 		}
-		require.NoError(t, json.Unmarshal([]byte(raw), &list))
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &list))
 		require.Len(t, list.Data, 2)
 		if path == modelsPath {
 			require.Equal(t, "list", list.Object)
@@ -231,7 +232,7 @@ func TestDirectDiscoveryAndAvailability(t *testing.T) {
 	}))
 	defer upstream.Close()
 	require.NoError(t, app.Store.Apply(state.RouteUpsertEvent(iePath, state.Route{EndpointType: "internal", TargetURL: upstream.URL + "/ws/ep"})))
-	require.Contains(t, invoke(httptest.NewRequest("GET", iePath+"/anthropic/v1/models/", nil), 200), "backend")
+	require.Contains(t, invoke(httptest.NewRequest("GET", iePath+"/anthropic/v1/models/", nil), 200).Body.String(), "backend")
 	invoke(post(iePath+chatSuffix, `{"model":"m","messages":[{"role":"user","content":"hi"}],"session_id":"client-session"}`), 200)
 	upstream.Close()
 	invoke(httptest.NewRequest("GET", iePath+modelsPath, nil), 503)
@@ -257,7 +258,7 @@ func TestTargetCapacityAcrossRouteUpdates(t *testing.T) {
 
 func TestDirectMultipartMapping(t *testing.T) {
 	app := appFor(t, Front, "")
-	app.Options.BackendMode = backendDirect
+	directTestKey(t, app)
 	target := state.ModelTarget{Upstream: "p", UpstreamModel: "engine", Weight: 1}
 	r := state.Route{EndpointType: "external", Upstreams: map[string]state.Upstream{"p": {Name: "p", URL: "http://unused.invalid"}},
 		ModelRoutes: []state.ModelRoute{{Model: "alias", Targets: []state.ModelTarget{target}}}}
@@ -268,6 +269,7 @@ func TestDirectMultipartMapping(t *testing.T) {
 	require.NoError(t, m.Close())
 	req := httptest.NewRequest("POST", eePath+audioSuffix, &body)
 	req.Header.Set("Content-Type", m.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer client")
 	w := httptest.NewRecorder()
 	app.ServeHTTP(w, req)
 	require.Equal(t, 400, w.Code)

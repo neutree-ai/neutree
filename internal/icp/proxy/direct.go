@@ -79,14 +79,16 @@ func (l *targetLeases) pick(route string, model state.ModelRoute, tried map[targ
 }
 
 func (s *Server) forwardDirect(w http.ResponseWriter, out *http.Request, x *exchange, key, suffix string, r state.Route) error {
-	list := strings.TrimSuffix(suffix, "/")
-	models := out.Method == http.MethodGet && (list == modelsPath || list == "/anthropic/v1/models")
+	list := x.access.listPath
 	var policy *state.ModelRoute
 
 	if r.EndpointType == "external" {
-		if models {
+		if list != "" {
 			x.Status = http.StatusOK
-			return writeModelList(w, r.ModelRoutes, list == "/anthropic/v1/models")
+
+			w.Header().Set("Cache-Control", "private, no-store")
+
+			return writeModelList(w, r, x.APIKey, list == anthropicModelsPath)
 		}
 
 		for i := range r.ModelRoutes {
@@ -103,7 +105,15 @@ func (s *Server) forwardDirect(w http.ResponseWriter, out *http.Request, x *exch
 		return router.ErrNoBackend
 	}
 
-	if models {
+	if list != "" {
+		// The IE list is personalized here; fetch the whole page even when
+		// the client cached a previous policy's representation.
+		for _, h := range []string{"Range", "If-Range", "If-Modified-Since", "If-None-Match"} {
+			out.Header.Del(h)
+		}
+
+		out.Header.Set("Accept-Encoding", "identity")
+
 		suffix = modelsPath
 	}
 
@@ -222,10 +232,14 @@ func firstErrorCondition(f protocol.Frame) string {
 	return ""
 }
 
-func writeModelList(w http.ResponseWriter, routes []state.ModelRoute, anthropic bool) error {
-	data := make([]Record, 0, len(routes))
+func writeModelList(w http.ResponseWriter, route state.Route, key *state.APIKey, anthropic bool) error {
+	data := make([]Record, 0, len(route.ModelRoutes))
 
-	for _, r := range routes {
+	for _, r := range route.ModelRoutes {
+		if !permitsModel(key, route, r.Model) {
+			continue
+		}
+
 		if anthropic {
 			data = append(data, Record{"id": r.Model, "type": "model", "display_name": r.Model, "created_at": "2025-01-01T00:00:00Z"})
 		} else {
@@ -236,8 +250,8 @@ func writeModelList(w http.ResponseWriter, routes []state.ModelRoute, anthropic 
 	page := Record{"data": data}
 	if anthropic {
 		page["has_more"] = false
-		if len(routes) > 0 {
-			page["first_id"], page["last_id"] = routes[0].Model, routes[len(routes)-1].Model
+		if len(data) > 0 {
+			page["first_id"], page["last_id"] = data[0]["id"], data[len(data)-1]["id"]
 		}
 	} else {
 		page["object"] = "list"
