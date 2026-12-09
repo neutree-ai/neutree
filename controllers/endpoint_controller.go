@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -96,6 +97,12 @@ func (c *EndpointController) sync(obj *v1.Endpoint) error {
 
 	err = c.gw.SyncEndpoint(obj)
 	if err != nil {
+		if errors.Is(err, gateway.ErrIncompatibleProtocols) {
+			if cleanupErr := c.gw.DeleteEndpoint(obj); cleanupErr != nil {
+				err = fmt.Errorf("%w; failed to remove stale endpoint route: %w", err, cleanupErr)
+			}
+		}
+
 		return errors.Wrapf(err, "failed to sync gateway configuration for endpoint %s",
 			obj.Metadata.WorkspaceName())
 	}

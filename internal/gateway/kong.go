@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	clusterversion "github.com/neutree-ai/neutree/internal/cluster/version"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/internal/utils"
 	"github.com/neutree-ai/neutree/pkg/storage"
@@ -1229,10 +1231,47 @@ func (k *Kong) endpointTarget(ep *v1.Endpoint, cluster *v1.Cluster) (*endpointTa
 		return target, nil
 	}
 
+	engine, err := k.endpointEngineVersion(ep)
+	if err != nil {
+		return nil, err
+	}
+
+	target.protocols = engine.ResolveSupportedProtocols(cluster.Spec.Type, task)
+	if cluster.Spec.Type != v1.KubernetesClusterType {
+		return target, nil
+	}
+
+	desired := cluster.Spec.Version
+	if config := cluster.Spec.Config; config != nil {
+		desired = config.KubernetesConfig.RouterVersion(desired)
+	}
+
+	var observed string
+	if status := cluster.Status.ComponentStatus[v1.ComponentStatusRouterKey]; status != nil {
+		observed = status.Version
+	}
+
+	// Wait for an upgrade to finish and narrow as soon as an older image is requested.
+	// Unknown versions safely take the chat-only path.
+	observedNative, _ := clusterversion.SupportsRouterMultiProtocol(observed)
+	desiredNative, _ := clusterversion.SupportsRouterMultiProtocol(desired)
+
+	if !observedNative || !desiredNative {
+		if !slices.Contains(target.protocols, v1.ProtocolOpenAIChat) {
+			return nil, fmt.Errorf("%w: engine %s@%s supports %v, router observed %q, desired %q",
+				ErrIncompatibleProtocols, ep.Spec.Engine.Engine, engine.Version, target.protocols, observed, desired)
+		}
+
+		target.protocols = []string{v1.ProtocolOpenAIChat}
+	}
+
+	return target, nil
+}
+
+func (k *Kong) endpointEngineVersion(ep *v1.Endpoint) (*v1.EngineVersion, error) {
 	ref := ep.Spec.Engine
 	if ref == nil || ref.Engine == "" || k.storage == nil {
-		target.protocols = (*v1.EngineVersion)(nil).ResolveSupportedProtocols(cluster.Spec.Type, task)
-		return target, nil
+		return nil, nil
 	}
 
 	engines, err := k.storage.ListEngine(storage.ListOption{Filters: []storage.Filter{
@@ -1246,15 +1285,12 @@ func (k *Kong) endpointTarget(ep *v1.Endpoint, cluster *v1.Cluster) (*endpointTa
 	if len(engines) > 0 && engines[0].Spec != nil {
 		for _, version := range engines[0].Spec.Versions {
 			if version != nil && version.Version == ref.Version {
-				target.protocols = version.ResolveSupportedProtocols(cluster.Spec.Type, task)
-				return target, nil
+				return version, nil
 			}
 		}
 	}
 
-	target.protocols = (*v1.EngineVersion)(nil).ResolveSupportedProtocols(cluster.Spec.Type, task)
-
-	return target, nil
+	return nil, nil
 }
 
 // isEndpointRoutable evaluates the endpoint availability state machine:

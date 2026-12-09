@@ -72,6 +72,10 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 			endpoint.Spec.Model = &v1.ModelSpec{Task: v1.TextGenerationModelTask}
 			endpoint.Spec.Engine = &v1.EndpointEngineSpec{Engine: "engine", Version: "v2"}
 			cluster := v1.Cluster{Spec: &v1.ClusterSpec{Type: tc.kind}, Status: &v1.ClusterStatus{DashboardURL: tc.dashboard}}
+			if tc.kind == v1.KubernetesClusterType {
+				cluster.Spec.Version = "v1.4.0-alpha.4"
+				cluster.Status.ComponentStatus = map[string]*v1.ComponentStatus{v1.ComponentStatusRouterKey: {Version: cluster.Spec.Version}}
+			}
 			store := &storagemocks.MockStorage{}
 			store.On("ListCluster", mock.Anything).Return([]v1.Cluster{cluster}, nil)
 			store.On("ListEndpoint", mock.Anything).Return([]v1.Endpoint{*endpoint}, nil)
