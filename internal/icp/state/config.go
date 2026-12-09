@@ -125,6 +125,7 @@ type ConfigSnapshot struct {
 }
 
 type Store struct {
+	quota    atomic.Pointer[QuotaTable]
 	snapshot atomic.Pointer[ConfigSnapshot]
 }
 
