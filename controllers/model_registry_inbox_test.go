@@ -19,8 +19,17 @@ import (
 
 type fakeInboxRegistry struct {
 	*modelregistrymocks.MockModelRegistry
-	ensureErr error
-	cleanups  int
+	ensureErr      error
+	cleanups       int
+	uploadCleanups int
+}
+
+func (f *fakeInboxRegistry) UploadRoot() (string, error) { return "", nil }
+
+func (f *fakeInboxRegistry) CleanupUploads(time.Time, time.Duration) error {
+	f.uploadCleanups++
+
+	return nil
 }
 
 func (f *fakeInboxRegistry) EnsureInbox() error { return f.ensureErr }
@@ -77,6 +86,7 @@ func TestModelRegistryController_InboxStatus(t *testing.T) {
 	assert.Equal(t, &v1.ModelRegistryInboxStatus{Ready: false, Message: assert.AnError.Error()}, obj.Status.Inbox)
 	assert.Equal(t, 2, obj.Status.Stats.ModelCount, "inbox writes carry stats forward")
 	assert.Zero(t, registry.cleanups, "no cleanup without an inbox")
+	assert.Equal(t, 5, registry.uploadCleanups, "upload sessions are cleaned without an inbox too")
 
 	registry.ensureErr = nil
 	assert.NoError(t, c.sync(obj))
@@ -175,4 +185,48 @@ func TestModelRegistryController_InboxHangIsBounded(t *testing.T) {
 
 	assert.NoError(t, c.sync(obj))
 	assert.Equal(t, int32(2), registry.ensures.Load())
+}
+
+// fakeUploadRegistry is a local store: uploads, no inbox.
+type fakeUploadRegistry struct {
+	*modelregistrymocks.MockModelRegistry
+	idle []time.Duration
+}
+
+func (f *fakeUploadRegistry) UploadRoot() (string, error) { return "", nil }
+
+func (f *fakeUploadRegistry) CleanupUploads(_ time.Time, idleAfter time.Duration) error {
+	f.idle = append(f.idle, idleAfter)
+
+	return nil
+}
+
+func TestModelRegistryController_CleansLocalUploads(t *testing.T) {
+	mockModel := &modelregistrymocks.MockModelRegistry{}
+	mockModel.On("Connect").Return(nil)
+	mockModel.On("Disconnect").Return(nil)
+	mockModel.On("HealthyCheck").Return(nil)
+	mockModel.On("CollectUsage").Return(&model_registry.RegistryUsage{}, nil).Maybe()
+
+	registry := &fakeUploadRegistry{MockModelRegistry: mockModel}
+
+	orig := model_registry.NewModelRegistry
+	model_registry.NewModelRegistry = func(*v1.ModelRegistry) (model_registry.ModelRegistry, error) { return registry, nil }
+
+	t.Cleanup(func() { model_registry.NewModelRegistry = orig })
+
+	obj := &v1.ModelRegistry{
+		ID:       1,
+		Metadata: &v1.Metadata{Name: "local", Workspace: "default"},
+		Status:   &v1.ModelRegistryStatus{Phase: v1.ModelRegistryPhaseCONNECTED},
+	}
+
+	storage := &storagemocks.MockStorage{}
+	storage.On("UpdateModelRegistry", "1", mock.Anything).Return(nil).Maybe()
+
+	c, err := NewModelRegistryController(&ModelRegistryControllerOption{Storage: storage, UploadIdleTimeout: time.Hour})
+	assert.NoError(t, err)
+
+	assert.NoError(t, c.sync(obj))
+	assert.Equal(t, []time.Duration{time.Hour}, registry.idle)
 }

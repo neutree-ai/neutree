@@ -10,6 +10,7 @@ import (
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
 	"github.com/neutree-ai/neutree/internal/lease"
+	"github.com/neutree-ai/neutree/internal/lifecycle"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/routes"
 	"github.com/neutree-ai/neutree/internal/util"
@@ -110,6 +111,7 @@ func (o *Options) Config() (*config.APIConfig, error) {
 	return &config.APIConfig{
 		Storage:    s,
 		Leases:     lease.NewClient(leaseBackend),
+		Stopper:    lifecycle.NewStopper(),
 		GinEngine:  engine,
 		AuthConfig: authConfig,
 
@@ -123,6 +125,7 @@ func (o *Options) Config() (*config.APIConfig, error) {
 		},
 
 		PublicRegistryQueryCacheTTL: o.API.PublicRegistryQueryCacheTTL,
+		UploadStreams:               o.API.UploadStreams,
 
 		StorageAccessURL: o.Storage.AccessURL,
 		AuthEndpoint:     o.External.AuthEndpoint,

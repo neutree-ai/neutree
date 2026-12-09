@@ -150,52 +150,68 @@ func importInbox(deps *Dependencies) gin.HandlerFunc {
 	}
 }
 
-// inboxErrorStatus maps the plain sentinel errors to their status and reason.
-var inboxErrorStatus = []struct {
+// storeErrorStatus maps plain sentinel errors to their status and reason.
+type storeErrorStatus []struct {
 	target error
 	status int
 	reason string
-}{
+}
+
+var inboxErrorStatus = storeErrorStatus{
 	{bentoml.ErrInvalidArgument, http.StatusBadRequest, reasonInvalid},
 	{bentoml.ErrInboxEntryNotFound, http.StatusNotFound, reasonNotFound},
 	{bentoml.ErrImportInProgress, http.StatusConflict, reasonImportInProgress},
 	{bentoml.ErrModelExists, http.StatusConflict, reasonAlreadyExists},
 }
 
+const inboxPermissionHint = "the owner of inbox/, models/ and the directory"
+
 func respondInboxError(c *gin.Context, context string, err error) {
+	respondStoreError(c, context, err, inboxErrorStatus, inboxPermissionHint)
+}
+
+// respondStoreError answers a failed write into a file-based store. ownersHint
+// names the directories whose owner a permission failure points at.
+func respondStoreError(c *gin.Context, context string, err error, table storeErrorStatus, ownersHint string) {
+	status, body := storeError(context, err, table, ownersHint)
+	c.JSON(status, body)
+}
+
+// storeError is respondStoreError's answer without a request to write it to.
+func storeError(context string, err error, table storeErrorStatus, ownersHint string) (int, gin.H) {
 	message := fmt.Sprintf("%s: %v", context, err)
 
 	var checkErr *bentoml.CheckFailedError
 	if stderrors.As(err, &checkErr) {
-		c.JSON(http.StatusUnprocessableEntity, gin.H{
+		return http.StatusUnprocessableEntity, gin.H{
 			"message":  message,
 			"reason":   reasonCheckFailed,
 			"problems": checkErr.Problems,
-		})
-
-		return
-	}
-
-	for _, e := range inboxErrorStatus {
-		if stderrors.Is(err, e.target) {
-			c.JSON(e.status, gin.H{"message": message, "reason": e.reason})
-
-			return
 		}
 	}
 
-	switch {
-	case bentoml.IsPermission(err):
+	for _, e := range table {
+		if stderrors.Is(err, e.target) {
+			return e.status, gin.H{"message": message, "reason": e.reason}
+		}
+	}
+
+	if bentoml.IsPermission(err) {
 		// Usually root_squash on the export: the API server writes as nobody.
 		klog.Warning(message)
-		c.JSON(http.StatusInternalServerError, gin.H{
+
+		return http.StatusInternalServerError, gin.H{
 			"message": fmt.Sprintf("%s: permission denied on the registry's NFS storage; check the NFS export "+
-				"options (root_squash / all_squash, anonuid) and the owner of inbox/, models/ and the directory: %v", context, err),
+				"options (root_squash / all_squash, anonuid) and %s: %v", context, ownersHint, err),
 			"reason": reasonPermissionDenied,
-		})
-	case respondRegistryError(c, context, err):
-	default:
-		klog.Error(message)
-		c.JSON(http.StatusInternalServerError, gin.H{"message": message})
+		}
 	}
+
+	if status, body, ok := registryError(context, err); ok {
+		return status, body
+	}
+
+	klog.Error(message)
+
+	return http.StatusInternalServerError, gin.H{"message": message}
 }

@@ -16,6 +16,8 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/lease"
+	"github.com/neutree-ai/neutree/internal/lifecycle"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/model_registry/bentoml"
@@ -30,6 +32,14 @@ type Dependencies struct {
 	// QueryCache holds recent listings from public registries. Nil disables
 	// caching.
 	QueryCache *model_registry.QueryCache
+	// Leases coordinate uploads across replicas. Required.
+	Leases *lease.Client
+	// Stopper interrupts uploads and running completes when the server stops,
+	// so they let go of their leases before exit. Nil means never stopped.
+	Stopper *lifecycle.Stopper
+	// UploadStreams caps the upload PATCHes this process serves at once. Zero
+	// or less means DefaultUploadStreams.
+	UploadStreams int
 }
 
 const modelReferencedByEndpointCode = "10131"
@@ -120,6 +130,11 @@ func RegisterModelsRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc,
 			modelRegistries.POST("/inbox/:dir/import",
 				middleware.RequireWorkspacePermission("model:push", permissionDeps),
 				importInbox(deps))
+
+			// Browser upload of a model directory, one tus upload per file. Reading a
+			// session's progress is part of uploading, so it takes model:push too.
+			newUploads(deps).register(modelRegistries.Group("/uploads",
+				middleware.RequireWorkspacePermission("model:push", permissionDeps)))
 
 			models := modelRegistries.Group("/models")
 			{

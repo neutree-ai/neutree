@@ -2,6 +2,7 @@ package model_registry
 
 import (
 	"context"
+	stderrors "errors"
 	"io"
 	"net/url"
 	"os"
@@ -296,6 +297,18 @@ func (f *localFile) HealthyCheck() error {
 	return nil
 }
 
+func (f *localFile) UploadRoot() (string, error) {
+	return f.path, nil
+}
+
+// CleanupUploads also settles publish residue: uploads publish into a local
+// store too, and it has no inbox pass to do that.
+func (f *localFile) CleanupUploads(now time.Time, idleAfter time.Duration) error {
+	residueErr := bentoml.CleanupResidue(f.path, now)
+
+	return stderrors.Join(residueErr, bentoml.CleanupUploadSessions(f.path, now, idleAfter))
+}
+
 func (f *localFile) GetNFSVersion() (string, error) {
 	return "", nil
 }
@@ -487,6 +500,26 @@ func (n *nfsFile) ImportFromInbox(ctx context.Context, dir, name, version string
 	}
 
 	return modelVersionFromYAML(result.Model), result.Warnings, nil
+}
+
+// UploadRoot refuses a vanished mount: writing under it would land on the
+// mount point's own directory and be lost from the registry.
+func (n *nfsFile) UploadRoot() (string, error) {
+	if err := n.checkMount(); err != nil {
+		return "", err
+	}
+
+	return n.path, nil
+}
+
+// CleanupUploads leaves publish residue to CleanupInbox, which runs on the
+// same pass.
+func (n *nfsFile) CleanupUploads(now time.Time, idleAfter time.Duration) error {
+	if err := n.checkMount(); err != nil {
+		return err
+	}
+
+	return bentoml.CleanupUploadSessions(n.path, now, idleAfter)
 }
 
 func (n *nfsFile) GetNFSVersion() (string, error) {
