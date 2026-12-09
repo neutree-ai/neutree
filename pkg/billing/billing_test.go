@@ -16,10 +16,10 @@ var (
 
 func i64(v int64) *int64 { return &v }
 
-func deepseekPrice(from time.Time, seq int64) Price {
+func deepseekPrice(from time.Time, version int) Price {
 	return Price{Target: tDeepSeek, Currency: "CNY", Mode: ModeSplit,
 		Input: rat("4"), Output: rat("12"), CacheRead: rat("1"),
-		EffectiveFrom: from, Enabled: true, Seq: seq}
+		EffectiveFrom: from, Enabled: true, Version: version}
 }
 
 // PRD example: DeepSeek input 1M (300k cache hit), output 500k = 9.1.
@@ -69,8 +69,8 @@ func TestNoRetroactivePricing(t *testing.T) {
 // pricing the days before it.
 func TestPriceVersionsSegmentByDay(t *testing.T) {
 	m := Meter{tGLM: true}
-	v1 := Price{Target: tGLM, Currency: "CNY", Mode: ModeUnified, Unified: rat("8"), EffectiveFrom: d1, Enabled: true, Seq: 1}
-	v2 := Price{Target: tGLM, Currency: "CNY", Mode: ModeUnified, Unified: rat("10"), EffectiveFrom: d1.AddDate(0, 0, 5), Enabled: true, Seq: 2}
+	v1 := Price{Target: tGLM, Currency: "CNY", Mode: ModeUnified, Unified: rat("8"), EffectiveFrom: d1, Enabled: true, Version: 1}
+	v2 := Price{Target: tGLM, Currency: "CNY", Mode: ModeUnified, Unified: rat("10"), EffectiveFrom: d1.AddDate(0, 0, 5), Enabled: true, Version: 2}
 	prices := []Price{v2, v1}
 	u := func(d time.Time) Usage { return Usage{Date: d, Target: tGLM, TotalTokens: 1_000_000} }
 	cases := []struct {
@@ -84,10 +84,10 @@ func TestPriceVersionsSegmentByDay(t *testing.T) {
 	}
 }
 
-func TestSameDayHigherSeqWins(t *testing.T) {
+func TestSameDayHigherVersionWins(t *testing.T) {
 	m := Meter{tGLM: true}
-	a := Price{Target: tGLM, Currency: "CNY", Mode: ModeUnified, Unified: rat("8"), EffectiveFrom: d1, Enabled: true, Seq: 1}
-	b := Price{Target: tGLM, Currency: "CNY", Mode: ModeUnified, Unified: rat("9"), EffectiveFrom: d1, Enabled: true, Seq: 2}
+	a := Price{Target: tGLM, Currency: "CNY", Mode: ModeUnified, Unified: rat("8"), EffectiveFrom: d1, Enabled: true, Version: 1}
+	b := Price{Target: tGLM, Currency: "CNY", Mode: ModeUnified, Unified: rat("9"), EffectiveFrom: d1, Enabled: true, Version: 2}
 	if got := Money(Compute(m, []Price{b, a}, Usage{Date: d1, Target: tGLM, TotalTokens: 1_000_000}).Amount, 2); got != "9.00" {
 		t.Fatalf("got %s", got)
 	}
@@ -95,9 +95,9 @@ func TestSameDayHigherSeqWins(t *testing.T) {
 
 func TestDisabledLatestVersionIsUnpriced(t *testing.T) {
 	m := Meter{tGLM: true}
-	v1 := Price{Target: tGLM, Currency: "CNY", Mode: ModeUnified, Unified: rat("8"), EffectiveFrom: d1, Enabled: true, Seq: 1}
+	v1 := Price{Target: tGLM, Currency: "CNY", Mode: ModeUnified, Unified: rat("8"), EffectiveFrom: d1, Enabled: true, Version: 1}
 	// A disabled version carries no currency, mode or price.
-	v2 := Price{Target: tGLM, EffectiveFrom: d1.AddDate(0, 0, 3), Enabled: false, Seq: 2}
+	v2 := Price{Target: tGLM, EffectiveFrom: d1.AddDate(0, 0, 3), Enabled: false, Version: 2}
 	if c := Compute(m, []Price{v1, v2}, Usage{Date: d1.AddDate(0, 0, 4), Target: tGLM, TotalTokens: 1}); c.Status != StatusUnpriced {
 		t.Fatalf("got %+v", c)
 	}
@@ -164,7 +164,7 @@ func TestSummarizeByCurrencyAndCounts(t *testing.T) {
 func TestComputeParts(t *testing.T) {
 	d := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	ds := Target{"endpoint", "ds", "deepseek"}
-	prices := []Price{{Target: ds, Currency: "CNY", Mode: ModeSplit, Enabled: true, Input: rat("4"), Output: rat("12"), CacheRead: rat("1"), EffectiveFrom: d, Seq: 1}}
+	prices := []Price{{Target: ds, Currency: "CNY", Mode: ModeSplit, Enabled: true, Input: rat("4"), Output: rat("12"), CacheRead: rat("1"), EffectiveFrom: d, Version: 1}}
 	hit := int64(700_000)
 	c := Compute(Meter{ds: true}, prices, Usage{Date: d, Target: ds, TotalTokens: 1_600_000, PromptTokens: 1_000_000, CompletionTokens: 600_000, CacheReadTokens: &hit})
 	if c.Parts == nil || c.Price == nil {

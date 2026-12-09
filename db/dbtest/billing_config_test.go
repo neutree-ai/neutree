@@ -33,13 +33,13 @@ type billingTargetRow struct {
 	endpointType, endpointName, model string
 	inLedger, endpointExists, enabled bool
 	status                            string
-	priceSeq                          sql.NullInt64
+	priceVersion                      sql.NullInt64
 	currency                          sql.NullString
 	effectiveFrom                     sql.NullString
 }
 
 type priceVersionRow struct {
-	seq           int64
+	version       int64
 	currency      sql.NullString
 	mode          sql.NullString
 	unified       sql.NullString
@@ -71,13 +71,36 @@ func createBillingWorkspace(t *testing.T, db *sql.DB) string {
 	}))
 
 	t.Cleanup(func() {
-		_, _ = db.Exec(`DELETE FROM api.billing_price_versions WHERE workspace = $1`, name)
-		_, _ = db.Exec(`DELETE FROM api.billing_metered_targets WHERE workspace = $1`, name)
+		purgeBilling(db, `workspace = $1`, name)
 		_, _ = db.Exec(`DELETE FROM api.group_daily_usage WHERE workspace = $1`, name)
 		_, _ = db.Exec(`DELETE FROM api.workspaces WHERE (metadata).name = $1`, name)
 	})
 
 	return name
+}
+
+// purgeBilling deletes the price versions and switches matching where. The
+// versions table refuses DELETE; replica mode skips that guard, as it does for
+// the workspace insert above.
+func purgeBilling(db *sql.DB, where string, arg any) {
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	for _, table := range []string{"billing_price_versions", "billing_metered_targets"} {
+		if _, err := tx.Exec(`SET LOCAL session_replication_role = replica`); err != nil {
+			return
+		}
+
+		if _, err := tx.Exec(`DELETE FROM api.`+table+` WHERE `+where, arg); err != nil {
+			return
+		}
+	}
+
+	_ = tx.Commit()
 }
 
 // createBillingRole stores a custom role holding permissions.
@@ -166,23 +189,23 @@ func setMetering(t *testing.T, db *sql.DB, userID string, tg billingTarget, enab
 	})
 }
 
-// addPrice appends a version and returns its seq and stored effective_from.
+// addPrice appends a version and returns its version and stored effective_from.
 func addPrice(t *testing.T, db *sql.DB, userID string, tg billingTarget, p billingPrice) (int64, string, error) {
 	t.Helper()
 
-	var seq int64
+	var version int64
 	var from string
 	err := asBillingUser(t, db, userID, func(tx *sql.Tx) error {
 		return tx.QueryRow(`
-			SELECT seq, effective_from::text FROM api.add_price_version(
+			SELECT version, effective_from::text FROM api.add_price_version(
 				p_workspace := $1, p_endpoint_type := $2, p_endpoint_name := $3, p_model := $4,
 				p_currency := $5, p_mode := $6, p_effective_from := $7::date,
 				p_unified := $8, p_input := $9, p_output := $10, p_cache_read := $11, p_enabled := $12)`,
 			tg.ws, tg.typ, tg.name, tg.model, nullable(p.currency), nullable(p.mode), p.effectiveFrom,
-			p.unified, p.input, p.output, p.cacheRead, p.enabled).Scan(&seq, &from)
+			p.unified, p.input, p.output, p.cacheRead, p.enabled).Scan(&version, &from)
 	})
 
-	return seq, from, err
+	return version, from, err
 }
 
 func listTargets(t *testing.T, db *sql.DB, userID, ws string) (map[string]billingTargetRow, error) {
@@ -192,7 +215,7 @@ func listTargets(t *testing.T, db *sql.DB, userID, ws string) (map[string]billin
 	err := asBillingUser(t, db, userID, func(tx *sql.Tx) error {
 		rows, err := tx.Query(`
 			SELECT endpoint_type, endpoint_name, model, in_ledger, endpoint_exists, enabled, status,
-			       price_seq, currency, effective_from::text
+			       price_version, currency, effective_from::text
 			FROM api.list_billing_targets($1)`, ws)
 		if err != nil {
 			return err
@@ -202,7 +225,7 @@ func listTargets(t *testing.T, db *sql.DB, userID, ws string) (map[string]billin
 		for rows.Next() {
 			var r billingTargetRow
 			if err := rows.Scan(&r.endpointType, &r.endpointName, &r.model, &r.inLedger, &r.endpointExists,
-				&r.enabled, &r.status, &r.priceSeq, &r.currency, &r.effectiveFrom); err != nil {
+				&r.enabled, &r.status, &r.priceVersion, &r.currency, &r.effectiveFrom); err != nil {
 				return err
 			}
 
@@ -221,7 +244,7 @@ func listVersions(t *testing.T, db *sql.DB, userID string, tg billingTarget) ([]
 	var out []priceVersionRow
 	err := asBillingUser(t, db, userID, func(tx *sql.Tx) error {
 		rows, err := tx.Query(`
-			SELECT seq, currency, mode, unified::text, input::text, output::text, cache_read::text,
+			SELECT version, currency, mode, unified::text, input::text, output::text, cache_read::text,
 			       effective_from::text, enabled, current
 			FROM api.list_price_versions($1, $2, $3, $4)`, tg.ws, tg.typ, tg.name, tg.model)
 		if err != nil {
@@ -231,7 +254,7 @@ func listVersions(t *testing.T, db *sql.DB, userID string, tg billingTarget) ([]
 
 		for rows.Next() {
 			var r priceVersionRow
-			if err := rows.Scan(&r.seq, &r.currency, &r.mode, &r.unified, &r.input, &r.output, &r.cacheRead,
+			if err := rows.Scan(&r.version, &r.currency, &r.mode, &r.unified, &r.input, &r.output, &r.cacheRead,
 				&r.effectiveFrom, &r.enabled, &r.current); err != nil {
 				return err
 			}
@@ -317,30 +340,30 @@ func TestBillingMeteringAndVersions(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, versions, 4)
 
-		assert.Equal(t, future, versions[0].seq)
+		assert.Equal(t, future, versions[0].version)
 		assert.Equal(t, tomorrow, versions[0].effectiveFrom)
 		assert.False(t, versions[0].current, "a future version is not in force")
 
-		assert.Equal(t, sameDay, versions[1].seq)
-		assert.True(t, versions[1].current, "the highest seq of today wins")
+		assert.Equal(t, sameDay, versions[1].version)
+		assert.True(t, versions[1].current, "the highest version of today wins")
 		assert.Equal(t, "USD", versions[1].currency.String, "currency is stored upper case")
 		assert.Equal(t, "split", versions[1].mode.String)
 		assert.Equal(t, "0.5", versions[1].cacheRead.String)
 		assert.False(t, versions[1].unified.Valid)
 
 		for _, v := range versions[2:] {
-			assert.Less(t, v.seq, sameDay)
+			assert.Less(t, v.version, sameDay)
 			assert.Equal(t, today, v.effectiveFrom)
 			assert.False(t, v.current)
 		}
-		assert.Equal(t, first, versions[3].seq)
+		assert.Equal(t, first, versions[3].version)
 
 		targets, err := listTargets(t, db, manager, ws)
 		require.NoError(t, err)
 		got := targets["endpoint/ep-a/qwen"]
 		assert.True(t, got.enabled)
 		assert.Equal(t, "priced", got.status)
-		assert.Equal(t, sameDay, got.priceSeq.Int64)
+		assert.Equal(t, sameDay, got.priceVersion.Int64)
 		assert.Equal(t, "USD", got.currency.String)
 	})
 
@@ -353,13 +376,13 @@ func TestBillingMeteringAndVersions(t *testing.T) {
 		require.NoError(t, err)
 		got := targets["endpoint/ep-a/qwen"]
 		assert.Equal(t, "unpriced", got.status)
-		assert.False(t, got.priceSeq.Valid)
+		assert.False(t, got.priceVersion.Valid)
 
 		versions, err := listVersions(t, db, manager, tg)
 		require.NoError(t, err)
 		require.Len(t, versions, 5)
 		for _, v := range versions {
-			assert.False(t, v.current, "seq %d", v.seq)
+			assert.False(t, v.current, "version %d", v.version)
 		}
 		assert.False(t, versions[1].enabled, "the disabled version is the newest of today")
 		assert.False(t, versions[1].currency.Valid, "a disabled version has no currency")
@@ -374,7 +397,7 @@ func TestBillingMeteringAndVersions(t *testing.T) {
 		targets, err = listTargets(t, db, manager, ws)
 		require.NoError(t, err)
 		assert.Equal(t, "priced", targets["endpoint/ep-a/qwen"].status, "0 is a valid free price")
-		assert.Equal(t, reenabled, targets["endpoint/ep-a/qwen"].priceSeq.Int64)
+		assert.Equal(t, reenabled, targets["endpoint/ep-a/qwen"].priceVersion.Int64)
 	})
 
 	t.Run("metering off keeps the versions, and they apply again when on", func(t *testing.T) {
@@ -396,7 +419,7 @@ func TestBillingMeteringAndVersions(t *testing.T) {
 		targets, err = listTargets(t, db, manager, ws)
 		require.NoError(t, err)
 		assert.Equal(t, "priced", targets["endpoint/ep-a/qwen"].status)
-		assert.Equal(t, versions[1].seq, targets["endpoint/ep-a/qwen"].priceSeq.Int64)
+		assert.Equal(t, versions[1].version, targets["endpoint/ep-a/qwen"].priceVersion.Int64)
 	})
 }
 
@@ -478,13 +501,13 @@ func TestBillingPriceValidation(t *testing.T) {
 
 	t.Run("the tables refuse invalid rows written directly", func(t *testing.T) {
 		_, err := db.Exec(`
-			INSERT INTO api.billing_price_versions (workspace, endpoint_type, endpoint_name, model, currency, mode, unified, effective_from)
-			VALUES ($1, $2, $3, $4, 'CNY', 'unified', 'NaN', CURRENT_DATE)`, tg.ws, tg.typ, tg.name, tg.model)
+			INSERT INTO api.billing_price_versions (workspace, endpoint_type, endpoint_name, model, version, currency, mode, unified, effective_from)
+			VALUES ($1, $2, $3, $4, 90, 'CNY', 'unified', 'NaN', CURRENT_DATE)`, tg.ws, tg.typ, tg.name, tg.model)
 		require.Error(t, err)
 
 		_, err = db.Exec(`
-			INSERT INTO api.billing_price_versions (workspace, endpoint_type, endpoint_name, model, currency, mode, unified, effective_from)
-			VALUES ($1, 'endpoint', 'never-metered', 'm', 'CNY', 'unified', 1, CURRENT_DATE)`, tg.ws)
+			INSERT INTO api.billing_price_versions (workspace, endpoint_type, endpoint_name, model, version, currency, mode, unified, effective_from)
+			VALUES ($1, 'endpoint', 'never-metered', 'm', 90, 'CNY', 'unified', 1, CURRENT_DATE)`, tg.ws)
 		require.Error(t, err, "a version needs its metered target row")
 
 		for what, cols := range map[string]string{
@@ -493,14 +516,14 @@ func TestBillingPriceValidation(t *testing.T) {
 			"an enabled row with no currency": `mode, unified, enabled) VALUES ($1, $2, $3, $4, 'unified', 1, true`,
 			"an enabled row with no mode":     `currency, unified, enabled) VALUES ($1, $2, $3, $4, 'CNY', 1, true`,
 		} {
-			_, err := db.Exec(`INSERT INTO api.billing_price_versions (workspace, endpoint_type, endpoint_name, model, effective_from, `+
-				strings.Replace(cols, "VALUES ($1, $2, $3, $4, ", "VALUES ($1, $2, $3, $4, CURRENT_DATE, ", 1)+`)`,
+			_, err := db.Exec(`INSERT INTO api.billing_price_versions (workspace, endpoint_type, endpoint_name, model, version, effective_from, `+
+				strings.Replace(cols, "VALUES ($1, $2, $3, $4, ", "VALUES ($1, $2, $3, $4, 90, CURRENT_DATE, ", 1)+`)`,
 				tg.ws, tg.typ, tg.name, tg.model)
 			require.Error(t, err, what)
 		}
 
-		_, err = db.Exec(`INSERT INTO api.billing_price_versions (workspace, endpoint_type, endpoint_name, model, effective_from, enabled)
-			VALUES ($1, $2, $3, $4, CURRENT_DATE, false)`, tg.ws, tg.typ, tg.name, tg.model)
+		_, err = db.Exec(`INSERT INTO api.billing_price_versions (workspace, endpoint_type, endpoint_name, model, version, effective_from, enabled)
+			VALUES ($1, $2, $3, $4, 90, CURRENT_DATE, false)`, tg.ws, tg.typ, tg.name, tg.model)
 		require.NoError(t, err, "a disabled row with only its date")
 	})
 }
@@ -717,7 +740,7 @@ func TestBillingCandidates(t *testing.T) {
 	t.Run("an endpoint deleted and recreated under its name keeps its configuration", func(t *testing.T) {
 		live := billingTarget{ws, "endpoint", "live-ep", "served"}
 		require.NoError(t, setMetering(t, db, manager, live, true))
-		seq, _, err := addPrice(t, db, manager, live, unified("2"))
+		version, _, err := addPrice(t, db, manager, live, unified("2"))
 		require.NoError(t, err)
 
 		_, err = db.Exec(`DELETE FROM api.endpoints WHERE id = $1`, id)
@@ -737,7 +760,7 @@ func TestBillingCandidates(t *testing.T) {
 		assert.True(t, got.endpointExists)
 		assert.True(t, got.enabled)
 		assert.Equal(t, "priced", got.status)
-		assert.Equal(t, seq, got.priceSeq.Int64)
+		assert.Equal(t, version, got.priceVersion.Int64)
 	})
 }
 

@@ -46,8 +46,9 @@ type Price struct {
 	// Enabled is false for a version that disables pricing; it has no
 	// Currency, Mode or prices.
 	Enabled bool
-	// Seq orders versions that share an EffectiveFrom. The higher wins.
-	Seq int64
+	// Version counts from 1 within a target. Of versions that share an
+	// EffectiveFrom the higher wins.
+	Version int
 }
 
 // Usage is one ledger row (one day of one target).
@@ -128,7 +129,7 @@ func newer(a, b *Price) bool {
 		return ad.After(bd)
 	}
 
-	return a.Seq > b.Seq
+	return a.Version > b.Version
 }
 
 func truncateDay(t time.Time) time.Time {

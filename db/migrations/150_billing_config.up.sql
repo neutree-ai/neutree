@@ -34,12 +34,15 @@ CREATE TABLE api.billing_metered_targets (
 
 -- Append-only. Prices are per million tokens. A disabled version only
 -- marks the date pricing stops, so it carries no currency, mode or price.
+-- version counts from 1 within a target and is what users see; seq is only
+-- the row key.
 CREATE TABLE api.billing_price_versions (
     seq BIGSERIAL PRIMARY KEY,
     workspace TEXT NOT NULL,
     endpoint_type TEXT NOT NULL,
     endpoint_name TEXT NOT NULL,
     model TEXT NOT NULL,
+    version INT NOT NULL CHECK (version >= 1),
     currency TEXT CHECK (currency ~ '^[A-Z]{3}$'),
     mode TEXT CHECK (mode IN ('unified', 'split')),
     unified NUMERIC,
@@ -52,6 +55,8 @@ CREATE TABLE api.billing_price_versions (
     created_by UUID,
     FOREIGN KEY (workspace, endpoint_type, endpoint_name, model)
         REFERENCES api.billing_metered_targets (workspace, endpoint_type, endpoint_name, model),
+    CONSTRAINT billing_price_versions_target_version_key
+        UNIQUE (workspace, endpoint_type, endpoint_name, model, version),
     CONSTRAINT billing_price_versions_mode_fields CHECK (
         CASE
             WHEN NOT enabled THEN currency IS NULL AND mode IS NULL
@@ -71,7 +76,7 @@ CREATE TABLE api.billing_price_versions (
 );
 
 CREATE INDEX billing_price_versions_target_idx ON api.billing_price_versions
-    (workspace, endpoint_type, endpoint_name, model, effective_from DESC, seq DESC);
+    (workspace, endpoint_type, endpoint_name, model, effective_from DESC, version DESC);
 
 ALTER TABLE api.billing_metered_targets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE api.billing_price_versions ENABLE ROW LEVEL SECURITY;
@@ -195,7 +200,7 @@ $$;
 -- Candidates: targets in the ledger, plus the models of the endpoints and
 -- external endpoints that exist now, so a new one can be priced before use.
 -- price_* is the version in force today: the latest effective_from not after
--- today, the highest seq within a day; a disabled one leaves it unpriced.
+-- today, the highest version within a day; a disabled one leaves it unpriced.
 CREATE OR REPLACE FUNCTION api.list_billing_targets(p_workspace TEXT)
 RETURNS TABLE (
     workspace TEXT,
@@ -208,7 +213,7 @@ RETURNS TABLE (
     updated_at TIMESTAMPTZ,
     updated_by UUID,
     status TEXT,
-    price_seq BIGINT,
+    price_version INT,
     currency TEXT,
     mode TEXT,
     unified NUMERIC,
@@ -266,7 +271,7 @@ BEGIN
             WHEN p.enabled IS TRUE THEN 'priced'
             ELSE 'unpriced'
         END,
-        p.seq,
+        p.version,
         p.currency,
         p.mode,
         p.unified,
@@ -282,7 +287,7 @@ BEGIN
         FROM api.billing_price_versions v
         WHERE v.workspace = p_workspace AND v.endpoint_type = c.et AND v.endpoint_name = c.en AND v.model = c.m
           AND v.effective_from <= v_today
-        ORDER BY v.effective_from DESC, v.seq DESC
+        ORDER BY v.effective_from DESC, v.version DESC
         LIMIT 1
     ) p ON p.enabled
     ORDER BY c.et, c.en, c.m;
@@ -316,6 +321,46 @@ BEGIN
     ON CONFLICT (workspace, endpoint_type, endpoint_name, model)
     DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by
     RETURNING t.* INTO v_row;
+
+    RETURN v_row;
+END;
+$$;
+
+-- The one writer of price versions. The caller holds the row lock of the
+-- target's switch, which serialises concurrent appends, so max + 1 never
+-- repeats a number.
+CREATE OR REPLACE FUNCTION api.billing_append_version(
+    p_workspace TEXT,
+    p_endpoint_type TEXT,
+    p_endpoint_name TEXT,
+    p_model TEXT,
+    p_currency TEXT,
+    p_mode TEXT,
+    p_unified NUMERIC,
+    p_input NUMERIC,
+    p_output NUMERIC,
+    p_cache_read NUMERIC,
+    p_effective_from DATE,
+    p_enabled BOOLEAN,
+    p_created_by UUID
+)
+RETURNS api.billing_price_versions
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    v_row api.billing_price_versions;
+BEGIN
+    INSERT INTO api.billing_price_versions AS v
+        (workspace, endpoint_type, endpoint_name, model, version, currency, mode,
+         unified, input, output, cache_read, effective_from, enabled, created_by)
+    SELECT p_workspace, p_endpoint_type, p_endpoint_name, p_model,
+           COALESCE(max(x.version), 0) + 1, p_currency, p_mode,
+           p_unified, p_input, p_output, p_cache_read, p_effective_from, p_enabled, p_created_by
+    FROM api.billing_price_versions x
+    WHERE x.workspace = p_workspace AND x.endpoint_type = p_endpoint_type
+      AND x.endpoint_name = p_endpoint_name AND x.model = p_model
+    RETURNING v.* INTO v_row;
 
     RETURN v_row;
 END;
@@ -357,8 +402,8 @@ BEGIN
       AND t.enabled
     FOR UPDATE;
     IF NOT FOUND THEN
-        PERFORM api.billing_raise('10351', 400, 'target is not metered',
-            'Turn metering on with api.set_target_metering before adding a price');
+        PERFORM api.billing_raise('10351', 400, 'billing is not turned on for this target',
+            'Turn billing on with api.set_target_metering before adding a price');
     END IF;
 
     IF p_effective_from IS NULL THEN
@@ -401,19 +446,16 @@ BEGIN
         END IF;
     END LOOP;
 
-    INSERT INTO api.billing_price_versions AS v
-        (workspace, endpoint_type, endpoint_name, model, currency, mode,
-         unified, input, output, cache_read, effective_from, enabled, created_by)
-    VALUES (p_workspace, p_endpoint_type, p_endpoint_name, p_model, v_currency, p_mode,
-            p_unified, p_input, p_output, p_cache_read,
-            GREATEST(p_effective_from, api.billing_today()), p_enabled, auth.uid())
-    RETURNING v.* INTO v_row;
+    v_row := api.billing_append_version(
+        p_workspace, p_endpoint_type, p_endpoint_name, p_model, v_currency, p_mode,
+        p_unified, p_input, p_output, p_cache_read,
+        GREATEST(p_effective_from, api.billing_today()), p_enabled, auth.uid());
 
     RETURN v_row;
 END;
 $$;
 
--- Newest first: effective_from, then seq. current marks the version in force
+-- Newest first: effective_from, then version. current marks the version in force
 -- today, if it is enabled. A disabled version has no currency, mode or price.
 CREATE OR REPLACE FUNCTION api.list_price_versions(
     p_workspace TEXT,
@@ -422,7 +464,7 @@ CREATE OR REPLACE FUNCTION api.list_price_versions(
     p_model TEXT
 )
 RETURNS TABLE (
-    seq BIGINT,
+    version INT,
     workspace TEXT,
     endpoint_type TEXT,
     endpoint_name TEXT,
@@ -456,23 +498,130 @@ BEGIN
         WHERE v.workspace = p_workspace AND v.endpoint_type = p_endpoint_type
           AND v.endpoint_name = p_endpoint_name AND v.model = p_model
     ), in_force AS (
-        SELECT vv.seq, vv.enabled
+        SELECT vv.version, vv.enabled
         FROM versions vv
         WHERE vv.effective_from <= v_today
-        ORDER BY vv.effective_from DESC, vv.seq DESC
+        ORDER BY vv.effective_from DESC, vv.version DESC
         LIMIT 1
     )
-    SELECT v.seq, v.workspace, v.endpoint_type, v.endpoint_name, v.model, v.currency, v.mode,
+    SELECT v.version, v.workspace, v.endpoint_type, v.endpoint_name, v.model, v.currency, v.mode,
            v.unified, v.input, v.output, v.cache_read, v.effective_from, v.enabled,
            v.created_at, v.created_by,
-           EXISTS (SELECT 1 FROM in_force f WHERE f.seq = v.seq AND f.enabled)
+           EXISTS (SELECT 1 FROM in_force f WHERE f.version = v.version AND f.enabled)
     FROM versions v
-    ORDER BY v.effective_from DESC, v.seq DESC;
+    ORDER BY v.effective_from DESC, v.version DESC;
 END;
 $$;
 
 REVOKE ALL ON FUNCTION api.billing_today() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.billing_today() TO api_user, service_role;
 REVOKE ALL ON FUNCTION api.billing_raise(TEXT, INTEGER, TEXT, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION api.billing_append_version(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, NUMERIC, NUMERIC, NUMERIC, DATE, BOOLEAN, UUID) FROM PUBLIC;
 REVOKE ALL ON FUNCTION api.billing_require_read(TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION api.billing_require_manage(TEXT, TEXT, TEXT, TEXT) FROM PUBLIC;
+
+-- ----------------------
+-- Append-only guard
+-- ----------------------
+
+-- Past costs are priced from these rows, so a stored version must never
+-- change. Row triggers stop ordinary UPDATE and DELETE only: TRUNCATE and
+-- DROP TABLE are not row events, and a superuser can still clean up under
+-- session_replication_role = replica, as the database tests do.
+CREATE OR REPLACE FUNCTION api.billing_price_versions_append_only()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+BEGIN
+    RAISE EXCEPTION 'api.billing_price_versions is append-only: % is not allowed, append a new version instead', TG_OP
+        USING ERRCODE = 'restrict_violation';
+END;
+$$;
+
+CREATE TRIGGER billing_price_versions_append_only
+    BEFORE UPDATE OR DELETE ON api.billing_price_versions
+    FOR EACH ROW
+    EXECUTE FUNCTION api.billing_price_versions_append_only();
+
+-- ----------------------
+-- Stop pricing when an endpoint is deleted
+-- ----------------------
+
+-- A deleted endpoint must not keep a price that a later endpoint of the same
+-- name would silently inherit. Each priced target of it gets a disabled
+-- version from tomorrow: today's usage was produced before the deletion and
+-- stays priced. An endpoint is soft-deleted first (deletion_timestamp set)
+-- and removed by the controller afterwards, so both events are handled; a
+-- target whose latest version is already disabled is skipped, which makes the
+-- second event a no-op. A version dated after tomorrow keeps its day, so the
+-- new one still sorts last.
+CREATE OR REPLACE FUNCTION api.billing_disable_deleted_endpoint()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    v_meta api.metadata;
+    v_type TEXT := TG_ARGV[0];
+    v_target RECORD;
+    v_latest api.billing_price_versions;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        v_meta := OLD.metadata;
+    ELSE
+        v_meta := NEW.metadata;
+    END IF;
+
+    FOR v_target IN
+        SELECT t.model
+        FROM api.billing_metered_targets t
+        WHERE t.workspace = v_meta.workspace AND t.endpoint_type = v_type AND t.endpoint_name = v_meta.name
+        ORDER BY t.model
+        FOR UPDATE
+    LOOP
+        SELECT v.* INTO v_latest
+        FROM api.billing_price_versions v
+        WHERE v.workspace = v_meta.workspace AND v.endpoint_type = v_type
+          AND v.endpoint_name = v_meta.name AND v.model = v_target.model
+        ORDER BY v.effective_from DESC, v.version DESC
+        LIMIT 1;
+
+        IF FOUND AND v_latest.enabled THEN
+            PERFORM api.billing_append_version(
+                v_meta.workspace, v_type, v_meta.name, v_target.model, NULL, NULL,
+                NULL, NULL, NULL, NULL,
+                GREATEST(v_latest.effective_from, api.billing_today() + 1), FALSE, NULL);
+        END IF;
+    END LOOP;
+
+    RETURN NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION api.billing_disable_deleted_endpoint() FROM PUBLIC;
+
+CREATE TRIGGER billing_disable_on_endpoint_soft_delete
+    AFTER UPDATE ON api.endpoints
+    FOR EACH ROW
+    WHEN ((OLD.metadata).deletion_timestamp IS NULL AND (NEW.metadata).deletion_timestamp IS NOT NULL)
+    EXECUTE FUNCTION api.billing_disable_deleted_endpoint('endpoint');
+
+CREATE TRIGGER billing_disable_on_endpoint_delete
+    AFTER DELETE ON api.endpoints
+    FOR EACH ROW
+    WHEN ((OLD.metadata).deletion_timestamp IS NULL)
+    EXECUTE FUNCTION api.billing_disable_deleted_endpoint('endpoint');
+
+CREATE TRIGGER billing_disable_on_external_endpoint_soft_delete
+    AFTER UPDATE ON api.external_endpoints
+    FOR EACH ROW
+    WHEN ((OLD.metadata).deletion_timestamp IS NULL AND (NEW.metadata).deletion_timestamp IS NOT NULL)
+    EXECUTE FUNCTION api.billing_disable_deleted_endpoint('external-endpoint');
+
+CREATE TRIGGER billing_disable_on_external_endpoint_delete
+    AFTER DELETE ON api.external_endpoints
+    FOR EACH ROW
+    WHEN ((OLD.metadata).deletion_timestamp IS NULL)
+    EXECUTE FUNCTION api.billing_disable_deleted_endpoint('external-endpoint');
