@@ -187,15 +187,16 @@ func TestDirectDiscoveryAndAvailability(t *testing.T) {
 	directTestKey(t, app)
 	route := state.Route{EndpointType: "external", ModelRoutes: []state.ModelRoute{{Model: "one"}, {Model: "two"}}}
 	require.NoError(t, app.Store.Apply(state.RouteUpsertEvent(eePath, route)))
-	invoke := func(r *http.Request, status int) string {
+	invoke := func(r *http.Request, status int) *httptest.ResponseRecorder {
 		r.Header.Set("Authorization", "Bearer client")
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, r)
 		require.Equal(t, status, w.Code, w.Body.String())
-		return w.Body.String()
+		return w
 	}
 	for _, path := range []string{modelsPath, "/anthropic/v1/models/"} {
-		raw := invoke(httptest.NewRequest("GET", eePath+path, nil), 200)
+		res := invoke(httptest.NewRequest("GET", eePath+path, nil), 200)
+		require.NotEmpty(t, res.Result().Header.Get("X-Request-Id"), path)
 		var list struct {
 			Data   []struct{ ID string }
 			First  string `json:"first_id"`
@@ -203,7 +204,7 @@ func TestDirectDiscoveryAndAvailability(t *testing.T) {
 			More   *bool  `json:"has_more"`
 			Object string
 		}
-		require.NoError(t, json.Unmarshal([]byte(raw), &list))
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &list))
 		require.Len(t, list.Data, 2)
 		if path == modelsPath {
 			require.Equal(t, "list", list.Object)
@@ -231,7 +232,7 @@ func TestDirectDiscoveryAndAvailability(t *testing.T) {
 	}))
 	defer upstream.Close()
 	require.NoError(t, app.Store.Apply(state.RouteUpsertEvent(iePath, state.Route{EndpointType: "internal", TargetURL: upstream.URL + "/ws/ep"})))
-	require.Contains(t, invoke(httptest.NewRequest("GET", iePath+"/anthropic/v1/models/", nil), 200), "backend")
+	require.Contains(t, invoke(httptest.NewRequest("GET", iePath+"/anthropic/v1/models/", nil), 200).Body.String(), "backend")
 	invoke(post(iePath+chatSuffix, `{"model":"m","messages":[{"role":"user","content":"hi"}],"session_id":"client-session"}`), 200)
 	upstream.Close()
 	invoke(httptest.NewRequest("GET", iePath+modelsPath, nil), 503)
