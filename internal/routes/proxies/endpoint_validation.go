@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/pkg/callerlookup"
 	"github.com/neutree-ai/neutree/pkg/kvcache"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
@@ -780,7 +781,7 @@ func buildPostgrestEndpointPatchValidationNew(current *v1.Endpoint, body []byte)
 // caller cannot see is neither validated against nor merged into the patch.
 func resolveEndpointPatch(c *gin.Context, storageURL string) (*v1.Endpoint, *validationError) {
 	// Without filters the PATCH would target every row the caller can see.
-	if len(rowFilters(c.Request.URL.Query())) == 0 {
+	if len(callerlookup.RowFilters(c.Request.URL.Query())) == 0 {
 		return nil, endpointPatchTargetError("endpoint lookup filters are required for endpoint PATCH")
 	}
 

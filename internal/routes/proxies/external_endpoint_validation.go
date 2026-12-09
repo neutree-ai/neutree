@@ -13,6 +13,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/util"
+	"github.com/neutree-ai/neutree/pkg/callerlookup"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -285,7 +286,7 @@ func externalEndpointWriteTargets(c *gin.Context, storageURL, workspace string) 
 		return externalEndpointRefTargets{workspaces: []string{workspace}}, nil
 	}
 
-	filters := rowFilters(c.Request.URL.Query())
+	filters := callerlookup.RowFilters(c.Request.URL.Query())
 	if len(filters) == 0 {
 		if workspace != "" {
 			return externalEndpointRefTargets{workspaces: []string{workspace}}, nil
@@ -294,7 +295,7 @@ func externalEndpointWriteTargets(c *gin.Context, storageURL, workspace string) 
 		return externalEndpointRefTargets{}, invalidExternalEndpointPayloadError("external endpoint lookup filters are required for PATCH")
 	}
 
-	rows, err := lookupAsCallerLimit[v1.ExternalEndpoint](
+	rows, err := callerlookup.Rows[v1.ExternalEndpoint](
 		c, storageURL, storage.EXTERNAL_ENDPOINT_TABLE, "metadata,spec", filters, 0)
 	if err != nil {
 		return externalEndpointRefTargets{}, callerLookupValidationError(err)
@@ -360,7 +361,7 @@ func validateExternalEndpointRef(c *gin.Context, storageURL string, index int, r
 		"metadata->>workspace": {"eq." + workspace},
 	}
 
-	endpoints, err := lookupAsCallerLimit[v1.Endpoint](c, storageURL, storage.ENDPOINT_TABLE, "metadata", filters, 0)
+	endpoints, err := callerlookup.Rows[v1.Endpoint](c, storageURL, storage.ENDPOINT_TABLE, "metadata", filters, 0)
 	if err != nil {
 		return callerLookupValidationError(err)
 	}
