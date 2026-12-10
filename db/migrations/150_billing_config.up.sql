@@ -201,6 +201,8 @@ $$;
 -- external endpoints that exist now, so a new one can be priced before use.
 -- price_* is the version in force today: the latest effective_from not after
 -- today, the highest version within a day; a disabled one leaves it unpriced.
+-- has_versions and first_usage_date tell the UI which dates a new version may
+-- take: the first price of a target may start on its first day of usage.
 CREATE OR REPLACE FUNCTION api.list_billing_targets(p_workspace TEXT)
 RETURNS TABLE (
     workspace TEXT,
@@ -220,7 +222,9 @@ RETURNS TABLE (
     input NUMERIC,
     output NUMERIC,
     cache_read NUMERIC,
-    effective_from DATE
+    effective_from DATE,
+    has_versions BOOLEAN,
+    first_usage_date DATE
 )
 LANGUAGE plpgsql
 STABLE
@@ -234,11 +238,13 @@ BEGIN
 
     RETURN QUERY
     WITH ledger AS (
-        SELECT DISTINCT g.endpoint_type AS et, g.endpoint_name AS en, g.model_name AS m
+        SELECT g.endpoint_type AS et, g.endpoint_name AS en, g.model_name AS m,
+               min(g.usage_date) AS first_day
         FROM api.group_daily_usage g
         WHERE g.workspace = p_workspace
           -- Rows recorded before endpoint_type existed cannot be configured.
           AND g.endpoint_type IN ('endpoint', 'external-endpoint')
+        GROUP BY g.endpoint_type, g.endpoint_name, g.model_name
     ), current_models AS (
         SELECT DISTINCT
             CASE wm.source WHEN 'external_endpoint' THEN 'external-endpoint' ELSE wm.source END AS et,
@@ -248,11 +254,12 @@ BEGIN
     ), candidates AS (
         SELECT c.et, c.en, c.m,
                bool_or(c.src = 'ledger') AS in_ledger,
-               bool_or(c.src = 'current') AS endpoint_exists
+               bool_or(c.src = 'current') AS endpoint_exists,
+               min(c.first_day) AS first_day
         FROM (
-            SELECT l.et, l.en, l.m, 'ledger' AS src FROM ledger l
+            SELECT l.et, l.en, l.m, 'ledger' AS src, l.first_day FROM ledger l
             UNION ALL
-            SELECT cm.et, cm.en, cm.m, 'current' FROM current_models cm
+            SELECT cm.et, cm.en, cm.m, 'current', NULL::date FROM current_models cm
         ) c
         GROUP BY c.et, c.en, c.m
     )
@@ -278,7 +285,11 @@ BEGIN
         p.input,
         p.output,
         p.cache_read,
-        p.effective_from
+        p.effective_from,
+        EXISTS (
+            SELECT 1 FROM api.billing_price_versions x
+            WHERE x.workspace = p_workspace AND x.endpoint_type = c.et AND x.endpoint_name = c.en AND x.model = c.m),
+        c.first_day
     FROM candidates c
     LEFT JOIN api.billing_metered_targets t
         ON t.workspace = p_workspace AND t.endpoint_type = c.et AND t.endpoint_name = c.en AND t.model = c.m
@@ -367,8 +378,10 @@ END;
 $$;
 
 -- Appends a version; p_enabled = false disables pricing from its date and
--- takes no currency, mode or price. A date before today takes effect today,
--- so costs already shown never change.
+-- takes no currency, mode or price. A version starts today or later, so costs
+-- already shown never change. The exception is the first price of a target
+-- (no version at all yet): it may start on the target's first day of usage,
+-- so usage from before the price was set gets a cost.
 CREATE OR REPLACE FUNCTION api.add_price_version(
     p_workspace TEXT,
     p_endpoint_type TEXT,
@@ -392,6 +405,8 @@ DECLARE
     v_currency TEXT := upper(btrim(p_currency));
     v_row api.billing_price_versions;
     v_price NUMERIC;
+    v_today DATE := api.billing_today();
+    v_first_usage DATE;
 BEGIN
     PERFORM api.billing_require_manage(p_workspace, p_endpoint_type, p_endpoint_name, p_model);
 
@@ -446,10 +461,45 @@ BEGIN
         END IF;
     END LOOP;
 
+    -- Decided under the switch lock taken above, which also serialises the
+    -- numbering: of two concurrent first prices, the second sees the first.
+    IF p_effective_from < v_today THEN
+        IF NOT p_enabled THEN
+            PERFORM api.billing_raise('10359', 400,
+                format('a disabled version takes effect on %s at the earliest', v_today),
+                'Pick today or a later date');
+        END IF;
+
+        IF EXISTS (
+            SELECT 1 FROM api.billing_price_versions x
+            WHERE x.workspace = p_workspace AND x.endpoint_type = p_endpoint_type
+              AND x.endpoint_name = p_endpoint_name AND x.model = p_model
+        ) THEN
+            PERFORM api.billing_raise('10359', 400,
+                format('a new price version takes effect on %s at the earliest', v_today),
+                'Pick today or a later date; only the first price of a target may start in the past');
+        END IF;
+
+        SELECT min(g.usage_date) INTO v_first_usage
+        FROM api.group_daily_usage g
+        WHERE g.workspace = p_workspace AND g.endpoint_type = p_endpoint_type
+          AND g.endpoint_name = p_endpoint_name AND g.model_name = p_model;
+
+        IF v_first_usage IS NULL OR v_first_usage >= v_today THEN
+            PERFORM api.billing_raise('10359', 400,
+                format('this target has no usage before today, so its first price takes effect on %s at the earliest', v_today),
+                'Pick today or a later date');
+        ELSIF p_effective_from < v_first_usage THEN
+            PERFORM api.billing_raise('10359', 400,
+                format('the first price takes effect on %s at the earliest, the first day of usage of this target', v_first_usage),
+                'Pick the first day of usage or a later date');
+        END IF;
+    END IF;
+
     v_row := api.billing_append_version(
         p_workspace, p_endpoint_type, p_endpoint_name, p_model, v_currency, p_mode,
         p_unified, p_input, p_output, p_cache_read,
-        GREATEST(p_effective_from, api.billing_today()), p_enabled, auth.uid());
+        p_effective_from, p_enabled, auth.uid());
 
     RETURN v_row;
 END;

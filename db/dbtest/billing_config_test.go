@@ -25,7 +25,7 @@ type billingPrice struct {
 	currency, mode         string
 	unified, input, output any
 	cacheRead              any
-	effectiveFrom          string
+	effectiveFrom          string // "" is today
 	enabled                bool
 }
 
@@ -36,6 +36,8 @@ type billingTargetRow struct {
 	priceVersion                      sql.NullInt64
 	currency                          sql.NullString
 	effectiveFrom                     sql.NullString
+	hasVersions                       bool
+	firstUsageDate                    sql.NullString
 }
 
 type priceVersionRow struct {
@@ -199,9 +201,9 @@ func addPrice(t *testing.T, db *sql.DB, userID string, tg billingTarget, p billi
 		return tx.QueryRow(`
 			SELECT version, effective_from::text FROM api.add_price_version(
 				p_workspace := $1, p_endpoint_type := $2, p_endpoint_name := $3, p_model := $4,
-				p_currency := $5, p_mode := $6, p_effective_from := $7::date,
+				p_currency := $5, p_mode := $6, p_effective_from := COALESCE($7::date, api.billing_today()),
 				p_unified := $8, p_input := $9, p_output := $10, p_cache_read := $11, p_enabled := $12)`,
-			tg.ws, tg.typ, tg.name, tg.model, nullable(p.currency), nullable(p.mode), p.effectiveFrom,
+			tg.ws, tg.typ, tg.name, tg.model, nullable(p.currency), nullable(p.mode), nullable(p.effectiveFrom),
 			p.unified, p.input, p.output, p.cacheRead, p.enabled).Scan(&version, &from)
 	})
 
@@ -215,7 +217,7 @@ func listTargets(t *testing.T, db *sql.DB, userID, ws string) (map[string]billin
 	err := asBillingUser(t, db, userID, func(tx *sql.Tx) error {
 		rows, err := tx.Query(`
 			SELECT endpoint_type, endpoint_name, model, in_ledger, endpoint_exists, enabled, status,
-			       price_version, currency, effective_from::text
+			       price_version, currency, effective_from::text, has_versions, first_usage_date::text
 			FROM api.list_billing_targets($1)`, ws)
 		if err != nil {
 			return err
@@ -225,7 +227,8 @@ func listTargets(t *testing.T, db *sql.DB, userID, ws string) (map[string]billin
 		for rows.Next() {
 			var r billingTargetRow
 			if err := rows.Scan(&r.endpointType, &r.endpointName, &r.model, &r.inLedger, &r.endpointExists,
-				&r.enabled, &r.status, &r.priceVersion, &r.currency, &r.effectiveFrom); err != nil {
+				&r.enabled, &r.status, &r.priceVersion, &r.currency, &r.effectiveFrom,
+				&r.hasVersions, &r.firstUsageDate); err != nil {
 				return err
 			}
 
@@ -289,11 +292,11 @@ func seedLedger(t *testing.T, db *sql.DB, tg billingTarget) {
 
 // disabled is a version that stops pricing; it takes no currency, mode or price.
 func disabled() billingPrice {
-	return billingPrice{effectiveFrom: "2000-01-01", enabled: false}
+	return billingPrice{enabled: false}
 }
 
 func unified(price string) billingPrice {
-	return billingPrice{currency: "CNY", mode: "unified", unified: price, effectiveFrom: "2000-01-01", enabled: true}
+	return billingPrice{currency: "CNY", mode: "unified", unified: price, enabled: true}
 }
 
 func TestBillingMeteringAndVersions(t *testing.T) {
@@ -317,7 +320,7 @@ func TestBillingMeteringAndVersions(t *testing.T) {
 		var from string
 		first, from, err = addPrice(t, db, manager, tg, unified("1"))
 		require.NoError(t, err)
-		assert.Equal(t, today, from, "a date before today takes effect today")
+		assert.Equal(t, today, from)
 
 		_, _, err = addPrice(t, db, manager, tg, unified("1.5"))
 		require.NoError(t, err)
@@ -362,6 +365,8 @@ func TestBillingMeteringAndVersions(t *testing.T) {
 		require.NoError(t, err)
 		got := targets["endpoint/ep-a/qwen"]
 		assert.True(t, got.enabled)
+		assert.True(t, got.hasVersions)
+		assert.Equal(t, today, got.firstUsageDate.String, "the ledger was seeded today")
 		assert.Equal(t, "priced", got.status)
 		assert.Equal(t, sameDay, got.priceVersion.Int64)
 		assert.Equal(t, "USD", got.currency.String)
@@ -370,7 +375,7 @@ func TestBillingMeteringAndVersions(t *testing.T) {
 	t.Run("a disabled version leaves the target unpriced", func(t *testing.T) {
 		_, from, err := addPrice(t, db, manager, tg, disabled())
 		require.NoError(t, err)
-		assert.Equal(t, today, from, "a disabled version also takes effect today at the earliest")
+		assert.Equal(t, today, from)
 
 		targets, err := listTargets(t, db, manager, ws)
 		require.NoError(t, err)
@@ -432,7 +437,7 @@ func TestBillingPriceValidation(t *testing.T) {
 
 	split := func(in, out, cache any) billingPrice {
 		return billingPrice{currency: "CNY", mode: "split", input: in, output: out, cacheRead: cache,
-			effectiveFrom: "2000-01-01", enabled: true}
+			enabled: true}
 	}
 
 	cases := []struct {
@@ -440,27 +445,27 @@ func TestBillingPriceValidation(t *testing.T) {
 		price billingPrice
 		code  string
 	}{
-		{"unknown mode", billingPrice{currency: "CNY", mode: "tiered", unified: "1", effectiveFrom: "2000-01-01", enabled: true}, "10352"},
-		{"unified without its price", billingPrice{currency: "CNY", mode: "unified", effectiveFrom: "2000-01-01", enabled: true}, "10352"},
-		{"unified with input", billingPrice{currency: "CNY", mode: "unified", unified: "1", input: "1", effectiveFrom: "2000-01-01", enabled: true}, "10352"},
-		{"unified with cache_read", billingPrice{currency: "CNY", mode: "unified", unified: "1", cacheRead: "1", effectiveFrom: "2000-01-01", enabled: true}, "10352"},
+		{"unknown mode", billingPrice{currency: "CNY", mode: "tiered", unified: "1", enabled: true}, "10352"},
+		{"unified without its price", billingPrice{currency: "CNY", mode: "unified", enabled: true}, "10352"},
+		{"unified with input", billingPrice{currency: "CNY", mode: "unified", unified: "1", input: "1", enabled: true}, "10352"},
+		{"unified with cache_read", billingPrice{currency: "CNY", mode: "unified", unified: "1", cacheRead: "1", enabled: true}, "10352"},
 		{"split without output", split("1", nil, nil), "10352"},
-		{"split with unified", billingPrice{currency: "CNY", mode: "split", unified: "1", input: "1", output: "1", effectiveFrom: "2000-01-01", enabled: true}, "10352"},
+		{"split with unified", billingPrice{currency: "CNY", mode: "split", unified: "1", input: "1", output: "1", enabled: true}, "10352"},
 		{"negative unified", unified("-0.01"), "10353"},
 		{"negative cache_read", split("1", "1", "-1"), "10353"},
 		{"NaN input", split("NaN", "1", nil), "10353"},
 		{"infinite output", split("1", "Infinity", nil), "10353"},
-		{"two letters", billingPrice{currency: "CN", mode: "unified", unified: "1", effectiveFrom: "2000-01-01", enabled: true}, "10354"},
-		{"four letters", billingPrice{currency: "CNYY", mode: "unified", unified: "1", effectiveFrom: "2000-01-01", enabled: true}, "10354"},
-		{"digits", billingPrice{currency: "1NY", mode: "unified", unified: "1", effectiveFrom: "2000-01-01", enabled: true}, "10354"},
-		{"no currency", billingPrice{mode: "unified", unified: "1", effectiveFrom: "2000-01-01", enabled: true}, "10354"},
-		{"no mode", billingPrice{currency: "CNY", unified: "1", effectiveFrom: "2000-01-01", enabled: true}, "10352"},
-		{"disabled with currency", billingPrice{currency: "CNY", effectiveFrom: "2000-01-01"}, "10352"},
-		{"disabled with mode", billingPrice{mode: "unified", effectiveFrom: "2000-01-01"}, "10352"},
-		{"disabled with unified", billingPrice{unified: "1", effectiveFrom: "2000-01-01"}, "10352"},
-		{"disabled with input and output", billingPrice{input: "1", output: "1", effectiveFrom: "2000-01-01"}, "10352"},
-		{"disabled with cache_read", billingPrice{cacheRead: "1", effectiveFrom: "2000-01-01"}, "10352"},
-		{"disabled with a full price", billingPrice{currency: "CNY", mode: "unified", unified: "1", effectiveFrom: "2000-01-01"}, "10352"},
+		{"two letters", billingPrice{currency: "CN", mode: "unified", unified: "1", enabled: true}, "10354"},
+		{"four letters", billingPrice{currency: "CNYY", mode: "unified", unified: "1", enabled: true}, "10354"},
+		{"digits", billingPrice{currency: "1NY", mode: "unified", unified: "1", enabled: true}, "10354"},
+		{"no currency", billingPrice{mode: "unified", unified: "1", enabled: true}, "10354"},
+		{"no mode", billingPrice{currency: "CNY", unified: "1", enabled: true}, "10352"},
+		{"disabled with currency", billingPrice{currency: "CNY"}, "10352"},
+		{"disabled with mode", billingPrice{mode: "unified"}, "10352"},
+		{"disabled with unified", billingPrice{unified: "1"}, "10352"},
+		{"disabled with input and output", billingPrice{input: "1", output: "1"}, "10352"},
+		{"disabled with cache_read", billingPrice{cacheRead: "1"}, "10352"},
+		{"disabled with a full price", billingPrice{currency: "CNY", mode: "unified", unified: "1"}, "10352"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -725,6 +730,12 @@ func TestBillingCandidates(t *testing.T) {
 
 	assert.True(t, targets["endpoint/gone-ep/old-model"].inLedger)
 	assert.False(t, targets["endpoint/gone-ep/old-model"].endpointExists)
+	assert.Equal(t, dbToday(t, db, -30), targets["endpoint/gone-ep/old-model"].firstUsageDate.String)
+	assert.Equal(t, dbToday(t, db, -1), targets["endpoint/live-ep/served"].firstUsageDate.String, "the earliest day of the target")
+	assert.False(t, targets["external-endpoint/ext-ep/ext-model"].firstUsageDate.Valid, "no usage, no first day")
+	for k, r := range targets {
+		assert.False(t, r.hasVersions, k)
+	}
 	assert.True(t, targets["endpoint/live-ep/served"].inLedger)
 	assert.True(t, targets["endpoint/live-ep/served"].endpointExists)
 	assert.False(t, targets["external-endpoint/ext-ep/ext-model"].inLedger)
@@ -784,20 +795,34 @@ func TestBillingTodayFollowsLedgerDay(t *testing.T) {
 		SELECT z FROM unnest(ARRAY['Pacific/Kiritimati', 'Etc/GMT+12']) z
 		WHERE (now() AT TIME ZONE z)::date <> date_trunc('day', now())::date LIMIT 1`).Scan(&other))
 
-	var stored, sessionDay string
-	err := asBillingUser(t, db, manager, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`SELECT set_config('TimeZone', $1, true)`, other); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(`SELECT CURRENT_DATE::text`).Scan(&sessionDay); err != nil {
-			return err
-		}
-		return tx.QueryRow(`SELECT effective_from::text FROM api.add_price_version($1, $2, $3, $4, DATE '2000-01-01', 'CNY', 'unified', 1)`,
-			tg.ws, tg.typ, tg.name, tg.model).Scan(&stored)
-	})
+	// A second version: past dates are refused, today is not.
+	_, _, err := addPrice(t, db, manager, tg, unified("1"))
 	require.NoError(t, err)
+
+	yesterday := dbToday(t, db, -1)
+	add := func(day string) (string, string, error) {
+		var stored, sessionDay string
+		err := asBillingUser(t, db, manager, func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`SELECT set_config('TimeZone', $1, true)`, other); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(`SELECT CURRENT_DATE::text`).Scan(&sessionDay); err != nil {
+				return err
+			}
+			return tx.QueryRow(`SELECT effective_from::text FROM api.add_price_version($1, $2, $3, $4, $5::date, 'CNY', 'unified', 1)`,
+				tg.ws, tg.typ, tg.name, tg.model, day).Scan(&stored)
+		})
+
+		return stored, sessionDay, err
+	}
+
+	stored, sessionDay, err := add(ledgerDay)
+	require.NoError(t, err, "the ledger's today is not in the past, whatever the session's date (%s)", other)
 	require.NotEqual(t, ledgerDay, sessionDay, "the session zone %s must be on another date for this check", other)
-	assert.Equal(t, ledgerDay, stored, "a past date becomes the ledger's today, not the session's (%s)", other)
+	assert.Equal(t, ledgerDay, stored)
+
+	_, _, err = add(yesterday)
+	requireBillingErr(t, "the ledger's yesterday, even if it is the session's today", err, "10359")
 }
 
 // PostgREST passes the errors on as {code, message, hint} with their status.
@@ -857,6 +882,11 @@ func TestBillingErrorsThroughPostgREST(t *testing.T) {
 	assert.Equal(t, "unified", body["mode"])
 
 	status, body = call(user.Email, "add_price_version", "{"+target+`, "p_effective_from": "2000-01-01", "p_enabled": false}`)
+	assert.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "10359", body["code"])
+	assert.NotEmpty(t, body["hint"])
+
+	status, body = call(user.Email, "add_price_version", "{"+target+`, "p_effective_from": "`+time.Now().Format("2006-01-02")+`", "p_enabled": false}`)
 	require.Equal(t, http.StatusOK, status, "%v", body)
 	assert.Nil(t, body["currency"])
 	assert.Nil(t, body["mode"])
