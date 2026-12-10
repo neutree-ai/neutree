@@ -48,6 +48,7 @@ type Dependencies struct {
 	Storage                 storage.Storage
 	MetricsURL              string
 	Client                  *http.Client
+	Now                     func() time.Time
 	ExtraAcceleratorMetrics []string
 	ExtraAcceleratorLabels  []string
 }
@@ -62,6 +63,10 @@ type Snapshot struct {
 func RegisterRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *Dependencies) {
 	if deps.Client == nil {
 		deps.Client = &http.Client{Timeout: 5 * time.Second}
+	}
+
+	if deps.Now == nil {
+		deps.Now = time.Now
 	}
 
 	for _, resource := range []string{"clusters", "endpoints"} {
@@ -202,10 +207,12 @@ func handler(deps *Dependencies, resource string) gin.HandlerFunc {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 		defer cancel()
 
+		// Use one evaluation time for the monitoring window and every freshness check.
+		now := deps.Now().Truncate(time.Second)
 		samples := []Sample{}
 
 		for _, query := range queries {
-			batch, err := querySamples(ctx, deps, query)
+			batch, err := querySamples(ctx, deps, query, now)
 			if err != nil {
 				c.JSON(503, gin.H{"error": "monitoring unavailable"})
 				return
@@ -228,7 +235,7 @@ func handler(deps *Dependencies, resource string) gin.HandlerFunc {
 			sort.Strings(nodes)
 
 			for _, query := range provider.ResourceQueries(cacheobservations.Scope{Workspace: workspace, Cluster: cluster, Endpoint: endpoint, Nodes: nodes}) {
-				batch, err := querySamples(ctx, deps, query.Expression, query.Decode)
+				batch, err := querySamples(ctx, deps, query.Expression, now, query.Decode)
 				if err != nil {
 					c.JSON(503, gin.H{"error": "monitoring unavailable"})
 					return
@@ -248,7 +255,7 @@ func handler(deps *Dependencies, resource string) gin.HandlerFunc {
 	}
 }
 
-func querySamples(ctx context.Context, deps *Dependencies, query string, decode ...func([]byte, time.Time) ([]Sample, error)) ([]Sample, error) {
+func querySamples(ctx context.Context, deps *Dependencies, query string, now time.Time, decode ...func([]byte, time.Time) ([]Sample, error)) ([]Sample, error) {
 	u, err := url.Parse(strings.TrimRight(deps.MetricsURL, "/") + "/api/v1/query")
 	if err != nil {
 		return nil, err
@@ -256,6 +263,7 @@ func querySamples(ctx context.Context, deps *Dependencies, query string, decode 
 
 	params := u.Query()
 	params.Set("query", query)
+	params.Set("time", strconv.FormatInt(now.Unix(), 10))
 	u.RawQuery = params.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -280,10 +288,10 @@ func querySamples(ctx context.Context, deps *Dependencies, query string, decode 
 	}
 
 	if len(decode) > 0 && decode[0] != nil {
-		return decode[0](body, time.Now())
+		return decode[0](body, now)
 	}
 
-	return decodeSamples(body, time.Now(), deps.ExtraAcceleratorLabels...)
+	return decodeSamples(body, now, deps.ExtraAcceleratorLabels...)
 }
 
 func decodeSamples(body []byte, now time.Time, extraLabels ...string) ([]Sample, error) {
