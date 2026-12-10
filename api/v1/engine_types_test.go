@@ -634,8 +634,9 @@ func TestEngineCapabilities_Validate(t *testing.T) {
 	}{
 		{name: "nil declaration is valid", capabilities: nil},
 		{name: "empty declaration is valid", capabilities: &EngineCapabilities{}},
-		{name: "missing cluster", capabilities: &EngineCapabilities{SupportedProtocols: map[string][]string{"": {ProtocolOpenAIChat}}}, wantErr: "cluster type"},
-		{name: "missing protocols", capabilities: &EngineCapabilities{SupportedProtocols: map[string][]string{SSHClusterType: {}}}, wantErr: "non-empty"},
+		{name: "empty protocol list is valid", capabilities: &EngineCapabilities{SupportedProtocols: []string{}}},
+		{name: "unknown protocol", capabilities: &EngineCapabilities{SupportedProtocols: []string{"chat"}}, wantErr: `supported_protocols: unknown protocol "chat"`},
+		{name: "duplicate protocol", capabilities: &EngineCapabilities{SupportedProtocols: []string{ProtocolOpenAIChat, ProtocolOpenAIChat}}, wantErr: "duplicate protocol"},
 		{
 			name: "fully specified declaration",
 			capabilities: &EngineCapabilities{
@@ -696,9 +697,13 @@ func TestEngineCapabilities_Validate(t *testing.T) {
 }
 
 func TestEngineVersionResolveSupportedProtocols(t *testing.T) {
-	ev := &EngineVersion{Capabilities: &EngineCapabilities{SupportedProtocols: map[string][]string{KubernetesClusterType: {ProtocolAnthropicMessages}}}}
-	assert.Equal(t, []string{ProtocolAnthropicMessages}, ev.ResolveSupportedProtocols(KubernetesClusterType, TextGenerationModelTask))
-	assert.Equal(t, []string{ProtocolAnthropicMessages}, ev.ResolveSupportedProtocols(KubernetesClusterType, ""))
-	assert.Equal(t, []string{ProtocolOpenAIChat}, ev.ResolveSupportedProtocols(SSHClusterType, TextGenerationModelTask))
-	assert.Nil(t, ev.ResolveSupportedProtocols(KubernetesClusterType, TextEmbeddingModelTask))
+	native := []string{ProtocolAnthropicMessages, ProtocolOpenAIResponses}
+	ev := &EngineVersion{Capabilities: &EngineCapabilities{SupportedProtocols: native}}
+	assert.Equal(t, native, ev.ResolveSupportedProtocols(TextGenerationModelTask))
+	assert.Equal(t, native, ev.ResolveSupportedProtocols(""))
+	assert.Nil(t, ev.ResolveSupportedProtocols(TextEmbeddingModelTask))
+
+	for _, undeclared := range []*EngineVersion{nil, {}, {Capabilities: &EngineCapabilities{SupportedProtocols: []string{}}}} {
+		assert.Equal(t, []string{ProtocolOpenAIChat}, undeclared.ResolveSupportedProtocols(TextGenerationModelTask))
+	}
 }

@@ -172,8 +172,7 @@ func TestBuiltinEnginesDeclareCapabilities(t *testing.T) {
 			if e.Metadata.Name != v1.EngineNameLlamaCpp {
 				want = append(want, v1.ProtocolOpenAIResponses, v1.ProtocolAnthropicMessages)
 			}
-			if !reflect.DeepEqual(want, version.Capabilities.SupportedProtocols[v1.KubernetesClusterType]) ||
-				!reflect.DeepEqual([]string{v1.ProtocolOpenAIChat}, version.Capabilities.SupportedProtocols[v1.SSHClusterType]) {
+			if !reflect.DeepEqual(want, version.Capabilities.SupportedProtocols) {
 				t.Errorf("%s: unexpected native protocols %v", name, version.Capabilities.SupportedProtocols)
 			}
 

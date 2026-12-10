@@ -54,6 +54,18 @@ func TestHandleTestConnectivity(t *testing.T) {
 			wantErrContain: "mutually exclusive",
 		},
 		{
+			name:           "invalid protocol rejected before probing",
+			body:           `{"upstream":{"url":"http://localhost","supported_protocols":["chat"]}}`,
+			wantHTTPStatus: http.StatusBadRequest,
+			wantErrContain: "upstream.supported_protocols: unknown protocol",
+		},
+		{
+			name:           "malformed upstream URL",
+			body:           `{"upstream":{"url":"https://provider/%zz"}}`,
+			wantHTTPStatus: http.StatusBadRequest,
+			wantErrContain: "invalid upstream URL",
+		},
+		{
 			name: "upstream returns 401",
 			mockServer: func() *httptest.Server {
 				return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -281,10 +281,16 @@ func TestMergeEngineVersion_Capabilities(t *testing.T) {
 		expected *v1.EngineCapabilities
 	}{
 		{
-			name:     "protocol declaration replaces previous cluster lists",
-			existing: &v1.EngineVersion{Capabilities: &v1.EngineCapabilities{SupportedProtocols: map[string][]string{"ssh": {"openai.chat"}}}},
-			new:      &v1.EngineVersion{Capabilities: &v1.EngineCapabilities{SupportedProtocols: map[string][]string{"kubernetes": {"openai.responses"}}}},
-			expected: &v1.EngineCapabilities{SupportedProtocols: map[string][]string{"kubernetes": {"openai.responses"}}},
+			name:     "protocol declaration replaces previous list",
+			existing: &v1.EngineVersion{Capabilities: &v1.EngineCapabilities{SupportedProtocols: []string{v1.ProtocolOpenAIChat}}},
+			new:      &v1.EngineVersion{Capabilities: &v1.EngineCapabilities{SupportedProtocols: []string{v1.ProtocolOpenAIResponses}}},
+			expected: &v1.EngineCapabilities{SupportedProtocols: []string{v1.ProtocolOpenAIResponses}},
+		},
+		{
+			name:     "empty protocol list clears previous declaration",
+			existing: &v1.EngineVersion{Capabilities: &v1.EngineCapabilities{SupportedProtocols: []string{v1.ProtocolOpenAIResponses}}},
+			new:      &v1.EngineVersion{Capabilities: &v1.EngineCapabilities{SupportedProtocols: []string{}}},
+			expected: &v1.EngineCapabilities{SupportedProtocols: []string{}},
 		},
 		{
 			name:     "undeclared stays undeclared",

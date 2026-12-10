@@ -43,6 +43,10 @@ func ValidateSupportedProtocols(protocols []string) error {
 }
 
 func (s *ExternalEndpointUpstreamSpec) ResolveSupportedProtocols() []string {
+	if s == nil {
+		return resolveConversationProtocols(nil)
+	}
+
 	return resolveConversationProtocols(s.SupportedProtocols)
 }
 
