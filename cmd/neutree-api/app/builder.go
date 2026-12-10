@@ -12,6 +12,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/routes/auth"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
+	"github.com/neutree-ai/neutree/internal/routes/grafana"
 	"github.com/neutree-ai/neutree/internal/routes/images"
 	"github.com/neutree-ai/neutree/internal/routes/logs"
 	"github.com/neutree-ai/neutree/internal/routes/models"
@@ -47,6 +48,10 @@ func NewBuilder() *Builder {
 		"endpoint-logs":   LogsRouteFactory(logs.RegisterEndpointLogsRoutes),
 		"ai-traces":       LogsRouteFactory(logs.RegisterAITraceRoutes),
 		"system":          SystemRouteFactory(system.RegisterSystemRoutes),
+		// Grafana enforces its own authentication, including anonymous Viewer access.
+		"grafana": func(deps *RouteOptions) error {
+			return grafana.RegisterRoutes(deps.Group, deps.Config.GrafanaURL)
+		},
 		"accelerator-observations": func(deps *RouteOptions) error {
 			observations.RegisterRoutes(deps.Group, deps.Middlewares, &observations.Dependencies{
 				ClusterCacheProviders:   deps.Config.ClusterCacheProviders,

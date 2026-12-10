@@ -216,3 +216,55 @@ vmagent uses ephemeral storage, so this setting only applies to VictoriaLogs.
 This setting does not change PostgreSQL retention (including the legacy PVC),
 StatefulSet volume retention, or subchart PVC annotations such as
 `grafana.persistence.annotations`.
+
+## Grafana access through the API
+
+Browsers access Grafana at `/api/v1/grafana/` on the Neutree API origin.
+The existing `system.grafana.url` value and API `--grafana-url` flag specify the
+upstream base URL reachable from the API server. When unset, the chart uses
+its internal Grafana Service. Grafana defaults to `ClusterIP`; Kong and VMInsert
+retain their LoadBalancer defaults.
+
+The API strips the public prefix before forwarding. Grafana therefore uses
+`server.root_url=/api/v1/grafana/` and `server.serve_from_sub_path=false`, serving
+requests at its backend root while generating browser links under the public
+prefix. Its root_url is not used to infer the upstream address.
+
+The entire Grafana proxy is exempt from Neutree authentication. Grafana's own
+access controls, including anonymous Viewer access, remain in effect; other API
+routes still require authentication. No Neutree Cookie bridge is introduced.
+
+The proxy uses the upstream Host for routing and preserves the public Host in
+`X-Forwarded-Host`. Non-empty Origin headers must match the public scheme/host
+before translation for Grafana's CSRF and Live checks. A TLS-terminating ingress
+must overwrite forwarded headers. Route the public proxy path through the API
+Ingress, including WebSocket upgrades. Only proxy trusted Grafana instances,
+whose scripts share the Neutree UI origin.
+
+For external Grafana, set `system.grafana.url` to its API-reachable base URL and
+configure its public root_url and backend prefix handling consistently. Set
+`grafana.enabled=false` if the bundled instance is not needed. Standard Grafana
+session/OAuth cookies are supported; custom cookie names, HTTP Basic and
+auth-proxy SSO require separate integration.
+
+When upgrading, the existing URL now names an API upstream, rather than a
+browser destination. Ensure the API can reach it and update Grafana's public
+root_url and prefix handling. A previous public root_url is not an upstream
+fallback. Update the UI before switching system/info to return the proxy path,
+or deploy the UI and API together. Existing external Grafana links/bookmarks
+are outside the product proxy and may need updating.
+
+Rollback must restore the API, UI, Grafana server settings and external
+Service/Ingress configuration together. Grafana data and PVCs are unchanged;
+a recreated LoadBalancer may receive a different address.
+
+Docker keeps the same networks and uses the existing URL flag:
+
+```bash
+neutree-cli launch obs-stack
+neutree-cli launch neutree-core --jwt-secret <secret> \
+  --grafana-url http://<obs-host>:3030
+```
+
+Only the API needs access to the obs-stack host port. No new Grafana URL flags
+or separate direct/proxy modes are needed.
