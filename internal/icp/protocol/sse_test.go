@@ -1,0 +1,43 @@
+package protocol
+
+import (
+	"bytes"
+	"io"
+	"strings"
+	"testing"
+	"testing/iotest"
+)
+
+func TestSSEWireBoundaries(t *testing.T) {
+	wire := "\ufeff:heartbeat\r\n\r\nevent: x\rdata: one\ndata: two\r\n\r"
+	var got bytes.Buffer
+	var data []string
+	err := ScanSSE(iotest.OneByteReader(strings.NewReader(wire)), func(f Frame) error {
+		got.Write(f.Raw)
+		if f.HasData {
+			data = append(data, f.Name+"="+string(f.Data))
+		}
+		return nil
+	})
+	if err != nil || got.String() != wire || strings.Join(data, "") != "x=one\ntwo" {
+		t.Fatal(data, got.String(), err)
+	}
+	count := 0
+	err = ScanSSE(strings.NewReader("data: complete\n\ndata: partial"), func(Frame) error { count++; return nil })
+	if err != io.ErrUnexpectedEOF || count != 1 {
+		t.Fatal(count, err)
+	}
+}
+
+func TestSSELimits(t *testing.T) {
+	one := strings.Repeat("x", MaxFrame-2) + "\n\n"
+	seen := 0
+	err := ScanSSE(io.MultiReader(strings.NewReader(one), strings.NewReader(one), strings.NewReader(one), strings.NewReader(one), strings.NewReader("x")), func(Frame) error { seen++; return nil })
+	if seen != 4 || err == nil || !strings.Contains(err.Error(), "16 MiB") {
+		t.Fatal(seen, err)
+	}
+	err = ScanSSE(strings.NewReader("x"+one), func(Frame) error { t.Fatal("oversize frame delivered"); return nil })
+	if err == nil || !strings.Contains(err.Error(), "4 MiB") {
+		t.Fatal(err)
+	}
+}
