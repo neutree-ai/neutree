@@ -33,6 +33,8 @@ on:
     secrets:
       ENGINE_PACKAGE_FILE_SERVER_URL:
         required: true
+      QUICK_START_FILE_SERVER_URL:
+        required: true
       SLACK_WEBHOOK_URL:
         required: false
       RELEASE_SERVE_IMAGE_PROJECT:
@@ -51,6 +53,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
 
       - name: Resolve package metadata
         id: package
@@ -174,6 +179,22 @@ jobs:
           curl --fail -T "$archive" "$package_url"
           curl --fail -T "$checksum" "$package_url"
           curl --fail -T "$manifest" "$package_url"
+
+      - name: Register the completed Engine package
+        shell: bash
+        env:
+          ENGINE: ${{ inputs.engine }}
+          MANIFEST_VERSION: ${{ steps.package.outputs.manifest_version }}
+          PACKAGE_ARCH: ${{ steps.package.outputs.package_arch }}
+          ENGINE_PACKAGE_FILE_SERVER_URL: ${{ secrets.ENGINE_PACKAGE_FILE_SERVER_URL }}
+          QUICK_START_FILE_SERVER_URL: ${{ secrets.QUICK_START_FILE_SERVER_URL }}
+        run: |
+          set -euo pipefail
+          python3 scripts/quick-start/package-metadata.py \
+            --kind engine --engine-name "$ENGINE" \
+            --source-version "$MANIFEST_VERSION" --arches "$PACKAGE_ARCH" \
+            --source-url "$ENGINE_PACKAGE_FILE_SERVER_URL" \
+            --server-url "$QUICK_START_FILE_SERVER_URL"
 
       - name: Notify Slack
         if: ${{ success() }}
