@@ -599,7 +599,7 @@ func TestEndpointProtocolsDuringRouterRollout(t *testing.T) {
 	all := []string{v1.ProtocolOpenAIResponses, v1.ProtocolOpenAIChat, v1.ProtocolAnthropicMessages}
 	chat := []string{v1.ProtocolOpenAIChat}
 	engine := &v1.EngineVersion{Version: "v2", Capabilities: &v1.EngineCapabilities{
-		SupportedProtocols: map[string][]string{v1.KubernetesClusterType: all},
+		SupportedProtocols: all,
 	}}
 	ep := v1.Endpoint{Metadata: &v1.Metadata{Name: "ep"}, Spec: &v1.EndpointSpec{
 		Cluster: "c", Engine: &v1.EndpointEngineSpec{Engine: "engine", Version: engine.Version},
@@ -642,7 +642,7 @@ func TestEndpointProtocolsDuringRouterRollout(t *testing.T) {
 			require.Equal(t, tc.want, compiled.modelProtocols["alias"])
 		})
 	}
-	engine.Capabilities.SupportedProtocols[v1.KubernetesClusterType] = []string{v1.ProtocolOpenAIResponses}
+	engine.Capabilities.SupportedProtocols = []string{v1.ProtocolOpenAIResponses}
 	cluster.Spec.Version, config.Router.Version = legacy, ""
 	_, err := k.resolveEndpointTarget(&ep)
 	require.ErrorIs(t, err, ErrIncompatibleProtocols)

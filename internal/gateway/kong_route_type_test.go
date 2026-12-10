@@ -53,6 +53,7 @@ func TestGetEndpointRouteType_ByTask(t *testing.T) {
 }
 
 func TestEndpointDirectAddressesAgree(t *testing.T) {
+	native := []string{v1.ProtocolOpenAIResponses, v1.ProtocolOpenAIChat, v1.ProtocolAnthropicMessages}
 	cases := []struct {
 		name      string
 		kind      string
@@ -76,6 +77,7 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 				cluster.Spec.Version = "v1.4.0-alpha.4"
 				cluster.Status.ComponentStatus = map[string]*v1.ComponentStatus{v1.ComponentStatusRouterKey: {Version: cluster.Spec.Version}}
 			}
+			capabilities := &v1.EngineCapabilities{SupportedProtocols: native}
 			store := &storagemocks.MockStorage{}
 			store.On("ListCluster", mock.Anything).Return([]v1.Cluster{cluster}, nil)
 			store.On("ListEndpoint", mock.Anything).Return([]v1.Endpoint{*endpoint}, nil)
@@ -83,7 +85,7 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 				{Column: "metadata->name", Operator: "eq", Value: strconv.Quote("engine")},
 				{Column: "metadata->workspace", Operator: "eq", Value: strconv.Quote("team/a")},
 			}}).Return([]v1.Engine{{Spec: &v1.EngineSpec{Versions: []*v1.EngineVersion{
-				{Version: "v1"}, {Version: "v2", Capabilities: &v1.EngineCapabilities{SupportedProtocols: map[string][]string{v1.KubernetesClusterType: {v1.ProtocolOpenAIResponses}}}},
+				{Version: "v1"}, {Version: "v2", Capabilities: capabilities},
 			}}}}, nil)
 			var pushed kong.Service
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +119,7 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 			require.NoError(t, err)
 			want := []string{v1.ProtocolOpenAIChat}
 			if tc.kind == v1.KubernetesClusterType {
-				want = []string{v1.ProtocolOpenAIResponses}
+				want = native
 			}
 			require.Equal(t, want, target.protocols)
 			require.Equal(t, want, ref.protocols)
@@ -128,6 +130,11 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 			serveURL, err := utils.FormatServiceURL(&cluster, endpoint)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantURL, serveURL)
+			if tc.kind == v1.SSHClusterType {
+				capabilities.SupportedProtocols = []string{v1.ProtocolOpenAIResponses}
+				_, err := k.resolveEndpointTarget(endpoint)
+				require.ErrorIs(t, err, ErrIncompatibleProtocols)
+			}
 			store.AssertExpectations(t)
 		})
 	}

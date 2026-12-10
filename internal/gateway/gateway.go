@@ -10,7 +10,7 @@ import (
 
 var (
 	ErrGatewayNotSupported   = errors.New("gateway not supported")
-	ErrIncompatibleProtocols = errors.New("engine and router have no common conversation protocol")
+	ErrIncompatibleProtocols = errors.New("engine and cluster runtime have no common conversation protocol")
 )
 
 type GatewayOptions struct {

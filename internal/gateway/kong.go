@@ -1252,34 +1252,38 @@ func (k *Kong) endpointTarget(ep *v1.Endpoint, cluster *v1.Cluster) (*endpointTa
 		return nil, err
 	}
 
-	target.protocols = engine.ResolveSupportedProtocols(cluster.Spec.Type, task)
-	if cluster.Spec.Type != v1.KubernetesClusterType {
-		return target, nil
-	}
+	target.protocols = engine.ResolveSupportedProtocols(task)
+	runtime := cluster.Spec.Type
 
-	desired := cluster.Spec.Version
-	if config := cluster.Spec.Config; config != nil {
-		desired = config.KubernetesConfig.RouterVersion(desired)
-	}
-
-	var observed string
-	if status := cluster.Status.ComponentStatus[v1.ComponentStatusRouterKey]; status != nil {
-		observed = status.Version
-	}
-
-	// Wait for an upgrade to finish and narrow as soon as an older image is requested.
-	// Unknown versions safely take the chat-only path.
-	observedNative, _ := clusterversion.SupportsRouterMultiProtocol(observed)
-	desiredNative, _ := clusterversion.SupportsRouterMultiProtocol(desired)
-
-	if !observedNative || !desiredNative {
-		if !slices.Contains(target.protocols, v1.ProtocolOpenAIChat) {
-			return nil, fmt.Errorf("%w: engine %s@%s supports %v, router observed %q, desired %q",
-				ErrIncompatibleProtocols, ep.Spec.Engine.Engine, engine.Version, target.protocols, observed, desired)
+	if runtime == v1.KubernetesClusterType {
+		desired := cluster.Spec.Version
+		if config := cluster.Spec.Config; config != nil {
+			desired = config.KubernetesConfig.RouterVersion(desired)
 		}
 
-		target.protocols = []string{v1.ProtocolOpenAIChat}
+		var observed string
+		if status := cluster.Status.ComponentStatus[v1.ComponentStatusRouterKey]; status != nil {
+			observed = status.Version
+		}
+
+		// Allow native protocols only after rollout, and narrow immediately on downgrade.
+		observedNative, _ := clusterversion.SupportsRouterMultiProtocol(observed)
+		desiredNative, _ := clusterversion.SupportsRouterMultiProtocol(desired)
+
+		if observedNative && desiredNative {
+			return target, nil
+		}
+
+		runtime = fmt.Sprintf("router observed %q, desired %q", observed, desired)
 	}
+
+	// Ray Serve and legacy routers expose only the chat conversation protocol.
+	if !slices.Contains(target.protocols, v1.ProtocolOpenAIChat) {
+		return nil, fmt.Errorf("%w: engine %s@%s supports %v, %s requires %s",
+			ErrIncompatibleProtocols, ep.Spec.Engine.Engine, engine.Version, target.protocols, runtime, v1.ProtocolOpenAIChat)
+	}
+
+	target.protocols = []string{v1.ProtocolOpenAIChat}
 
 	return target, nil
 }
