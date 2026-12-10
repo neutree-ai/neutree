@@ -126,6 +126,17 @@ func TestExternalEndpointController_Sync_Deletion(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "gateway tombstone failure keeps resource retryable",
+			in:   eeDel(id, v1.ExternalEndpointPhaseRUNNING),
+			setup: func(s *storagemocks.MockStorage, g *gatewaymocks.MockGateway) {
+				g.On("DeleteExternalEndpoint", mock.Anything).Return(assert.AnError)
+				s.On("UpdateExternalEndpoint", strconv.Itoa(id), mock.MatchedBy(func(e *v1.ExternalEndpoint) bool {
+					return e.Status.Phase == v1.ExternalEndpointPhaseFAILED && e.Status.ErrorMessage != ""
+				})).Return(nil)
+			},
+			wantErr: true,
+		},
+		{
 			name: "first deletion calls gateway and updates to DELETED",
 			in:   eeDel(id, v1.ExternalEndpointPhasePENDING),
 			setup: func(s *storagemocks.MockStorage, g *gatewaymocks.MockGateway) {
