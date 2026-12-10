@@ -172,10 +172,7 @@ type RouteManifestVariables struct {
 func (r *RouterComponent) buildManifestVariables() RouteManifestVariables {
 	version := r.cluster.Spec.Version
 
-	routerVersion := version
-	if r.config.Router.Version != "" {
-		routerVersion = r.config.Router.Version
-	}
+	routerVersion := r.config.RouterVersion(version)
 
 	accessMode := v1.KubernetesAccessModeLoadBalancer
 	if r.config.Router.AccessMode != "" {
