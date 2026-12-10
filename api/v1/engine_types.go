@@ -158,8 +158,9 @@ type PlaygroundCapability struct {
 // and must keep working exactly as it did. Resolve* on EngineVersion is the only
 // supported way to read a capability; it applies that fallback for you.
 type EngineCapabilities struct {
-	// SupportedProtocols lists native conversation protocols for each cluster runtime.
-	SupportedProtocols map[string][]string `json:"supported_protocols,omitempty" yaml:"supported_protocols,omitempty"`
+	// SupportedProtocols lists native conversation protocols in fallback order.
+	// A missing or empty declaration defaults to OpenAI Chat for conversation tasks.
+	SupportedProtocols []string `json:"supported_protocols,omitempty" yaml:"supported_protocols,omitempty"`
 
 	// MetricsExport declares Prometheus metrics support. Nil means undeclared:
 	// treated as enabled on the legacy port/path, matching the old behaviour of
@@ -180,14 +181,8 @@ func (c *EngineCapabilities) Validate() error {
 		return nil
 	}
 
-	for cluster, ids := range c.SupportedProtocols {
-		if strings.TrimSpace(cluster) == "" || len(ids) == 0 {
-			return fmt.Errorf("supported_protocols requires a cluster type and a non-empty list for %q", cluster)
-		}
-
-		if err := ValidateSupportedProtocols(ids); err != nil {
-			return fmt.Errorf("supported_protocols[%q]: %w", cluster, err)
-		}
+	if err := ValidateSupportedProtocols(c.SupportedProtocols); err != nil {
+		return fmt.Errorf("supported_protocols: %w", err)
 	}
 
 	if m := c.MetricsExport; m != nil {
@@ -213,7 +208,7 @@ func (c *EngineCapabilities) Validate() error {
 	return nil
 }
 
-func (ev *EngineVersion) ResolveSupportedProtocols(clusterType, modelTask string) []string {
+func (ev *EngineVersion) ResolveSupportedProtocols(modelTask string) []string {
 	if modelTask != "" && modelTask != TextGenerationModelTask {
 		return nil
 	}
@@ -222,7 +217,7 @@ func (ev *EngineVersion) ResolveSupportedProtocols(clusterType, modelTask string
 		return resolveConversationProtocols(nil)
 	}
 
-	return resolveConversationProtocols(ev.Capabilities.SupportedProtocols[clusterType])
+	return resolveConversationProtocols(ev.Capabilities.SupportedProtocols)
 }
 
 // ResolvedMetricsExport is a MetricsExportCapability with defaults applied, as

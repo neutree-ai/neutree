@@ -32,9 +32,9 @@ func GetBuiltinEngines() ([]*v1.Engine, error) {
 	// keeps the built-ins working if the protocol ever flips to opt-in, and makes
 	// them the reference example for externally registered engines.
 	allProtocols := []string{v1.ProtocolOpenAIChat, v1.ProtocolOpenAIResponses, v1.ProtocolAnthropicMessages}
-	builtinCapabilities := func(k8sProtocols []string, modes ...string) *v1.EngineCapabilities {
+	builtinCapabilities := func(protocols []string, modes ...string) *v1.EngineCapabilities {
 		return &v1.EngineCapabilities{
-			SupportedProtocols: map[string][]string{v1.KubernetesClusterType: k8sProtocols, v1.SSHClusterType: {v1.ProtocolOpenAIChat}},
+			SupportedProtocols: protocols,
 			MetricsExport: &v1.MetricsExportCapability{
 				Enabled: true,
 				Port:    v1.DefaultMetricsExportPort,
