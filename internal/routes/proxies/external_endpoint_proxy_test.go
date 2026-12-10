@@ -27,6 +27,8 @@ func TestHandleTestConnectivity(t *testing.T) {
 		name           string
 		body           string
 		withAuth       bool
+		basePath       string
+		protocols      []string
 		mockServer     func() *httptest.Server
 		wantHTTPStatus int
 		wantSuccess    bool
@@ -63,11 +65,13 @@ func TestHandleTestConnectivity(t *testing.T) {
 			wantErrContain: "upstream returned HTTP 401",
 		},
 		{
-			name:     "successful with models",
-			withAuth: true,
+			name:      "successful with models",
+			protocols: []string{v1.ProtocolOpenAIChat, v1.ProtocolAnthropicMessages},
+			withAuth:  true,
 			mockServer: func() *httptest.Server {
 				return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, "/v1/models", r.URL.Path)
+					assert.Equal(t, "2023-06-01", r.Header.Get("Anthropic-Version"))
 					assert.Equal(t, "Bearer sk-test", r.Header.Get("Authorization"))
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(map[string]any{
@@ -84,9 +88,12 @@ func TestHandleTestConnectivity(t *testing.T) {
 			wantModels:     []string{"gpt-4o", "gpt-4o-mini"},
 		},
 		{
-			name: "successful without auth",
+			name:     "successful without auth",
+			basePath: "/v1/",
 			mockServer: func() *httptest.Server {
 				return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, "/v1/models", r.URL.Path)
+					assert.Empty(t, r.Header.Get("Anthropic-Version"))
 					assert.Empty(t, r.Header.Get("Authorization"))
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(map[string]any{
@@ -144,7 +151,7 @@ func TestHandleTestConnectivity(t *testing.T) {
 
 				reqObj := testConnectivityRequest{
 					Upstream: &v1.ExternalEndpointUpstreamSpec{
-						URL: server.URL + "/v1",
+						URL: server.URL + tt.basePath, SupportedProtocols: tt.protocols,
 					},
 				}
 				if tt.withAuth {

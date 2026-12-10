@@ -31,8 +31,10 @@ func GetBuiltinEngines() ([]*v1.Engine, error) {
 	// explicitly -- rather than relying on the undeclared-means-legacy fallback --
 	// keeps the built-ins working if the protocol ever flips to opt-in, and makes
 	// them the reference example for externally registered engines.
-	builtinCapabilities := func(modes ...string) *v1.EngineCapabilities {
+	allProtocols := []string{v1.ProtocolOpenAIChat, v1.ProtocolOpenAIResponses, v1.ProtocolAnthropicMessages}
+	builtinCapabilities := func(k8sProtocols []string, modes ...string) *v1.EngineCapabilities {
 		return &v1.EngineCapabilities{
+			SupportedProtocols: map[string][]string{v1.KubernetesClusterType: k8sProtocols, v1.SSHClusterType: {v1.ProtocolOpenAIChat}},
 			MetricsExport: &v1.MetricsExportCapability{
 				Enabled: true,
 				Port:    v1.DefaultMetricsExportPort,
@@ -72,7 +74,7 @@ func GetBuiltinEngines() ([]*v1.Engine, error) {
 								"default": GetLlamaCppDefaultDeployTemplate(),
 							},
 						},
-						Capabilities: builtinCapabilities(v1.PlaygroundModeChat, v1.PlaygroundModeEmbedding),
+						Capabilities: builtinCapabilities([]string{v1.ProtocolOpenAIChat}, v1.PlaygroundModeChat, v1.PlaygroundModeEmbedding),
 					},
 				},
 				SupportedTasks: []string{v1.TextGenerationModelTask, v1.TextEmbeddingModelTask},
@@ -100,7 +102,7 @@ func GetBuiltinEngines() ([]*v1.Engine, error) {
 								"default": GetVLLMV0_24_0DeployTemplate(),
 							},
 						},
-						Capabilities: builtinCapabilities(v1.PlaygroundModeChat, v1.PlaygroundModeEmbedding, v1.PlaygroundModeRerank),
+						Capabilities: builtinCapabilities(allProtocols, v1.PlaygroundModeChat, v1.PlaygroundModeEmbedding, v1.PlaygroundModeRerank),
 					},
 					{
 						Version:      "v0.32.0",
@@ -116,7 +118,7 @@ func GetBuiltinEngines() ([]*v1.Engine, error) {
 								"default": GetVLLMV0_32_0DeployTemplate(),
 							},
 						},
-						Capabilities: builtinCapabilities(v1.PlaygroundModeChat, v1.PlaygroundModeEmbedding, v1.PlaygroundModeRerank),
+						Capabilities: builtinCapabilities(allProtocols, v1.PlaygroundModeChat, v1.PlaygroundModeEmbedding, v1.PlaygroundModeRerank),
 					},
 				},
 				SupportedTasks: []string{v1.TextGenerationModelTask, v1.TextEmbeddingModelTask, v1.TextRerankModelTask},
@@ -147,7 +149,7 @@ func GetBuiltinEngines() ([]*v1.Engine, error) {
 						// No rerank mode: SGLang's /v1/rerank does not match the
 						// shape Neutree clients expect, same reason it is left out
 						// of SupportedTasks below.
-						Capabilities: builtinCapabilities(v1.PlaygroundModeChat, v1.PlaygroundModeEmbedding),
+						Capabilities: builtinCapabilities(allProtocols, v1.PlaygroundModeChat, v1.PlaygroundModeEmbedding),
 					},
 				},
 				// SGLang's /v1/rerank does not match the Cohere/Jina shape

@@ -134,6 +134,15 @@ type KubernetesClusterConfig struct {
 	Router     RouterSpec `json:"router,omitempty" yaml:"router,omitempty"`
 }
 
+// RouterVersion returns the image tag used for the cluster's Router Deployment.
+func (c *KubernetesClusterConfig) RouterVersion(clusterVersion string) string {
+	if c != nil && c.Router.Version != "" {
+		return c.Router.Version
+	}
+
+	return clusterVersion
+}
+
 type RouterProxyConfig struct {
 	MaxConnectionsPerBackend  *int     `json:"max_connections_per_backend,omitempty" yaml:"max_connections_per_backend,omitempty"`
 	ConnectTimeoutSeconds     *float64 `json:"connect_timeout_seconds,omitempty" yaml:"connect_timeout_seconds,omitempty"`
@@ -222,7 +231,10 @@ type ClusterStatus struct {
 	AcceleratorVirtualization *AcceleratorVirtualizationStatus `json:"accelerator_virtualization,omitempty"`
 }
 
-const ComponentStatusAcceleratorVirtualizationKey = "accelerator_virtualization"
+const (
+	ComponentStatusAcceleratorVirtualizationKey = "accelerator_virtualization"
+	ComponentStatusRouterKey                    = "router"
+)
 
 type ComponentPhase string
 

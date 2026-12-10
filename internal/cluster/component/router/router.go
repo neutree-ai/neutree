@@ -52,7 +52,18 @@ func (r *RouterComponent) Reconcile() error {
 	}
 
 	if status.DeploymentReady && status.ServiceReady {
-		// All resources are ready
+		if r.cluster.Status == nil {
+			r.cluster.Status = &v1.ClusterStatus{}
+		}
+
+		if r.cluster.Status.ComponentStatus == nil {
+			r.cluster.Status.ComponentStatus = make(map[string]*v1.ComponentStatus)
+		}
+
+		r.cluster.Status.ComponentStatus[v1.ComponentStatusRouterKey] = &v1.ComponentStatus{
+			Phase: v1.ComponentPhaseReady, Managed: true, Version: r.config.RouterVersion(r.cluster.Spec.Version),
+		}
+
 		return nil
 	}
 
