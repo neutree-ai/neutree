@@ -44,6 +44,35 @@ func k8sClusterForTest() *v1.Cluster {
 	}
 }
 
+func TestEndpointInstancesFromKubernetesPodsHostRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		accelerated bool
+	}{
+		{name: "CPU replica"},
+		{name: "accelerator replica without device annotation", accelerated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := corev1.ResourceList{corev1.ResourceCPU: k8sresource.MustParse("250m"), corev1.ResourceMemory: k8sresource.MustParse("1Mi")}
+			if tc.accelerated {
+				requests[plugin.NvidiaGPUKubernetesResource] = k8sresource.MustParse("1")
+			}
+			instances := endpointInstancesFromKubernetesPods(resourceparser.KubernetesEndpointResourceContext{
+				Pods: []resourceparser.KubernetesPodResourceContext{{
+					Name: "replica-a", NodeName: "worker-a", Requests: requests,
+					Limits: corev1.ResourceList{corev1.ResourceCPU: k8sresource.MustParse("1"), corev1.ResourceMemory: k8sresource.MustParse("1Gi")},
+				}},
+			}, "")
+			require.Len(t, instances, 1)
+			require.Equal(t, "replica-a", instances[0].ReplicaID)
+			require.Equal(t, "worker-a", instances[0].NodeID)
+			require.Equal(t, 0.25, *instances[0].CPUCores)
+			require.Equal(t, 1.0/1024, *instances[0].MemoryGiB)
+			require.Empty(t, instances[0].Devices)
+		})
+	}
+}
+
 func TestK8sResourceClientListEndpointInstancesReportsEndpointProduct(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -182,7 +211,7 @@ func TestK8sResourceClientListEndpointInstancesWithNeutreeAllocation(t *testing.
 	require.Equal(t, "Tesla-T4", resources.Replicas[0].Devices[0].Product)
 }
 
-func TestK8sResourceClientListEndpointInstancesSkipsMalformedNeutreeAllocation(t *testing.T) {
+func TestK8sResourceClientPreservesHostResourcesWithMalformedDeviceAllocation(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 
@@ -230,9 +259,13 @@ func TestK8sResourceClientListEndpointInstancesSkipsMalformedNeutreeAllocation(t
 	instances, err := client.ListEndpointInstances(context.Background(), k8sClusterForTest(), endpointForTest("chat"))
 
 	require.NoError(t, err)
-	require.Len(t, instances, 1)
-	require.Equal(t, "chat-good", instances[0].InstanceID)
-	require.Equal(t, "GPU-1", instances[0].Devices[0].UUID)
+	require.Len(t, instances, 2)
+	require.Equal(t, "chat-bad", instances[0].InstanceID)
+	require.Empty(t, instances[0].Devices)
+	require.NotNil(t, instances[0].CPUCores)
+	require.NotNil(t, instances[0].MemoryGiB)
+	require.Equal(t, "chat-good", instances[1].InstanceID)
+	require.Equal(t, "GPU-1", instances[1].Devices[0].UUID)
 }
 
 func TestK8sResourceClientListEndpointInstancesWithNeutreeAllocationWhenVirtualizationDisabled(t *testing.T) {
