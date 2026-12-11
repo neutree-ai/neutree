@@ -1254,8 +1254,8 @@ func (k *Kong) endpointTarget(ep *v1.Endpoint, cluster *v1.Cluster) (*endpointTa
 	target.protocols = engine.ResolveSupportedProtocols(task)
 	runtime := cluster.Spec.Type
 
-	// Ray Serve and the current K8s Router expose only openai.chat. Open native
-	// multi-protocol routing here after the Cluster Router supports it.
+	// Ray Serve and the current K8s Router expose only openai.chat. Native
+	// multi-protocol routing can be enabled here once the Cluster Router supports it.
 	if !slices.Contains(target.protocols, v1.ProtocolOpenAIChat) {
 		return nil, fmt.Errorf("%w: engine %s@%s supports %v, %s requires %s",
 			ErrIncompatibleProtocols, ep.Spec.Engine.Engine, engine.Version, target.protocols, runtime, v1.ProtocolOpenAIChat)
