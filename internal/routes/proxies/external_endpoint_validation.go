@@ -190,6 +190,12 @@ func validateExternalEndpointSpec(
 	for i := range upstreams {
 		entry := &upstreams[i]
 
+		if entry.Upstream != nil {
+			if err := v1.ValidateSupportedProtocols(entry.Upstream.SupportedProtocols); err != nil {
+				return invalidExternalEndpointPayloadError(fmt.Sprintf("spec.upstreams[%d].upstream.supported_protocols: %v", i, err))
+			}
+		}
+
 		if entry.EndpointRef != nil {
 			if *entry.EndpointRef == "" {
 				return externalEndpointRefNotFoundError(fmt.Sprintf("spec.upstreams[%d].endpoint_ref must name an endpoint", i))

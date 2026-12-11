@@ -7,6 +7,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.openly.dev/pointy"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -14,8 +15,51 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeClient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
+
+func TestReconcileObservesReadyRouterVersion(t *testing.T) {
+	for _, tc := range []struct{ name, pin, want string }{
+		{"cluster version", "", "v1.4.0-alpha.4"},
+		{"pinned image", "v1.3.0", "v1.3.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &v1.Cluster{Metadata: &v1.Metadata{Name: "test", Workspace: "ws"}, Spec: &v1.ClusterSpec{Version: "v1.4.0-alpha.4"}}
+			dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "router"}, Spec: appsv1.DeploymentSpec{Replicas: pointy.Int32(1)}}
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "router-service"}, Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeNodePort}}
+			// The fake client lacks server-side apply. Seed the resources and drive rollout status below.
+			c := fakeClient.NewClientBuilder().WithObjects(dep, svc).WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+					return nil
+				},
+			}).Build()
+			r := NewRouterComponent(cluster, "default", "", "pull-secret", v1.KubernetesClusterConfig{
+				Router: v1.RouterSpec{AccessMode: v1.KubernetesAccessModeNodePort, Version: tc.pin, Replicas: 1},
+			}, c)
+			ctx := context.Background()
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(dep), dep))
+			dep.Status = appsv1.DeploymentStatus{
+				ObservedGeneration: dep.Generation, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1,
+				Conditions: []appsv1.DeploymentCondition{
+					{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue},
+					{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue},
+				},
+			}
+			require.NoError(t, c.Status().Update(ctx, dep))
+			require.NoError(t, r.Reconcile())
+			want := &v1.ComponentStatus{Phase: v1.ComponentPhaseReady, Managed: true, Version: tc.want}
+			require.Equal(t, want, cluster.Status.ComponentStatus[v1.ComponentStatusRouterKey])
+
+			r.config.Router.Version = "v1.4.0-rc.1"
+			dep.Status.UpdatedReplicas = 0
+			require.NoError(t, c.Status().Update(ctx, dep))
+			require.ErrorContains(t, r.Reconcile(), "not fully ready")
+			require.Equal(t, want, cluster.Status.ComponentStatus[v1.ComponentStatusRouterKey])
+		})
+	}
+}
 
 func Test_GetRouterEndpoint(t *testing.T) {
 	tests := []struct {
