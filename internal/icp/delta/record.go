@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	Channel       = "neutree_icp_delta"
-	routeResource = "route"
+	Channel        = "neutree_icp_delta"
+	routeResource  = "route"
+	policyResource = "policy"
 )
 
 type Record struct {
@@ -32,6 +33,21 @@ func FromEvent(e event.Event) (Record, error) {
 		_, valid = e.Value.(state.Route)
 	case state.RouteDelete:
 		r.Resource, r.Op = routeResource, "delete"
+		valid = e.Value == nil
+	case state.PolicyUpsert:
+		r.Resource, r.Op = policyResource, "upsert"
+		policy, ok := e.Value.(state.PolicyChain)
+		valid = ok
+		if ok {
+			if err := state.ValidatePolicyScope(e.Key, policy); err != nil {
+				return r, err
+			}
+		}
+	case state.PolicyDelete:
+		if err := state.ValidatePolicyScope(e.Key, state.PolicyChain{}); err != nil {
+			return r, err
+		}
+		r.Resource, r.Op = policyResource, "delete"
 		valid = e.Value == nil
 	}
 
@@ -66,6 +82,17 @@ func (r Record) Event() (event.Event, error) {
 		e = state.RouteUpsertEvent(r.Key, *route)
 	case r.Resource == routeResource && r.Op == "delete":
 		e = state.RouteDeleteEvent(r.Key)
+	case r.Resource == policyResource && r.Op == "upsert":
+		var policy *state.PolicyChain
+		if err := json.Unmarshal(r.Payload, &policy); err != nil {
+			return e, err
+		}
+		if policy == nil {
+			return e, fmt.Errorf("missing policy for %q", r.Key)
+		}
+		e = state.PolicyUpsertEvent(r.Key, *policy)
+	case r.Resource == policyResource && r.Op == "delete":
+		e = state.PolicyDeleteEvent(r.Key)
 	default:
 		return e, fmt.Errorf("unknown configuration change %q/%q", r.Resource, r.Op)
 	}

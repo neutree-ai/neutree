@@ -37,6 +37,7 @@ func TestPublishSnapshot(t *testing.T) {
 	}{
 		{"empty", 0, deltaRows()},
 		{"folded", 6, deltaRows().
+			AddRow(2, "policy", "upsert", "global", []byte(`{"request":[{"id":"iam","url":"https://iam.example"}]}`)).
 			AddRow(4, "route", "delete", "old", nil).
 			AddRow(6, "route", "upsert", "new", []byte(`{"routing_logic":"custom"}`))},
 	} {
@@ -65,6 +66,7 @@ func TestPublishSnapshot(t *testing.T) {
 				require.Contains(t, cfg.Routes, "old")
 				return
 			}
+			require.Equal(t, "iam", cfg.Policies["global"].Request[0].ID)
 			require.NotContains(t, cfg.Routes, "old")
 			require.Equal(t, "custom", cfg.Routes["new"].RoutingLogic)
 		})

@@ -29,6 +29,9 @@ func (s PGDeltaSource) Run(ctx context.Context, emit event.Emit) error {
 		return err
 	}
 
+	if len(base.Policies) > 0 {
+		return fmt.Errorf("static policies cannot be combined with pg-dsn")
+	}
 	db, err := sql.Open("postgres", s.DSN)
 	if err != nil {
 		return err

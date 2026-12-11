@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 	"unicode/utf8"
@@ -12,18 +13,22 @@ import (
 )
 
 type RequestContext struct {
-	Request                                       *http.Request
-	Config                                        *state.ConfigSnapshot
-	Signals                                       router.RouteSignals
-	Wire                                          protocol.ID
-	Envelope                                      protocol.Envelope
-	ID                                            string
-	Model, ResponseModel, MessageID, FinishReason string
-	Consumer, Upstream, UpstreamModel             string
-	Usage                                         *protocol.Usage
-	cleanup                                       []func()
-	Status                                        int
-	Err                                           error
+	Request                                         *http.Request
+	Config                                          *state.ConfigSnapshot
+	Signals                                         router.RouteSignals
+	Wire                                            protocol.ID
+	Envelope                                        protocol.Envelope
+	ID                                              string
+	Model, ResponseModel, MessageID, FinishReason   string
+	Consumer, Upstream, UpstreamModel               string
+	RouteKey, Workspace, EndpointType, EndpointName string
+	Usage                                           *protocol.Usage
+	CalloutHit                                      bool
+	Policy                                          Record
+	rewrite                                         func(map[string]json.RawMessage) error
+	cleanup                                         []func()
+	Status                                          int
+	Err                                             error
 }
 
 // Defer schedules request-scoped cleanup before completion observers run.
@@ -69,6 +74,11 @@ type ResponseHook interface {
 type StreamHook interface {
 	OnStreamEvent(*protocol.Event, func(protocol.Event) error) error
 	OnStreamEnd(func(protocol.Event) error) error
+}
+
+type StreamFlushHook interface {
+	FlushDeadline() time.Time
+	FlushStream(func(protocol.Event) error) error
 }
 
 type exchange struct {
@@ -128,6 +138,9 @@ func (x *exchange) record() Record {
 	}
 
 	ai := Record{"trace": trace}
+	if len(x.Policy) > 0 {
+		ai["policy"] = x.Policy
+	}
 	if x.Status == 200 && x.Consumer != "" && x.Usage != nil && x.Usage.Total > 0 {
 		ai["statistics"] = Record{
 			"meta":  Record{"request_model": x.Model, "response_model": x.ResponseModel, "message_id": x.MessageID},
@@ -200,7 +213,7 @@ func (x *exchange) complete(sink UsageSink) {
 		}
 	}
 
-	if x.managed && sink != nil {
+	if (x.managed || x.CalloutHit) && sink != nil {
 		sink.Enqueue(x.record())
 	}
 }

@@ -3,6 +3,7 @@ package proxy
 import (
 	"flag"
 	"fmt"
+	"github.com/neutree-ai/neutree/internal/icp/callout"
 	"io"
 	"math"
 	"time"
@@ -14,13 +15,15 @@ const (
 )
 
 type Options struct {
-	MultipartPrefixLimit                                                  int64
-	MultipartSpillSlots                                                   int
-	MultipartModelTimeout                                                 time.Duration
-	PGDSN                                                                 string
-	Mode, Host, Namespace, Selector, SessionKey, ConfigFile, Kong, Vector string
-	Port, Connections                                                     int
-	Connect, Dial, First, Idle, Total, KeepAlive                          time.Duration
+	MultipartPrefixLimit                                                                    int64
+	MultipartSpillSlots                                                                     int
+	MultipartModelTimeout                                                                   time.Duration
+	PGDSN                                                                                   string
+	Mode, Host, Namespace, Selector, SessionKey, ConfigFile, Kong, Vector, CalloutSecretDir string
+	CalloutAllowCIDRs, CalloutDenyCIDRs, CalloutAllowHTTPHosts                              string
+	CalloutMaxInflightTotal, CalloutMaxStreams, VectorQueueSize                             int
+	Port, Connections                                                                       int
+	Connect, Dial, First, Idle, Total, KeepAlive                                            time.Duration
 }
 
 func ParseOptions(args []string) (Options, error) {
@@ -49,7 +52,14 @@ func ParseOptions(args []string) (Options, error) {
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
 	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration")
 	f.StringVar(&o.ConfigFile, "config", "", "optional route config JSON")
+	f.StringVar(&o.CalloutSecretDir, "callout-secret-dir", "", "directory containing callout credentials")
+	f.StringVar(&o.CalloutAllowCIDRs, "callout-allow-cidrs", "", "CIDRs allowed for callout DNS destinations")
+	f.StringVar(&o.CalloutDenyCIDRs, "callout-deny-cidrs", "", "CIDRs denied for callout DNS destinations")
+	f.StringVar(&o.CalloutAllowHTTPHosts, "callout-allow-http-hosts", "", "hosts allowed to use plaintext callout HTTP")
+	f.IntVar(&o.CalloutMaxInflightTotal, "callout-max-inflight-total", 128, "gateway-wide callout concurrency")
 
+	f.IntVar(&o.CalloutMaxStreams, "callout-max-inspected-streams", 256, "maximum active callout streams")
+	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 1024, "maximum queued audit records")
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
@@ -82,6 +92,15 @@ func ParseOptions(args []string) (Options, error) {
 
 	if o.Port < 0 || o.Port > 65535 || o.Connections < 0 || o.Connections > 65535 {
 		return o, fmt.Errorf("port and connection limit must be in [0, 65535]")
+	}
+	if err := (callout.NetworkOptions{AllowCIDRs: splitCSV(o.CalloutAllowCIDRs), DenyCIDRs: splitCSV(o.CalloutDenyCIDRs)}).Validate(); err != nil {
+		return o, err
+	}
+	if o.CalloutMaxStreams <= 0 || o.VectorQueueSize <= 0 {
+		return o, fmt.Errorf("stream and audit queue limits must be positive")
+	}
+	if o.CalloutMaxInflightTotal <= 0 || o.CalloutMaxInflightTotal > 4096 {
+		return o, fmt.Errorf("invalid callout concurrency")
 	}
 
 	if o.Mode == Front {

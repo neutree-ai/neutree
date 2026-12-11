@@ -1,0 +1,292 @@
+// Package callout implements the v1 external HTTP policy client.
+package callout
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/neutree-ai/neutree/internal/icp/state"
+	"golang.org/x/net/http/httpguts"
+)
+
+// Request is a flat v1 envelope. The adapter only constructs known stage fields.
+type Request map[string]any
+type Deny struct {
+	HTTPStatus int    `json:"http_status"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+}
+type Response struct {
+	Decision       string                     `json:"decision"`
+	PolicyRevision string                     `json:"policy_revision"`
+	Deny           *Deny                      `json:"deny"`
+	Mutations      map[string]json.RawMessage `json:"mutations"`
+}
+
+var slug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
+var ErrBusy = errors.New("policy concurrency limit reached")
+var ErrOpen = errors.New("policy circuit is open")
+var ErrUnavailable = errors.New("policy service unavailable")
+
+type Runtime struct {
+	mu        sync.Mutex
+	gates     map[string]*gate
+	network   NetworkOptions
+	http      *http.Client
+	secretDir string
+	total     chan struct{}
+}
+
+func NewRuntime(cfg NetworkOptions) *Runtime {
+	if cfg.MaxInflightTotal <= 0 {
+		cfg.MaxInflightTotal = 128
+	}
+	tr := &http.Transport{DialContext: restrictedDialer(cfg), DisableCompression: true, TLSHandshakeTimeout: 2 * time.Second, MaxIdleConns: 128, MaxIdleConnsPerHost: 64, MaxConnsPerHost: 128, IdleConnTimeout: 90 * time.Second, MaxResponseHeaderBytes: 64 << 10}
+	return &Runtime{network: cfg, gates: make(map[string]*gate), total: make(chan struct{}, cfg.MaxInflightTotal), http: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+func (r *Runtime) Inflight() int           { return len(r.total) }
+func (r *Runtime) SetSecretDir(dir string) { r.secretDir = dir }
+
+type Client struct {
+	runtime *Runtime
+	item    state.PolicyItem
+	gate    *gate
+}
+
+func (r *Runtime) Client(id string, p state.PolicyItem) (*Client, error) {
+	u, err := url.Parse(p.URL)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, ErrUnavailable
+	}
+	if u.Scheme != "https" && !(u.Scheme == "http" && p.CredentialRef == "" && containsFold(r.network.AllowHTTPHosts, u.Hostname())) {
+		return nil, ErrUnavailable
+	}
+	if p.MaxInflight == 0 {
+		p.MaxInflight = 64
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g := r.gates[id]
+	if g == nil {
+		g = &gate{}
+		r.gates[id] = g
+	}
+	return &Client{r, p, g}, nil
+}
+
+// generation prevents late replies from closing a circuit opened by other calls.
+type gate struct {
+	sync.Mutex
+	active, failures int
+	reopen           time.Time // zero: closed; expired: one probe may enter
+	probing          bool
+	generation       uint64
+}
+
+func (g *gate) enter(limit int) (uint64, error) {
+	g.Lock()
+	defer g.Unlock()
+	if g.probing || time.Now().Before(g.reopen) {
+		return 0, ErrOpen
+	}
+	if g.active >= limit {
+		return 0, ErrBusy
+	}
+	g.active++
+	g.probing = !g.reopen.IsZero()
+	return g.generation, nil
+}
+func (g *gate) leave(generation uint64, failed, cancelled bool) {
+	g.Lock()
+	defer g.Unlock()
+	g.active--
+	if generation != g.generation {
+		return
+	}
+	probe := g.probing
+	g.probing = false
+	if cancelled {
+		return
+	}
+	if !failed {
+		g.failures = 0
+		g.reopen = time.Time{}
+		return
+	}
+	g.failures++
+	if probe || g.failures >= 5 {
+		g.generation++
+		g.reopen = time.Now().Add(10 * time.Second)
+	}
+}
+
+func (c *Client) Do(parent context.Context, payload Request, apply func(Response) error) (out Response, err error) {
+	p := c.item
+	b, err := json.Marshal(payload)
+	if err != nil || len(b) > 512<<10 {
+		return out, ErrUnavailable
+	}
+	timeout := p.TimeoutMS
+	if timeout == 0 {
+		timeout = 500
+		if payload["stage"] == "response_stream" {
+			timeout = 300
+		}
+	}
+	ctx, cancel := context.WithTimeout(parent, time.Duration(timeout)*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.URL, bytes.NewReader(b))
+	if err != nil {
+		return out, ErrUnavailable
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Neutree-Callout-Version", "v1")
+	if p.CredentialRef != "" {
+		if err = c.credential(req); err != nil {
+			return out, ErrUnavailable
+		}
+	}
+	select {
+	case c.runtime.total <- struct{}{}:
+		defer func() { <-c.runtime.total }()
+	default:
+		return out, ErrBusy
+	}
+	generation, err := c.gate.enter(p.MaxInflight)
+	if err != nil {
+		return out, err
+	}
+	defer func() { c.gate.leave(generation, err != nil, parent.Err() != nil) }()
+	res, err := c.runtime.http.Do(req)
+	if err != nil {
+		return out, ErrUnavailable
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return out, ErrUnavailable
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
+	if err != nil || len(body) > 64<<10 || !utf8.Valid(body) || json.Unmarshal(body, &out) != nil {
+		return out, ErrUnavailable
+	}
+	if len(out.PolicyRevision) > 128 || p.RequiredRevision != "" && out.PolicyRevision != p.RequiredRevision {
+		return out, ErrUnavailable
+	}
+	switch out.Decision {
+	case "deny":
+		if out.Deny == nil {
+			out.Deny = &Deny{}
+		}
+		d := out.Deny
+		if d.HTTPStatus == 0 {
+			d.HTTPStatus = 403
+		}
+		if d.Code == "" {
+			d.Code = "policy_denied"
+		}
+		if d.Message == "" {
+			d.Message = "request denied"
+		}
+		switch d.HTTPStatus {
+		case 400, 401, 403, 429:
+		default:
+			return out, ErrUnavailable
+		}
+		if !slug.MatchString(d.Code) || len(d.Message) > 512 {
+			return out, ErrUnavailable
+		}
+	case "allow":
+	default:
+		return out, ErrUnavailable
+	}
+	if apply != nil {
+		if err = apply(out); err != nil {
+			return out, ErrUnavailable
+		}
+	}
+	return out, nil
+}
+func (c *Client) credential(req *http.Request) error {
+	ref := c.item.CredentialRef
+	if req.URL.Scheme != "https" || c.runtime.secretDir == "" || !filepath.IsLocal(ref) || filepath.Base(ref) != ref || ref == "." {
+		return ErrUnavailable
+	}
+	f, err := os.Open(filepath.Join(c.runtime.secretDir, ref))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 8193))
+	value := strings.TrimSpace(string(b))
+	if err != nil || len(b) > 8192 || value == "" || !httpguts.ValidHeaderFieldValue(value) {
+		return ErrUnavailable
+	}
+	name := c.item.CredentialHeader
+	if name == "" {
+		name = "Authorization"
+	}
+	if !httpguts.ValidHeaderFieldName(name) {
+		return ErrUnavailable
+	}
+	req.Header.Set(name, value)
+	return nil
+}
+
+func containsFold(xs []string, s string) bool {
+	for _, v := range xs {
+		if strings.EqualFold(s, v) {
+			return true
+		}
+	}
+	return false
+}
+func HeaderAllowed(name string, allowed []string) bool {
+	k := strings.ToLower(strings.ReplaceAll(name, "_", "-"))
+	if !httpguts.ValidHeaderFieldName(name) || strings.HasPrefix(k, "x-neutree-internal-") || strings.HasPrefix(k, "x-consumer-") || strings.HasPrefix(k, "content-") || strings.HasPrefix(k, "x-forwarded-") {
+		return false
+	}
+	switch k {
+	case "authorization", "proxy-authorization", "host", "cookie", "set-cookie", "x-api-key", "apikey", "kong-apikey", "connection", "proxy-connection", "proxy-authenticate", "transfer-encoding", "te", "trailer", "upgrade", "keep-alive", "forwarded", "x-request-id":
+		return false
+	}
+	return containsFold(allowed, name)
+}
+
+// Prefix returns at most n bytes ending on a rune boundary.
+func Prefix(s string, n int) string {
+	if n >= len(s) {
+		return s
+	}
+	if n <= 0 {
+		return ""
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+type Window struct {
+	Pending  string
+	Holdback int
+}
+
+func (w *Window) Append(s string) string {
+	w.Pending += s
+	part := Prefix(w.Pending, len(w.Pending)-w.Holdback)
+	w.Pending = w.Pending[len(part):]
+	return part
+}
+func (w *Window) Flush() string { part := w.Pending; w.Pending = ""; return part }

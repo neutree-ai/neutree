@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -84,13 +85,24 @@ func (chain streamChain) push(ev protocol.Event, sink func(protocol.Event) error
 }
 
 func (chain streamChain) finish(sink func(protocol.Event) error) error {
-	for i, h := range chain {
-		if err := h.OnStreamEnd(func(ev protocol.Event) error { return chain[i+1:].push(ev, sink) }); err != nil {
+	for i, hook := range chain {
+		if err := hook.OnStreamEnd(func(ev protocol.Event) error { return chain[i+1:].push(ev, sink) }); err != nil {
 			return err
 		}
 	}
-
 	return nil
+}
+
+func (chain streamChain) flush(sink func(protocol.Event) error) error {
+	if len(chain) == 0 {
+		return nil
+	}
+	if h, ok := chain[0].(StreamFlushHook); ok {
+		if err := h.FlushStream(func(ev protocol.Event) error { return chain[1:].push(ev, sink) }); err != nil {
+			return err
+		}
+	}
+	return chain[1:].flush(sink)
 }
 
 func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reader *protocol.FrameReader, stopFirst func(), a *Attempt,
@@ -111,9 +123,7 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 		finish = observer.Finish
 	}
 
-	ioState := streamHeartbeat{interval: keepAlive}
-	defer ioState.stop()
-
+	var ioState streamHeartbeat
 	sequence := 0
 	write := func(f protocol.Frame) error {
 		if err := deliver(f.Raw, true); err != nil {
@@ -143,6 +153,27 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 		return write(frame)
 	}
 	chain := streamChain(x.streamHooks)
+	ioState = streamHeartbeat{interval: keepAlive}
+	var timed []StreamFlushHook
+	for _, h := range chain {
+		if t, ok := h.(StreamFlushHook); ok {
+			timed = append(timed, t)
+		}
+	}
+	if len(timed) > 0 {
+		ioState.nextFlush = func() time.Time {
+			var first time.Time
+			for _, t := range timed {
+				d := t.FlushDeadline()
+				if !d.IsZero() && (first.IsZero() || d.Before(first)) {
+					first = d
+				}
+			}
+			return first
+		}
+		ioState.onFlush = func() error { return chain.flush(sink) }
+	}
+	defer ioState.stop()
 	route := func(ev protocol.Event) error {
 		if len(chain) > 0 && ev.Kind != errorType {
 			// A request-scoped hook can retain this attempt's events before commit.
@@ -154,14 +185,16 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 			if err := chain.finish(sink); err != nil {
 				return err
 			}
+			if err := sink(ev); err != nil {
+				return err
+			}
 		case errorType:
 			x.FinishReason = errorType
+			if err := sink(ev); err != nil {
+				return err
+			}
 		default:
 			return chain.push(ev, sink)
-		}
-
-		if err := sink(ev); err != nil {
-			return err
 		}
 
 		x.terminal = true
@@ -235,8 +268,12 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 
 	if err != nil && x.committed && !x.terminal && x.downstream.Err() == nil {
 		x.FinishReason = errorType
-
-		_ = deliver(protocol.ErrorFrame(x.Wire, sequence, "upstream stream interrupted"), true)
+		code, message := "upstream_error", "upstream stream interrupted"
+		var policy *HTTPError
+		if errors.As(err, &policy) && policy.policy {
+			code, message = policy.Code, policy.Message
+		}
+		_ = deliver(protocol.ErrorFrameWithCode(x.Wire, sequence, code, message), true)
 	}
 
 	return err

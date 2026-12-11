@@ -1,0 +1,217 @@
+package state
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"path"
+	"slices"
+	"strings"
+	"unicode"
+)
+
+const (
+	PolicyScopeGlobal    = "global"
+	PolicyScopeWorkspace = "workspace:"
+	PolicyScopeRoute     = "route:"
+)
+
+var policyStages = []string{"ingress", "request", "response", "response_stream"}
+
+// PolicyChain is the complete ordered policy list for one scope. Keeping the
+// list in one delta makes replacement atomic and keeps ordering explicit.
+type PolicyChain struct {
+	Ingress        []PolicyItem `json:"ingress,omitempty"`
+	Request        []PolicyItem `json:"request,omitempty"`
+	Response       []PolicyItem `json:"response,omitempty"`
+	ResponseStream []PolicyItem `json:"response_stream,omitempty"`
+}
+
+type PolicyItem struct {
+	ID                  string   `json:"id"`
+	URL                 string   `json:"url"`
+	CredentialRef       string   `json:"credential_ref,omitempty"`
+	CredentialHeader    string   `json:"credential_header,omitempty"`
+	RequiredRevision    string   `json:"required_revision,omitempty"`
+	RequiresPrincipal   bool     `json:"requires_principal,omitempty"`
+	Input               string   `json:"input,omitempty"`
+	InspectBlocks       []string `json:"inspect_blocks,omitempty"`
+	FailMode            string   `json:"fail_mode,omitempty"`
+	TimeoutMS           int      `json:"timeout_ms,omitempty"`
+	MaxInflight         int      `json:"max_inflight,omitempty"`
+	MaxRequestBytes     int      `json:"max_request_bytes,omitempty"`
+	OnOversize          string   `json:"on_oversize,omitempty"`
+	ForwardHeaders      []string `json:"forward_headers,omitempty"`
+	WriteHeaders        []string `json:"write_headers,omitempty"`
+	AllowMutations      []string `json:"allow_mutations,omitempty"`
+	AllowedAuditTagKeys []string `json:"allowed_audit_tag_keys,omitempty"`
+	WindowBytes         int      `json:"window_bytes,omitempty"`
+	HoldbackBytes       int      `json:"holdback_bytes,omitempty"`
+	ContextTailBytes    int      `json:"context_tail_bytes,omitempty"`
+	WindowMaxWaitMS     int      `json:"window_max_wait_ms,omitempty"`
+	MaxBufferBytes      int      `json:"max_buffer_bytes,omitempty"`
+}
+
+func ValidatePolicyScope(scope string, chain PolicyChain) error {
+	if !validScope(scope) {
+		return fmt.Errorf("invalid policy scope %q", scope)
+	}
+	for _, stage := range policyStages {
+		group := chain.Stage(stage)
+		if len(group) > 4 {
+			return errors.New("policy stage has more than 4 items")
+		}
+		seen := map[string]bool{}
+		for _, item := range group {
+			if err := item.Validate(); err != nil {
+				return err
+			}
+			if err := item.validateStage(stage); err != nil {
+				return fmt.Errorf("policy %s/%s: %w", scope, item.ID, err)
+			}
+			if seen[item.ID] {
+				return fmt.Errorf("duplicate policy id %q", item.ID)
+			}
+			seen[item.ID] = true
+		}
+	}
+	return nil
+}
+
+func (p PolicyItem) validateStage(stage string) error {
+	for _, mutation := range p.AllowMutations {
+		allowed := mutation == "audit_tags" || (stage == "ingress" || stage == "request") && mutation == "set_headers" ||
+			stage == "request" && (mutation == "model" || p.Input == "conversation" && (mutation == "messages" || mutation == "system_prompt_prefix")) ||
+			(stage == "response" || stage == "response_stream") && mutation == "text"
+		if !allowed {
+			return fmt.Errorf("unsupported %s mutation %q", stage, mutation)
+		}
+	}
+	for _, b := range p.InspectBlocks {
+		if stage != "response" && stage != "response_stream" || b != "text" && b != "thinking" && b != "tool_use" {
+			return fmt.Errorf("invalid inspect_blocks entry %q", b)
+		}
+	}
+	switch p.Input {
+	case "":
+	case "conversation":
+		if stage == "ingress" {
+			return errors.New("ingress only supports metadata")
+		}
+	case "metadata":
+		if stage == "response" || stage == "response_stream" {
+			return errors.New("output requires conversation input")
+		}
+	default:
+		return errors.New("invalid input mode")
+	}
+	if stage == "response_stream" && p.TimeoutMS > 5000 {
+		return errors.New("stream window timeout exceeds 5s")
+	}
+	if p.WindowBytes != 0 && p.WindowBytes < 4 || p.WindowMaxWaitMS != 0 && p.WindowMaxWaitMS < 10 {
+		return errors.New("stream window too small")
+	}
+	return nil
+}
+
+func validScope(scope string) bool {
+	switch {
+	case scope == PolicyScopeGlobal:
+		return true
+	case strings.HasPrefix(scope, PolicyScopeWorkspace):
+		return validName(strings.TrimPrefix(scope, PolicyScopeWorkspace))
+	case strings.HasPrefix(scope, PolicyScopeRoute):
+		parts := strings.Split(strings.TrimPrefix(scope, PolicyScopeRoute), "/")
+		return len(parts) == 5 && parts[0] == "" && parts[1] == "workspace" && validName(parts[2]) && (parts[3] == "endpoint" || parts[3] == "external-endpoint") && validName(parts[4])
+	default:
+		return false
+	}
+}
+
+func (p PolicyItem) Validate() error {
+	if !validName(p.ID) || len(p.ID) > 64 {
+		return fmt.Errorf("invalid policy id %q", p.ID)
+	}
+	u, err := url.Parse(p.URL)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("invalid policy URL")
+	}
+	if net.ParseIP(u.Hostname()) != nil && net.ParseIP(u.Hostname()).IsUnspecified() {
+		return errors.New("policy URL cannot use an unspecified address")
+	}
+	if p.FailMode == "" {
+		p.FailMode = "close"
+	}
+	if p.RequiresPrincipal {
+		return errors.New("principal-dependent callouts require gateway-managed authentication")
+	}
+	if p.FailMode != "close" && p.FailMode != "open" {
+		return fmt.Errorf("invalid policy fail_mode %q", p.FailMode)
+	}
+	if p.OnOversize == "" {
+		p.OnOversize = "reject"
+	}
+	if p.OnOversize != "reject" && p.OnOversize != "truncate" {
+		return fmt.Errorf("invalid policy on_oversize %q", p.OnOversize)
+	}
+	if p.TimeoutMS < 0 || p.TimeoutMS > 10000 || p.MaxInflight < 0 || p.MaxInflight > 128 || p.MaxRequestBytes < 0 || p.MaxRequestBytes > 256<<10 {
+		return errors.New("policy limits out of range")
+	}
+	if p.WindowBytes < 0 || p.WindowBytes > 16<<10 || p.HoldbackBytes < 0 || p.HoldbackBytes > 4096 || p.ContextTailBytes < 0 || p.ContextTailBytes > 4096 || p.WindowMaxWaitMS < 0 || p.WindowMaxWaitMS > 2000 || p.MaxBufferBytes < 0 || p.MaxBufferBytes > 256<<10 {
+		return errors.New("policy stream limits out of range")
+	}
+	if len(p.AllowedAuditTagKeys) > 8 || len(p.ForwardHeaders) > 16 || len(p.WriteHeaders) > 8 {
+		return errors.New("policy header or audit key limit exceeded")
+	}
+	for _, v := range append(append(slices.Clone(p.AllowMutations), p.InspectBlocks...), p.AllowedAuditTagKeys...) {
+		if strings.TrimSpace(v) == "" || len(v) > 64 || strings.ContainsAny(v, "\r\n") {
+			return fmt.Errorf("invalid policy option %q", v)
+		}
+	}
+	if p.CredentialRef != "" && (path.Base(p.CredentialRef) != p.CredentialRef || strings.ContainsAny(p.CredentialRef, "\\\r\n")) {
+		return errors.New("invalid policy credential_ref")
+	}
+	return nil
+}
+
+func validName(s string) bool {
+	return s != "" && len(s) <= 128 && strings.TrimSpace(s) == s && !strings.ContainsAny(s, "/#") && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func (c PolicyChain) Clone() PolicyChain {
+	c.Ingress = clonePolicies(c.Ingress)
+	c.Request = clonePolicies(c.Request)
+	c.Response = clonePolicies(c.Response)
+	c.ResponseStream = clonePolicies(c.ResponseStream)
+	return c
+}
+
+func clonePolicies(in []PolicyItem) []PolicyItem {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].InspectBlocks = slices.Clone(out[i].InspectBlocks)
+		out[i].ForwardHeaders = slices.Clone(out[i].ForwardHeaders)
+		out[i].WriteHeaders = slices.Clone(out[i].WriteHeaders)
+		out[i].AllowMutations = slices.Clone(out[i].AllowMutations)
+		out[i].AllowedAuditTagKeys = slices.Clone(out[i].AllowedAuditTagKeys)
+	}
+	return out
+}
+
+func (c PolicyChain) Stage(stage string) []PolicyItem {
+	switch stage {
+	case "ingress":
+		return c.Ingress
+	case "request":
+		return c.Request
+	case "response":
+		return c.Response
+	case "response_stream":
+		return c.ResponseStream
+	default:
+		return nil
+	}
+}
+
+func PolicyStages() []string { return slices.Clone(policyStages) }
