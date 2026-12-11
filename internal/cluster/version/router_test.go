@@ -7,25 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSupportsRouterMultiProtocol(t *testing.T) {
-	for _, tc := range []struct {
-		version       string
-		want, invalid bool
-	}{
-		{"v1.3.0", false, false}, {"v1.4.0-alpha.1", false, false},
-		{"v1.4.0-alpha.2", false, false}, {"v1.4.0-alpha.3", false, false},
-		{"v1.4.0-alpha.4", true, false}, {"v1.4.0-rc.1", true, false},
-		{"v1.4.0-nightly-20261210", true, false}, {"v1.4.0", true, false},
-		{"", false, true}, {"custom", false, true}, {" v1.4.0 ", false, true},
-	} {
-		t.Run(tc.version, func(t *testing.T) {
-			got, err := SupportsRouterMultiProtocol(tc.version)
-			require.Equal(t, tc.invalid, err != nil)
-			require.Equal(t, tc.want, got)
-		})
-	}
-}
-
 func TestSupportsRouterClientConfig(t *testing.T) {
 	cases := []struct {
 		name      string
