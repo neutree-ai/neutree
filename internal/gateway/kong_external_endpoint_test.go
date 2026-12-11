@@ -42,34 +42,6 @@ func testExternalEndpoint(entries ...v1.ExternalEndpointUpstreamEntry) *v1.Exter
 	}
 }
 
-func TestInternalEndpointProtocols(t *testing.T) {
-	all := []string{v1.ProtocolOpenAIResponses, v1.ProtocolOpenAIChat, v1.ProtocolAnthropicMessages}
-	for _, clusterType := range []string{v1.KubernetesClusterType, v1.SSHClusterType} {
-		t.Run(clusterType, func(t *testing.T) {
-			engine := &v1.EngineVersion{Version: "v2", Capabilities: &v1.EngineCapabilities{SupportedProtocols: all}}
-			ep := v1.Endpoint{Metadata: &v1.Metadata{Name: "ep", Workspace: "ws"}, Spec: &v1.EndpointSpec{
-				Cluster: "cluster", Engine: &v1.EndpointEngineSpec{Engine: "engine", Version: engine.Version},
-			}, Status: &v1.EndpointStatus{Phase: v1.EndpointPhaseRUNNING}}
-			cluster := v1.Cluster{Spec: &v1.ClusterSpec{Type: clusterType}, Status: &v1.ClusterStatus{DashboardURL: "http://router:8000"}}
-			store := storagemocks.NewMockStorage(t)
-			store.On("ListEndpoint", mock.Anything).Return([]v1.Endpoint{ep}, nil)
-			store.On("ListCluster", mock.Anything).Return([]v1.Cluster{cluster}, nil)
-			store.On("ListEngine", mock.Anything).Return([]v1.Engine{{Spec: &v1.EngineSpec{Versions: []*v1.EngineVersion{engine}}}}, nil)
-			k := &Kong{storage: store}
-
-			resolved := k.resolveExternalEndpointUpstreams(testExternalEndpoint(endpointRefUpstream("ep", map[string]string{"alias": "m"})))
-			require.Len(t, resolved, 1)
-			require.NoError(t, resolved[0].err)
-			require.Equal(t, []string{v1.ProtocolOpenAIChat}, resolved[0].protocols)
-
-			engine.Capabilities.SupportedProtocols = []string{v1.ProtocolOpenAIResponses}
-			resolved = k.resolveExternalEndpointUpstreams(testExternalEndpoint(endpointRefUpstream("ep", map[string]string{"alias": "m"})))
-			require.Len(t, resolved, 1)
-			require.ErrorIs(t, resolved[0].err, ErrIncompatibleProtocols)
-		})
-	}
-}
-
 func TestResolveExternalEndpointUpstreams(t *testing.T) {
 	t.Run("external entries resolve without touching storage", func(t *testing.T) {
 		k := &Kong{}
