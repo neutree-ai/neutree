@@ -281,6 +281,18 @@ func TestMergeEngineVersion_Capabilities(t *testing.T) {
 		expected *v1.EngineCapabilities
 	}{
 		{
+			name:     "protocol declaration replaces previous list",
+			existing: &v1.EngineVersion{Capabilities: &v1.EngineCapabilities{SupportedProtocols: []string{v1.ProtocolOpenAIChat}}},
+			new:      &v1.EngineVersion{Capabilities: &v1.EngineCapabilities{SupportedProtocols: []string{v1.ProtocolOpenAIResponses}}},
+			expected: &v1.EngineCapabilities{SupportedProtocols: []string{v1.ProtocolOpenAIResponses}},
+		},
+		{
+			name:     "empty protocol list clears previous declaration",
+			existing: &v1.EngineVersion{Capabilities: &v1.EngineCapabilities{SupportedProtocols: []string{v1.ProtocolOpenAIResponses}}},
+			new:      &v1.EngineVersion{Capabilities: &v1.EngineCapabilities{SupportedProtocols: []string{}}},
+			expected: &v1.EngineCapabilities{SupportedProtocols: []string{}},
+		},
+		{
 			name:     "undeclared stays undeclared",
 			existing: &v1.EngineVersion{Version: "v1"},
 			new:      &v1.EngineVersion{Version: "v1"},

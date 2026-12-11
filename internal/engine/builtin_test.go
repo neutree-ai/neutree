@@ -168,6 +168,14 @@ func TestBuiltinEnginesDeclareCapabilities(t *testing.T) {
 				t.Errorf("%s: unexpected metrics export %+v", name, metrics)
 			}
 
+			want := []string{v1.ProtocolOpenAIChat}
+			if e.Metadata.Name != v1.EngineNameLlamaCpp {
+				want = append(want, v1.ProtocolOpenAIResponses, v1.ProtocolAnthropicMessages)
+			}
+			if !reflect.DeepEqual(want, version.Capabilities.SupportedProtocols) {
+				t.Errorf("%s: unexpected native protocols %v", name, version.Capabilities.SupportedProtocols)
+			}
+
 			playground := version.ResolvePlayground()
 			if !playground.Enabled || len(playground.Modes) == 0 {
 				t.Errorf("%s: unexpected playground %+v", name, playground)

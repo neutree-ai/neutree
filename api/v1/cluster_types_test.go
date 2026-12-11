@@ -137,3 +137,12 @@ func TestClusterAcceleratorVirtualizationModeSerialization(t *testing.T) {
 	assert.Equal(t, AcceleratorVirtualizationModeTemplate, got.Status.AcceleratorVirtualization.Mode)
 	assert.Equal(t, []string{"virtualization.memory_mib"}, got.Status.AcceleratorVirtualization.SupportedResources)
 }
+
+func TestRouterVersion(t *testing.T) {
+	var config *KubernetesClusterConfig
+	assert.Equal(t, "v1.3.0", config.RouterVersion("v1.3.0"))
+	config = &KubernetesClusterConfig{}
+	assert.Equal(t, "v1.3.0", config.RouterVersion("v1.3.0"))
+	config.Router.Version = "v1.4.0-alpha.4"
+	assert.Equal(t, "v1.4.0-alpha.4", config.RouterVersion("v1.3.0"))
+}

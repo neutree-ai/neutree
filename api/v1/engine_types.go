@@ -151,13 +151,17 @@ type PlaygroundCapability struct {
 // EngineCapabilities declares what an engine version can do, so that Neutree
 // stops inferring behaviour from the engine's name or its model tasks.
 //
-// Every field is a pointer, and nil means "this engine version did not declare
+// For each capability, nil means "this engine version did not declare
 // the capability". Consumers must then fall back to the pre-protocol behaviour
 // rather than to the zero value -- an engine registered by an older Neutree, or
 // a package built before this protocol shipped, carries no declaration at all
 // and must keep working exactly as it did. Resolve* on EngineVersion is the only
 // supported way to read a capability; it applies that fallback for you.
 type EngineCapabilities struct {
+	// SupportedProtocols lists native conversation protocols in fallback order.
+	// A missing or empty declaration defaults to OpenAI Chat for conversation tasks.
+	SupportedProtocols []string `json:"supported_protocols,omitempty" yaml:"supported_protocols,omitempty"`
+
 	// MetricsExport declares Prometheus metrics support. Nil means undeclared:
 	// treated as enabled on the legacy port/path, matching the old behaviour of
 	// scraping every inference pod.
@@ -175,6 +179,10 @@ type EngineCapabilities struct {
 func (c *EngineCapabilities) Validate() error {
 	if c == nil {
 		return nil
+	}
+
+	if err := ValidateSupportedProtocols(c.SupportedProtocols); err != nil {
+		return fmt.Errorf("supported_protocols: %w", err)
 	}
 
 	if m := c.MetricsExport; m != nil {
@@ -198,6 +206,18 @@ func (c *EngineCapabilities) Validate() error {
 	}
 
 	return nil
+}
+
+func (ev *EngineVersion) ResolveSupportedProtocols(modelTask string) []string {
+	if modelTask != "" && modelTask != TextGenerationModelTask {
+		return nil
+	}
+
+	if ev == nil || ev.Capabilities == nil {
+		return resolveConversationProtocols(nil)
+	}
+
+	return resolveConversationProtocols(ev.Capabilities.SupportedProtocols)
 }
 
 // ResolvedMetricsExport is a MetricsExportCapability with defaults applied, as

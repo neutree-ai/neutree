@@ -9,6 +9,7 @@ import (
 	"time"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/gateway"
 	gatewaymocks "github.com/neutree-ai/neutree/internal/gateway/mocks"
 	"github.com/neutree-ai/neutree/internal/orchestrator"
 	orchestratormocks "github.com/neutree-ai/neutree/internal/orchestrator/mocks"
@@ -830,6 +831,44 @@ func TestEndpointControllerObservesServedModels(t *testing.T) {
 			assert.Equal(t, tc.requests, requests)
 			store.AssertExpectations(t)
 			o.AssertExpectations(t)
+		})
+	}
+}
+
+func TestEndpointControllerRemovesIncompatibleRoute(t *testing.T) {
+	original := orchestrator.NewOrchestrator
+	t.Cleanup(func() { orchestrator.NewOrchestrator = original })
+	for _, tc := range []struct {
+		name       string
+		cleanupErr error
+	}{
+		{"removed", nil}, {"removal failed", assert.AnError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := ep(1, v1.EndpointPhaseRUNNING)
+			s := storagemocks.NewMockStorage(t)
+			s.On("ListCluster", mock.Anything).Return([]v1.Cluster{{}}, nil)
+			o := orchestratormocks.NewMockOrchestrator(t)
+			o.On("CreateEndpoint", obj).Return(nil)
+			c := newTestEndpointController(s, o)
+			gw := gatewaymocks.NewMockGateway(t)
+			c.gw = gw
+			syncErr := fmt.Errorf("%w: responses-only engine", gateway.ErrIncompatibleProtocols)
+			gw.On("SyncEndpoint", obj).Return(syncErr)
+			gw.On("DeleteEndpoint", obj).Return(tc.cleanupErr).Once()
+			s.On("UpdateEndpoint", "1", mock.Anything).Run(func(args mock.Arguments) {
+				status := args.Get(1).(*v1.Endpoint).Status
+				assert.Equal(t, v1.EndpointPhaseFAILED, status.Phase)
+				assert.Contains(t, status.ErrorMessage, syncErr.Error())
+				if tc.cleanupErr != nil {
+					assert.Contains(t, status.ErrorMessage, tc.cleanupErr.Error())
+				}
+			}).Return(nil)
+			err := c.sync(obj)
+			require.ErrorIs(t, err, gateway.ErrIncompatibleProtocols)
+			if tc.cleanupErr != nil {
+				require.ErrorIs(t, err, tc.cleanupErr)
+			}
 		})
 	}
 }

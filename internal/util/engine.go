@@ -105,7 +105,7 @@ func mergeEngineCapabilities(existing, new *v1.EngineVersion) {
 	// undeclared engine version into a declared-but-empty one, which survives
 	// `omitempty` serialization and makes "undeclared" indistinguishable from
 	// "declared nothing" for anyone reading the stored spec.
-	if new.Capabilities.MetricsExport == nil && new.Capabilities.Playground == nil {
+	if new.Capabilities.MetricsExport == nil && new.Capabilities.Playground == nil && new.Capabilities.SupportedProtocols == nil {
 		return
 	}
 
@@ -115,6 +115,10 @@ func mergeEngineCapabilities(existing, new *v1.EngineVersion) {
 
 	if new.Capabilities.MetricsExport != nil {
 		existing.Capabilities.MetricsExport = new.Capabilities.MetricsExport
+	}
+
+	if new.Capabilities.SupportedProtocols != nil {
+		existing.Capabilities.SupportedProtocols = new.Capabilities.SupportedProtocols
 	}
 
 	if new.Capabilities.Playground != nil {
