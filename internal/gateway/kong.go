@@ -16,7 +16,6 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
-	clusterversion "github.com/neutree-ai/neutree/internal/cluster/version"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/internal/utils"
 	"github.com/neutree-ai/neutree/pkg/storage"
@@ -1255,29 +1254,8 @@ func (k *Kong) endpointTarget(ep *v1.Endpoint, cluster *v1.Cluster) (*endpointTa
 	target.protocols = engine.ResolveSupportedProtocols(task)
 	runtime := cluster.Spec.Type
 
-	if runtime == v1.KubernetesClusterType {
-		desired := cluster.Spec.Version
-		if config := cluster.Spec.Config; config != nil {
-			desired = config.KubernetesConfig.RouterVersion(desired)
-		}
-
-		var observed string
-		if status := cluster.Status.ComponentStatus[v1.ComponentStatusRouterKey]; status != nil {
-			observed = status.Version
-		}
-
-		// Allow native protocols only after rollout, and narrow immediately on downgrade.
-		observedNative, _ := clusterversion.SupportsRouterMultiProtocol(observed)
-		desiredNative, _ := clusterversion.SupportsRouterMultiProtocol(desired)
-
-		if observedNative && desiredNative {
-			return target, nil
-		}
-
-		runtime = fmt.Sprintf("router observed %q, desired %q", observed, desired)
-	}
-
-	// Ray Serve and legacy routers expose only the chat conversation protocol.
+	// Ray Serve and the current K8s Router expose only openai.chat. Open native
+	// multi-protocol routing here after the Cluster Router supports it.
 	if !slices.Contains(target.protocols, v1.ProtocolOpenAIChat) {
 		return nil, fmt.Errorf("%w: engine %s@%s supports %v, %s requires %s",
 			ErrIncompatibleProtocols, ep.Spec.Engine.Engine, engine.Version, target.protocols, runtime, v1.ProtocolOpenAIChat)

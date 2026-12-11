@@ -42,6 +42,34 @@ func testExternalEndpoint(entries ...v1.ExternalEndpointUpstreamEntry) *v1.Exter
 	}
 }
 
+func TestInternalEndpointProtocols(t *testing.T) {
+	all := []string{v1.ProtocolOpenAIResponses, v1.ProtocolOpenAIChat, v1.ProtocolAnthropicMessages}
+	for _, clusterType := range []string{v1.KubernetesClusterType, v1.SSHClusterType} {
+		t.Run(clusterType, func(t *testing.T) {
+			engine := &v1.EngineVersion{Version: "v2", Capabilities: &v1.EngineCapabilities{SupportedProtocols: all}}
+			ep := v1.Endpoint{Metadata: &v1.Metadata{Name: "ep", Workspace: "ws"}, Spec: &v1.EndpointSpec{
+				Cluster: "cluster", Engine: &v1.EndpointEngineSpec{Engine: "engine", Version: engine.Version},
+			}, Status: &v1.EndpointStatus{Phase: v1.EndpointPhaseRUNNING}}
+			cluster := v1.Cluster{Spec: &v1.ClusterSpec{Type: clusterType}, Status: &v1.ClusterStatus{DashboardURL: "http://router:8000"}}
+			store := storagemocks.NewMockStorage(t)
+			store.On("ListEndpoint", mock.Anything).Return([]v1.Endpoint{ep}, nil)
+			store.On("ListCluster", mock.Anything).Return([]v1.Cluster{cluster}, nil)
+			store.On("ListEngine", mock.Anything).Return([]v1.Engine{{Spec: &v1.EngineSpec{Versions: []*v1.EngineVersion{engine}}}}, nil)
+			k := &Kong{storage: store}
+
+			resolved := k.resolveExternalEndpointUpstreams(testExternalEndpoint(endpointRefUpstream("ep", map[string]string{"alias": "m"})))
+			require.Len(t, resolved, 1)
+			require.NoError(t, resolved[0].err)
+			require.Equal(t, []string{v1.ProtocolOpenAIChat}, resolved[0].protocols)
+
+			engine.Capabilities.SupportedProtocols = []string{v1.ProtocolOpenAIResponses}
+			resolved = k.resolveExternalEndpointUpstreams(testExternalEndpoint(endpointRefUpstream("ep", map[string]string{"alias": "m"})))
+			require.Len(t, resolved, 1)
+			require.ErrorIs(t, resolved[0].err, ErrIncompatibleProtocols)
+		})
+	}
+}
+
 func TestResolveExternalEndpointUpstreams(t *testing.T) {
 	t.Run("external entries resolve without touching storage", func(t *testing.T) {
 		k := &Kong{}
@@ -591,65 +619,5 @@ func TestCompiledModelProtocolIntersection(t *testing.T) {
 	compiled, err = compile()
 	require.NoError(t, err)
 	require.Empty(t, compiled.modelProtocols)
-	require.Empty(t, compiled.kongRoutes[0]["targets"])
-}
-
-func TestEndpointProtocolsDuringRouterRollout(t *testing.T) {
-	const legacy, native = "v1.3.0", "v1.4.0-alpha.4"
-	all := []string{v1.ProtocolOpenAIResponses, v1.ProtocolOpenAIChat, v1.ProtocolAnthropicMessages}
-	chat := []string{v1.ProtocolOpenAIChat}
-	engine := &v1.EngineVersion{Version: "v2", Capabilities: &v1.EngineCapabilities{
-		SupportedProtocols: all,
-	}}
-	ep := v1.Endpoint{Metadata: &v1.Metadata{Name: "ep"}, Spec: &v1.EndpointSpec{
-		Cluster: "c", Engine: &v1.EndpointEngineSpec{Engine: "engine", Version: engine.Version},
-	}, Status: &v1.EndpointStatus{Phase: v1.EndpointPhaseRUNNING}}
-	config := &v1.KubernetesClusterConfig{}
-	cluster := v1.Cluster{
-		Spec:   &v1.ClusterSpec{Type: v1.KubernetesClusterType, Config: &v1.ClusterConfig{KubernetesConfig: config}},
-		Status: &v1.ClusterStatus{DashboardURL: "http://router:8000"},
-	}
-	s := storagemocks.NewMockStorage(t)
-	s.On("ListCluster", mock.Anything).Return([]v1.Cluster{cluster}, nil)
-	s.On("ListEndpoint", mock.Anything).Return([]v1.Endpoint{ep}, nil)
-	s.On("ListEngine", mock.Anything).Return([]v1.Engine{{Spec: &v1.EngineSpec{Versions: []*v1.EngineVersion{engine}}}}, nil)
-	k := &Kong{storage: s}
-	ee := testExternalEndpoint(endpointRefUpstream("ep", map[string]string{"alias": "m"}))
-	for _, tc := range []struct {
-		name, clusterVersion, pin, observed string
-		phase                               v1.ClusterPhase
-		want                                []string
-	}{
-		{"no observation", native, "", "", v1.ClusterPhaseRunning, chat},
-		{"old pin", native, legacy, legacy, v1.ClusterPhaseRunning, chat},
-		{"pre-fix pin", native, "v1.4.0-alpha.3", "v1.4.0-alpha.3", v1.ClusterPhaseRunning, chat},
-		{"unpin rolling", native, "", "v1.4.0-alpha.3", v1.ClusterPhaseUpdating, chat},
-		{"unpin ready", native, "", native, v1.ClusterPhaseRunning, all},
-		{"unrelated failure", native, "", native, v1.ClusterPhaseFailed, all},
-		{"new router pinned on old cluster", legacy, native, native, v1.ClusterPhaseRunning, all},
-		{"unpin to old cluster version", legacy, "", native, v1.ClusterPhaseUpdating, chat},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cluster.Spec.Version, config.Router.Version, cluster.Status.Phase = tc.clusterVersion, tc.pin, tc.phase
-			if tc.observed != "" {
-				cluster.Status.ComponentStatus = map[string]*v1.ComponentStatus{v1.ComponentStatusRouterKey: {Version: tc.observed}}
-			}
-			target, err := k.resolveEndpointTarget(&ep)
-			require.NoError(t, err)
-			require.Equal(t, tc.want, target.protocols)
-			compiled, err := compileExternalEndpointModelRoutes(ee, k.resolveExternalEndpointUpstreams(ee))
-			require.NoError(t, err)
-			require.Equal(t, tc.want, compiled.modelProtocols["alias"])
-		})
-	}
-	engine.Capabilities.SupportedProtocols = []string{v1.ProtocolOpenAIResponses}
-	cluster.Spec.Version, config.Router.Version = legacy, ""
-	_, err := k.resolveEndpointTarget(&ep)
-	require.ErrorIs(t, err, ErrIncompatibleProtocols)
-	resolved := k.resolveExternalEndpointUpstreams(ee)
-	require.ErrorIs(t, resolved[0].err, ErrIncompatibleProtocols)
-	require.Equal(t, v1.ExternalEndpointUpstreamPhaseFailed, externalEndpointUpstreamStatuses(ee, resolved)[0].Phase)
-	compiled, err := compileExternalEndpointModelRoutes(ee, resolved)
-	require.NoError(t, err)
 	require.Empty(t, compiled.kongRoutes[0]["targets"])
 }

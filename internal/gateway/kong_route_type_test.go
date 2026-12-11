@@ -73,10 +73,6 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 			endpoint.Spec.Model = &v1.ModelSpec{Task: v1.TextGenerationModelTask}
 			endpoint.Spec.Engine = &v1.EndpointEngineSpec{Engine: "engine", Version: "v2"}
 			cluster := v1.Cluster{Spec: &v1.ClusterSpec{Type: tc.kind}, Status: &v1.ClusterStatus{DashboardURL: tc.dashboard}}
-			if tc.kind == v1.KubernetesClusterType {
-				cluster.Spec.Version = "v1.4.0-alpha.4"
-				cluster.Status.ComponentStatus = map[string]*v1.ComponentStatus{v1.ComponentStatusRouterKey: {Version: cluster.Spec.Version}}
-			}
 			capabilities := &v1.EngineCapabilities{SupportedProtocols: native}
 			store := &storagemocks.MockStorage{}
 			store.On("ListCluster", mock.Anything).Return([]v1.Cluster{cluster}, nil)
@@ -118,9 +114,6 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 			ref, err := k.resolveEndpointRef("team/a", "model?name")
 			require.NoError(t, err)
 			want := []string{v1.ProtocolOpenAIChat}
-			if tc.kind == v1.KubernetesClusterType {
-				want = native
-			}
 			require.Equal(t, want, target.protocols)
 			require.Equal(t, want, ref.protocols)
 			assert.Equal(t, "http", ref.address.Scheme)
@@ -130,11 +123,9 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 			serveURL, err := utils.FormatServiceURL(&cluster, endpoint)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantURL, serveURL)
-			if tc.kind == v1.SSHClusterType {
-				capabilities.SupportedProtocols = []string{v1.ProtocolOpenAIResponses}
-				_, err := k.resolveEndpointTarget(endpoint)
-				require.ErrorIs(t, err, ErrIncompatibleProtocols)
-			}
+			capabilities.SupportedProtocols = []string{v1.ProtocolOpenAIResponses}
+			_, err = k.resolveEndpointTarget(endpoint)
+			require.ErrorIs(t, err, ErrIncompatibleProtocols)
 			store.AssertExpectations(t)
 		})
 	}
