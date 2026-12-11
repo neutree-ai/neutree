@@ -141,6 +141,7 @@ func (x *exchange) record() Record {
 	if len(x.Policy) > 0 {
 		ai["policy"] = x.Policy
 	}
+
 	if x.Status == 200 && x.Consumer != "" && x.Usage != nil && x.Usage.Total > 0 {
 		ai["statistics"] = Record{
 			"meta":  Record{"request_model": x.Model, "response_model": x.ResponseModel, "message_id": x.MessageID},

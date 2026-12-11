@@ -3,10 +3,11 @@ package proxy
 import (
 	"flag"
 	"fmt"
-	"github.com/neutree-ai/neutree/internal/icp/callout"
 	"io"
 	"math"
 	"time"
+
+	"github.com/neutree-ai/neutree/internal/icp/callout"
 )
 
 const (
@@ -60,6 +61,7 @@ func ParseOptions(args []string) (Options, error) {
 
 	f.IntVar(&o.CalloutMaxStreams, "callout-max-inspected-streams", 256, "maximum active callout streams")
 	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 1024, "maximum queued audit records")
+
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
@@ -93,14 +95,9 @@ func ParseOptions(args []string) (Options, error) {
 	if o.Port < 0 || o.Port > 65535 || o.Connections < 0 || o.Connections > 65535 {
 		return o, fmt.Errorf("port and connection limit must be in [0, 65535]")
 	}
-	if err := (callout.NetworkOptions{AllowCIDRs: splitCSV(o.CalloutAllowCIDRs), DenyCIDRs: splitCSV(o.CalloutDenyCIDRs)}).Validate(); err != nil {
+
+	if err := o.validateCallout(); err != nil {
 		return o, err
-	}
-	if o.CalloutMaxStreams <= 0 || o.VectorQueueSize <= 0 {
-		return o, fmt.Errorf("stream and audit queue limits must be positive")
-	}
-	if o.CalloutMaxInflightTotal <= 0 || o.CalloutMaxInflightTotal > 4096 {
-		return o, fmt.Errorf("invalid callout concurrency")
 	}
 
 	if o.Mode == Front {
@@ -136,4 +133,27 @@ func ParseOptions(args []string) (Options, error) {
 	}
 
 	return o, nil
+}
+
+func (o Options) calloutNetwork() callout.NetworkOptions {
+	return callout.NetworkOptions{
+		AllowCIDRs: splitCSV(o.CalloutAllowCIDRs), DenyCIDRs: splitCSV(o.CalloutDenyCIDRs),
+		AllowHTTPHosts: splitCSV(o.CalloutAllowHTTPHosts), MaxInflightTotal: o.CalloutMaxInflightTotal,
+	}
+}
+
+func (o Options) validateCallout() error {
+	if err := o.calloutNetwork().Validate(); err != nil {
+		return err
+	}
+
+	if o.CalloutMaxStreams <= 0 || o.VectorQueueSize <= 0 {
+		return fmt.Errorf("stream and audit queue limits must be positive")
+	}
+
+	if o.CalloutMaxInflightTotal <= 0 || o.CalloutMaxInflightTotal > 4096 {
+		return fmt.Errorf("invalid callout concurrency")
+	}
+
+	return nil
 }

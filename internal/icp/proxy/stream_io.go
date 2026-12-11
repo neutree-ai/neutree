@@ -35,20 +35,25 @@ func (h *streamHeartbeat) resetFlush() {
 	if h.nextFlush == nil {
 		return
 	}
+
 	deadline := h.nextFlush()
 	if deadline.IsZero() {
 		if h.flushTimer != nil {
 			h.flushTimer.Stop()
 		}
+
 		h.flushTick = nil
+
 		return
 	}
+
 	delay := time.Until(deadline)
 	if h.flushTimer == nil {
 		h.flushTimer = time.NewTimer(delay)
 	} else {
 		h.flushTimer.Reset(delay)
 	}
+
 	h.flushTick = h.flushTimer.C
 }
 func (h *streamHeartbeat) stop() {
@@ -56,6 +61,7 @@ func (h *streamHeartbeat) stop() {
 		h.timer.Stop()
 		h.tick = nil
 	}
+
 	if h.flushTimer != nil {
 		h.flushTimer.Stop()
 		h.flushTick = nil
@@ -123,6 +129,7 @@ func (h *streamHeartbeat) scan(w http.ResponseWriter, reader *protocol.FrameRead
 			if err := consume(r.frame); err != nil {
 				return err
 			}
+
 			h.resetFlush()
 		case <-h.tick:
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
@@ -140,6 +147,7 @@ func (h *streamHeartbeat) scan(w http.ResponseWriter, reader *protocol.FrameRead
 					return err
 				}
 			}
+
 			h.resetFlush()
 		}
 	}

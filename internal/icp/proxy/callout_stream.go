@@ -11,6 +11,7 @@ import (
 
 	"github.com/neutree-ai/neutree/internal/icp/callout"
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 // Each stage owns its FIFO. A later block can receive approval first but
@@ -49,20 +50,29 @@ type streamCallout struct {
 }
 
 func newStreamCallout(h *policyHook, budget *streamBudget) *streamCallout {
-	s := &streamCallout{policyHook: h, budget: budget, blocks: map[int]*streamBlock{}, size: h.item.WindowBytes, limit: h.item.MaxBufferBytes, tailBytes: h.item.ContextTailBytes, wait: time.Duration(h.item.WindowMaxWaitMS) * time.Millisecond}
+	s := &streamCallout{
+		policyHook: h, budget: budget, blocks: map[int]*streamBlock{},
+		size: h.item.WindowBytes, limit: h.item.MaxBufferBytes, tailBytes: h.item.ContextTailBytes,
+		wait: time.Duration(h.item.WindowMaxWaitMS) * time.Millisecond,
+	}
 	if s.size == 0 {
 		s.size = 512
 	}
+
 	if s.limit == 0 {
 		s.limit = 64 << 10
 	}
+
 	if s.tailBytes == 0 {
 		s.tailBytes = 256
 	}
+
 	if s.wait == 0 {
 		s.wait = 250 * time.Millisecond
 	}
+
 	budget.limit = max(budget.limit, s.limit)
+
 	return s
 }
 
@@ -79,66 +89,83 @@ func (s *streamCallout) exceeds(delta int) bool {
 
 func (s *streamCallout) overflow(emit func(protocol.Event) error) error {
 	s.rc.CalloutHit = true
-	if s.item.FailMode != "open" {
+	if s.item.FailMode != state.FailOpen {
 		s.audit("error_close", "", nil)
 		return policyFailure(502, "policy_buffer_limit", "stream window exceeds policy limits")
 	}
-	s.audit("error_open", "", nil)
+
+	s.audit(outcomeErrorOpen, "", nil)
+
 	s.disabled = true
 	for _, e := range s.queue {
-		if !e.ready && e.event.Block.Kind != "tool_use" {
+		if !e.ready && e.event.Block.Kind != blockToolUse {
 			e.output += e.pending
 			e.pending = ""
 		}
+
 		e.ready = true
 	}
+
 	for index := range s.blocks {
 		s.dropBlock(index)
 	}
+
 	return s.drain(emit)
 }
 func (s *streamCallout) OnStreamEvent(ev *protocol.Event, emit func(protocol.Event) error) error {
 	if s.disabled {
 		return emit(*ev)
 	}
-	block := ev.Kind == "block" && s.inspects(ev.Block.Kind)
-	if !block && ev.Kind != "block_end" && len(s.queue) == 0 {
+
+	block := ev.Kind == eventBlock && s.inspects(ev.Block.Kind)
+	if !block && ev.Kind != eventBlockEnd && len(s.queue) == 0 {
 		return emit(*ev)
 	}
+
 	e := &streamEntry{event: *ev, ready: !block}
 	s.queue = append(s.queue, e)
+
 	b := s.blocks[ev.Index]
 	if block {
 		if b == nil {
 			b = &streamBlock{kind: ev.Block.Kind}
 			s.blocks[ev.Index] = b
 		}
+
 		if ev.Block.Name != "" {
 			s.charge(len(ev.Block.Name) - len(b.name))
 			b.name = ev.Block.Name
 		}
+
 		e.pending = ev.Block.Text
 		e.event.Block.Text = ""
-		if b.kind != "tool_use" && e.pending == "" {
+
+		if b.kind != blockToolUse && e.pending == "" {
 			e.ready = true
 		}
 	}
+
 	s.charge(e.bytes())
+
 	if len(s.queue) > 1024 || len(s.blocks) > 64 || s.exceeds(0) {
 		return s.overflow(emit)
 	}
-	if b != nil && (block || ev.Kind == "block_end") {
-		final := ev.Kind == "block_end"
+
+	if b != nil && (block || ev.Kind == eventBlockEnd) {
+		final := ev.Kind == eventBlockEnd
 		if err := s.release(ev.Index, b, final, false); err != nil {
 			if err == errWindowLimit {
 				return s.overflow(emit)
 			}
+
 			return err
 		}
+
 		if final {
 			s.dropBlock(ev.Index)
 		}
 	}
+
 	return s.drain(emit)
 }
 func (s *streamCallout) dropBlock(index int) {
@@ -153,10 +180,12 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 		if !e.ready && e.output == "" {
 			break
 		}
+
 		ev := e.event
-		if ev.Kind == "block" && s.inspects(ev.Block.Kind) && ev.Block.Kind != "tool_use" {
+		if ev.Kind == eventBlock && s.inspects(ev.Block.Kind) && ev.Block.Kind != blockToolUse {
 			ev.Block.Text = e.output
 		}
+
 		if e.ready {
 			s.charge(-e.bytes())
 			s.queue[0] = nil
@@ -165,126 +194,170 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 			s.charge(-len(e.output))
 			e.output = ""
 		}
+
 		if err := emit(ev); err != nil {
 			return err
 		}
+
 		if !e.ready {
 			break
 		}
 	}
+
 	return nil
 }
 func (s *streamCallout) release(index int, b *streamBlock, final, timed bool) error {
 	var buf strings.Builder
+
 	for _, e := range s.queue {
 		if !e.ready && e.event.Index == index {
-			if b.kind == "tool_use" {
+			if b.kind == blockToolUse {
 				buf.Write(e.event.Block.Data)
 			} else {
 				buf.WriteString(e.pending)
 			}
 		}
 	}
+
 	pending := buf.String()
-	if b.kind == "tool_use" {
+
+	if b.kind == blockToolUse {
 		if !final {
 			return nil
 		}
+
 		if pending == "" {
 			pending = "{}"
 		}
+
 		if !json.Valid([]byte(pending)) {
 			return policyFailure(502, "policy_invalid_tool", "incomplete tool arguments")
 		}
 	}
+
 	for {
-		n := len(pending)
-		if b.kind != "tool_use" {
-			available := n
-			if !final {
-				available -= s.item.HoldbackBytes
-			}
-			part := callout.Prefix(pending, min(s.size, available))
-			if !final && (len(part) == 0 || !timed && available < s.size) {
-				if len(part) > 0 && b.due.IsZero() {
-					b.due = time.Now().Add(s.wait)
-				}
-				if len(part) == 0 {
-					b.due = time.Time{}
-				}
-				return nil
-			}
-			n = len(part)
+		n, ready := s.windowLength(b, pending, final, timed)
+		if !ready {
+			return nil
 		}
+
 		text := pending[:n]
 		last := final && n == len(pending)
 		ahead := callout.Prefix(pending[n:], s.item.HoldbackBytes)
-		window := Record{"block_type": b.kind, "block_index": index, "window_index": b.index, "is_final": last, "context_tail": b.tail, "text": text, "lookahead": ahead}
-		if b.kind == "tool_use" {
+
+		window := Record{"block_type": b.kind, "block_index": index, "window_index": b.index, "is_final": last, "context_tail": b.tail, blockText: text, "lookahead": ahead}
+		if b.kind == blockToolUse {
 			window["name"] = b.name
 			window["arguments"] = text
 		}
+
 		replacement := text
+
 		err := s.decide(callout.Request{"model": s.rc.Model, "window": window}, func(m map[string]json.RawMessage) error {
-			if raw := m["text"]; raw != nil {
+			if raw := m[blockText]; raw != nil {
 				var value *string
-				if n == 0 || b.kind != "text" && b.kind != "refusal" || json.Unmarshal(raw, &value) != nil || value == nil {
+				if n == 0 || b.kind != blockText && b.kind != blockRefusal || json.Unmarshal(raw, &value) != nil || value == nil {
 					return callout.ErrUnavailable
 				}
+
 				replacement = *value
 			}
+
 			return nil
 		})
 		if err != nil {
 			return err
 		}
+
 		tail := b.tail
-		if !last && b.kind != "tool_use" {
+		if !last && b.kind != blockToolUse {
 			tail = utf8Tail(tail+text, s.tailBytes)
 		}
+
 		delta := len(tail) - len(b.tail) + len(replacement) - n
 		if s.exceeds(delta) {
 			return errWindowLimit
 		}
+
 		s.charge(delta)
+
 		b.tail = tail
-		left := n
-		for _, e := range s.queue {
-			if e.ready || e.event.Index != index {
-				continue
-			}
-			if b.kind == "tool_use" {
-				e.ready = true
-				e.pending = ""
-				continue
-			}
-			if left == 0 {
-				break
-			}
-			take := min(left, len(e.pending))
-			left -= take
-			output := replacement
-			if left != 0 {
-				output = callout.Prefix(replacement, take)
-			}
-			e.output += output
-			replacement = replacement[len(output):]
-			e.pending = e.pending[take:]
-			e.ready = e.pending == ""
-		}
+		s.approveEntries(index, b.kind, n, replacement)
+
 		b.index++
 		b.due = time.Time{}
+
 		pending = pending[n:]
 		if last || pending == "" {
 			return nil
 		}
 	}
 }
+func (s *streamCallout) windowLength(b *streamBlock, pending string, final, timed bool) (int, bool) {
+	n := len(pending)
+	if b.kind != blockToolUse {
+		available := n
+		if !final {
+			available -= s.item.HoldbackBytes
+		}
+
+		part := callout.Prefix(pending, min(s.size, available))
+		if !final && (len(part) == 0 || !timed && available < s.size) {
+			if len(part) > 0 && b.due.IsZero() {
+				b.due = time.Now().Add(s.wait)
+			}
+
+			if len(part) == 0 {
+				b.due = time.Time{}
+			}
+
+			return 0, false
+		}
+
+		n = len(part)
+	}
+
+	return n, true
+}
+
+func (s *streamCallout) approveEntries(index int, kind string, left int, replacement string) {
+	for _, e := range s.queue {
+		if e.ready || e.event.Index != index {
+			continue
+		}
+
+		if kind == blockToolUse {
+			e.ready = true
+			e.pending = ""
+
+			continue
+		}
+
+		if left == 0 {
+			break
+		}
+
+		take := min(left, len(e.pending))
+		left -= take
+		output := replacement
+
+		if left != 0 {
+			output = callout.Prefix(replacement, take)
+		}
+
+		e.output += output
+		replacement = replacement[len(output):]
+		e.pending = e.pending[take:]
+		e.ready = e.pending == ""
+	}
+}
+
 func utf8Tail(s string, n int) string {
 	i := max(0, len(s)-n)
 	for i < len(s) && !utf8.RuneStart(s[i]) {
 		i++
 	}
+
 	return strings.Clone(s[i:])
 }
 func (s *streamCallout) FlushDeadline() time.Time {
@@ -294,6 +367,7 @@ func (s *streamCallout) FlushDeadline() time.Time {
 			earliest = b.due
 		}
 	}
+
 	return earliest
 }
 func (s *streamCallout) flush(final bool, emit func(protocol.Event) error) error {
@@ -304,6 +378,7 @@ func (s *streamCallout) flush(final bool, emit func(protocol.Event) error) error
 			order = append(order, e.event.Index)
 		}
 	}
+
 	if final {
 		for _, i := range slices.Sorted(maps.Keys(s.blocks)) {
 			if !slices.Contains(order, i) {
@@ -311,6 +386,7 @@ func (s *streamCallout) flush(final bool, emit func(protocol.Event) error) error
 			}
 		}
 	}
+
 	for _, i := range order {
 		b := s.blocks[i]
 		if final || !b.due.IsZero() && !time.Now().Before(b.due) {
@@ -318,15 +394,18 @@ func (s *streamCallout) flush(final bool, emit func(protocol.Event) error) error
 				if err == errWindowLimit {
 					return s.overflow(emit)
 				}
+
 				return err
 			}
 		}
 	}
+
 	if final {
 		for index := range s.blocks {
 			s.dropBlock(index)
 		}
 	}
+
 	return s.drain(emit)
 }
 func (s *streamCallout) OnStreamEnd(emit func(protocol.Event) error) error {
