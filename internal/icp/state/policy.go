@@ -12,12 +12,19 @@ import (
 )
 
 const (
+	StageIngress        = "ingress"
+	StageRequest        = "request"
+	StageResponse       = "response"
+	StageResponseStream = "response_stream"
+	InputConversation   = "conversation"
+	FailOpen            = "open"
+
 	PolicyScopeGlobal    = "global"
 	PolicyScopeWorkspace = "workspace:"
 	PolicyScopeRoute     = "route:"
 )
 
-var policyStages = []string{"ingress", "request", "response", "response_stream"}
+var policyStages = []string{StageIngress, StageRequest, StageResponse, StageResponseStream}
 
 // PolicyChain is the complete ordered policy list for one scope. Keeping the
 // list in one delta makes replacement atomic and keeps ordering explicit.
@@ -57,62 +64,89 @@ func ValidatePolicyScope(scope string, chain PolicyChain) error {
 	if !validScope(scope) {
 		return fmt.Errorf("invalid policy scope %q", scope)
 	}
+
 	for _, stage := range policyStages {
 		group := chain.Stage(stage)
 		if len(group) > 4 {
 			return errors.New("policy stage has more than 4 items")
 		}
+
 		seen := map[string]bool{}
+
 		for _, item := range group {
 			if err := item.Validate(); err != nil {
 				return err
 			}
+
 			if err := item.validateStage(stage); err != nil {
 				return fmt.Errorf("policy %s/%s: %w", scope, item.ID, err)
 			}
+
 			if seen[item.ID] {
 				return fmt.Errorf("duplicate policy id %q", item.ID)
 			}
+
 			seen[item.ID] = true
 		}
 	}
+
 	return nil
 }
 
 func (p PolicyItem) validateStage(stage string) error {
 	for _, mutation := range p.AllowMutations {
-		allowed := mutation == "audit_tags" || (stage == "ingress" || stage == "request") && mutation == "set_headers" ||
-			stage == "request" && (mutation == "model" || p.Input == "conversation" && (mutation == "messages" || mutation == "system_prompt_prefix")) ||
-			(stage == "response" || stage == "response_stream") && mutation == "text"
-		if !allowed {
+		if !p.SupportsMutation(stage, mutation) {
 			return fmt.Errorf("unsupported %s mutation %q", stage, mutation)
 		}
 	}
+
 	for _, b := range p.InspectBlocks {
-		if stage != "response" && stage != "response_stream" || b != "text" && b != "thinking" && b != "tool_use" {
+		if stage != StageResponse && stage != StageResponseStream || b != "text" && b != "thinking" && b != "tool_use" {
 			return fmt.Errorf("invalid inspect_blocks entry %q", b)
 		}
 	}
+
 	switch p.Input {
 	case "":
-	case "conversation":
-		if stage == "ingress" {
+	case InputConversation:
+		if stage == StageIngress {
 			return errors.New("ingress only supports metadata")
 		}
 	case "metadata":
-		if stage == "response" || stage == "response_stream" {
+		if stage == StageResponse || stage == StageResponseStream {
 			return errors.New("output requires conversation input")
 		}
 	default:
 		return errors.New("invalid input mode")
 	}
-	if stage == "response_stream" && p.TimeoutMS > 5000 {
+
+	if stage == StageResponseStream && p.TimeoutMS > 5000 {
 		return errors.New("stream window timeout exceeds 5s")
 	}
+
 	if p.WindowBytes != 0 && p.WindowBytes < 4 || p.WindowMaxWaitMS != 0 && p.WindowMaxWaitMS < 10 {
 		return errors.New("stream window too small")
 	}
+
 	return nil
+}
+
+// SupportsMutation defines the stage contract for configured and returned mutations.
+func (p PolicyItem) SupportsMutation(stage, mutation string) bool {
+	switch mutation {
+	case "audit_tags":
+		return true
+	case "set_headers":
+		return stage == StageIngress || stage == StageRequest
+	case "model":
+		return stage == StageRequest
+	case "messages", "system_prompt_prefix":
+		return stage == StageRequest && p.Input == InputConversation
+	case "text":
+		return stage == StageResponse || stage == StageResponseStream
+	default:
+		return false
+	}
 }
 
 func validScope(scope string) bool {
@@ -123,7 +157,8 @@ func validScope(scope string) bool {
 		return validName(strings.TrimPrefix(scope, PolicyScopeWorkspace))
 	case strings.HasPrefix(scope, PolicyScopeRoute):
 		parts := strings.Split(strings.TrimPrefix(scope, PolicyScopeRoute), "/")
-		return len(parts) == 5 && parts[0] == "" && parts[1] == "workspace" && validName(parts[2]) && (parts[3] == "endpoint" || parts[3] == "external-endpoint") && validName(parts[4])
+		return len(parts) == 5 && parts[0] == "" && parts[1] == "workspace" && validName(parts[2]) &&
+			(parts[3] == "endpoint" || parts[3] == "external-endpoint") && validName(parts[4])
 	default:
 		return false
 	}
@@ -133,45 +168,68 @@ func (p PolicyItem) Validate() error {
 	if !validName(p.ID) || len(p.ID) > 64 {
 		return fmt.Errorf("invalid policy id %q", p.ID)
 	}
+
 	u, err := url.Parse(p.URL)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("invalid policy URL")
 	}
-	if net.ParseIP(u.Hostname()) != nil && net.ParseIP(u.Hostname()).IsUnspecified() {
+
+	if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsUnspecified() {
 		return errors.New("policy URL cannot use an unspecified address")
 	}
+
 	if p.FailMode == "" {
 		p.FailMode = "close"
 	}
+
 	if p.RequiresPrincipal {
 		return errors.New("principal-dependent callouts require gateway-managed authentication")
 	}
-	if p.FailMode != "close" && p.FailMode != "open" {
+
+	if p.FailMode != "close" && p.FailMode != FailOpen {
 		return fmt.Errorf("invalid policy fail_mode %q", p.FailMode)
 	}
+
 	if p.OnOversize == "" {
 		p.OnOversize = "reject"
 	}
+
 	if p.OnOversize != "reject" && p.OnOversize != "truncate" {
 		return fmt.Errorf("invalid policy on_oversize %q", p.OnOversize)
 	}
-	if p.TimeoutMS < 0 || p.TimeoutMS > 10000 || p.MaxInflight < 0 || p.MaxInflight > 128 || p.MaxRequestBytes < 0 || p.MaxRequestBytes > 256<<10 {
-		return errors.New("policy limits out of range")
+
+	if err := p.validateLimits(); err != nil {
+		return err
 	}
-	if p.WindowBytes < 0 || p.WindowBytes > 16<<10 || p.HoldbackBytes < 0 || p.HoldbackBytes > 4096 || p.ContextTailBytes < 0 || p.ContextTailBytes > 4096 || p.WindowMaxWaitMS < 0 || p.WindowMaxWaitMS > 2000 || p.MaxBufferBytes < 0 || p.MaxBufferBytes > 256<<10 {
-		return errors.New("policy stream limits out of range")
-	}
-	if len(p.AllowedAuditTagKeys) > 8 || len(p.ForwardHeaders) > 16 || len(p.WriteHeaders) > 8 {
-		return errors.New("policy header or audit key limit exceeded")
-	}
+
 	for _, v := range append(append(slices.Clone(p.AllowMutations), p.InspectBlocks...), p.AllowedAuditTagKeys...) {
 		if strings.TrimSpace(v) == "" || len(v) > 64 || strings.ContainsAny(v, "\r\n") {
 			return fmt.Errorf("invalid policy option %q", v)
 		}
 	}
+
 	if p.CredentialRef != "" && (path.Base(p.CredentialRef) != p.CredentialRef || strings.ContainsAny(p.CredentialRef, "\\\r\n")) {
 		return errors.New("invalid policy credential_ref")
 	}
+
+	return nil
+}
+
+func (p PolicyItem) validateLimits() error {
+	if p.TimeoutMS < 0 || p.TimeoutMS > 10000 || p.MaxInflight < 0 || p.MaxInflight > 128 || p.MaxRequestBytes < 0 || p.MaxRequestBytes > 256<<10 {
+		return errors.New("policy limits out of range")
+	}
+
+	if p.WindowBytes < 0 || p.WindowBytes > 16<<10 ||
+		p.HoldbackBytes < 0 || p.HoldbackBytes > 4096 || p.ContextTailBytes < 0 || p.ContextTailBytes > 4096 ||
+		p.WindowMaxWaitMS < 0 || p.WindowMaxWaitMS > 2000 || p.MaxBufferBytes < 0 || p.MaxBufferBytes > 256<<10 {
+		return errors.New("policy stream limits out of range")
+	}
+
+	if len(p.AllowedAuditTagKeys) > 8 || len(p.ForwardHeaders) > 16 || len(p.WriteHeaders) > 8 {
+		return errors.New("policy header or audit key limit exceeded")
+	}
+
 	return nil
 }
 
@@ -184,6 +242,7 @@ func (c PolicyChain) Clone() PolicyChain {
 	c.Request = clonePolicies(c.Request)
 	c.Response = clonePolicies(c.Response)
 	c.ResponseStream = clonePolicies(c.ResponseStream)
+
 	return c
 }
 
@@ -196,18 +255,19 @@ func clonePolicies(in []PolicyItem) []PolicyItem {
 		out[i].AllowMutations = slices.Clone(out[i].AllowMutations)
 		out[i].AllowedAuditTagKeys = slices.Clone(out[i].AllowedAuditTagKeys)
 	}
+
 	return out
 }
 
 func (c PolicyChain) Stage(stage string) []PolicyItem {
 	switch stage {
-	case "ingress":
+	case StageIngress:
 		return c.Ingress
-	case "request":
+	case StageRequest:
 		return c.Request
-	case "response":
+	case StageResponse:
 		return c.Response
-	case "response_stream":
+	case StageResponseStream:
 		return c.ResponseStream
 	default:
 		return nil

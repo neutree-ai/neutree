@@ -61,8 +61,10 @@ func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
 	if o.CalloutMaxStreams == 0 {
 		o.CalloutMaxStreams = 256
 	}
-	runtime := callout.NewRuntime(callout.NetworkOptions{AllowCIDRs: splitCSV(o.CalloutAllowCIDRs), DenyCIDRs: splitCSV(o.CalloutDenyCIDRs), AllowHTTPHosts: splitCSV(o.CalloutAllowHTTPHosts), MaxInflightTotal: o.CalloutMaxInflightTotal})
+
+	runtime := callout.NewRuntime(o.calloutNetwork())
 	runtime.SetSecretDir(o.CalloutSecretDir)
+
 	return &Server{
 		Options: o, Store: s, Runtime: t, spillSlots: make(chan struct{}, o.MultipartSpillSlots),
 		Observers: protocol.Observers(), Pickers: router.NewRegistry(), Codecs: protocol.Codecs(),
@@ -78,13 +80,16 @@ func splitCSV(value string) []string {
 	if value == "" {
 		return nil
 	}
+
 	parts := strings.Split(value, ",")
 	out := make([]string, 0, len(parts))
+
 	for _, p := range parts {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}
 	}
+
 	return out
 }
 
@@ -177,21 +182,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer done()
 
 	x := exchange{RequestContext: RequestContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()}, started: time.Now(), downstream: r.Context()}
-	x.RequestContext.rewrite = func(fields map[string]json.RawMessage) error {
-		raw, err := json.Marshal(fields)
-		if err != nil {
-			return err
-		}
-		env, err := protocol.Inspect(raw)
-		if err != nil {
-			return err
-		}
-		x.Envelope, x.Model = env, env.Model
-		x.Signals.HasPrefix, x.Signals.PrefixHash = env.HasPrefix, env.PrefixHash
-		x.replay, x.requestIR, x.encodedBody, x.encodedWire = raw, nil, nil, ""
-		x.Request.Header.Set(internal+"Model", x.Model)
-		return nil
-	}
+	x.RequestContext.rewrite = x.rewriteRequest
 	w.Header().Set("X-Request-Id", x.ID)
 
 	if s.Options.Mode == Cluster {
@@ -206,12 +197,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	x.Wire = protocol.Detect(suffix)
 	x.Signals.Endpoint = endpoint
 	x.RouteKey = key
-	if key != "" {
-		parts := strings.Split(key, "/")
-		if len(parts) >= 5 {
-			x.Workspace, x.EndpointType, x.EndpointName = parts[2], parts[3], parts[4]
-		}
+
+	if parts := strings.Split(key, "/"); len(parts) >= 5 {
+		x.Workspace, x.EndpointType, x.EndpointName = parts[2], parts[3], parts[4]
 	}
+
 	media, params, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
 
 	if s.Options.Mode == Front && out.Method == http.MethodPost && key != "" {
@@ -226,11 +216,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		x.fail(w, pathErr)
 		return
 	}
-	plugins := s.Plugins
-	if s.Options.Mode == Front && key != "" && len(x.Config.Policies) > 0 {
-		plugins = append(slices.Clip(plugins), NewCalloutPlugins(x.Config, s.CalloutRuntime, &x.RequestContext, &CalloutMetrics{Requests: &s.CalloutRequests, Errors: &s.CalloutErrors})...)
-	}
-	if err := x.initHooks(plugins); err != nil {
+
+	if err := s.initRequestHooks(&x); err != nil {
 		x.fail(w, err)
 		return
 	}
@@ -278,6 +265,36 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.forward(w, out, &x, path, suffix, key, media, params["boundary"])
+}
+
+func (x *exchange) rewriteRequest(fields map[string]json.RawMessage) error {
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+
+	env, err := protocol.Inspect(raw)
+	if err != nil {
+		return err
+	}
+
+	x.Envelope, x.Model = env, env.Model
+	x.Signals.HasPrefix, x.Signals.PrefixHash = env.HasPrefix, env.PrefixHash
+	x.replay, x.requestIR, x.encodedBody, x.encodedWire = raw, nil, nil, ""
+	x.Request.Header.Set(internal+"Model", x.Model)
+
+	return nil
+}
+
+func (s *Server) initRequestHooks(x *exchange) error {
+	plugins := s.Plugins
+
+	if s.Options.Mode == Front && x.RouteKey != "" && len(x.Config.Policies) > 0 {
+		metrics := &CalloutMetrics{Requests: &s.CalloutRequests, Errors: &s.CalloutErrors}
+		plugins = append(slices.Clip(plugins), NewCalloutPlugins(x.Config, s.CalloutRuntime, &x.RequestContext, metrics)...)
+	}
+
+	return x.initHooks(plugins)
 }
 
 func requestRoute(mode, path string) (suffix, key, endpoint string, err error) {

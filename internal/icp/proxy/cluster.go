@@ -46,14 +46,18 @@ func (s *Server) metrics(w http.ResponseWriter) {
 			fmt.Fprintf(w, "router:%s{%s} %g\n", name, s.labels, s.values[i])
 		}
 	}
+
 	if s.Options.Mode != Front {
 		return
 	}
+
 	fmt.Fprintf(w, "# TYPE neutree_callout_inspected_streams gauge\nneutree_callout_inspected_streams %d\n", len(s.streamSlots))
 	fmt.Fprintf(w, "# TYPE neutree_callout_inflight gauge\nneutree_callout_inflight %d\n", s.CalloutRuntime.Inflight())
+
 	if v, ok := s.Sink.(*VectorSink); ok {
 		fmt.Fprintf(w, "neutree_vector_dropped_total %d\nneutree_vector_failed_total %d\n", v.Dropped.Load(), v.Failed.Load())
 	}
+
 	fmt.Fprintf(w, "# TYPE neutree_callout_requests_total counter\nneutree_callout_requests_total %d\n", s.CalloutRequests.Load())
 	fmt.Fprintf(w, "# TYPE neutree_callout_errors_total counter\nneutree_callout_errors_total %d\n", s.CalloutErrors.Load())
 }

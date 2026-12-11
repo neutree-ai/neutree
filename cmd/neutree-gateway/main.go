@@ -28,8 +28,10 @@ func run(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
+
 	defer signal.Stop(hup)
 
 	background, cancel := context.WithCancel(context.Background())
@@ -121,6 +123,7 @@ func configSource(opts proxy.Options, signals ...<-chan os.Signal) event.Source 
 	if len(signals) > 0 {
 		hup = signals[0]
 	}
+
 	base := source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}, Reload: hup}
 	if opts.PGDSN != "" {
 		return source.PGDeltaSource{DSN: opts.PGDSN, Base: base}

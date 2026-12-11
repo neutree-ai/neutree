@@ -22,15 +22,18 @@ func (o NetworkOptions) Validate() error {
 			}
 		}
 	}
+
 	return nil
 }
 func restrictedDialer(o NetworkOptions) func(context.Context, string, string) (net.Conn, error) {
 	parse := func(ss []string) []netip.Prefix {
 		var out []netip.Prefix
+
 		for _, v := range ss {
 			p, _ := netip.ParsePrefix(v)
 			out = append(out, p)
 		}
+
 		return out
 	}
 	allow, deny := parse(o.AllowCIDRs), parse(o.DenyCIDRs)
@@ -40,34 +43,42 @@ func restrictedDialer(o NetworkOptions) func(context.Context, string, string) (n
 				return true
 			}
 		}
+
 		return false
 	}
 	dialer := net.Dialer{Timeout: 500 * time.Millisecond}
+
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, err
 		}
+
 		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		if err != nil {
 			return nil, err
 		}
+
 		for _, ip := range ips {
 			ip = ip.Unmap()
 			if !ip.IsGlobalUnicast() || ip.Zone() != "" || matches(ip, deny) || len(allow) > 0 && !matches(ip, allow) {
 				return nil, errors.New("restricted callout address")
 			}
 		}
+
 		for _, ip := range ips {
 			var conn net.Conn
+
 			conn, err = dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
 			if err == nil {
 				return conn, nil
 			}
 		}
+
 		if err == nil {
 			return nil, errors.New("empty DNS answer")
 		}
+
 		return nil, err
 	}
 }

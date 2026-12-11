@@ -173,20 +173,26 @@ func (c *ConfigSnapshot) Fold(e event.Event) error {
 		if c.Policies == nil {
 			c.Policies = make(map[string]PolicyChain)
 		}
+
 		if e.Kind == PolicyDelete {
 			if !validScope(e.Key) {
 				return fmt.Errorf("invalid policy scope %q", e.Key)
 			}
+
 			delete(c.Policies, e.Key)
+
 			return nil
 		}
+
 		policy, ok := e.Value.(PolicyChain)
 		if !ok {
 			return errors.New("expected policy")
 		}
+
 		if err := ValidatePolicyScope(e.Key, policy); err != nil {
 			return err
 		}
+
 		c.Policies[e.Key] = policy.Clone()
 	default:
 		return fmt.Errorf("unknown config event %q", e.Kind)
@@ -225,6 +231,7 @@ func (s *Store) Apply(e event.Event) error {
 
 			cfg.Routes[k] = r
 		}
+
 		for key, policy := range cfg.Policies {
 			if err := ValidatePolicyScope(key, policy); err != nil {
 				return err

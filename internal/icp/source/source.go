@@ -43,9 +43,11 @@ func (s StaticConfigSource) Run(ctx context.Context, emit event.Emit) error {
 	if err := emit(ctx, state.ConfigReplaceEvent(cfg)); err != nil {
 		return err
 	}
+
 	if s.Reload == nil {
 		return nil
 	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -54,11 +56,13 @@ func (s StaticConfigSource) Run(ctx context.Context, emit event.Emit) error {
 			if !ok {
 				return nil
 			}
+
 			next, err := s.load()
 			if err != nil {
 				slog.Error("rejecting gateway file reload", "error", err)
 				continue
 			}
+
 			if err := emit(ctx, state.ConfigReplaceEvent(next)); err != nil {
 				return err
 			}
