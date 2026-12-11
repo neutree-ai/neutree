@@ -188,11 +188,12 @@ jobs:
           PACKAGE_ARCH: ${{ steps.package.outputs.package_arch }}
           ENGINE_PACKAGE_FILE_SERVER_URL: ${{ secrets.ENGINE_PACKAGE_FILE_SERVER_URL }}
           QUICK_START_FILE_SERVER_URL: ${{ secrets.QUICK_START_FILE_SERVER_URL }}
+          PLATFORM_RELEASE_VERSION: v1.4.0
         run: |
           set -euo pipefail
           python3 scripts/quick-start/package-metadata.py \
             --kind engine --engine-name "$ENGINE" \
-            --source-version "$MANIFEST_VERSION" --arches "$PACKAGE_ARCH" \
+            --source-version "$MANIFEST_VERSION" --release-version "$PLATFORM_RELEASE_VERSION" --arches "$PACKAGE_ARCH" \
             --source-url "$ENGINE_PACKAGE_FILE_SERVER_URL" \
             --server-url "$QUICK_START_FILE_SERVER_URL"
 

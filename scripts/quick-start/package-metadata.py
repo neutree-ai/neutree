@@ -14,9 +14,6 @@ from urllib.request import build_opener, HTTPRedirectHandler, Request
 import uuid
 import xml.etree.ElementTree as ET
 
-# Release association for independently published Cluster/Engine materials.
-PLATFORM_RELEASE_VERSION = 'v1.4.0'
-
 TOKEN = re.compile(r'[A-Za-z0-9_.+-]+\Z')
 VERSION = re.compile(r'[A-Za-z0-9_.:+-]+\Z')
 
@@ -170,17 +167,10 @@ class Metadata:
         check(VERSION.fullmatch(row['version']), 'Invalid package version')
         check(row['arch'] in {'amd64', 'arm64'}, 'Invalid package architecture')
         if row['kind'] in {'cli', 'controlplane'}:
-            check(row.get('edition') in {'community', 'enterprise'}, 'Missing or invalid edition')
-            check(row.get('vendor') in {'smtx', 'arcfra'} and (row['edition'] != 'community' or row['vendor'] == 'smtx'), 'Invalid edition/vendor combination')
             check(re.fullmatch(r'v[0-9][A-Za-z0-9_.+-]*', row['version']), 'Invalid control-plane release version')
             platform = release_version(row['version'])
             if row['kind'] == 'controlplane':
                 check(row.get('release_version') == platform, 'Control-plane release association differs from version')
-            directory = 'community' if row['edition'] == 'community' else 'enterprise-' + row['vendor']
-            parts = row['path'].split('/')
-            check(len(parts) >= 4 and parts[-4] == 'controlplane' and parts[-3] == directory and parts[-2] == row['version'], 'CP/CLI path does not match its vendor/version')
-        else:
-            check('edition' not in row and 'vendor' not in row, 'Shared packages must not declare edition/vendor')
         if row['kind'] == 'engine': check('name' in row, 'Engine requires its API resource name')
         if row['kind'] in {'controlplane', 'cluster', 'engine'}:
             check(type(row.get('release_version')) is str and row['release_version'] == release_version(row['release_version']), 'Material requires its platform release')
@@ -191,7 +181,7 @@ class Metadata:
         else:
             check('cluster_type' not in row and 'accelerator' not in row, 'Unexpected cluster identity fields')
 
-    def select(self, edition, baseline, vendor='smtx'):
+    def select(self, edition, baseline, vendor):
         """Select paired CP/CLI files and only their release's shared materials."""
         key = (edition, vendor, baseline)
         check(key in self.contexts, 'Requested edition/vendor/version is missing')
@@ -211,12 +201,12 @@ class Metadata:
         return (json.dumps({'schema_version': 1, 'packages': self.packages}, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
 
 
-def merge_metadata(current, additions, baseline=None, edition='enterprise', vendor='smtx'):
+def merge_metadata(current, additions, baseline, edition, vendor):
     """Replace only current release mappings, preserving frozen files and other releases."""
-    additions = [material_row(row, baseline or current.baseline) if row['kind'] in {'cluster','engine'} and 'release_version' not in row else dict(row) for row in additions]
+    additions = [material_row(row, baseline) if row['kind'] in {'cluster','engine'} and 'release_version' not in row else dict(row) for row in additions]
     cp_rows = [row for row in additions if row['kind'] in {'cli', 'controlplane'}]
     if cp_rows:
-        check(baseline and edition in {'community', 'enterprise'}, 'CP registration requires edition and version')
+        check(baseline is not None, 'CP registration requires its exact version')
         for row in cp_rows:
             row.setdefault('edition', edition); row.setdefault('vendor', vendor); row.setdefault('version', baseline)
             if row['kind'] == 'controlplane': row.setdefault('release_version', release_version(baseline))
@@ -244,7 +234,7 @@ def merge_metadata(current, additions, baseline=None, edition='enterprise', vend
             old_order = (material_version(previous['version']), package_patch(previous['version']))
             new_order = (material_version(row['version']), package_patch(row['version']))
             if row['kind']=='cluster':
-                order = lambda v: upgrade_order(material_version(v) + '-community') + (package_patch(v),)
+                order = lambda v: upgrade_order(material_version(v)) + (package_patch(v),)
                 old_order,new_order=order(previous['version']),order(row['version'])
             if new_order < old_order: continue
             if new_order == old_order:
@@ -413,8 +403,8 @@ class WebDAV:
 
 
 def upgrade_order(version):
-    """Order supported CP release tags without accepting arbitrary downgrade sources."""
-    match = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)(?:-(nightly-\d{8}|alpha\.\d+|beta\.\d+|rc\.\d+))?-(enterprise|community)', version)
+    """Order platform versions independently of distribution-specific suffixes."""
+    match = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)(?:-(nightly-\d{8}|alpha\.\d+|beta\.\d+|rc\.\d+))?', version)
     check(match is not None, 'Unsupported upgrade version syntax')
     pre = match[4]
     rank, number = (4, 0) if pre is None else (0, int(pre.split('-')[1])) if pre.startswith('nightly-') else ({'alpha': 1, 'beta': 2, 'rc': 3}[pre.split('.')[0]], int(pre.split('.')[1]))
@@ -454,13 +444,13 @@ def read_metadata_url(url):
     return Metadata.parse(WebDAV(parent).get(unquote(name)))
 
 
-def collect(source, prefix, kind, baseline=None, package_names=None):
+def collect(source, prefix, kind, baseline, package_names=None):
     """Register complete consumable packages; companions stay in the producer directory."""
     safe_path(prefix)
     if kind == 'controlplane':
         check(baseline is not None, 'Control-plane publication requires its exact version')
-    else:
-        baseline = PLATFORM_RELEASE_VERSION
+    elif kind in {'cluster', 'engine'}:
+        check(baseline is not None, 'Independent material publication requires its platform release')
     files, rows = source.list(), []
     summed = set()
     if 'SHA256SUMS' in files:
@@ -531,7 +521,7 @@ def collect(source, prefix, kind, baseline=None, package_names=None):
     return rows
 
 
-def publish(client, additions, baseline=None, edition='enterprise', freeze_prefix=None, vendor='smtx'):
+def publish(client, additions, baseline, edition, freeze_prefix, vendor):
     """Merge the producer's delta and freeze the same bytes, preserving prior releases."""
     with client.locked():
         existing = client.get('packageMetadata.json', missing=True)
@@ -558,45 +548,37 @@ def publish(client, additions, baseline=None, edition='enterprise', freeze_prefi
 
 def update_release(args):
     """Resolve the completed producer outputs, update inventory and freeze CP metadata."""
-    check((args.edition, args.vendor) in {('enterprise', 'smtx'), ('enterprise', 'arcfra'), ('community', 'smtx')}, 'Unsupported package edition/vendor')
     check(args.source_version and TOKEN.fullmatch(args.source_version), 'An exact published source version is required')
     client = WebDAV(args.server_url)
     version, kind = args.source_version, args.kind
     check(kind in {'controlplane', 'cluster', 'engine', 'tools'}, 'A package kind is required')
     source_url = args.source_url
-    if not source_url:
-        if kind == 'controlplane':
-            check((version.endswith('-community')) == (args.edition == 'community'), 'Control-plane version does not match edition')
-            directory = 'community' if args.edition == 'community' else 'enterprise-' + args.vendor
-            check(args.controlplane_url, 'Control-plane artifact URL is required')
-            source_url = args.controlplane_url.rstrip('/') + '/' + directory + '/' + version
-        elif kind == 'cluster':
-            check(args.cluster_url, 'Cluster artifact URL is required')
-            source_url = args.cluster_url.rstrip('/') + '/' + version
-        elif kind == 'engine':
-            source_url = args.engine_url
-        else:
-            source_url = args.server_url
+    if kind == 'controlplane':
+        check(args.public_artifact_url, 'Control-plane publication output requires a public artifact URL')
+    elif kind in {'cluster', 'engine'}:
+        check(args.release_version, 'Independent material publication requires an explicit platform release')
     source = WebDAV(source_url)
     artifact = artifact_client(client)
     root, origin = urlsplit(artifact.root), urlsplit(source.root)
     parent = root.path.rstrip('/') + '/'
     check(root.netloc == origin.netloc and origin.path.startswith(parent), 'Package URLs must share the artifact root')
     prefix = safe_path(unquote(origin.path[len(parent):]))
-    baseline = version if kind == 'controlplane' else None
+    baseline = version if kind == 'controlplane' else args.release_version
     expected = None
     if kind in {'engine', 'tools'}:
+        check(args.arches, 'An explicit architecture selection is required')
         arches = args.arches.split()
         check(arches and set(arches) <= {'amd64', 'arm64'}, 'Select amd64 and/or arm64')
         if kind == 'tools':
             expected = {f'quick-start-tools-{version}-{arch}.tar' for arch in arches}
         else:
-            check(TOKEN.fullmatch(args.engine_name), 'An engine name is required')
+            check(args.engine_name and TOKEN.fullmatch(args.engine_name), 'An engine name is required')
             full_version = version + ('-' + args.patch_suffix if args.patch_suffix else '')
             versions = [full_version + '-' + ('ascend-' + suffix if suffix in {'310p', '910b', '910c'} else suffix)
-                        for suffix in args.engine_suffixes.split()] or [full_version]
+                        for suffix in (args.engine_suffixes.split() if args.engine_suffixes else [])] or [full_version]
             expected = {f'{args.engine_name}-{item}-{arch}.tar.gz' for item in versions for arch in arches}
     elif kind == 'cluster':
+        check(args.cluster_targets, 'An explicit cluster build matrix is required')
         targets = json.loads(args.cluster_targets)['include']
         expected = {f"neutree-cluster-{row['cluster_type']}-{row['accelerator']}-{version}-{row['arch']}.tar.gz" for row in targets}
     additions = collect(source, prefix, kind, baseline, package_names=expected)
@@ -606,29 +588,27 @@ def update_release(args):
     publish(client, additions, baseline, edition=args.edition, vendor=args.vendor, freeze_prefix=freeze)
     if os.environ.get('GITHUB_OUTPUT'):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-            output.write('neutree_version=' + (baseline or '') + '\n')
+            output.write('neutree_version=' + (version if kind == 'controlplane' else '') + '\n')
             output.write('metadata_url=' + (args.public_artifact_url.rstrip('/') + '/' + freeze + '/packageMetadata.json' if freeze else '') + '\n')
     print('Updated packageMetadata.json')
 
 
 def main():
-    """Accept producer parameters directly or through the workflow environment."""
+    """Accept explicit producer inputs without deployment-specific configuration defaults."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--kind', choices=['controlplane', 'cluster', 'engine', 'tools'], default=os.environ.get('KIND'))
-    parser.add_argument('--source-version', default=os.environ.get('SOURCE_VERSION'))
-    parser.add_argument('--edition', choices=['community', 'enterprise'], default=os.environ.get('PACKAGE_EDITION', 'enterprise'))
-    parser.add_argument('--vendor', choices=['smtx', 'arcfra'], default=os.environ.get('PACKAGE_VENDOR', 'smtx'))
-    parser.add_argument('--server-url', default=os.environ.get('QUICK_START_FILE_SERVER_URL'))
-    parser.add_argument('--source-url', default=os.environ.get('PACKAGE_SOURCE_URL'))
-    parser.add_argument('--controlplane-url', default=os.environ.get('CONTROLPLANE_URL'))
-    parser.add_argument('--cluster-url', default=os.environ.get('CLUSTER_URL'))
-    parser.add_argument('--engine-url', default=os.environ.get('ENGINE_URL'))
-    parser.add_argument('--public-artifact-url', default=os.environ.get('PUBLIC_ARTIFACT_URL', 'http://file.smtx.io/neutree/artifacts'))
-    parser.add_argument('--engine-name', default=os.environ.get('ENGINE_NAME', 'vllm'))
-    parser.add_argument('--engine-suffixes', default=os.environ.get('ENGINE_SUFFIXES', ''))
-    parser.add_argument('--patch-suffix', default=os.environ.get('PATCH_SUFFIX', ''))
-    parser.add_argument('--arches', default=os.environ.get('ARCHES', 'amd64 arm64'))
-    parser.add_argument('--cluster-targets', default=os.environ.get('CLUSTER_TARGETS', ''))
+    parser.add_argument('--kind', choices=['controlplane', 'cluster', 'engine', 'tools'], required=True)
+    parser.add_argument('--source-version', required=True)
+    parser.add_argument('--release-version', help='Platform release owning independent Cluster/Engine materials')
+    parser.add_argument('--edition')
+    parser.add_argument('--vendor')
+    parser.add_argument('--server-url', required=True)
+    parser.add_argument('--source-url', required=True)
+    parser.add_argument('--public-artifact-url')
+    parser.add_argument('--engine-name')
+    parser.add_argument('--engine-suffixes')
+    parser.add_argument('--patch-suffix')
+    parser.add_argument('--arches')
+    parser.add_argument('--cluster-targets')
     update_release(parser.parse_args())
 
 
