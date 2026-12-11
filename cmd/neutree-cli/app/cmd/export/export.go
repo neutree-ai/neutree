@@ -30,6 +30,7 @@ func NewExportCmd() *cobra.Command {
 
 	cmd.AddCommand(newAccessLogCmd())
 	cmd.AddCommand(newModelUsageCmd())
+	cmd.AddCommand(newCostCmd())
 
 	return cmd
 }
