@@ -1,16 +1,25 @@
 package gateway
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"sort"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
+// Both the Kong plugin and the ICP translator consume this compilation.
+type compiledExternalEndpoint struct {
+	endpoint       *v1.ExternalEndpoint
+	kongRoutes     []map[string]interface{}
+	modelProtocols map[string][]string
+}
+
 // compileExternalEndpointModelRoutes resolves the provider references in the
 // control-plane model route spec into the self-contained target records the
 // gateway plugin needs at request time.
-func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []resolvedUpstream) ([]map[string]interface{}, error) {
+func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []resolvedUpstream) (*compiledExternalEndpoint, error) {
 	modelRoutes := ee.Spec.ModelRoutes
 	if len(modelRoutes) == 0 {
 		// Preserve the accepted model_mapping input and its first-available
@@ -47,6 +56,8 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 	seenModels := make(map[string]struct{}, len(modelRoutes))
 	routes := make([]map[string]interface{}, 0, len(modelRoutes))
 
+	modelProtocols := make(map[string][]string)
+
 	for _, route := range modelRoutes {
 		if route.Model == "" {
 			return nil, fmt.Errorf("model route model must not be empty")
@@ -67,6 +78,7 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 		}
 
 		targets := make([]map[string]interface{}, 0, len(route.Targets))
+		var candidates []v1.ExternalEndpointModelRouteTarget
 		hasPositiveOrDefaultWeight := false
 
 		for _, target := range route.Targets {
@@ -115,10 +127,20 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 			}
 
 			targets = append(targets, compiled)
+			candidates = append(candidates, target)
 		}
 
 		if !hasPositiveOrDefaultWeight {
 			return nil, fmt.Errorf("model route %q must have at least one target with a positive weight", route.Model)
+		}
+
+		ids, err := commonModelProtocols(route.Model, candidates, providers)
+		if err != nil {
+			return nil, err
+		}
+
+		if len(ids) > 0 {
+			modelProtocols[route.Model] = ids
 		}
 
 		routes = append(routes, map[string]interface{}{
@@ -129,5 +151,35 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 		})
 	}
 
-	return routes, nil
+	return &compiledExternalEndpoint{endpoint: ee, kongRoutes: routes, modelProtocols: modelProtocols}, nil
+}
+
+// Kong may pick any ready, positive-weight target, including a lower-priority
+// fallback. Retain the first preferred target's ordering for the common wires.
+func commonModelProtocols(model string, targets []v1.ExternalEndpointModelRouteTarget, providers map[string]resolvedUpstream) ([]string, error) {
+	if len(targets) == 0 {
+		return nil, nil
+	}
+
+	slices.SortStableFunc(targets, func(a, b v1.ExternalEndpointModelRouteTarget) int {
+		return cmp.Compare(a.Priority, b.Priority)
+	})
+
+	first := targets[0].Upstream
+	common := slices.Clone(providers[first].protocols)
+
+	for _, target := range targets[1:] {
+		ids := providers[target.Upstream].protocols
+		// A pool of non-conversational endpoints has no conversation route.
+		if len(common) == 0 && len(ids) == 0 {
+			continue
+		}
+
+		common = slices.DeleteFunc(common, func(id string) bool { return !slices.Contains(ids, id) })
+		if len(common) == 0 {
+			return nil, fmt.Errorf("model %q: incompatible protocols across upstreams (preferred %q, conflict at %q)", model, first, target.Upstream)
+		}
+	}
+
+	return common, nil
 }
