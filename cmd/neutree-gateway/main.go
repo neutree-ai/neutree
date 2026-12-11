@@ -28,6 +28,9 @@ func run(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
 
 	background, cancel := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
@@ -53,7 +56,7 @@ func run(args []string) error {
 		}()
 	}
 
-	start(configSource(opts), func(ctx context.Context, e event.Event) error {
+	start(configSource(opts, hup), func(ctx context.Context, e event.Event) error {
 		first := store.Config() == nil
 		if err := store.Apply(e); err != nil {
 			if first {
@@ -107,14 +110,18 @@ func run(args []string) error {
 	}
 
 	if opts.Mode == proxy.Front {
-		app.Sink = proxy.NewVectorSink(opts.Vector, 64)
+		app.Sink = proxy.NewVectorSink(opts.Vector, opts.VectorQueueSize)
 	}
 
 	return serve(ctx, listener, app)
 }
 
-func configSource(opts proxy.Options) event.Source {
-	base := source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}}
+func configSource(opts proxy.Options, signals ...<-chan os.Signal) event.Source {
+	var hup <-chan os.Signal
+	if len(signals) > 0 {
+		hup = signals[0]
+	}
+	base := source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}, Reload: hup}
 	if opts.PGDSN != "" {
 		return source.PGDeltaSource{DSN: opts.PGDSN, Base: base}
 	}

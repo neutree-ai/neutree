@@ -18,24 +18,29 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/neutree-ai/neutree/internal/icp/callout"
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
 	"github.com/neutree-ai/neutree/internal/icp/router"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 type Server struct {
-	Options    Options
-	Store      *state.Store
-	Runtime    *state.RuntimeTable
-	Pickers    router.Registry
-	Codecs     map[protocol.ID]protocol.Codec
-	Observers  map[protocol.ID]protocol.Observer
-	Sink       UsageSink
-	Plugins    []Plugin
-	PodsReady  func() bool
-	Draining   atomic.Bool
-	spillSlots chan struct{}
-	transport  *http.Transport
+	Options         Options
+	Store           *state.Store
+	Runtime         *state.RuntimeTable
+	Pickers         router.Registry
+	Codecs          map[protocol.ID]protocol.Codec
+	Observers       map[protocol.ID]protocol.Observer
+	Sink            UsageSink
+	Plugins         []Plugin
+	streamSlots     chan struct{}
+	CalloutRuntime  *callout.Runtime
+	CalloutRequests atomic.Uint64
+	CalloutErrors   atomic.Uint64
+	PodsReady       func() bool
+	Draining        atomic.Bool
+	spillSlots      chan struct{}
+	transport       *http.Transport
 }
 
 func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
@@ -53,9 +58,15 @@ func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
 
 	dialer := net.Dialer{Timeout: o.Dial, KeepAlive: 30 * time.Second}
 
+	if o.CalloutMaxStreams == 0 {
+		o.CalloutMaxStreams = 256
+	}
+	runtime := callout.NewRuntime(callout.NetworkOptions{AllowCIDRs: splitCSV(o.CalloutAllowCIDRs), DenyCIDRs: splitCSV(o.CalloutDenyCIDRs), AllowHTTPHosts: splitCSV(o.CalloutAllowHTTPHosts), MaxInflightTotal: o.CalloutMaxInflightTotal})
+	runtime.SetSecretDir(o.CalloutSecretDir)
 	return &Server{
 		Options: o, Store: s, Runtime: t, spillSlots: make(chan struct{}, o.MultipartSpillSlots),
 		Observers: protocol.Observers(), Pickers: router.NewRegistry(), Codecs: protocol.Codecs(),
+		CalloutRuntime: runtime, streamSlots: make(chan struct{}, o.CalloutMaxStreams),
 		transport: &http.Transport{
 			DialContext: dialer.DialContext, ResponseHeaderTimeout: o.First, DisableCompression: true,
 			MaxIdleConnsPerHost: 100, IdleConnTimeout: 90 * time.Second,
@@ -63,10 +74,25 @@ func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
 	}
 }
 
+func splitCSV(value string) []string {
+	if value == "" {
+		return nil
+	}
+	parts := strings.Split(value, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 const errorType = "error"
 const jsonMediaType = "application/json"
 
 type HTTPError struct {
+	policy        bool
 	Status        int
 	Code, Message string
 	Header        http.Header
@@ -137,7 +163,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.Options.Mode == Cluster && r.URL.Path == "/metrics" {
+	if r.URL.Path == "/metrics" {
 		s.metrics(w)
 		return
 	}
@@ -151,6 +177,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer done()
 
 	x := exchange{RequestContext: RequestContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()}, started: time.Now(), downstream: r.Context()}
+	x.RequestContext.rewrite = func(fields map[string]json.RawMessage) error {
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		env, err := protocol.Inspect(raw)
+		if err != nil {
+			return err
+		}
+		x.Envelope, x.Model = env, env.Model
+		x.Signals.HasPrefix, x.Signals.PrefixHash = env.HasPrefix, env.PrefixHash
+		x.replay, x.requestIR, x.encodedBody, x.encodedWire = raw, nil, nil, ""
+		x.Request.Header.Set(internal+"Model", x.Model)
+		return nil
+	}
 	w.Header().Set("X-Request-Id", x.ID)
 
 	if s.Options.Mode == Cluster {
@@ -164,6 +205,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	suffix, key, endpoint, pathErr := requestRoute(s.Options.Mode, path)
 	x.Wire = protocol.Detect(suffix)
 	x.Signals.Endpoint = endpoint
+	x.RouteKey = key
+	if key != "" {
+		parts := strings.Split(key, "/")
+		if len(parts) >= 5 {
+			x.Workspace, x.EndpointType, x.EndpointName = parts[2], parts[3], parts[4]
+		}
+	}
 	media, params, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
 
 	if s.Options.Mode == Front && out.Method == http.MethodPost && key != "" {
@@ -174,13 +222,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	defer x.complete(s.Sink)
 
-	if err := x.initHooks(s.Plugins); err != nil {
-		x.fail(w, err)
-		return
-	}
-
 	if pathErr != nil {
 		x.fail(w, pathErr)
+		return
+	}
+	plugins := s.Plugins
+	if s.Options.Mode == Front && key != "" && len(x.Config.Policies) > 0 {
+		plugins = append(slices.Clip(plugins), NewCalloutPlugins(x.Config, s.CalloutRuntime, &x.RequestContext, &CalloutMetrics{Requests: &s.CalloutRequests, Errors: &s.CalloutErrors})...)
+	}
+	if err := x.initHooks(plugins); err != nil {
+		x.fail(w, err)
 		return
 	}
 	var err error

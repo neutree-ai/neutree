@@ -1,0 +1,198 @@
+package callout
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/neutree-ai/neutree/internal/icp/state"
+)
+
+func testClient(t *testing.T, r *Runtime, s *httptest.Server, id string) *Client {
+	t.Helper()
+	// Use the test server's trusted TLS client. DNS restrictions are exercised separately.
+	r.http.Transport = s.Client().Transport
+	c, err := r.Client(id, state.PolicyItem{ID: id, URL: s.URL, MaxInflight: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+func TestBreakerProbeAndRecovery(t *testing.T) {
+	var hits atomic.Int32
+	probe, release := make(chan struct{}), make(chan struct{})
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n <= 5 {
+			w.WriteHeader(502)
+			return
+		}
+		if n == 6 {
+			close(probe)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		io.WriteString(w, `{"decision":"deny","deny":{"code":"iam_denied"}}`)
+	}))
+	defer s.Close()
+	c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
+	c.item.MaxInflight = 4
+	invoke := func() error { _, err := c.Do(context.Background(), Request{"stage": "request"}, nil); return err }
+	for i := 0; i < 5; i++ {
+		if err := invoke(); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+	}
+	if err := invoke(); !errors.Is(err, ErrOpen) || hits.Load() != 5 {
+		t.Fatal(err, hits.Load())
+	}
+	c.gate.Lock()
+	c.gate.reopen = time.Now()
+	c.gate.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- invoke() }()
+	select {
+	case <-probe:
+	case <-time.After(time.Second):
+		t.Fatal("probe never reached service")
+	}
+	err := invoke()
+	close(release)
+	if !errors.Is(err, ErrOpen) {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := invoke(); err != nil || hits.Load() != 7 {
+		t.Fatal(err, hits.Load())
+	}
+}
+func TestConcurrencyDoesNotTripBreaker(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		select {
+		case <-release:
+			io.WriteString(w, `{"decision":"allow"}`)
+		case <-r.Context().Done():
+		}
+	}))
+	defer s.Close()
+	for _, global := range []bool{false, true} {
+		limit := 2
+		if global {
+			limit = 1
+		}
+		rt := NewRuntime(NetworkOptions{MaxInflightTotal: limit})
+		a := testClient(t, rt, s, "a")
+		b := a
+		if global {
+			b = testClient(t, rt, s, "b")
+		}
+		entered, release = make(chan struct{}), make(chan struct{})
+		done := make(chan error, 1)
+		go func() { _, err := a.Do(context.Background(), Request{}, nil); done <- err }()
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatal("service never entered")
+		}
+		for i := 0; i < 6; i++ {
+			if _, err := b.Do(context.Background(), Request{}, nil); !errors.Is(err, ErrBusy) {
+				t.Fatal(err)
+			}
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Do(context.Background(), Request{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+func TestResponseFailures(t *testing.T) {
+	for _, mode := range []string{"redirect", "status", "oversize", "bad decision", "invalid mutations", "revision"} {
+		t.Run(mode, func(t *testing.T) {
+			var hits atomic.Int32
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				switch mode {
+				case "redirect":
+					http.Redirect(w, r, "/elsewhere", 302)
+				case "status":
+					w.WriteHeader(201)
+				case "oversize":
+					io.WriteString(w, strings.Repeat(" ", 65537))
+				case "bad decision":
+					io.WriteString(w, `{"decision":"ok"}`)
+				default:
+					io.WriteString(w, `{"decision":"allow"}`)
+				}
+			}))
+			defer s.Close()
+			c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
+			if mode == "revision" {
+				c.item.RequiredRevision = "v3"
+			}
+			_, err := c.Do(context.Background(), Request{}, func(Response) error {
+				if mode == "invalid mutations" {
+					return ErrUnavailable
+				}
+				return nil
+			})
+			if !errors.Is(err, ErrUnavailable) || hits.Load() != 1 || c.gate.failures != 1 {
+				t.Fatal(err, hits.Load(), c.gate.failures)
+			}
+		})
+	}
+}
+func TestNetworkRestrictions(t *testing.T) {
+	cfg := NetworkOptions{AllowHTTPHosts: []string{"iam.internal"}, DenyCIDRs: []string{"192.0.2.0/24"}}
+	for _, address := range []string{"localhost:443", "127.0.0.1:80", "[::1]:443", "169.254.169.254:80", "192.0.2.2:443", "0.0.0.0:80"} {
+		_, err := restrictedDialer(cfg)(context.Background(), "tcp", address)
+		if err == nil || !strings.Contains(err.Error(), "restricted") {
+			t.Fatal(address, err)
+		}
+	}
+	rt := NewRuntime(cfg)
+	for _, p := range []state.PolicyItem{{URL: "http://iam.internal", CredentialRef: "token"}, {URL: "http://wrong.internal"}} {
+		if _, err := rt.Client("scope/p", p); err == nil {
+			t.Fatal("accepted", p.URL)
+		}
+	}
+	if _, err := rt.Client("scope/p", state.PolicyItem{URL: "http://iam.internal"}); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestWindowUTF8(t *testing.T) {
+	for _, hold := range []int{0, 1, 2, 3, 4} {
+		w := Window{Holdback: hold}
+		out := ""
+		for _, part := range []string{"a🍊", "好", "z"} {
+			chunk := w.Append(part)
+			if !utf8.ValidString(chunk) || !utf8.ValidString(w.Pending) {
+				t.Fatal(hold, chunk)
+			}
+			out += chunk
+		}
+		if out+w.Flush() != "a🍊好z" {
+			t.Fatal(hold, out)
+		}
+	}
+}

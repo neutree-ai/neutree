@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -132,9 +133,16 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	stream := relaysSSE(s.Options.Mode, x, a.Target, resp.StatusCode, media)
 	if stream {
 		body.stopFirst = nil
+		if len(x.streamHooks) > 0 {
+			a.CanRetry = false
+		}
 	}
 
 	err = s.relayResponse(w, x, a, resp, body, first, stream, media)
+
+	if policyError(err) {
+		return false, err
+	}
 
 	if cause := context.Cause(ctx); cause != nil && (err != nil || !x.terminal) {
 		err = cause
@@ -149,6 +157,11 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	retryable := errors.Is(err, errFirstEvent) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &network)
 
 	return a.CanRetry && !x.committed && retryable, err
+}
+
+func policyError(err error) bool {
+	var h *HTTPError
+	return errors.As(err, &h) && h.policy
 }
 
 func (x *exchange) commit(w http.ResponseWriter, resp *http.Response, a *Attempt, stopFirst func()) error {
@@ -223,6 +236,27 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 
 		if x.managed {
 			x.streaming = true
+			// A paused stream still owns buffers when no HTTP call is in flight.
+			for _, h := range x.streamHooks {
+				if _, ok := h.(*streamCallout); !ok {
+					continue
+				}
+				select {
+				case s.streamSlots <- struct{}{}:
+					defer func() { <-s.streamSlots }()
+				default:
+					for _, h := range x.streamHooks {
+						if p, ok := h.(*streamCallout); ok {
+							p.rc.CalloutHit = true
+							if err := p.failure(); err != nil {
+								return err
+							}
+						}
+					}
+					x.streamHooks = slices.DeleteFunc(x.streamHooks, func(h StreamHook) bool { _, ok := h.(*streamCallout); return ok })
+				}
+				break
+			}
 			return x.streamResponse(w, body, frames, stopFirst, a, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
 		}
 
@@ -242,6 +276,9 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 
 		return deliver(protocol.UpstreamErrorEnvelope(x.Wire, resp.StatusCode, b, x.clientCodec == nil), false)
 	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode == 200:
+		if len(x.responseHooks) > 0 {
+			a.CanRetry = false
+		}
 		decode, encode := x.responseCodecs(len(x.responseHooks) > 0, s.Codecs[x.Wire])
 		b, err := x.jsonResponse(body, decode, encode)
 

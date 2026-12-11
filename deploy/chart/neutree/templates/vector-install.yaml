@@ -131,7 +131,7 @@ data:
         type: filter
         inputs:
           - parse_kong_logs
-        condition: exists(.ai."trace".request_body) || exists(.ai."trace".response_body) || exists(.ai."trace".upstream)
+        condition: exists(.ai."trace".request_body) || exists(.ai."trace".response_body) || exists(.ai."trace".upstream) || exists(.ai.policy)
       prepare_trace_payload:
         type: remap
         inputs:
@@ -178,6 +178,8 @@ data:
               "request_body":   req_body,
               "response_body":  resp_body,
           }
+
+          if exists(.ai.policy) { rec.policy = encode_json(.ai.policy) }
 
           # VictoriaLogs hard-drops any record whose estimated JSON size exceeds
           # 2MiB (maxUncompressedBlockSize — hardcoded upstream, cannot be raised;

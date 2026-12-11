@@ -1,0 +1,388 @@
+package proxy
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/neutree-ai/neutree/internal/icp/protocol"
+	"github.com/neutree-ai/neutree/internal/icp/state"
+)
+
+// Use a local interface address; the production dialer deliberately rejects loopback.
+func policyServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		ip, _, err := net.ParseCIDR(a.String())
+		if err != nil || ip.To4() == nil || !ip.IsGlobalUnicast() {
+			continue
+		}
+		ln, err := net.Listen("tcp4", net.JoinHostPort(ip.String(), "0"))
+		if err != nil {
+			continue
+		}
+		s := httptest.NewUnstartedServer(handler)
+		s.Listener.Close()
+		s.Listener = ln
+		s.Start()
+		t.Cleanup(s.Close)
+		return s
+	}
+	t.Fatal("callout integration requires a non-loopback IPv4 interface")
+	return nil
+}
+func calloutApp(t *testing.T, kong string, service *httptest.Server, chain state.PolicyChain) *Server {
+	t.Helper()
+	host, _, err := net.SplitHostPort(service.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := appFor(t, Front, kong, "--callout-allow-http-hosts="+host, "--callout-allow-cidrs="+host+"/32", "--sse-keepalive-seconds=0")
+	if err := s.Store.Apply(state.PolicyUpsertEvent("global", chain)); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
+	orig := `{"model":"A","messages":[{"role":"user","content":"before"}],"vendor_field":9}`
+	policy := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Stage   string
+			Headers http.Header
+			Blocks  []struct {
+				ID   int
+				Text string
+			}
+			Principal any
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.Principal != nil || req.Headers.Get("Authorization") != "" || r.Header.Get("Authorization") != "" || req.Headers.Get("X-Team") != "platform" {
+			t.Error("incorrect callout header projection")
+		}
+		switch req.Stage {
+		case "ingress":
+			io.WriteString(w, `{"decision":"allow","mutations":{"set_headers":{"X-Dept":"risk"}}}`)
+		case "request":
+			io.WriteString(w, `{"decision":"allow","mutations":{"model":"B","messages":[{"id":0,"text":"after"}]}}`)
+		case "response":
+			if len(req.Blocks) != 1 || req.Blocks[0].Text != "original" {
+				t.Error(req.Blocks)
+			}
+			io.WriteString(w, `{"decision":"allow","mutations":{"text":[{"id":0,"text":"edited"}]}}`)
+		default:
+			t.Error(req.Stage)
+		}
+	})
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		env, err := protocol.Inspect(b)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if env.Model != "B" || r.Header.Get(internal+"Model") != "B" || r.Header.Get(internal+"Prefix-Hash") != strconv.FormatUint(env.PrefixHash, 16) || !strings.Contains(string(b), "after") || env.Fields["vendor_field"] == nil || r.Header.Get("X-Dept") != "risk" {
+			t.Error("inconsistent rewritten request", string(b), r.Header.Get(internal+"Model"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"model":"B","choices":[{"message":{"role":"assistant","content":"original"},"finish_reason":"stop"}]}`)
+	}))
+	defer kong.Close()
+	p := state.PolicyItem{ID: "iam", URL: policy.URL, ForwardHeaders: []string{"X-Team", "Authorization"}, AllowMutations: []string{"set_headers"}, WriteHeaders: []string{"X-Dept"}}
+	q := p
+	q.ID = "route"
+	q.Input = "conversation"
+	q.AllowMutations = []string{"model", "messages"}
+	o := p
+	o.ID = "output"
+	o.AllowMutations = []string{"text"}
+	app := calloutApp(t, kong.URL, policy, state.PolicyChain{Ingress: []state.PolicyItem{p}, Request: []state.PolicyItem{q}, Response: []state.PolicyItem{o}})
+	r := post(chatPath, orig)
+	r.Header.Set("Authorization", "Bearer secret")
+	r.Header.Set("X-Team", "platform")
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, r)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "edited") || strings.Contains(rec.Body.String(), "original") {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+}
+
+func TestCalloutAdmission(t *testing.T) {
+	for _, stage := range []string{"ingress", "request"} {
+		for _, mode := range []string{"deny", "error_open", "error_close"} {
+			t.Run(stage+"/"+mode, func(t *testing.T) {
+				var upstream atomic.Int32
+				svc := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+					if mode == "deny" {
+						io.WriteString(w, `{"decision":"deny","deny":{"http_status":403,"code":"iam_blocked","message":"no access"},"mutations":{"audit_tags":{"rule_id":"42"}}}`)
+					} else {
+						w.WriteHeader(502)
+					}
+				})
+				kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					upstream.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					io.WriteString(w, `{"choices":[]}`)
+				}))
+				defer kong.Close()
+				p := state.PolicyItem{ID: "iam", URL: svc.URL, AllowMutations: []string{"audit_tags"}}
+				if mode == "error_open" {
+					p.FailMode = "open"
+				}
+				var chain state.PolicyChain
+				if stage == "ingress" {
+					chain.Ingress = []state.PolicyItem{p}
+				} else {
+					chain.Request = []state.PolicyItem{p}
+				}
+				app := calloutApp(t, kong.URL, svc, chain)
+				sink := make(recordSink, 1)
+				app.Sink = sink
+				rec := httptest.NewRecorder()
+				app.ServeHTTP(rec, post(chatPath, `{"model":"m"}`))
+				audit, _ := json.Marshal((<-sink)["ai"].(Record)["policy"])
+				want := 503
+				if mode == "error_open" {
+					want = 200
+				} else if mode == "deny" {
+					want = 403
+				}
+				if rec.Code != want || (upstream.Load() == 1) != (want == 200) || !strings.Contains(string(audit), mode) {
+					t.Fatal(rec.Code, upstream.Load(), string(audit))
+				}
+				if mode == "deny" && (!strings.Contains(rec.Body.String(), "iam_blocked") || !strings.Contains(string(audit), `"rule_id":"42"`)) {
+					t.Fatal(rec.Body.String(), string(audit))
+				}
+			})
+		}
+	}
+}
+
+func TestOutputTimeoutDoesNotReplay(t *testing.T) {
+	var upstream atomic.Int32
+	svc := policyServer(t, func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body); <-r.Context().Done() })
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstream.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"hello"}}]}`)
+	}))
+	defer kong.Close()
+	app := calloutApp(t, kong.URL, svc, state.PolicyChain{Response: []state.PolicyItem{{ID: "slow", URL: svc.URL, TimeoutMS: 40}}})
+	app.Plugins = []Plugin{func(*RequestContext) any {
+		return planAttempt(func(a *Attempt) error { a.CanRetry = a.Number == 1; return nil })
+	}}
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(chatPath, `{"model":"m"}`))
+	if rec.Code != 503 || upstream.Load() != 1 || !strings.Contains(rec.Body.String(), "policy_service_unavailable") {
+		t.Fatal(rec.Code, upstream.Load(), rec.Body.String())
+	}
+}
+
+func TestStreamWindowApprovalAndPostCommitDeny(t *testing.T) {
+	first := make(chan struct{})
+	var calls atomic.Int32
+	svc := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Window struct {
+				Text, Lookahead string
+				Tail            string `json:"context_tail"`
+				Final           bool   `json:"is_final"`
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		switch calls.Add(1) {
+		case 1:
+			if req.Window.Text != "abc" || req.Window.Lookahead != "XY" || req.Window.Final {
+				t.Error(req.Window)
+			}
+			io.WriteString(w, `{"decision":"allow","mutations":{"text":"ok"}}`)
+			close(first)
+		case 2:
+			if req.Window.Text != "XYZ" || req.Window.Tail != "abc" || !req.Window.Final {
+				t.Error(req.Window)
+			}
+			io.WriteString(w, `{"decision":"deny","deny":{"code":"content_blocked","message":"blocked"}}`)
+		default:
+			t.Error("extra window")
+		}
+	})
+	var upstream atomic.Int32
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstream.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"abcXY\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-first:
+		case <-r.Context().Done():
+			return
+		case <-time.After(2 * time.Second):
+			t.Error("window stalled with heartbeat disabled")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Z\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer kong.Close()
+	p := state.PolicyItem{ID: "guard", URL: svc.URL, WindowBytes: 512, HoldbackBytes: 2, WindowMaxWaitMS: 20, AllowMutations: []string{"text"}}
+	app := calloutApp(t, kong.URL, svc, state.PolicyChain{ResponseStream: []state.PolicyItem{p}})
+	app.Plugins = []Plugin{func(*RequestContext) any {
+		return planAttempt(func(a *Attempt) error { a.CanRetry = a.Number == 1; return nil })
+	}}
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(chatPath, `{"model":"m","stream":true}`))
+	b := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(b, `"content":"ok"`) || strings.Contains(b, "abc") || strings.Contains(b, "XY") || !strings.Contains(b, "content_blocked") || strings.Contains(b, "[DONE]") || upstream.Load() != 1 || calls.Load() != 2 {
+		t.Fatal(rec.Code, b, calls.Load(), upstream.Load())
+	}
+}
+
+// Both policies retain the last block until EOF. Its replacement must traverse
+// the second hook before the encoder creates the single terminal frame.
+func TestTwoStreamPoliciesFinishInOrder(t *testing.T) {
+	svc := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     string `json:"policy_id"`
+			Window struct {
+				Text  string
+				Final bool `json:"is_final"`
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if !req.Window.Final {
+			t.Error("holdback escaped before end")
+		}
+		switch req.ID {
+		case "global/first":
+			if req.Window.Text != "一" {
+				t.Error(req.Window.Text)
+			}
+			io.WriteString(w, `{"decision":"allow","mutations":{"text":"二"}}`)
+		case "global/second":
+			if req.Window.Text != "二" {
+				t.Error(req.Window.Text)
+			}
+			io.WriteString(w, `{"decision":"allow","mutations":{"text":"三"}}`)
+		default:
+			t.Error(req.ID)
+		}
+	})
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"一\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer kong.Close()
+	a := state.PolicyItem{ID: "first", URL: svc.URL, HoldbackBytes: 4, AllowMutations: []string{"text"}}
+	b := a
+	b.ID = "second"
+	app := calloutApp(t, kong.URL, svc, state.PolicyChain{ResponseStream: []state.PolicyItem{a, b}})
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(chatPath, `{"model":"m","stream":true}`))
+	body := rec.Body.String()
+	if strings.ContainsAny(body, "一二") || strings.Count(body, "三") != 1 || strings.Count(body, "[DONE]") != 1 {
+		t.Fatal(body)
+	}
+}
+
+// One block is still held while the next block gets a decision. On local
+// overflow, fail-open must release original events once, in their wire order.
+func TestStreamReplacementOverBudget(t *testing.T) {
+	var calls atomic.Int32
+	svc := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		io.WriteString(w, `{"decision":"allow","mutations":{"text":"too long for this stream"}}`)
+	})
+	for _, mode := range []string{"open", "close"} {
+		item := state.PolicyItem{ID: "p", URL: svc.URL, WindowBytes: 4, MaxBufferBytes: 12, FailMode: mode, AllowMutations: []string{"text"}}
+		app := calloutApp(t, "http://kong", svc, state.PolicyChain{ResponseStream: []state.PolicyItem{item}})
+		// The same healthy service can exceed different requests' local budgets.
+		// Six requests also exercise the five-failure circuit threshold.
+		before := calls.Load()
+		for i := 0; i < 6; i++ {
+			rc := RequestContext{Request: post(chatPath, "{}"), Wire: protocol.OpenAIChat}
+			metrics := &CalloutMetrics{Requests: &app.CalloutRequests, Errors: &app.CalloutErrors}
+			plugins := NewCalloutPlugins(app.Store.Config(), app.CalloutRuntime, &rc, metrics)
+			h := plugins[0](&rc).(StreamHook)
+			var output []string
+			emit := func(e protocol.Event) error {
+				output = append(output, fmt.Sprintf("%d:%s", e.Index, e.Block.Text))
+				return nil
+			}
+			push := func(index int, text string) error {
+				return h.OnStreamEvent(&protocol.Event{Kind: "block", Index: index, Block: protocol.Block{Kind: "text", Text: text}}, emit)
+			}
+			if err := push(0, "a"); err != nil || len(output) != 0 {
+				t.Fatal("first block escaped its window", err, output)
+			}
+			err := push(1, "bcde")
+			if mode == "close" {
+				var e *HTTPError
+				if !errors.As(err, &e) || e.Status != 502 || e.Code != "policy_buffer_limit" || len(output) != 0 {
+					t.Fatal(err, output)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.OnStreamEnd(emit); err != nil || strings.Join(output, ",") != "0:a,1:bcde" {
+				t.Fatal(err, output)
+			}
+		}
+		if got := calls.Load() - before; got != 6 {
+			t.Fatalf("%s: service received %d of 6 requests", mode, got)
+		}
+	}
+}
+
+func TestStreamPoliciesShareRetainedByteLimit(t *testing.T) {
+	var calls atomic.Int32
+	svc := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		io.WriteString(w, `{"decision":"allow"}`)
+	})
+	a := state.PolicyItem{ID: "first", URL: svc.URL, WindowBytes: 4, MaxBufferBytes: 8}
+	b := state.PolicyItem{ID: "second", URL: svc.URL, MaxBufferBytes: 8}
+	app := calloutApp(t, "http://kong", svc, state.PolicyChain{ResponseStream: []state.PolicyItem{a, b}})
+	x := exchange{RequestContext: RequestContext{Request: post(chatPath, "{}"), Wire: protocol.OpenAIChat}}
+	plugins := NewCalloutPlugins(app.Store.Config(), app.CalloutRuntime, &x.RequestContext, &CalloutMetrics{Requests: &app.CalloutRequests, Errors: &app.CalloutErrors})
+	if err := x.initHooks(plugins); err != nil {
+		t.Fatal(err)
+	}
+	push := func(text string) error {
+		return streamChain(x.streamHooks).push(protocol.Event{Kind: "block", Block: protocol.Block{Kind: "text", Text: text}}, func(protocol.Event) error {
+			t.Error("second policy released a pending window")
+			return nil
+		})
+	}
+	// The first policy holds four bytes of history. The second holds the
+	// same four bytes as pending input. Each alone could accept another byte.
+	if err := push("abcd"); err != nil {
+		t.Fatal(err)
+	}
+	var failure *HTTPError
+	if err := push("e"); !errors.As(err, &failure) || failure.Code != "policy_buffer_limit" || calls.Load() != 1 {
+		t.Fatal(err, calls.Load())
+	}
+}

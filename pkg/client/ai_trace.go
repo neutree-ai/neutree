@@ -34,27 +34,28 @@ const MaxTracePageSize = 500
 // shape in internal/routes/logs/ai_trace.go. The list endpoint leaves
 // RequestBody/ResponseBody empty; the detail endpoint populates them.
 type AITrace struct {
-	Upstream         string `json:"upstream,omitempty"`
-	UpstreamModel    string `json:"upstream_model,omitempty"`
-	RequestID        string `json:"request_id"`
-	Time             string `json:"time"`
-	Workspace        string `json:"workspace"`
-	EndpointType     string `json:"endpoint_type"`
-	EndpointName     string `json:"endpoint_name"`
-	APIKeyID         string `json:"api_key_id,omitempty"`
-	RequestURI       string `json:"request_uri,omitempty"`
-	RequestModel     string `json:"request_model,omitempty"`
-	ResponseModel    string `json:"response_model,omitempty"`
-	ResponseStatus   int    `json:"response_status"`
-	PromptTokens     *int   `json:"prompt_tokens,omitempty"`
-	CompletionTokens *int   `json:"completion_tokens,omitempty"`
-	TotalTokens      *int   `json:"total_tokens,omitempty"`
-	FinishReason     string `json:"finish_reason,omitempty"`
-	Stream           bool   `json:"stream"`
-	UserAgent        string `json:"user_agent,omitempty"`
-	DurationMs       *int   `json:"duration_ms,omitempty"`
-	RequestBody      string `json:"request_body,omitempty"`
-	ResponseBody     string `json:"response_body,omitempty"`
+	Upstream         string          `json:"upstream,omitempty"`
+	UpstreamModel    string          `json:"upstream_model,omitempty"`
+	RequestID        string          `json:"request_id"`
+	Time             string          `json:"time"`
+	Workspace        string          `json:"workspace"`
+	EndpointType     string          `json:"endpoint_type"`
+	EndpointName     string          `json:"endpoint_name"`
+	APIKeyID         string          `json:"api_key_id,omitempty"`
+	RequestURI       string          `json:"request_uri,omitempty"`
+	RequestModel     string          `json:"request_model,omitempty"`
+	ResponseModel    string          `json:"response_model,omitempty"`
+	ResponseStatus   int             `json:"response_status"`
+	PromptTokens     *int            `json:"prompt_tokens,omitempty"`
+	CompletionTokens *int            `json:"completion_tokens,omitempty"`
+	TotalTokens      *int            `json:"total_tokens,omitempty"`
+	FinishReason     string          `json:"finish_reason,omitempty"`
+	Stream           bool            `json:"stream"`
+	UserAgent        string          `json:"user_agent,omitempty"`
+	DurationMs       *int            `json:"duration_ms,omitempty"`
+	RequestBody      string          `json:"request_body,omitempty"`
+	ResponseBody     string          `json:"response_body,omitempty"`
+	Policy           json.RawMessage `json:"policy,omitempty"`
 
 	// BodyTruncated marks a record whose bodies exceeded the server's storage
 	// cap and were cut off at ingestion; BodyIncomplete marks one for which
