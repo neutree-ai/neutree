@@ -31,6 +31,8 @@ on:
         default: ""
         type: string
     secrets:
+      AUTH_TOKEN:
+        required: true
       ENGINE_PACKAGE_FILE_SERVER_URL:
         required: true
       QUICK_START_FILE_SERVER_URL:
@@ -180,6 +182,25 @@ jobs:
           curl --fail -T "$checksum" "$package_url"
           curl --fail -T "$manifest" "$package_url"
 
+      - name: Read the shared implementation pin
+        id: bootstrap_shell
+        shell: bash
+        env:
+          AUTH_TOKEN: ${{ secrets.AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ -n "$AUTH_TOKEN" ]] || { echo 'Configure AUTH_TOKEN with read access to bootstrap-shell' >&2; exit 1; }
+          ref=$(cat .bootstrap-shell-ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid bootstrap-shell revision' >&2; exit 1; }
+          printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
+      - name: Checkout shared Quick Start implementation
+        uses: actions/checkout@v4
+        with:
+          repository: neutree-ai/bootstrap-shell
+          ref: ${{ steps.bootstrap_shell.outputs.ref }}
+          token: ${{ secrets.AUTH_TOKEN }}
+          path: .bootstrap-shell
+          persist-credentials: false
       - name: Register the completed Engine package
         shell: bash
         env:
@@ -191,7 +212,7 @@ jobs:
           PLATFORM_RELEASE_VERSION: v1.4.0
         run: |
           set -euo pipefail
-          python3 scripts/quick-start/package-metadata.py \
+          python3 .bootstrap-shell/scripts/quick-start/package-metadata.py \
             --kind engine --engine-name "$ENGINE" \
             --source-version "$MANIFEST_VERSION" --release-version "$PLATFORM_RELEASE_VERSION" --arches "$PACKAGE_ARCH" \
             --source-url "$ENGINE_PACKAGE_FILE_SERVER_URL" \

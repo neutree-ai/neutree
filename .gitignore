@@ -55,3 +55,6 @@ skills-lock.json
 
 # worktrees are created per-feature and never committed
 .worktrees/
+
+# Pinned shared implementation checkout used by release workflows.
+/.bootstrap-shell/
