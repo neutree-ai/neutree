@@ -1,11 +1,14 @@
 package model_registry
 
 import (
+	"context"
 	"io"
+	"time"
 
 	"github.com/pkg/errors"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/model_registry/bentoml"
 	"github.com/neutree-ai/neutree/internal/nfs"
 )
 
@@ -106,7 +109,9 @@ type ModelRegistry interface {
 	// be collapsed.
 	GetReadme(name, version string) (*Readme, error)
 	DeleteModel(name, version string) error
-	ImportModel(reader io.Reader, name, version string, progress io.Writer) error
+	// ImportModel publishes a pushed archive. An existing version is refused
+	// unless force is set; whether it may be replaced is the caller's check.
+	ImportModel(reader io.Reader, name, version string, force bool, progress io.Writer) error
 	ExportModel(name, version, outputPath string) error
 	GetModelPath(name, version string) (string, error)
 	// SetManualModelInfo records the model info fields a user filled in by hand,
@@ -122,6 +127,17 @@ type ModelRegistry interface {
 	// GetNFSVersion returns the NFS protocol version (e.g. "3", "4", "4.1")
 	// detected from the control-plane mount. Returns empty string for non-NFS registries.
 	GetNFSVersion() (string, error)
+}
+
+// InboxRegistry is implemented by registries whose store has an inbox/ that
+// directories can be imported from in place: BentoML over NFS.
+type InboxRegistry interface {
+	EnsureInbox() error
+	// CleanupInbox returns stale claims to inbox/ and deletes stale staging
+	// entries that a crashed import left behind.
+	CleanupInbox(now time.Time) error
+	ListInbox(ctx context.Context) ([]bentoml.InboxEntry, error)
+	ImportFromInbox(ctx context.Context, dir, name, version string, force bool) (*v1.ModelVersion, []bentoml.Problem, error)
 }
 
 type NewModelRegistryFunc func(registry *v1.ModelRegistry) (ModelRegistry, error)

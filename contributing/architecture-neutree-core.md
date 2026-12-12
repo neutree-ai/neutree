@@ -74,6 +74,25 @@ policy distinct from the Neutree cluster package-version gates. Tests for both
 axes live in `internal/cluster/version`. Generic parsing stays in
 `internal/semver`, and control-plane build metadata stays in `internal/version`.
 
+### NodeAgent Release Pins
+
+NodeAgent images are pinned by cluster release cycle. Publishing a new Agent
+must not silently upgrade clusters from an earlier released cycle.
+
+1. Preserve the previous cycle's image constant in `internal/component/version.go`.
+   Released pins are immutable; only the active development cycle's pin may change.
+2. For a new cycle, add a versioned constant matching that cluster release, then
+   close the previous tier and add the new tier in `internal/cluster/version/node_agent.go`.
+   Keep earlier versions' image and CLI contract selections unchanged. For example,
+   v1.3 retains `NeutreeNodeAgentV130 = "v1.3.0-rc.2"`, while v1.4 uses a separate
+   `NeutreeNodeAgentV140` pin for its v1.4 Agent image.
+3. Update the active cycle's SSH and Kubernetes image lists under
+   `scripts/builder/image-lists/cluster/`. Publish changed artifacts with a new
+   image tag rather than overwriting an existing published tag.
+4. Extend the existing version-selection table tests to cover the previous
+   released cycle and the new cycle's prerelease/release boundaries. Check the
+   static planner and Kubernetes metrics renderer expectations as well.
+
 ## Vendor Plugin Pairs
 
 `internal/accelerator/plugin/gpu.go` (NVIDIA) and `internal/accelerator/plugin/amd_gpu.go` implement the same accelerator interface with vendor-specific details. The orchestrators consume this interface to discover and request GPU resources during reconcile. A change to one vendor implementation must be evaluated against:

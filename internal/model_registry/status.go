@@ -37,6 +37,7 @@ func NextStatus(previous *v1.ModelRegistryStatus, phase v1.ModelRegistryPhase,
 	}
 
 	next.Stats = previous.Stats
+	next.Inbox = previous.Inbox
 
 	if previous.Phase == phase && previous.LastTransitionTime != "" {
 		next.LastTransitionTime = previous.LastTransitionTime

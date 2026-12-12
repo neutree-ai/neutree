@@ -61,12 +61,13 @@ func TestModelRegistryStatusPatchReplacesWholeComposite(t *testing.T) {
 
 	// Populate every attribute of the composite, including ones the Go struct
 	// used for the PATCH below does not send. The attribute order is the order
-	// they were added in: phase, last_transition_time, error_message, then stats
-	// and last_checked_at.
+	// they were added in: phase, last_transition_time, error_message, then stats,
+	// last_checked_at and inbox.
 	_, err := db.Exec(`UPDATE api.model_registries
 		SET status = ROW('Connected', '2026-01-01T00:00:00Z', 'previous failure',
 		                 '{"model_count": 3, "storage_bytes": 4096}'::jsonb,
-		                 '2026-01-01T00:00:00Z')::api.model_registry_status
+		                 '2026-01-01T00:00:00Z',
+		                 '{"ready": true}'::jsonb)::api.model_registry_status
 		WHERE id = $1`, id)
 	require.NoError(t, err)
 
@@ -118,7 +119,7 @@ func TestModelRegistryStatsSurviveConnectivityReconcile(t *testing.T) {
 	_, err := db.Exec(`UPDATE api.model_registries
 		SET status = ROW('Connected', '2026-01-01T00:00:00Z', NULL,
 		                 '{"model_count": 3, "storage_bytes": 4096, "stats_updated_at": "2026-01-01T00:00:00Z"}'::jsonb,
-		                 '2026-01-01T00:00:00Z')::api.model_registry_status
+		                 '2026-01-01T00:00:00Z', NULL)::api.model_registry_status
 		WHERE id = $1`, id)
 	require.NoError(t, err)
 

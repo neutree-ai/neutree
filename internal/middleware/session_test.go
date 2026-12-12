@@ -103,12 +103,14 @@ func TestAuth_TokenWithoutSessionIsNotChecked(t *testing.T) {
 func TestAuth_APIKeyIsNotSessionChecked(t *testing.T) {
 	const keyID = "87654321-4321-4321-4321-abcdef123456"
 
-	store := storagemocks.NewMockStorage(t)
-	store.EXPECT().GetApiKey(keyID).Return(&v1.ApiKey{ID: keyID, Metadata: &v1.Metadata{Name: "k"}, Spec: &v1.ApiKeySpec{}}, nil).Once()
-	expectOwnerActive(store, keyID, true, nil)
-
 	key, err := createTestAPIKey(sessionTestUserID, keyID, sessionTestSecret, 0)
 	require.NoError(t, err)
+
+	store := storagemocks.NewMockStorage(t)
+	store.EXPECT().GetApiKey(keyID).Return(&v1.ApiKey{
+		ID: keyID, Metadata: &v1.Metadata{Name: "k"}, Spec: &v1.ApiKeySpec{}, Status: &v1.ApiKeyStatus{SkValue: key},
+	}, nil).Once()
+	expectOwnerActive(store, keyID, true, nil)
 
 	handler := Auth(Dependencies{Config: AuthConfig{JwtSecret: sessionTestSecret}, Storage: store})
 

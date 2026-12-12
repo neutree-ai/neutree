@@ -37,11 +37,21 @@ func (r *countingReader) Read(p []byte) (int, error) {
 func modelUploadBody(t *testing.T) (*countingReader, string) {
 	t.Helper()
 
+	return modelUploadBodyWithVersion(t, "v1")
+}
+
+func modelUploadBodyWithVersion(t *testing.T, version string, extra ...string) (*countingReader, string) {
+	t.Helper()
+
 	var buf bytes.Buffer
 
 	writer := multipart.NewWriter(&buf)
 	require.NoError(t, writer.WriteField("name", "qwen3"))
-	require.NoError(t, writer.WriteField("version", "v1"))
+	require.NoError(t, writer.WriteField("version", version))
+
+	for i := 0; i+1 < len(extra); i += 2 {
+		require.NoError(t, writer.WriteField(extra[i], extra[i+1]))
+	}
 	require.NoError(t, writer.WriteField("model_size", "1048576"))
 
 	part, err := writer.CreateFormFile("model", "model.bentomodel")
@@ -99,7 +109,7 @@ func TestUploadModel_PublicRegistryRefusedBeforeTheBodyIsRead(t *testing.T) {
 
 	// The point of the whole change.
 	assert.Zero(t, body.read, "the request body must not be read before the registry is refused")
-	mockRegistry.AssertNotCalled(t, "ImportModel", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	mockRegistry.AssertNotCalled(t, "ImportModel", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	mockRegistry.AssertNotCalled(t, "Connect")
 }
 
@@ -111,10 +121,11 @@ func TestUploadModel_PrivateRegistryStillUploads(t *testing.T) {
 		Return(registryRowOfType(v1.BentoMLModelRegistryType), nil)
 	mockRegistry.On("Connect").Return(nil)
 	mockRegistry.On("Disconnect").Return(nil)
+	mockRegistry.On("GetModelVersion", "qwen3", "v1").Return(nil, model_registry.ErrNotFound)
 
 	imported := false
 
-	mockRegistry.On("ImportModel", mock.Anything, "qwen3", "v1", mock.Anything).
+	mockRegistry.On("ImportModel", mock.Anything, "qwen3", "v1", false, mock.Anything).
 		Run(func(args mock.Arguments) {
 			// Drain the payload the way the real import does, so the body is genuinely
 			// consumed on this path.
@@ -184,5 +195,90 @@ func TestFinalizeModel_PublicRegistryIsRefused(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), reasonNotSupported)
+	mockRegistry.AssertNotCalled(t, "GetModelVersion", mock.Anything, mock.Anything)
+}
+
+func newUploadContextWithVersion(t *testing.T, version string, extra ...string) (*gin.Context, *httptest.ResponseRecorder) {
+	t.Helper()
+
+	c, w, _ := newUploadContext(t)
+	body, contentType := modelUploadBodyWithVersion(t, version, extra...)
+	c.Request = httptest.NewRequest(http.MethodPost,
+		"/api/v1/workspaces/default/model_registries/test-registry/models", body)
+	c.Request.Header.Set("Content-Type", contentType)
+
+	return c, w
+}
+
+// The old upload path shares the version rules; a traversal never reaches the store.
+func TestUploadModel_RejectsTraversalVersion(t *testing.T) {
+	for _, version := range []string{"../x", "a/b", "LATEST", "..", "a:b"} {
+		mockStorage, mockRegistry := setupMocks(t)
+		mockStorage.On("ListModelRegistry", mock.Anything).
+			Return(registryRowOfType(v1.BentoMLModelRegistryType), nil)
+
+		c, w := newUploadContextWithVersion(t, version)
+		uploadModel(&Dependencies{Storage: mockStorage})(c)
+
+		require.Equal(t, http.StatusBadRequest, w.Code, "%s: %s", version, w.Body.String())
+		mockRegistry.AssertNotCalled(t, "ImportModel", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	}
+}
+
+// An existing version is refused with a status code, before the stream opens.
+func TestUploadModel_ExistingVersionIsAConflict(t *testing.T) {
+	mockStorage, mockRegistry := setupMocks(t)
+	mockStorage.On("ListModelRegistry", mock.Anything).
+		Return(registryRowOfType(v1.BentoMLModelRegistryType), nil)
+	mockRegistry.On("Connect").Return(nil)
+	mockRegistry.On("Disconnect").Return(nil)
+	mockRegistry.On("GetModelVersion", "qwen3", "v1").Return(&v1.ModelVersion{Name: "v1"}, nil)
+
+	c, w, _ := newUploadContext(t)
+	uploadModel(&Dependencies{Storage: mockStorage})(c)
+
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Empty(t, w.Header().Get("Transfer-Encoding"))
+	mockRegistry.AssertNotCalled(t, "ImportModel", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+// force=true skips the existence refusal but not the in-use one.
+func TestUploadModel_ForceRefusedWhileInUse(t *testing.T) {
+	mockStorage, mockRegistry := setupMocks(t)
+	mockStorage.On("ListModelRegistry", mock.Anything).
+		Return(registryRowOfType(v1.BentoMLModelRegistryType), nil)
+	mockStorage.On("ListEndpoint", mock.Anything).Return([]v1.Endpoint{{
+		Metadata: &v1.Metadata{Name: "serving", Workspace: "default"},
+		Spec:     &v1.EndpointSpec{Model: &v1.ModelSpec{Registry: "test-registry", Name: "qwen3", Version: "v1"}},
+	}}, nil)
+	mockRegistry.On("Connect").Return(nil)
+	mockRegistry.On("Disconnect").Return(nil)
+
+	c, w := newUploadContextWithVersion(t, "v1", "force", "true")
+	uploadModel(&Dependencies{Storage: mockStorage})(c)
+
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), reasonInUse)
+	mockRegistry.AssertNotCalled(t, "ImportModel", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestUploadModel_ForceReplacesUnusedVersion(t *testing.T) {
+	mockStorage, mockRegistry := setupMocks(t)
+	mockStorage.On("ListModelRegistry", mock.Anything).
+		Return(registryRowOfType(v1.BentoMLModelRegistryType), nil)
+	mockStorage.On("ListEndpoint", mock.Anything).Return([]v1.Endpoint{}, nil)
+	mockRegistry.On("Connect").Return(nil)
+	mockRegistry.On("Disconnect").Return(nil)
+	mockRegistry.On("ImportModel", mock.Anything, "qwen3", "v1", true, mock.Anything).
+		Run(func(args mock.Arguments) {
+			reader, _ := args.Get(0).(io.Reader)
+			_, _ = io.Copy(io.Discard, reader)
+		}).Return(nil)
+
+	c, w := newUploadContextWithVersion(t, "v1", "force", "true")
+	uploadModel(&Dependencies{Storage: mockStorage})(c)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "Success")
 	mockRegistry.AssertNotCalled(t, "GetModelVersion", mock.Anything, mock.Anything)
 }

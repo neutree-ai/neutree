@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"math"
 	"net/url"
 	"sort"
 	"strconv"
@@ -61,11 +62,13 @@ type ExternalEndpointUpstreamEntry struct {
 // the concrete model name that provider receives. Routing fields are scoped
 // to the target because one provider may serve several virtual models.
 type ExternalEndpointModelRouteTarget struct {
-	Upstream            string `json:"upstream"`
-	UpstreamModel       string `json:"upstream_model"`
-	Priority            int    `json:"priority,omitempty"`
-	Weight              int    `json:"weight,omitempty"`
-	MaxInflightRequests int    `json:"max_inflight_requests,omitempty"`
+	Upstream      string `json:"upstream"`
+	UpstreamModel string `json:"upstream_model"`
+	Priority      int    `json:"priority,omitempty"`
+	// Weight is a pointer so an omitted value can retain the legacy default of
+	// 1 while an explicit zero disables this target in the gateway.
+	Weight              *int `json:"weight,omitempty"`
+	MaxInflightRequests int  `json:"max_inflight_requests,omitempty"`
 }
 
 // ExternalEndpointModelRoute defines one client-facing virtual model and its
@@ -186,9 +189,17 @@ type ExternalEndpointSpec struct {
 	// A missing entry means "unspecified", which the UI shows as its own group.
 	ModelSources map[string]string `json:"model_sources,omitempty"`
 
-	// Timeout is the request timeout in milliseconds, default 60000
+	// Timeout is the request timeout in milliseconds, from 1 to
+	// MaxExternalEndpointTimeoutMs; DefaultExternalEndpointTimeoutMs when unset.
 	Timeout *int `json:"timeout,omitempty"`
 }
+
+const (
+	// DefaultExternalEndpointTimeoutMs matches the default the UI form offers.
+	DefaultExternalEndpointTimeoutMs = 300000
+	// MaxExternalEndpointTimeoutMs is Kong's services.read_timeout upper bound (2^31-2).
+	MaxExternalEndpointTimeoutMs = math.MaxInt32 - 1
+)
 
 type ExternalEndpointPhase string
 
@@ -196,8 +207,9 @@ const (
 	ExternalEndpointPhasePENDING ExternalEndpointPhase = "Pending"
 	ExternalEndpointPhaseRUNNING ExternalEndpointPhase = "Running"
 	// ExternalEndpointPhaseDEGRADED means the endpoint is serving, but at least
-	// one upstream could not be resolved and was left out of the gateway
-	// configuration. Models served only by that upstream are unavailable; every
+	// one upstream that a model route targets could not be resolved and was left
+	// out of the gateway configuration. An untargeted upstream never degrades
+	// the endpoint. Models served only by that upstream are unavailable; every
 	// other model keeps working. Per-upstream detail is in UpstreamStatuses.
 	ExternalEndpointPhaseDEGRADED ExternalEndpointPhase = "Degraded"
 	ExternalEndpointPhaseFAILED   ExternalEndpointPhase = "Failed"

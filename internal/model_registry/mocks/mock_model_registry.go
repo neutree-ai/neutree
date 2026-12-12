@@ -600,17 +600,17 @@ func (_c *MockModelRegistry_HealthyCheck_Call) RunAndReturn(run func() error) *M
 	return _c
 }
 
-// ImportModel provides a mock function with given fields: reader, name, version, progress
-func (_m *MockModelRegistry) ImportModel(reader io.Reader, name string, version string, progress io.Writer) error {
-	ret := _m.Called(reader, name, version, progress)
+// ImportModel provides a mock function with given fields: reader, name, version, force, progress
+func (_m *MockModelRegistry) ImportModel(reader io.Reader, name string, version string, force bool, progress io.Writer) error {
+	ret := _m.Called(reader, name, version, force, progress)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ImportModel")
 	}
 
 	var r0 error
-	if rf, ok := ret.Get(0).(func(io.Reader, string, string, io.Writer) error); ok {
-		r0 = rf(reader, name, version, progress)
+	if rf, ok := ret.Get(0).(func(io.Reader, string, string, bool, io.Writer) error); ok {
+		r0 = rf(reader, name, version, force, progress)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -627,14 +627,15 @@ type MockModelRegistry_ImportModel_Call struct {
 //   - reader io.Reader
 //   - name string
 //   - version string
+//   - force bool
 //   - progress io.Writer
-func (_e *MockModelRegistry_Expecter) ImportModel(reader interface{}, name interface{}, version interface{}, progress interface{}) *MockModelRegistry_ImportModel_Call {
-	return &MockModelRegistry_ImportModel_Call{Call: _e.mock.On("ImportModel", reader, name, version, progress)}
+func (_e *MockModelRegistry_Expecter) ImportModel(reader interface{}, name interface{}, version interface{}, force interface{}, progress interface{}) *MockModelRegistry_ImportModel_Call {
+	return &MockModelRegistry_ImportModel_Call{Call: _e.mock.On("ImportModel", reader, name, version, force, progress)}
 }
 
-func (_c *MockModelRegistry_ImportModel_Call) Run(run func(reader io.Reader, name string, version string, progress io.Writer)) *MockModelRegistry_ImportModel_Call {
+func (_c *MockModelRegistry_ImportModel_Call) Run(run func(reader io.Reader, name string, version string, force bool, progress io.Writer)) *MockModelRegistry_ImportModel_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(io.Reader), args[1].(string), args[2].(string), args[3].(io.Writer))
+		run(args[0].(io.Reader), args[1].(string), args[2].(string), args[3].(bool), args[4].(io.Writer))
 	})
 	return _c
 }
@@ -644,7 +645,7 @@ func (_c *MockModelRegistry_ImportModel_Call) Return(_a0 error) *MockModelRegist
 	return _c
 }
 
-func (_c *MockModelRegistry_ImportModel_Call) RunAndReturn(run func(io.Reader, string, string, io.Writer) error) *MockModelRegistry_ImportModel_Call {
+func (_c *MockModelRegistry_ImportModel_Call) RunAndReturn(run func(io.Reader, string, string, bool, io.Writer) error) *MockModelRegistry_ImportModel_Call {
 	_c.Call.Return(run)
 	return _c
 }

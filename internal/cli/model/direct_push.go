@@ -79,7 +79,7 @@ func ValidateDirectPushTarget(registry *v1.ModelRegistry, localNFSPath string, o
 	return nil
 }
 
-func ImportArchiveToLocalNFS(localNFSPath, archivePath, name, version string, progress io.Writer) error {
+func ImportArchiveToLocalNFS(localNFSPath, archivePath, name, version string, force bool, progress io.Writer) error {
 	archive, err := os.Open(filepath.Clean(archivePath))
 	if err != nil {
 		return fmt.Errorf("failed to open model archive: %w", err)
@@ -91,7 +91,7 @@ func ImportArchiveToLocalNFS(localNFSPath, archivePath, name, version string, pr
 		reader = io.TeeReader(archive, progress)
 	}
 
-	if err := bentoml.ImportModel(localNFSPath, reader, name, version, true, nil); err != nil {
+	if err := bentoml.ImportModel(localNFSPath, reader, name, version, force, nil); err != nil {
 		return fmt.Errorf("failed to import model archive to local NFS path: %w", err)
 	}
 

@@ -5,9 +5,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/pflag"
+	"k8s.io/client-go/rest"
 	"k8s.io/klog"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
+	"github.com/neutree-ai/neutree/internal/lease"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/routes"
 	"github.com/neutree-ai/neutree/internal/util"
@@ -74,6 +76,13 @@ func (o *Options) Config() (*config.APIConfig, error) {
 		return nil, fmt.Errorf("failed to init storage: %w", err)
 	}
 
+	// Same backend choice as neutree-core's lease cleanup: in a pod an unknown
+	// namespace or a broken in-cluster config fails startup.
+	leaseBackend, err := lease.NewBackend(rest.InClusterConfig, util.CurrentNamespace(""))
+	if err != nil {
+		return nil, fmt.Errorf("failed to init leases: %w", err)
+	}
+
 	// Set gin mode
 	gin.SetMode(o.API.GinMode)
 
@@ -100,6 +109,7 @@ func (o *Options) Config() (*config.APIConfig, error) {
 
 	return &config.APIConfig{
 		Storage:    s,
+		Leases:     lease.NewClient(leaseBackend),
 		GinEngine:  engine,
 		AuthConfig: authConfig,
 

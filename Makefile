@@ -209,6 +209,12 @@ ENVTEST_ASSETS_DIR=$(shell pwd)/bin
 test: prepare-build-cli mockgen fmt vet lint ## Run unit test
 	go test -coverprofile coverage.out -covermode=atomic $(shell go list ./... | grep -v 'e2e\|mocks\|db/dbtest')
 
+PYTHON ?= python3.12
+
+.PHONY: python-test
+python-test: ## Run cluster-image-builder and downloader Python unit tests (no GPU required)
+	PYTHONPATH="$(CURDIR)/python:$(CURDIR)/cluster-image-builder$${PYTHONPATH:+:$$PYTHONPATH}" $(PYTHON) -m pytest cluster-image-builder python --ignore=cluster-image-builder/downloader --cov=serve._utils.serve_response --cov-branch --cov-report=term-missing -q
+
 LABEL_FILTER ?=
 E2E_TIMEOUT ?= 30m
 
@@ -244,7 +250,7 @@ db-test: ## Run database tests with isolated PostgreSQL
 	@echo "Starting PostgREST..."
 	@cd db && docker compose -f docker-compose.test.yml up -d postgrest
 	@echo "Running database tests..."
-	@cd db/dbtest && go test -v ./... || (cd .. && docker compose -f docker-compose.test.yml down -v && exit 1)
+	@cd db/dbtest && go test -count=1 -v ./... || (cd .. && docker compose -f docker-compose.test.yml down -v && exit 1)
 	@echo "Cleaning up test database..."
 	@cd db && docker compose -f docker-compose.test.yml down -v
 

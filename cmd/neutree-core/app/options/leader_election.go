@@ -3,7 +3,6 @@ package options
 import (
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -14,9 +13,8 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/internal/leader"
+	"github.com/neutree-ai/neutree/internal/util"
 )
-
-const serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
 type LeaderElectionOptions struct {
 	Enabled       bool
@@ -31,7 +29,6 @@ func NewLeaderElectionOptions() *LeaderElectionOptions {
 	return &LeaderElectionOptions{
 		Enabled:       true,
 		LeaseName:     "neutree-core-leader",
-		Namespace:     os.Getenv("POD_NAMESPACE"),
 		LeaseDuration: 15 * time.Second,
 		RenewDeadline: 10 * time.Second,
 		RetryPeriod:   2 * time.Second,
@@ -122,13 +119,8 @@ func (o *LeaderElectionOptions) Elector(inClusterConfig func() (*rest.Config, er
 }
 
 func (o *LeaderElectionOptions) namespace() (string, error) {
-	if o.Namespace != "" {
-		return o.Namespace, nil
-	}
-
-	data, err := os.ReadFile(serviceAccountNamespaceFile)
-	if err == nil && strings.TrimSpace(string(data)) != "" {
-		return strings.TrimSpace(string(data)), nil
+	if ns := util.CurrentNamespace(o.Namespace); ns != "" {
+		return ns, nil
 	}
 
 	return "", fmt.Errorf("leader election namespace unknown: set --leader-elect-namespace or POD_NAMESPACE")

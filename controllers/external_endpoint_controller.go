@@ -100,20 +100,19 @@ func (c *ExternalEndpointController) sync(obj *v1.ExternalEndpoint) error {
 			obj.Metadata.Workspace, obj.Metadata.Name)
 	}
 
-	// The gateway config was pushed, but individual upstreams may have been left
-	// out because they no longer resolve (referenced endpoint or its cluster was
-	// deleted). Report that as Degraded rather than Running: the endpoint serves,
-	// yet some of its models do not. Requeueing is pointless here — recovery
-	// depends on the user restoring the endpoint or fixing the reference — so the
-	// reconcile succeeds and the detail lives in the status.
+	// Availability changes are applied even when every upstream is unavailable.
+	// The periodic reconcile restores targets when their observed state recovers.
 	phase := v1.ExternalEndpointPhaseRUNNING
 
-	degradedCount, degradedErr := summarizeDegradedUpstreams(upstreamStatuses)
+	degradedCount, servingCount, degradedErr := summarizeDegradedUpstreams(obj, upstreamStatuses)
 	if degradedCount > 0 {
 		phase = v1.ExternalEndpointPhaseDEGRADED
+		if degradedCount == servingCount {
+			phase = v1.ExternalEndpointPhaseFAILED
+		}
 
 		klog.Warningf("external_endpoint %s/%s is degraded: %d of %d upstreams unavailable",
-			obj.Metadata.Workspace, obj.Metadata.Name, degradedCount, len(upstreamStatuses))
+			obj.Metadata.Workspace, obj.Metadata.Name, degradedCount, servingCount)
 	}
 
 	// Recompute status on every successful reconcile so that the service URL
@@ -130,14 +129,26 @@ func (c *ExternalEndpointController) sync(obj *v1.ExternalEndpoint) error {
 	return nil
 }
 
-// summarizeDegradedUpstreams reports how many upstreams failed to resolve and
-// renders the endpoint-level error message for them. Per-upstream detail stays
-// in the status list; this is the one-line version for list views. The error is
-// nil when nothing is degraded.
-func summarizeDegradedUpstreams(statuses []v1.ExternalEndpointUpstreamStatus) (int, error) {
+// summarizeDegradedUpstreams reports how many serving upstreams failed to
+// resolve, how many upstreams are serving, and renders the endpoint-level error
+// message for the failed ones. Per-upstream detail stays in the status list;
+// this is the one-line version for list views. The error is nil when nothing is
+// degraded.
+//
+// An upstream that no model route targets serves no traffic, so its failure
+// does not degrade the endpoint; it still shows as Failed in the status list.
+func summarizeDegradedUpstreams(ee *v1.ExternalEndpoint, statuses []v1.ExternalEndpointUpstreamStatus) (int, int, error) {
+	serving := servingUpstreams(ee, len(statuses))
 	refs := make([]string, 0, len(statuses))
+	servingCount := 0
 
 	for i, s := range statuses {
+		if !serving[i] {
+			continue
+		}
+
+		servingCount++
+
 		if s.Phase != v1.ExternalEndpointUpstreamPhaseFailed {
 			continue
 		}
@@ -153,12 +164,41 @@ func summarizeDegradedUpstreams(statuses []v1.ExternalEndpointUpstreamStatus) (i
 	}
 
 	if len(refs) == 0 {
-		return 0, nil
+		return 0, servingCount, nil
 	}
 
-	return len(refs), errors.Errorf(
+	return len(refs), servingCount, errors.Errorf(
 		"%d upstream(s) unavailable and excluded from the gateway configuration: %s",
 		len(refs), strings.Join(refs, ", "))
+}
+
+// servingUpstreams marks, by spec position, the upstreams that can receive
+// traffic. Without model routes every upstream serves through its own
+// model_mapping.
+func servingUpstreams(ee *v1.ExternalEndpoint, n int) []bool {
+	serving := make([]bool, n)
+
+	if ee == nil || ee.Spec == nil || len(ee.Spec.ModelRoutes) == 0 {
+		for i := range serving {
+			serving[i] = true
+		}
+
+		return serving
+	}
+
+	targeted := make(map[string]struct{})
+
+	for _, route := range ee.Spec.ModelRoutes {
+		for _, target := range route.Targets {
+			targeted[target.Upstream] = struct{}{}
+		}
+	}
+
+	for i := 0; i < n && i < len(ee.Spec.Upstreams); i++ {
+		_, serving[i] = targeted[ee.Spec.Upstreams[i].Name]
+	}
+
+	return serving
 }
 
 func (c *ExternalEndpointController) updateStatus(obj *v1.ExternalEndpoint, phase v1.ExternalEndpointPhase,

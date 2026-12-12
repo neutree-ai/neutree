@@ -14,7 +14,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	metricskubernetes "github.com/neutree-ai/neutree/internal/observability/neutreemetrics/kubernetes"
@@ -381,6 +383,7 @@ func (s *Server) discoverAdapterHardware(
 }
 
 func (s *Server) evaluateAdapterHardwareHealth(
+	ctx context.Context,
 	accelerator adapter.Accelerator,
 	hardware adapter.HardwareSnapshot,
 	exporter *model.ScrapeResult,
@@ -394,6 +397,24 @@ func (s *Server) evaluateAdapterHardwareHealth(
 	if exporter != nil {
 		evidence.ExporterText = exporter.Body
 		evidence.ExporterUp = exporter.Up
+	}
+
+	// Static clusters currently support only the fallback filtering policy by GPU product.
+	// Filtering policies configured through annotations, as on Kubernetes, are planned
+	// for static clusters during the v1.4 release cycle.
+	if s.config.ClusterType == v1.KubernetesClusterType && evidence.ExporterUp {
+		evidence.NodeAnnotationsUnavailable = true
+
+		writer := s.config.KubernetesWriter
+		if writer != nil && writer.Client != nil && writer.NodeName != "" {
+			node := &corev1.Node{}
+			if err := writer.Client.Get(ctx, client.ObjectKey{Name: writer.NodeName}, node); err != nil {
+				klog.ErrorS(err, "Failed to read local node health annotations", "node", writer.NodeName)
+			} else {
+				evidence.NodeAnnotations = node.Annotations
+				evidence.NodeAnnotationsUnavailable = false
+			}
+		}
 	}
 
 	return provider.EvaluateHardwareHealth(hardware, evidence)

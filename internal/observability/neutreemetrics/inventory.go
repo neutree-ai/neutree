@@ -32,7 +32,7 @@ func (s *Server) observeAdapterHardware(
 		return fresh, err
 	}
 
-	fresh = s.evaluateAdapterHardwareHealth(accel, fresh, exporter)
+	fresh = s.evaluateAdapterHardwareHealth(ctx, accel, fresh, exporter)
 
 	s.inventory = mergeHardwareInventory(s.inventory, fresh, s.config.AcceleratorType)
 

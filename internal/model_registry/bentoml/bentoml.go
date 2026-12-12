@@ -62,18 +62,16 @@ func GetModelDetail(homePath, modelName, version string) (*ModelYAML, error) {
 	actualVersion := version
 
 	if version == v1.LatestVersion || version == "" {
-		latestPath := filepath.Join(homePath, "models", modelName, v1.LatestVersion)
-
-		data, err := os.ReadFile(latestPath)
+		latest, err := readLatest(filepath.Join(homePath, "models", modelName))
 		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, errors.Wrapf(ErrModelNotFound, "model %s", modelName)
-			}
-
 			return nil, errors.Wrap(err, "failed to read latest version file")
 		}
 
-		actualVersion = strings.TrimSpace(string(data))
+		if latest == "" {
+			return nil, errors.Wrapf(ErrModelNotFound, "model %s", modelName)
+		}
+
+		actualVersion = latest
 	}
 
 	modelDir := filepath.Join(homePath, "models", modelName, actualVersion)
@@ -102,101 +100,172 @@ func ModelDir(homePath, modelName, version string) string {
 	return filepath.Join(homePath, "models", strings.ToLower(modelName), strings.ToLower(version))
 }
 
-// DeleteModel deletes a model from BentoML store
+// DeleteModel removes one version, or the one latest points at when version is
+// empty or "latest", with the BentoML store's semantics: an absent latest is
+// nothing to delete, the last version takes the model directory with it.
 func DeleteModel(homePath, modelName, version string) error {
-	tag := modelName
-	if version != "" {
-		tag = fmt.Sprintf("%s:%s", modelName, version)
-	}
-
-	cmd := exec.Command("bentoml", "models", "delete", tag, "-y")
-	cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", v1.BentoMLHomeEnv, homePath))
-
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return errors.Wrapf(err, "failed to delete model: %s", string(output))
-	}
-
-	return nil
-}
-
-// ImportModel imports a model from reader to BentoML store
-func ImportModel(homePath string, reader io.Reader, name, version string, force bool, progress io.Writer) error {
-	if name == "" || version == "" {
-		return errors.New("model name and version are required")
-	}
-
-	lname := strings.ToLower(name)
-	lversion := strings.ToLower(version)
-	modelDir := filepath.Join(homePath, "models", lname)
-	finalDir := filepath.Join(modelDir, lversion)
-
-	if exists(finalDir) {
-		if !force {
-			return errors.Errorf("model %s:%s already exists", lname, lversion)
+	if version == "" || strings.EqualFold(version, v1.LatestVersion) {
+		// The name becomes a path segment before the version is known.
+		if err := v1.ValidateModelName(strings.ToLower(modelName)); err != nil {
+			return errors.Wrap(ErrInvalidArgument, err.Error())
 		}
-		// Remove old version to replace.
-		if err := os.RemoveAll(finalDir); err != nil {
-			return errors.Wrap(err, "cleanup existing model dir")
-		}
-	}
 
-	// Step 1: create temporary directory for atomic import.
-	tmpParent := filepath.Dir(finalDir)
-	if err := os.MkdirAll(tmpParent, 0o755); err != nil {
-		return errors.Wrap(err, "mkdir model parent")
-	}
-
-	tmpDir, err := os.MkdirTemp(tmpParent, ".tmp-*-")
-	if err != nil {
-		return errors.Wrap(err, "create temp dir")
-	}
-	// Ensure tmpDir removed on failure.
-	defer func() {
+		latest, err := readLatest(filepath.Join(homePath, "models", strings.ToLower(modelName)))
 		if err != nil {
-			os.RemoveAll(tmpDir)
+			return errors.Wrap(err, "failed to read latest version file")
 		}
-	}()
 
-	// Step 2: extract archive from reader into tmpDir.
-	if err = untarGzFromReader(reader, tmpDir, progress); err != nil {
+		if latest == "" {
+			return nil
+		}
+
+		version = latest
+	}
+
+	lname, lversion, err := ValidateNameVersion(modelName, version)
+	if err != nil {
 		return err
 	}
 
-	// Step 3: atomic rename to final destination.
-	if err = os.Rename(tmpDir, finalDir); err != nil {
-		return errors.Wrap(err, "atomic rename")
+	versionDir := ModelDir(homePath, lname, lversion)
+
+	// Moved out of models/ first, so a listing never sees a half-deleted
+	// version; .staging cleanup collects it if the removal below is cut short.
+	trash, err := moveToTrash(homePath, versionDir)
+	if err != nil {
+		return errors.Wrapf(err, "remove model %s:%s", lname, lversion)
 	}
 
-	// Step 4: update version dir mode
-	if err = os.Chmod(finalDir, 0o755); err != nil {
-		return errors.Wrap(err, "chmod model dir")
+	if trash == "" {
+		return errors.Wrapf(ErrModelNotFound, "model %s:%s", modelName, lversion)
 	}
 
-	// Step 5: recreate latest tag
-	if err = recreateLatestTag(modelDir, lversion); err != nil {
-		return errors.Wrapf(err, "failed to recreate latest tag")
+	if err := os.RemoveAll(trash); err != nil {
+		klog.Warningf("failed to remove deleted model %s:%s at %s: %v", lname, lversion, trash, err)
 	}
+
+	if err := repointLatest(filepath.Dir(versionDir)); err != nil {
+		return errors.Wrapf(err, "model %s:%s is deleted but latest was not updated", lname, lversion)
+	}
+
+	MarkStoreChanged(homePath)
 
 	return nil
 }
 
-func recreateLatestTag(modelDir, version string) error {
-	latestFilePath := filepath.Join(modelDir, v1.LatestVersion)
-
-	latestFile, err := os.OpenFile(latestFilePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return errors.Wrap(err, "create latest file")
-	}
-	defer latestFile.Close()
-
-	_, err = latestFile.WriteString(version)
-	if err != nil {
-		return errors.Wrap(err, "write latest file")
+// readLatest returns the version the model's latest pointer names, or "" when
+// there is no pointer.
+func readLatest(modelDir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(modelDir, v1.LatestVersion))
+	if os.IsNotExist(err) {
+		return "", nil
 	}
 
-	if err := latestFile.Sync(); err != nil {
-		return errors.Wrap(err, "sync latest file to disk")
+	if err != nil {
+		return "", err
+	}
+
+	return strings.TrimSpace(string(data)), nil
+}
+
+// repointLatest keeps latest when its version still exists, otherwise moves it
+// to the newest remaining version, and removes the model directory when no
+// version is left.
+func repointLatest(modelDir string) error {
+	if current, err := readLatest(modelDir); err == nil && current != "" &&
+		exists(filepath.Join(modelDir, current, ModelYAMLFileName)) {
+		return nil
+	}
+
+	remaining, err := listVersions(modelDir)
+	if err != nil {
+		return err
+	}
+
+	if len(remaining) == 0 {
+		return os.RemoveAll(modelDir)
+	}
+
+	newest := remaining[0]
+	for _, candidate := range remaining[1:] {
+		if candidate.creationTime > newest.creationTime {
+			newest = candidate
+		}
+	}
+
+	return writeLatest(modelDir, newest.dir)
+}
+
+type storedVersion struct {
+	dir          string
+	creationTime string
+}
+
+func listVersions(modelDir string) ([]storedVersion, error) {
+	dirents, err := os.ReadDir(modelDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+
+		return nil, err
+	}
+
+	var versions []storedVersion
+
+	for _, d := range dirents {
+		if !d.IsDir() {
+			continue
+		}
+
+		data, err := os.ReadFile(filepath.Join(modelDir, d.Name(), ModelYAMLFileName))
+		if err != nil {
+			continue
+		}
+
+		var meta ModelYAML
+		if err := yaml.Unmarshal(data, &meta); err != nil {
+			continue
+		}
+
+		versions = append(versions, storedVersion{dir: d.Name(), creationTime: meta.CreationTime})
+	}
+
+	return versions, nil
+}
+
+// ImportModel extracts a pushed archive into a staging directory beside the
+// store and publishes it from there.
+func ImportModel(homePath string, reader io.Reader, name, version string, force bool, progress io.Writer) error {
+	lname, lversion, err := ValidateNameVersion(name, version)
+	if err != nil {
+		return err
+	}
+
+	// Refused before the archive is read; PublishModel still decides a race.
+	if !force && exists(filepath.Join(homePath, "models", lname, lversion)) {
+		return errors.Wrapf(ErrModelExists, "model %s:%s", lname, lversion)
+	}
+
+	tmpDir, err := newStagingPath(homePath)
+	if err != nil {
+		return err
+	}
+
+	if err := os.Mkdir(tmpDir, 0o700); err != nil {
+		return errors.Wrap(err, "create temp dir")
+	}
+
+	if err := untarGzFromReader(reader, tmpDir, progress); err != nil {
+		os.RemoveAll(tmpDir)
+
+		return err
+	}
+
+	if _, err := PublishModel(homePath, tmpDir, name, version, force); err != nil {
+		os.RemoveAll(tmpDir)
+
+		return err
 	}
 
 	return nil
@@ -416,31 +485,16 @@ func CreateArchiveWithProgress(srcDir, modelName, version string, progressWriter
 	}
 
 	yamlPath := filepath.Join(srcDir, ModelYAMLFileName)
-	var yamlBytes []byte
 
-	if data, err := os.ReadFile(yamlPath); err == nil {
-		var y ModelYAML
-		if err := yaml.Unmarshal(data, &y); err == nil {
-			now := time.Now().UTC()
-			micro := now.Nanosecond() / 1e3
-			y.CreationTime = fmt.Sprintf("%s.%06d+00:00",
-				now.Format("2006-01-02T15:04:05"), micro)
-			y.Size = units.HumanSize(float64(dirSize))
-			y.Name = modelName
-			y.Version = version
-			yamlBytes, _ = yaml.Marshal(&y)
-		} else {
-			yamlBytes = data
-		}
-	} else if os.IsNotExist(err) {
-		var y ModelYAML
-		if err := FillMinimalModelYAML(&y, modelName, version, modelName, dirSize); err != nil {
-			return "", err
-		}
-
-		yamlBytes, _ = yaml.Marshal(&y)
-	} else {
+	existing, err := os.ReadFile(yamlPath)
+	if err != nil && !os.IsNotExist(err) {
 		return "", err
+	}
+
+	_, yamlBytes, err := renderModelYAML(existing, modelName, version, dirSize, time.Now(), refreshModelYAML)
+	if err != nil {
+		// Packing has always shipped an unparseable model.yaml as is.
+		yamlBytes = existing
 	}
 
 	tmpFile, err := os.CreateTemp("", fmt.Sprintf("%s-%s-*.bentomodel", modelName, version))
@@ -613,9 +667,7 @@ func FillMinimalModelYAML(y *ModelYAML, name, version, hfRepo string, size int64
 		Metadata:   map[string]interface{}{},
 	}
 
-	now := time.Now().UTC()
-	micro := now.Nanosecond() / 1e3
-	y.CreationTime = fmt.Sprintf("%s.%06d+00:00", now.Format("2006-01-02T15:04:05"), micro)
+	y.CreationTime = formatCreationTime(time.Now())
 	y.Context.FrameworkName = "transformers"
 	y.Context.FrameworkVersion = map[string]string{}
 	y.Context.BentoVersion = "1.4.6"
@@ -630,13 +682,26 @@ type checksumRecord struct {
 	Hash      string `json:"hash"`
 }
 
+// checksumRelPath is where the checksum record of a model file lives.
+func checksumRelPath(relPath string) string {
+	return filepath.Join(".neutree", "checksums", relPath+".json")
+}
+
+// checksumRecordJSON encodes the sha256 record for data.
+func checksumRecordJSON(data []byte) []byte {
+	sum := sha256.Sum256(data)
+	out, _ := json.Marshal(checksumRecord{Algorithm: "sha256", Hash: hex.EncodeToString(sum[:])})
+
+	return out
+}
+
 // writeChecksumsToTar appends .neutree/checksums/<relpath>.json entries to a tar writer.
 func writeChecksumsToTar(tw *tar.Writer, checksums map[string]string) error {
 	for relPath, hash := range checksums {
 		record := checksumRecord{Algorithm: "sha256", Hash: hash}
 		data, _ := json.Marshal(record)
 
-		entryName := filepath.Join(".neutree", "checksums", relPath+".json")
+		entryName := checksumRelPath(relPath)
 		hdr := &tar.Header{
 			Name:     entryName,
 			Mode:     0o644,

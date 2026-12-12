@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	clustervalidation "github.com/neutree-ai/neutree/internal/cluster/validation"
@@ -82,7 +81,12 @@ func validateClusterRequest(s storage.Storage, cacheProviders *clustercache.Prov
 		}
 
 		if input.Operation == clusterValidationSoftDelete {
-			if err := validateClusterSoftDelete(s, input); err != nil {
+			workspace, name, ok := deletionTarget(storageURL, storage.CLUSTERS_TABLE, "cluster")(c)
+			if !ok {
+				return
+			}
+
+			if err := validateClusterDeletion(s)(workspace, name); err != nil {
 				writeClusterDeletionError(c, err)
 
 				return
@@ -126,6 +130,13 @@ func validateClusterRequest(s storage.Storage, cacheProviders *clustercache.Prov
 
 				return
 			}
+		}
+
+		if validationErr := validateClusterKubeconfigCreateInput(input); validationErr != nil {
+			c.JSON(validationErrStatus(validationErr), validationErr)
+			c.Abort()
+
+			return
 		}
 
 		if validationErr := validateClusterRouterProxyInput(input); validationErr != nil {
@@ -224,8 +235,7 @@ func prepareClusterValidationInput(c *gin.Context, storageURL string, input *Val
 	if err != nil {
 		var lookupErr *targetLookupError
 		if errors.As(err, &lookupErr) {
-			klog.Warningf("Failed to read the cluster a PATCH targets: %v", err)
-			return lookupErr.validationError()
+			return callerLookupValidationError(err)
 		}
 
 		return clusterPatchValidationResolutionError(err)
@@ -295,14 +305,6 @@ func buildPostgrestClusterPatchValidationNew(current *v1.Cluster, body []byte) (
 	}
 
 	return &next, nil
-}
-
-func validateClusterSoftDelete(s storage.Storage, input *ValidationInput[v1.Cluster]) error {
-	if input.Patch.Metadata == nil || input.Patch.Metadata.Name == "" {
-		return nil
-	}
-
-	return validateClusterDeletion(s)(input.Patch.Metadata.Workspace, input.Patch.Metadata.Name)
 }
 
 func writeClusterDeletionError(c *gin.Context, err error) {
@@ -498,9 +500,7 @@ func validateInitializedClusterConfigurationUpdate(
 				return errors.New("updated Kubernetes config is required")
 			}
 
-			updatedKubeconfig := next.Spec.Config.KubernetesConfig.Kubeconfig
-
-			updatedAPIServer, err := util.GetApiServerUrlFromKubeConfig(updatedKubeconfig)
+			updatedAPIServer, err := parseClusterKubeconfigAPIServer(next)
 			if err != nil {
 				return fmt.Errorf("failed to parse updated kubeconfig: %w", err)
 			}
@@ -596,8 +596,55 @@ func validateClusterConfigurationUpdateInput(input *ValidationInput[v1.Cluster])
 		return clusterPatchValidationResolutionError(errors.New("cluster validation objects are required"))
 	}
 
+	if configurationUpdate.kubeconfigSet && configurationUpdate.kubeconfig != "" &&
+		input.Current.Spec != nil && input.Current.Spec.Type == v1.KubernetesClusterType {
+		if validationErr := validateClusterKubeconfig(input.New); validationErr != nil {
+			return validationErr
+		}
+	}
+
 	if err := validateInitializedClusterConfigurationUpdate(input.Current, input.New, configurationUpdate); err != nil {
 		return clusterConfigurationUpdateError(err)
+	}
+
+	return nil
+}
+
+// parseClusterKubeconfigAPIServer decodes the cluster's kubeconfig and returns
+// the API server it points at. It is shared by POST and PATCH validation.
+func parseClusterKubeconfigAPIServer(cluster *v1.Cluster) (string, error) {
+	kubeconfig, err := util.GetKubeConfigFromCluster(cluster)
+	if err != nil {
+		return "", err
+	}
+
+	return util.GetApiServerUrlFromDecodedKubeConfig(kubeconfig)
+}
+
+// validateClusterKubeconfigCreateInput rejects a kubeconfig that cannot be
+// decoded or parsed at create. An empty kubeconfig is left to the database
+// check (10021), so it is skipped here.
+func validateClusterKubeconfigCreateInput(input *ValidationInput[v1.Cluster]) *validationError {
+	if input.Operation != clusterValidationCreate || input.New == nil || input.New.Spec == nil ||
+		input.New.Spec.Type != v1.KubernetesClusterType {
+		return nil
+	}
+
+	config := input.New.Spec.Config
+	if config == nil || config.KubernetesConfig == nil || config.KubernetesConfig.Kubeconfig == "" {
+		return nil
+	}
+
+	return validateClusterKubeconfig(input.New)
+}
+
+func validateClusterKubeconfig(cluster *v1.Cluster) *validationError {
+	if _, err := parseClusterKubeconfigAPIServer(cluster); err != nil {
+		return &validationError{
+			Code:    "10209",
+			Message: "invalid kubeconfig",
+			Hint:    err.Error(),
+		}
 	}
 
 	return nil

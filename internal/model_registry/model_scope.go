@@ -748,7 +748,7 @@ func (ms *modelScope) DeleteModel(name, version string) error {
 }
 
 // ImportModel returns an error for ModelScope as it's read-only
-func (ms *modelScope) ImportModel(reader io.Reader, name, version string, progress io.Writer) error {
+func (ms *modelScope) ImportModel(reader io.Reader, name, version string, force bool, progress io.Writer) error {
 	return errModelScopeNotSupported
 }
 

@@ -2,6 +2,7 @@ package util
 
 import (
 	"encoding/base64"
+	"strings"
 
 	"github.com/pkg/errors"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -44,7 +45,7 @@ func GetClientFromCluster(cluster *v1.Cluster) (client.Client, error) {
 }
 
 func restConfigFromCluster(cluster *v1.Cluster) (*rest.Config, error) {
-	kubeconfig, err := kubeconfigFromCluster(cluster)
+	kubeconfig, err := KubeconfigFromCluster(cluster)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to get kubeconfig from cluster")
 	}
@@ -60,7 +61,9 @@ func restConfigFromCluster(cluster *v1.Cluster) (*rest.Config, error) {
 	return restConfig, nil
 }
 
-func kubeconfigFromCluster(cluster *v1.Cluster) (string, error) {
+// KubeconfigFromCluster returns the decoded kubeconfig of a Kubernetes cluster.
+// A kubeconfig that decodes to whitespace only is treated as empty.
+func KubeconfigFromCluster(cluster *v1.Cluster) (string, error) {
 	if cluster == nil || cluster.Spec == nil || cluster.Spec.Config == nil || cluster.Spec.Config.KubernetesConfig == nil {
 		return "", errors.Wrap(errors.New("kubernetes cluster config is empty"), "failed to parse kubernetes cluster config")
 	}
@@ -73,6 +76,10 @@ func kubeconfigFromCluster(cluster *v1.Cluster) (string, error) {
 	kubeconfigContent, err := base64.StdEncoding.DecodeString(kubeconfig)
 	if err != nil {
 		return "", errors.Wrap(err, "failed to decode kubeconfig")
+	}
+
+	if strings.TrimSpace(string(kubeconfigContent)) == "" {
+		return "", errors.New("kubeconfig is empty")
 	}
 
 	return string(kubeconfigContent), nil

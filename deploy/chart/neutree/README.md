@@ -20,6 +20,13 @@ All `cnpg.*` values are passed to that chart.
 - **Operator upgrades** come with chart upgrades. In-place updates of the
   instance manager are on (`ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES`), so an
   operator upgrade neither restarts the PostgreSQL pods nor switches over.
+- **PostgreSQL image upgrades.** A new `db.image` can bring another glibc,
+  which sorts text differently. Once every instance runs the new image, the
+  migration Job rebuilds the indexes of each database whose collation version
+  changed (`REINDEX DATABASE`) and then records the new version; schema
+  migrations wait for it. If a unique index cannot be rebuilt because rows are
+  duplicates under the new collation, the Job fails and names the index:
+  remove the duplicate rows, then run `helm upgrade` again.
 - **First install.** The CRDs and the operator's webhook are not ready while
   helm creates the release, so helm does not create the `Cluster` on the
   first install. The migration Job `<release>-pg-migration-<revision>`
@@ -65,7 +72,7 @@ All `cnpg.*` values are passed to that chart.
   rollback).
 - **Offline installs.** `global.image.registry` does not apply to the operator
   image. Mirror `ghcr.io/cloudnative-pg/cloudnative-pg:1.30.1` and the
-  PostgreSQL image in `db.image` (`ghcr.io/cloudnative-pg/postgresql:17.6`),
+  PostgreSQL image in `db.image` (`ghcr.io/cloudnative-pg/postgresql:17.12-202611230809-standard-bookworm`),
   then set `cnpg.image.repository=<registry>/cloudnative-pg/cloudnative-pg`
   (and `cnpg.imagePullSecrets` if the registry needs them). Rendering fails
   when `global.image.registry` is set and `cnpg.image.repository` is not.
@@ -75,7 +82,7 @@ All `cnpg.*` values are passed to that chart.
 The offline bundle comes from `scripts/builder/build-package.sh --type
 controlplane`. It holds `images/all-images.tar` and `manifest.yaml`. Images in
 the tar keep their original names without the `docker.io/` prefix, for example
-`kong/kong:3.9` and `cloudnative-pg/postgresql:17.6`.
+`kong/kong:3.9` and `cloudnative-pg/postgresql:17.12-202611230809-standard-bookworm`.
 
 1. Load the tar on a host that can reach your registry, then retag and push
    each image under `<registry>`, keeping the rest of the path. The `images`

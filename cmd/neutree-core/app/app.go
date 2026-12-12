@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-core/app/config"
 	"github.com/neutree-ai/neutree/controllers"
 	"github.com/neutree-ai/neutree/internal/cron"
 	"github.com/neutree-ai/neutree/internal/leader"
+	"github.com/neutree-ai/neutree/internal/lease"
 )
 
 const (
@@ -136,6 +138,11 @@ func (a *App) elector() leader.Elector {
 var (
 	gatewayInitBackoffMin = 2 * time.Second
 	gatewayInitBackoffMax = 30 * time.Second
+
+	leaseCleanupInterval = 10 * time.Minute
+	// Expired Leases are kept this long, so a key that is taken again soon
+	// reuses its object.
+	leaseCleanupAge = time.Hour
 )
 
 // startLeaderWork starts everything that must run on exactly one replica.
@@ -151,6 +158,12 @@ func (a *App) startLeaderWork(ctx context.Context) {
 	go a.config.ObsCollectConfigManager.Start(ctx)
 
 	go cron.StartCrons(ctx, a.config.Storage) //nolint:errcheck
+
+	if a.config.LeaseCleaner != nil {
+		go wait.UntilWithContext(ctx, func(ctx context.Context) {
+			cleanupLeases(ctx, a.config.LeaseCleaner)
+		}, leaseCleanupInterval)
+	}
 
 	for name, ctrl := range a.controllers {
 		go func(name string, ctrl controllers.Controller) {
@@ -188,5 +201,17 @@ func (a *App) initGatewayWithRetry(ctx context.Context) {
 		}
 
 		backoff = min(backoff*2, gatewayInitBackoffMax)
+	}
+}
+
+// cleanupLeases deletes Leases expired for longer than leaseCleanupAge. Expiry
+// is judged from what c has observed, so a new leader deletes nothing on its
+// first call.
+func cleanupLeases(ctx context.Context, c *lease.Kubernetes) {
+	deleted, err := c.CleanupExpired(ctx, leaseCleanupAge)
+	if err != nil && ctx.Err() == nil {
+		klog.Warningf("Failed to clean up expired leases after deleting %d: %v", deleted, err)
+	} else if deleted > 0 {
+		klog.Infof("Deleted %d expired leases", deleted)
 	}
 }

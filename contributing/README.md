@@ -40,6 +40,7 @@ Step-by-step checklists for common high-impact additions:
 | Add a new version to an existing engine | `internal/engine/<name>/<version>/` + `cluster-image-builder/serve/<name>/<version>/` | 9 steps + verify — [`playbooks.md#adding-a-new-version-to-an-existing-engine`](playbooks.md#adding-a-new-version-to-an-existing-engine) |
 | Add a new resource type | `api/v1/` → `db/migrations/` → `controllers/` → `internal/routes/proxies/` | 12 steps + verify — [`playbooks.md#adding-a-new-resource-type`](playbooks.md#adding-a-new-resource-type) |
 | Add a control-plane deployment component | `deploy/docker/` + `deploy/chart/neutree/` + `scripts/builder/image-lists/controlplane/images.txt` | Dual deployment checklist — [Adding Control-plane Deployment Components](#adding-control-plane-deployment-components) |
+| Release a NodeAgent version | `internal/component/version.go` + `internal/cluster/version/node_agent.go` | Preserve released mappings — [NodeAgent Release Pins](architecture-neutree-core.md#nodeagent-release-pins) |
 
 For everything else, open the relevant file under [Files in this Directory](#files-in-this-directory).
 

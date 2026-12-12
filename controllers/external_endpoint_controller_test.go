@@ -34,6 +34,25 @@ func ee(id int, phase v1.ExternalEndpointPhase) *v1.ExternalEndpoint {
 	return e
 }
 
+// routedEE builds an external endpoint whose upstreams are named and whose
+// model routes map each model to one upstream name.
+func routedEE(id int, upstreams []string, routes map[string]string) *v1.ExternalEndpoint {
+	e := ee(id, v1.ExternalEndpointPhaseRUNNING)
+
+	for _, name := range upstreams {
+		e.Spec.Upstreams = append(e.Spec.Upstreams, v1.ExternalEndpointUpstreamEntry{Name: name})
+	}
+
+	for model, upstream := range routes {
+		e.Spec.ModelRoutes = append(e.Spec.ModelRoutes, v1.ExternalEndpointModelRoute{
+			Model:   model,
+			Targets: []v1.ExternalEndpointModelRouteTarget{{Upstream: upstream}},
+		})
+	}
+
+	return e
+}
+
 func eeDel(id int, phase v1.ExternalEndpointPhase) *v1.ExternalEndpoint {
 	e := ee(id, phase)
 	e.Metadata.DeletionTimestamp = time.Now().Format(time.RFC3339Nano)
@@ -313,7 +332,7 @@ func TestExternalEndpointController_Sync_CreateUpdate(t *testing.T) {
 						Models:       []string{"gone"},
 						Phase:        v1.ExternalEndpointUpstreamPhaseFailed,
 						ErrorMessage: "internal endpoint ep-deleted not found",
-					}},
+					}, {Ref: "ready", Phase: v1.ExternalEndpointUpstreamPhaseReady}},
 				}
 				return e
 			}(),
@@ -324,7 +343,7 @@ func TestExternalEndpointController_Sync_CreateUpdate(t *testing.T) {
 					Models:       []string{"gone"},
 					Phase:        v1.ExternalEndpointUpstreamPhaseFailed,
 					ErrorMessage: "internal endpoint ep-deleted not found",
-				}}, nil)
+				}, {Ref: "ready", Phase: v1.ExternalEndpointUpstreamPhaseReady}}, nil)
 				g.On("GetExternalEndpointServeUrl", mock.Anything).Return("http://serve-url", nil)
 				// No UpdateExternalEndpoint: nothing user-visible moved.
 			},
@@ -384,22 +403,64 @@ func TestExternalEndpointController_Sync_CreateUpdate(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			// Nothing resolved: the gateway hard-fails, and the per-upstream detail
-			// still rides along so the status explains why.
+			// The unavailable configuration was applied successfully; status still
+			// reports Failed while periodic reconciliation waits for recovery.
 			name: "total upstream failure stays Failed and keeps upstream detail",
 			in:   ee(id, v1.ExternalEndpointPhaseRUNNING),
 			setup: func(s *storagemocks.MockStorage, g *gatewaymocks.MockGateway) {
 				g.On("SyncExternalEndpoint", mock.Anything).Return([]v1.ExternalEndpointUpstreamStatus{{
 					Ref:   "ep-deleted",
 					Phase: v1.ExternalEndpointUpstreamPhaseFailed,
-				}}, assert.AnError)
+				}}, nil)
 				s.On("UpdateExternalEndpoint", strconv.Itoa(id), mock.MatchedBy(func(ee *v1.ExternalEndpoint) bool {
 					return ee.Status != nil &&
 						ee.Status.Phase == v1.ExternalEndpointPhaseFAILED &&
 						len(ee.Status.UpstreamStatuses) == 1
 				})).Return(nil)
 			},
-			wantErr: true,
+			wantErr: false,
+		},
+		{
+			// NEU-1004: removing the last model route to an upstream leaves the
+			// entry in spec. It serves nothing, so its failure must not degrade
+			// the endpoint, but its own status still reports the failure.
+			name: "failed upstream without model routes keeps endpoint Running",
+			in:   routedEE(id, []string{"tos", "gone"}, map[string]string{"fast": "tos"}),
+			setup: func(s *storagemocks.MockStorage, g *gatewaymocks.MockGateway) {
+				g.On("SyncExternalEndpoint", mock.Anything).Return([]v1.ExternalEndpointUpstreamStatus{
+					{Ref: "https://tos.example/v1", Models: []string{"fast"}, Phase: v1.ExternalEndpointUpstreamPhaseReady},
+					{Ref: "ep-deleted", Phase: v1.ExternalEndpointUpstreamPhaseFailed, ErrorMessage: "not found"},
+				}, nil)
+				g.On("GetExternalEndpointServeUrl", mock.Anything).Return("http://serve-url", nil)
+				s.On("UpdateExternalEndpoint", strconv.Itoa(id), mock.MatchedBy(func(ee *v1.ExternalEndpoint) bool {
+					return ee.Status != nil &&
+						ee.Status.Phase == v1.ExternalEndpointPhaseRUNNING &&
+						ee.Status.ErrorMessage == "" &&
+						len(ee.Status.UpstreamStatuses) == 2 &&
+						ee.Status.UpstreamStatuses[1].Phase == v1.ExternalEndpointUpstreamPhaseFailed
+				})).Return(nil)
+			},
+			wantErr: false,
+		},
+		{
+			// A ready upstream that no route targets cannot serve traffic, so it
+			// must not keep the endpoint out of Failed.
+			name: "all routed upstreams failed is Failed despite a ready unrouted one",
+			in:   routedEE(id, []string{"gone", "idle"}, map[string]string{"fast": "gone"}),
+			setup: func(s *storagemocks.MockStorage, g *gatewaymocks.MockGateway) {
+				g.On("SyncExternalEndpoint", mock.Anything).Return([]v1.ExternalEndpointUpstreamStatus{
+					{Ref: "ep-deleted", Models: []string{"fast"}, Phase: v1.ExternalEndpointUpstreamPhaseFailed},
+					{Ref: "https://idle.example/v1", Phase: v1.ExternalEndpointUpstreamPhaseReady},
+				}, nil)
+				g.On("GetExternalEndpointServeUrl", mock.Anything).Return("http://serve-url", nil).Maybe()
+				s.On("UpdateExternalEndpoint", strconv.Itoa(id), mock.MatchedBy(func(ee *v1.ExternalEndpoint) bool {
+					return ee.Status != nil &&
+						ee.Status.Phase == v1.ExternalEndpointPhaseFAILED &&
+						strings.Contains(ee.Status.ErrorMessage, "ep-deleted") &&
+						!strings.Contains(ee.Status.ErrorMessage, "idle")
+				})).Return(nil)
+			},
+			wantErr: false,
 		},
 		{
 			name: "empty serve URL preserves existing serviceURL",

@@ -99,6 +99,48 @@ func TestEndpointQueriesOnlyItsWorkspaceClusterAndName(t *testing.T) {
 	require.Equal(t, "no_data", response.Status)
 }
 
+func TestClusterSnapshotWithMonitoringClockAhead(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	scraped := now.Add(-15 * time.Second).Unix()
+	s := mocks.NewMockStorage(t)
+	permission(t, s, true)
+	s.On("ListCluster", resourceFilter("tenant", "cluster")).Return([]v1.Cluster{{}}, nil)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		end := now.Add(89300 * time.Millisecond).Unix()
+		if raw := r.URL.Query().Get("time"); raw != "" {
+			var err error
+			end, err = strconv.ParseInt(raw, 10, 64)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+		result := ""
+		if scraped > end-90 && scraped <= end {
+			result = fmt.Sprintf(`{"metric":{"accelerator_uuid":"gpu"},"values":[[%d,"0"]]}`, scraped)
+		}
+		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[%s]}}`, result)
+	}))
+	defer upstream.Close()
+	r := router(&Dependencies{Storage: s, MetricsURL: upstream.URL, Now: func() time.Time { return now }}, true)
+	get := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/clusters/tenant/cluster/accelerator-observations", nil))
+		return w
+	}
+	w := get()
+	require.Equal(t, http.StatusOK, w.Code)
+	var snap Snapshot
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &snap))
+	require.Equal(t, "ok", snap.Status)
+	require.Len(t, snap.Samples, 1)
+	require.Zero(t, snap.Samples[0].Value)
+	require.Equal(t, float64(scraped), snap.Samples[0].ObservedAt)
+
+	upstream.Close()
+	require.Equal(t, http.StatusServiceUnavailable, get().Code)
+}
+
 func TestClusterReadDoesNotImplyEndpointRead(t *testing.T) {
 	s := mocks.NewMockStorage(t)
 	s.On("CallDatabaseFunction", "has_permission", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
@@ -170,18 +212,27 @@ func TestEndpointCacheUsesOneScopedL1Query(t *testing.T) {
 			{NodeID: "node-b", Devices: []v1.DeviceAllocation{{UUID: "gpu-3"}}},
 		}}},
 	}}, nil)
+	now := time.Unix(1700000000, 0)
+	clockReads := 0
 	var queries []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("time"); got != strconv.FormatInt(now.Unix(), 10) {
+			t.Errorf("query time = %q, want %d", got, now.Unix())
+		}
 		queries = append(queries, r.URL.Query().Get("query"))
 		fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[]}}`)
 	}))
 	defer upstream.Close()
 
 	w := httptest.NewRecorder()
-	router(&Dependencies{Storage: s, MetricsURL: upstream.URL, KVCacheProviders: kvcache.Providers{"example": resourceObserver{}}}, true).ServeHTTP(w,
+	router(&Dependencies{Storage: s, MetricsURL: upstream.URL, Now: func() time.Time {
+		clockReads++
+		return now
+	}, KVCacheProviders: kvcache.Providers{"example": resourceObserver{}}}, true).ServeHTTP(w,
 		httptest.NewRequest("GET", "/endpoints/tenant/model/accelerator-observations", nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	// One replica query, two physical-device queries, and one shared L1 query.
+	require.Equal(t, 1, clockReads)
 	require.Len(t, queries, 4)
 	l1Queries := 0
 	for _, query := range queries {
@@ -199,7 +250,7 @@ func TestEndpointCacheUsesOneScopedL1Query(t *testing.T) {
 	require.Equal(t, 1, l1Queries)
 	var snap Snapshot
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &snap))
-	require.Equal(t, []Sample{{Metric: "example_cache", Value: 0, ObservedAt: 123}}, snap.Samples)
+	require.Equal(t, []Sample{{Metric: "example_cache", Value: 0, ObservedAt: float64(now.Unix())}}, snap.Samples)
 }
 
 func TestHardwareLabelsRequireExplicitExtension(t *testing.T) {
@@ -221,7 +272,7 @@ func (resourceObserver) ResourceQueries(scope cacheobservations.Scope) []cacheob
 	for _, node := range scope.Nodes {
 		nodes = append(nodes, regexp.QuoteMeta(node))
 	}
-	return []cacheobservations.Query{{Expression: fmt.Sprintf(`example_cache{workspace=%s,neutree_cluster=%s,node=~%s}`, strconv.Quote(scope.Workspace), strconv.Quote(scope.Cluster), strconv.Quote(strings.Join(nodes, "|"))), Decode: func([]byte, time.Time) ([]cacheobservations.Sample, error) {
-		return []cacheobservations.Sample{{Metric: "example_cache", Value: 0, ObservedAt: 123}}, nil
+	return []cacheobservations.Query{{Expression: fmt.Sprintf(`example_cache{workspace=%s,neutree_cluster=%s,node=~%s}`, strconv.Quote(scope.Workspace), strconv.Quote(scope.Cluster), strconv.Quote(strings.Join(nodes, "|"))), Decode: func(_ []byte, now time.Time) ([]cacheobservations.Sample, error) {
+		return []cacheobservations.Sample{{Metric: "example_cache", Value: 0, ObservedAt: float64(now.Unix())}}, nil
 	}}}
 }

@@ -155,6 +155,8 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 				},
 				NodeResources: map[string]*v1.NodeResourceStatus{
 					"node-1": {
+						Ready:        ptr.To(false),
+						ControlPlane: ptr.To(false),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{
@@ -233,6 +235,8 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 				},
 				NodeResources: map[string]*v1.NodeResourceStatus{
 					"node-1": {
+						Ready:        ptr.To(false),
+						ControlPlane: ptr.To(false),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{
@@ -385,6 +389,8 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 				},
 				NodeResources: map[string]*v1.NodeResourceStatus{
 					"node-1": {
+						Ready:        ptr.To(false),
+						ControlPlane: ptr.To(false),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{
@@ -504,6 +510,8 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 				},
 				NodeResources: map[string]*v1.NodeResourceStatus{
 					"node-1": {
+						Ready:        ptr.To(false),
+						ControlPlane: ptr.To(false),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{

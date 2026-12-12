@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	resourceutil "k8s.io/kubectl/pkg/util/resource"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -102,6 +103,8 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		availableResource   map[corev1.ResourceName]k8sresource.Quantity
 		labels              map[string]string
 		annotations         map[string]string
+		ready               bool
+		controlPlane        bool
 		pods                []resourceparser.KubernetesPodResourceContext
 	}
 	nodesByID := make(map[string]*nodeResourceInfo)
@@ -116,6 +119,8 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 			availableResource:   node.Status.Allocatable.DeepCopy(),
 			labels:              node.Labels,
 			annotations:         node.Annotations,
+			ready:               nodeReady(node),
+			controlPlane:        nodeControlPlane(node),
 		}
 	}
 
@@ -153,7 +158,7 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		klog.V(4).Infof("Node %s allocatable resources: %+v", nodeID, nodeInfo.allocatableResource)
 		klog.V(4).Infof("Node %s available resources: %+v", nodeID, nodeInfo.availableResource)
 
-		resourceStatus, devices, metadata, err := transformKubernetesNodeResources(
+		resourceStatus, devices, err := transformKubernetesNodeResources(
 			resourceparser.KubernetesNodeResourceContext{
 				NodeName:             nodeID,
 				AllocatableResources: nodeInfo.allocatableResource,
@@ -169,11 +174,12 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		}
 
 		node := resourceNodeFromStatus(nodeID, resourceStatus)
+		node.Status.Ready = ptr.To(nodeInfo.ready)
+		node.Status.ControlPlane = ptr.To(nodeInfo.controlPlane)
+
 		if node.Status != nil && len(devices) > 0 {
 			node.Status.Devices = devices
 		}
-
-		mergeAcceleratorMetadata(node.AcceleratorMetadata, metadata)
 
 		nodes = append(nodes, node)
 	}
@@ -183,6 +189,27 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 	})
 
 	return nodes, nil
+}
+
+func nodeReady(node corev1.Node) bool {
+	for _, condition := range node.Status.Conditions {
+		if condition.Type == corev1.NodeReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+
+	return false
+}
+
+func nodeControlPlane(node corev1.Node) bool {
+	_, controlPlane := node.Labels["node-role.kubernetes.io/control-plane"]
+	if controlPlane {
+		return true
+	}
+
+	_, master := node.Labels["node-role.kubernetes.io/master"]
+
+	return master
 }
 
 func (c *K8sResourceClient) ListEndpointInstances(
@@ -412,11 +439,11 @@ func kubernetesPodResourceContext(pod corev1.Pod) resourceparser.KubernetesPodRe
 func transformKubernetesNodeResources(
 	input resourceparser.KubernetesNodeResourceContext,
 	parsers map[string]resourceparser.ResourceParser,
-) (*v1.ResourceStatus, []*v1.DeviceResource, map[v1.AcceleratorType]*v1.AcceleratorMetadata, error) {
+) (*v1.ResourceStatus, []*v1.DeviceResource, error) {
 	status := newKubernetesResourceStatus(input.AvailableResources, input.AllocatableResources)
 
 	if err := mergeKubernetesStandardAccelerators(status, input.AvailableResources, input.AllocatableResources, input.Labels, parsers); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 
 	result, matched, err := kubernetesNeutreeAcceleratorResourcesFromAnnotations(
@@ -426,15 +453,29 @@ func transformKubernetesNodeResources(
 	)
 	if err != nil {
 		klog.Warningf("Skipping Neutree accelerator annotation enhancement for node %s: %v", input.NodeName, err)
-		return status, nil, nil, nil
+		return status, nil, nil
 	}
 
 	if matched && result != nil {
 		enhanceKubernetesResourceStatusWithNeutreeAnnotations(status, result)
-		return status, result.Devices, result.AcceleratorMetadata, nil
+		enrichKubernetesResourceMetadata(status, result.AcceleratorMetadata)
+
+		return status, result.Devices, nil
 	}
 
-	return status, nil, nil, nil
+	return status, nil, nil
+}
+
+func enrichKubernetesResourceMetadata(status *v1.ResourceStatus, annotations map[v1.AcceleratorType]*v1.AcceleratorMetadata) {
+	for _, info := range []*v1.ResourceInfo{status.Allocatable, status.Available} {
+		mergeResourceInfoMetadata(info, annotations)
+
+		for acceleratorType, metadata := range annotations {
+			for product, collected := range metadata.Products {
+				info.AcceleratorMetadata[acceleratorType].Products[product].MemoryTotalMiB = collected.MemoryTotalMiB
+			}
+		}
+	}
 }
 
 func mergeKubernetesStandardAccelerators(

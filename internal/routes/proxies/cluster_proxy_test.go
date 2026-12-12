@@ -119,11 +119,13 @@ func TestValidateClusterSoftDelete(t *testing.T) {
 		expectedHint    string
 	}{
 		{
-			name: "allows incomplete identity",
-			path: "/clusters",
+			name: "takes the identity from the target, not the body",
+			path: "/clusters?id=eq.1",
 			body: `{
 				"metadata": {"deletion_timestamp": "2026-08-10T00:00:00Z"}
 			}`,
+			endpointCount:  0,
+			expectCount:    true,
 			expectProxy:    true,
 			expectedStatus: http.StatusNoContent,
 		},
@@ -145,7 +147,7 @@ func TestValidateClusterSoftDelete(t *testing.T) {
 		},
 		{
 			name: "rejects referenced cluster",
-			path: "/clusters",
+			path: "/clusters?id=eq.1",
 			body: `{
 				"metadata": {
 					"workspace": "default",
@@ -162,7 +164,7 @@ func TestValidateClusterSoftDelete(t *testing.T) {
 		},
 		{
 			name: "returns internal error when dependency lookup fails",
-			path: "/clusters",
+			path: "/clusters?id=eq.1",
 			body: `{
 				"metadata": {
 					"workspace": "default",
@@ -191,7 +193,8 @@ func TestValidateClusterSoftDelete(t *testing.T) {
 
 			proxyCalled := false
 			router := gin.New()
-			router.PATCH("/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, noClusterLookup(t)), func(c *gin.Context) {
+			lookupURL := softDeleteTargetLookup(t)
+			router.PATCH("/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, lookupURL), func(c *gin.Context) {
 				proxyCalled = true
 
 				forwardedBody, err := io.ReadAll(c.Request.Body)
@@ -240,6 +243,12 @@ func TestValidateClusterSoftDelete(t *testing.T) {
 		).Return(0, nil).Once()
 
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if serveBackfillLookup(w, r, map[string]interface{}{
+				"metadata": map[string]interface{}{"workspace": "default", "name": "cluster"},
+			}) {
+				return
+			}
+
 			assert.Equal(t, http.MethodPatch, r.Method)
 			assert.Equal(t, "/clusters", r.URL.Path)
 
@@ -1284,18 +1293,21 @@ func testValidateClusterAcceleratorVirtualizationBody(t *testing.T) {
 			}
 
 			mockStorage := storageMocks.NewMockStorage(t)
+			lookupURL, path := noClusterLookup(t), "/clusters"
 			if tt.countEndpoints {
 				mockStorage.On("Count", storage.ENDPOINT_TABLE, mock.Anything).Return(0, nil).Once()
+				lookupURL = softDeleteTargetLookup(t)
+				path = "/clusters?id=eq.1"
 			}
 
 			proxyCalled := false
 			router := gin.New()
-			router.Handle(method, "/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, noClusterLookup(t)), func(c *gin.Context) {
+			router.Handle(method, "/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, lookupURL), func(c *gin.Context) {
 				proxyCalled = true
 				c.Status(http.StatusNoContent)
 			})
 
-			req := httptest.NewRequest(method, "/clusters", strings.NewReader(tt.body))
+			req := httptest.NewRequest(method, path, strings.NewReader(tt.body))
 			recorder := httptest.NewRecorder()
 
 			router.ServeHTTP(recorder, req)
@@ -2178,14 +2190,16 @@ func testValidateClusterAcceleratorVirtualizationMiddleware(t *testing.T) {
 
 	t.Run("allows soft delete without validating guarded configuration", func(t *testing.T) {
 		mockStorage := storageMocks.NewMockStorage(t)
+		mockStorage.On("Count", storage.ENDPOINT_TABLE, mock.Anything).Return(0, nil).Once()
+		lookupURL := softDeleteTargetLookup(t)
 		proxyCalled := false
 		router := gin.New()
-		router.PATCH("/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, noClusterLookup(t)), func(c *gin.Context) {
+		router.PATCH("/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, lookupURL), func(c *gin.Context) {
 			proxyCalled = true
 			c.Status(http.StatusNoContent)
 		})
 
-		req := httptest.NewRequest(http.MethodPatch, "/clusters", strings.NewReader(`{
+		req := httptest.NewRequest(http.MethodPatch, "/clusters?id=eq.1", strings.NewReader(`{
 			"metadata": {"deletion_timestamp": "2026-08-10T00:00:00Z"},
 			"spec": {"accelerator_virtualization": {"enabled": false}}
 		}`))
@@ -2616,9 +2630,11 @@ func testValidateClusterConfigurationUpdateMiddleware(t *testing.T) {
 
 	t.Run("skips malformed configuration validation for a soft delete patch", func(t *testing.T) {
 		mockStorage := storageMocks.NewMockStorage(t)
+		mockStorage.On("Count", storage.ENDPOINT_TABLE, mock.Anything).Return(0, nil).Once()
+		lookupURL := softDeleteTargetLookup(t)
 		proxyCalled := false
 		router := gin.New()
-		router.PATCH("/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, noClusterLookup(t)), func(c *gin.Context) {
+		router.PATCH("/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, lookupURL), func(c *gin.Context) {
 			proxyCalled = true
 			c.Status(http.StatusNoContent)
 		})
@@ -3283,16 +3299,32 @@ func TestClusterCacheAdmission(t *testing.T) {
 	}
 }
 
-// clusterLookupServer fakes the caller-token lookup of a PATCH target. A
-// non-nil query is checked against the forwarded row filters.
+// clusterLookupServer fakes the caller-token lookup of a PATCH target.
 func clusterLookupServer(t *testing.T, query url.Values, clusters []v1.Cluster, err error) string {
+	t.Helper()
+
+	return lookupServer(t, "/clusters", callerToken, query, clusters, err)
+}
+
+// softDeleteTargetLookup fakes the lookup of cluster default/cluster by id 1.
+func softDeleteTargetLookup(t *testing.T) string {
+	t.Helper()
+
+	return clusterLookupServer(t, url.Values{"id": {"eq.1"}}, []v1.Cluster{{
+		Metadata: &v1.Metadata{Workspace: "default", Name: "cluster"},
+	}}, nil)
+}
+
+// lookupServer fakes a lookup of path made with token. A non-nil query is
+// checked against the forwarded row filters.
+func lookupServer[T any](t *testing.T, path, token string, query url.Values, rows []T, err error) string {
 	t.Helper()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
-		assert.Equal(t, "/clusters", r.URL.Path)
+		assert.Equal(t, path, r.URL.Path)
 
-		if r.Header.Get("Authorization") != "Bearer "+callerToken {
+		if r.Header.Get("Authorization") != "Bearer "+token {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -3306,12 +3338,12 @@ func clusterLookupServer(t *testing.T, query url.Values, clusters []v1.Cluster, 
 			return
 		}
 
-		if clusters == nil {
-			clusters = []v1.Cluster{}
+		if rows == nil {
+			rows = []T{}
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(clusters)
+		_ = json.NewEncoder(w).Encode(rows)
 	}))
 	t.Cleanup(server.Close)
 
@@ -3329,4 +3361,95 @@ func noClusterLookup(t *testing.T) string {
 	t.Cleanup(server.Close)
 
 	return server.URL
+}
+
+func TestValidateClusterKubeconfigOnCreate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name       string
+		kubeconfig string
+		wantStatus int
+		wantHint   string
+	}{
+		{name: "valid kubeconfig", kubeconfig: testEncodedKubeconfig("https://api.example.test:6443", "token"), wantStatus: http.StatusNoContent},
+		{name: "spaces only", kubeconfig: "ICAg", wantStatus: http.StatusBadRequest, wantHint: "kubeconfig is empty"},
+		{name: "newline only", kubeconfig: "Cg==", wantStatus: http.StatusBadRequest, wantHint: "kubeconfig is empty"},
+		{name: "invalid base64", kubeconfig: "not-base64!", wantStatus: http.StatusBadRequest, wantHint: "failed to decode kubeconfig"},
+		{name: "decodes to non-kubeconfig text", kubeconfig: base64.StdEncoding.EncodeToString([]byte("hello")), wantStatus: http.StatusBadRequest, wantHint: "failed to create REST config"},
+		{name: "empty string is left to the database check", kubeconfig: "", wantStatus: http.StatusNoContent},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockStorage := storageMocks.NewMockStorage(t)
+			proxyCalled := false
+			router := gin.New()
+			router.POST("/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, noClusterLookup(t)), func(c *gin.Context) {
+				proxyCalled = true
+				c.Status(http.StatusNoContent)
+			})
+
+			body := fmt.Sprintf(`{"spec":{"type":"kubernetes","version":"v1.1.0","config":{"kubernetes_config":{"kubeconfig":%q}}}}`, tt.kubeconfig)
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/clusters", strings.NewReader(body)))
+
+			assert.Equal(t, tt.wantStatus, recorder.Code)
+			assert.Equal(t, tt.wantStatus == http.StatusNoContent, proxyCalled)
+
+			if tt.wantHint != "" {
+				assert.Contains(t, recorder.Body.String(), `"code":"10209"`)
+				assert.Contains(t, recorder.Body.String(), tt.wantHint)
+			}
+		})
+	}
+}
+
+func TestValidateClusterKubeconfigOnPatch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name       string
+		kubeconfig string
+		wantStatus int
+		wantHint   string
+	}{
+		{name: "valid kubeconfig", kubeconfig: testEncodedKubeconfig("https://api.example.test:6443", "token"), wantStatus: http.StatusNoContent},
+		{name: "spaces only", kubeconfig: "ICAg", wantStatus: http.StatusBadRequest, wantHint: "kubeconfig is empty"},
+		{name: "newline only", kubeconfig: "Cg==", wantStatus: http.StatusBadRequest, wantHint: "kubeconfig is empty"},
+		{name: "invalid base64", kubeconfig: "not-base64!", wantStatus: http.StatusBadRequest, wantHint: "failed to decode kubeconfig"},
+		{name: "decodes to non-kubeconfig text", kubeconfig: base64.StdEncoding.EncodeToString([]byte("hello")), wantStatus: http.StatusBadRequest, wantHint: "failed to create REST config"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockStorage := storageMocks.NewMockStorage(t)
+			// The target has never been initialized, so the initialized-cluster checks do not apply.
+			lookupURL := clusterLookupServer(t, url.Values{"id": []string{"eq.8"}}, []v1.Cluster{{
+				Metadata: &v1.Metadata{Workspace: "default", Name: "uninitialized"},
+				Spec: &v1.ClusterSpec{Type: v1.KubernetesClusterType, Version: "v1.1.0", Config: &v1.ClusterConfig{
+					KubernetesConfig: &v1.KubernetesClusterConfig{Kubeconfig: testEncodedKubeconfig("https://old.example.test:6443", "token")},
+				}},
+			}}, nil)
+
+			proxyCalled := false
+			router := gin.New()
+			router.PATCH("/clusters", withCallerToken, validateClusterRequest(mockStorage, nil, lookupURL), func(c *gin.Context) {
+				proxyCalled = true
+				c.Status(http.StatusNoContent)
+			})
+
+			body := fmt.Sprintf(`{"spec":{"type":"kubernetes","version":"v1.1.0","config":{"kubernetes_config":{"kubeconfig":%q}}}}`, tt.kubeconfig)
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPatch, "/clusters?id=eq.8", strings.NewReader(body)))
+
+			assert.Equal(t, tt.wantStatus, recorder.Code, recorder.Body.String())
+			assert.Equal(t, tt.wantStatus == http.StatusNoContent, proxyCalled)
+
+			if tt.wantHint != "" {
+				assert.Contains(t, recorder.Body.String(), `"code":"10209"`)
+				assert.Contains(t, recorder.Body.String(), tt.wantHint)
+			}
+		})
+	}
 }
