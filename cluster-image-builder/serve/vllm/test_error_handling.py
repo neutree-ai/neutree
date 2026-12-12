@@ -8,11 +8,11 @@ import logging
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
 
@@ -88,6 +88,7 @@ def wrapper(request):
     )))
     namespace = dict(
         Any=Any, Request=Request, FastAPI=FastAPI, DeploymentHandle=object,
+        Annotated=Annotated, Form=Form, TranscriptionRequest=BaseModel,
         DeploymentResponseGenerator=object, ChatCompletionRequest=ChatRequest,
         EmbeddingCompletionRequest=EmbeddingRequest, RerankRequest=RerankRequest,
         logging=logging, HTTPStatus=HTTPStatus, HTTPException=HTTPException,
