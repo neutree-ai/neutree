@@ -35,6 +35,7 @@ type Kong struct {
 
 	quotaAPIURL  string
 	serviceToken string
+	probeKey     string
 }
 
 func newKong(opts GatewayOptions) (Gateway, error) {
@@ -50,6 +51,7 @@ func newKong(opts GatewayOptions) (Gateway, error) {
 		proxyUrl:          opts.ProxyUrl,
 		quotaAPIURL:       opts.QuotaAPIURL,
 		serviceToken:      opts.ServiceToken,
+		probeKey:          opts.ProbeKey,
 	}, nil
 }
 
@@ -76,6 +78,12 @@ func (k *Kong) Init() error {
 
 		if err != nil {
 			return errors.Wrapf(err, "failed to sync plugin %s", *plugin.Name)
+		}
+	}
+
+	if k.probeKey != "" {
+		if err := k.syncProbeConsumer(); err != nil {
+			return err
 		}
 	}
 
@@ -717,9 +725,10 @@ func (k *Kong) generateAIGatewayPlugin(ep *v1.Endpoint, curRoute *kong.Route) *k
 	}
 }
 
+// Endpoints on our clusters also admit the alert probe consumer.
 func (k *Kong) generateEndpointACLPlugin(ep *v1.Endpoint, curRoute *kong.Route) *kong.Plugin {
 	group := BuildNeutreeACLGroup(ep.Metadata.Workspace, ACLResourceEndpoint, ep.Metadata.Name)
-	return k.generateACLPlugin("neutree-acl-"+util.HashString(ep.Key()), curRoute, group)
+	return k.generateACLPlugin("neutree-acl-"+util.HashString(ep.Key()), curRoute, group, ProbeACLGroup)
 }
 
 func (k *Kong) generateExternalEndpointACLPlugin(ee *v1.ExternalEndpoint, curRoute *kong.Route) *kong.Plugin {
@@ -727,14 +736,14 @@ func (k *Kong) generateExternalEndpointACLPlugin(ee *v1.ExternalEndpoint, curRou
 	return k.generateACLPlugin("neutree-acl-"+util.HashString(ee.Key()), curRoute, group)
 }
 
-func (k *Kong) generateACLPlugin(instanceName string, curRoute *kong.Route, group string) *kong.Plugin {
+func (k *Kong) generateACLPlugin(instanceName string, curRoute *kong.Route, groups ...string) *kong.Plugin {
 	return &kong.Plugin{
 		Name:         pointy.String("acl"),
 		InstanceName: pointy.String(instanceName),
 		Route:        curRoute,
 		Protocols:    []*string{pointy.String("http"), pointy.String("https")},
 		Config: map[string]interface{}{
-			"allow":              []string{group},
+			"allow":              groups,
 			"hide_groups_header": true,
 		},
 	}

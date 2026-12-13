@@ -236,6 +236,7 @@ func TestGenerateEndpointACLPlugin(t *testing.T) {
 	assert.Equal(t, route, plugin.Route)
 	assert.Equal(t, []string{
 		BuildNeutreeACLGroup("workspace-a", ACLResourceEndpoint, "chat-a"),
+		ProbeACLGroup,
 	}, plugin.Config["allow"])
 	assert.Equal(t, true, plugin.Config["hide_groups_header"])
 }

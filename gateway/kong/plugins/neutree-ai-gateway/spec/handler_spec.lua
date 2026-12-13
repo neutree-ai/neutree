@@ -418,6 +418,7 @@ describe("routing trace metadata", function()
             response = { get_status = function() return 400 end },
             node = { get_id = function() return "node-a" end },
             log = { set_serialize_value = function(k, v) values[k] = v end },
+            client = { get_consumer = function() return nil end },
         }
         handler:log({ model_routes = {} })
         assert.are.equal("not-configured", values["ai.trace.request_model"])
@@ -436,6 +437,54 @@ describe("routing trace metadata", function()
         assert.are.equal("mapped-model", values["ai.trace.upstream_model"])
         assert.is_nil(values["ai.trace.api_key"])
         assert.is_nil(values["ai.trace.routing"])
+    end)
+end)
+
+describe("unmetered consumers", function()
+    local previous_kong, previous_ngx
+    before_each(function()
+        previous_kong, previous_ngx = _G.kong, _G.ngx
+    end)
+    after_each(function()
+        _G.kong, _G.ngx = previous_kong, previous_ngx
+    end)
+
+    local function log_success(consumer)
+        local values = {}
+        local finished = false
+        _G.ngx = { var = {} }
+        _G.kong = {
+            ctx = { plugin = {
+                request_model = "m", response_model = "m", request_body_raw = "{}", response_body_raw = "{}",
+                prompt_tokens = 1, completions_tokens = 1, total_tokens = 2,
+                routing_state = {},
+            }, shared = {} },
+            service = { response = { get_status = function() return 200 end } },
+            log = { set_serialize_value = function(k, v) values[k] = v end },
+            client = { get_consumer = function() return consumer end },
+        }
+        local routing = package.loaded["kong.plugins.neutree-ai-gateway.routing"]
+        local finish = routing.finish
+        routing.finish = function() finished = true end
+        handler:log({})
+        routing.finish = finish
+        return values, finished
+    end
+
+    it("exports no usage or trace for a consumer tagged neutree-unmetered", function()
+        local values, finished = log_success({ username = "neutree-alert-probe", tags = { "x", "neutree-unmetered" } })
+        assert.is_true(finished, "routing state is still released")
+        assert.are.same({}, values)
+    end)
+
+    it("still exports usage and trace for other consumers", function()
+        for _, consumer in ipairs({ { custom_id = "key-1" }, { custom_id = "key-2", tags = { "neutree-access-rules" } } }) do
+            local values = log_success(consumer)
+            assert.are.equal("{}", values["ai.trace.request_body"])
+            assert.are.equal(2, values["ai.statistics.usage"].total_tokens)
+        end
+        local values = log_success(nil)
+        assert.are.equal(2, values["ai.statistics.usage"].total_tokens)
     end)
 end)
 

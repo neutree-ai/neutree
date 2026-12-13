@@ -239,8 +239,26 @@ function AIStatisticsPluginHandler:header_filter(conf)
     handle_json_response()
 end
 
+-- Requests of a consumer with this tag (the control plane's alert probe) are
+-- left out of usage, billing and AI traces. Must match UnmeteredConsumerTag
+-- in internal/gateway/kong_probe.go.
+local UNMETERED_TAG = "neutree-unmetered"
+
+local function is_unmetered_consumer()
+    local c = kong.client.get_consumer()
+    if not c or type(c.tags) ~= "table" then
+        return false
+    end
+    for _, tag in ipairs(c.tags) do
+        if tag == UNMETERED_TAG then
+            return true
+        end
+    end
+    return false
+end
+
 function AIStatisticsPluginHandler:log(conf)
-    if kong.ctx.plugin.skip then
+    if kong.ctx.plugin.skip or is_unmetered_consumer() then
         return
     end
 
