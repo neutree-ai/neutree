@@ -109,11 +109,11 @@ func TestTargetOf(t *testing.T) {
 			ep.Status.ServiceURL = ""
 			ep.Status.Phase = v1.EndpointPhaseFAILED
 		}),
-		"deploying": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhaseDEPLOYING }),
-		"paused":    endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhasePAUSED }),
-		"pending":   endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhasePENDING }),
-		"no model":  endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Spec.Model = nil }),
-		"no status": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status = nil }),
+		"deploying":  endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhaseDEPLOYING }),
+		"paused":     endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhasePAUSED }),
+		"pending":    endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhasePENDING }),
+		"no model":   endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Spec.Model = nil }),
+		"no status":  endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status = nil }),
 		"other task": endpoint("x", "text-to-speech", nil),
 	}
 

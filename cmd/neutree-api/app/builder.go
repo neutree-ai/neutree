@@ -9,6 +9,7 @@ import (
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
 	"github.com/neutree-ai/neutree/internal/middleware"
+	"github.com/neutree-ai/neutree/internal/routes/alerts"
 	"github.com/neutree-ai/neutree/internal/routes/auth"
 	"github.com/neutree-ai/neutree/internal/routes/billing"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
@@ -97,6 +98,7 @@ func NewBuilder() *Builder {
 		"rest/team-application-permissions": ProxiesRouteFactory(proxies.RegisterTeamApplicationPermissionRoutes),
 		"rest/alert-receivers":              ProxiesRouteFactory(proxies.RegisterAlertReceiverRoutes),
 		"rest/alerts":                       ProxiesRouteFactory(proxies.RegisterAlertRoutes),
+		"alert-ingest":                      ProxiesRouteFactory(alerts.RegisterIngestRoutes),
 	}
 
 	for name, routeInit := range defaultRouteInits {
@@ -153,6 +155,7 @@ func NewBuilder() *Builder {
 		"rest/team-application-permissions": {"auth"},
 		"rest/alert-receivers":              {"auth"},
 		"rest/alerts":                       {"auth"},
+		"alert-ingest":                      {"auth"},
 		"credentials":                       {"auth"},
 	}
 
