@@ -87,3 +87,16 @@ func TestCoreRoleAllowsLeaderLease(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"get", "list", "create", "update", "delete"}, leaseVerbs)
 }
+
+// Alert probes call the gateway from inside the cluster even when users reach
+// it through an Ingress.
+func TestCoreDeploymentProbesGatewayInCluster(t *testing.T) {
+	var deployment appsv1.Deployment
+	renderedObject(t, renderChart(t, map[string]interface{}{
+		"kong": map[string]interface{}{"ingress": map[string]interface{}{"enabled": true, "host": "api.example.com"}},
+	}), "Deployment", "neutree-core", &deployment)
+
+	args := deployment.Spec.Template.Spec.Containers[0].Args
+	require.Contains(t, args, "--gateway-proxy-url=http://api.example.com")
+	require.Contains(t, args, "--gateway-internal-proxy-url=http://neutree-kong-proxy:80")
+}

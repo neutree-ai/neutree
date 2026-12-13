@@ -71,6 +71,32 @@ func StartCrons(ctx context.Context, storage storage.Storage) error {
 		return errors.Wrapf(err, "failed to add cleanup gateway rate limit counters cron job")
 	}
 
+	_, err = s.NewJob(gocron.DurationJob(time.Second*30), gocron.NewTask(func() {
+		klog.V(4).Infof("Start to mark stale alerts")
+
+		marked, jobErr := markStaleAlerts(storage)
+		if jobErr != nil {
+			klog.Errorf("Failed to mark stale alerts after marking %d: %v", marked, jobErr)
+		}
+	}), gocron.WithSingletonMode(gocron.LimitModeWait))
+	if err != nil {
+		return errors.Wrapf(err, "failed to add mark stale alerts cron job")
+	}
+
+	_, err = s.NewJob(gocron.DurationJob(time.Minute*5), gocron.NewTask(func() {
+		klog.V(4).Infof("Start to cleanup alert history")
+
+		for _, job := range alertCleanupJobs {
+			deleted, jobErr := cleanupInBatches(storage, job.rpc, job.olderThan, alertCleanupBatchSize, alertCleanupMaxBatches)
+			if jobErr != nil {
+				klog.Errorf("Failed to %s after deleting %d: %v", job.rpc, deleted, jobErr)
+			}
+		}
+	}), gocron.WithSingletonMode(gocron.LimitModeWait))
+	if err != nil {
+		return errors.Wrapf(err, "failed to add cleanup alert history cron job")
+	}
+
 	s.Start()
 
 	go func() {
@@ -149,6 +175,72 @@ func cleanupRateLimitCounters(s storage.Storage) (int, error) {
 		total += deleted
 
 		if deleted < rateLimitCleanupBatchSize {
+			break
+		}
+	}
+
+	return total, nil
+}
+
+const (
+	staleAlertBatchSize  = 1000
+	staleAlertMaxBatches = 100
+
+	alertCleanupBatchSize  = 1000
+	alertCleanupMaxBatches = 100
+)
+
+// Stale alerts are kept until they are closed; only finished history expires.
+var alertCleanupJobs = []struct {
+	rpc       string
+	olderThan string
+}{
+	{rpc: "cleanup_resolved_alerts", olderThan: "30 days"},
+	{rpc: "cleanup_alert_notifications", olderThan: "7 days"},
+}
+
+// markStaleAlerts marks firing alerts whose refresh stopped as stale, in
+// batches until one comes back short.
+func markStaleAlerts(s storage.Storage) (int, error) {
+	total := 0
+
+	for range staleAlertMaxBatches {
+		var marked int
+
+		if err := s.CallDatabaseFunction("mark_stale_alerts", map[string]interface{}{
+			"p_limit": staleAlertBatchSize,
+		}, &marked); err != nil {
+			return total, err
+		}
+
+		total += marked
+
+		if marked < staleAlertBatchSize {
+			break
+		}
+	}
+
+	return total, nil
+}
+
+// cleanupInBatches calls a cleanup RPC taking p_older_than and p_batch_size
+// until a batch comes back short or maxBatches is reached.
+func cleanupInBatches(s storage.Storage, rpc, olderThan string, batchSize, maxBatches int) (int, error) {
+	total := 0
+
+	for range maxBatches {
+		var deleted int
+
+		if err := s.CallDatabaseFunction(rpc, map[string]interface{}{
+			"p_older_than": olderThan,
+			"p_batch_size": batchSize,
+		}, &deleted); err != nil {
+			return total, err
+		}
+
+		total += deleted
+
+		if deleted < batchSize {
 			break
 		}
 	}

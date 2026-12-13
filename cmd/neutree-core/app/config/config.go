@@ -43,6 +43,15 @@ type LogSinkConfig struct {
 	TracePipelineEnabled bool
 }
 
+// AlertConfig is what the alert rules need to probe endpoints.
+type AlertConfig struct {
+	// ProbeGatewayURL is the gateway proxy as reachable from this process.
+	ProbeGatewayURL string
+	// ProbeKey is the gateway credential of the probe consumer; empty turns
+	// the endpoint probe off.
+	ProbeKey string
+}
+
 type ServerConfig struct {
 	Port int
 	Host string
@@ -82,6 +91,8 @@ type CoreConfig struct {
 
 	// log sink delivery config
 	LogSinkConfig *LogSinkConfig
+
+	AlertConfig *AlertConfig
 
 	Scheme *scheme.Scheme
 }

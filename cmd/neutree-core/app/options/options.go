@@ -87,6 +87,12 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 
 	var err error
 
+	// Probes run inside this process, so they take the URL before it is made external.
+	probeGatewayURL := o.Gateway.InternalProxyUrl
+	if probeGatewayURL == "" {
+		probeGatewayURL = o.Gateway.ProxyUrl
+	}
+
 	// Convert external access URLs for component dependencies
 	// Currently, the following configurations need to be converted to external access URLs:
 	// 1. Gateway proxy URL, used for user access to inference endpoints
@@ -137,6 +143,18 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 		return nil, errors.Wrapf(err, "failed to create gateway service token")
 	}
 
+	var probeKey string
+	if o.Gateway.Type == "kong" && probeGatewayURL != "" {
+		if probeKey, err = gateway.NewProbeKey(); err != nil {
+			return nil, errors.Wrap(err, "failed to create the alert probe key")
+		}
+	}
+
+	c.AlertConfig = &config.AlertConfig{
+		ProbeGatewayURL: probeGatewayURL,
+		ProbeKey:        probeKey,
+	}
+
 	gw, err := gateway.GetGateway(o.Gateway.Type, gateway.GatewayOptions{
 		ProxyUrl:          o.Gateway.ProxyUrl,
 		AdminUrl:          o.Gateway.AdminUrl,
@@ -146,6 +164,7 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 		// the PostgREST access URL (not the neutree-api server URL).
 		QuotaAPIURL:  o.Storage.AccessURL,
 		ServiceToken: *gwToken,
+		ProbeKey:     probeKey,
 	})
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to init gateway")

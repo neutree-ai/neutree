@@ -168,6 +168,7 @@ services:
       - --metrics-remote-write-url={{ .MetricsRemoteWriteURL }}
       - --gateway-type=kong
       - --gateway-proxy-url={{ .GatewayExternalURL }}
+      - --gateway-internal-proxy-url=http://kong:8000
       - --gateway-admin-url=http://kong:8001
       - --gateway-log-remote-write-url=http://vector:30122
       - --core-server-port=3001

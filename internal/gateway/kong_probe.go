@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"slices"
 
 	"github.com/kong/go-kong/kong"
@@ -21,6 +23,16 @@ const (
 	// UNMETERED_TAG in the neutree-ai-gateway and neutree-ai-statistics plugins.
 	UnmeteredConsumerTag = "neutree-unmetered"
 )
+
+// NewProbeKey returns a random credential for the probe consumer.
+func NewProbeKey() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+
+	return "probe_" + hex.EncodeToString(b), nil
+}
 
 // syncProbeConsumer makes the probe consumer exist with k.probeKey as its only
 // credential. Each leader brings its own key, so a former leader's key stops working.

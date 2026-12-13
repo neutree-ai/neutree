@@ -435,6 +435,7 @@ func TestPrepareNeutreeCoreDeployConfigRendersGatewayExternalURL(t *testing.T) {
 			service, err := project.GetService("neutree-core")
 			require.NoError(t, err)
 			assert.Contains(t, []string(service.Command), tt.want)
+			assert.Contains(t, []string(service.Command), "--gateway-internal-proxy-url=http://kong:8000")
 		})
 	}
 }

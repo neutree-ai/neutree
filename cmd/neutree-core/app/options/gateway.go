@@ -7,6 +7,7 @@ import (
 type GatewayOptions struct {
 	Type              string
 	ProxyUrl          string
+	InternalProxyUrl  string
 	AdminUrl          string
 	LogRemoteWriteUrl string
 }
@@ -23,6 +24,8 @@ func NewGatewayOptions() *GatewayOptions {
 func (o *GatewayOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.Type, "gateway-type", o.Type, "gateway type")
 	fs.StringVar(&o.ProxyUrl, "gateway-proxy-url", o.ProxyUrl, "gateway proxy url")
+	fs.StringVar(&o.InternalProxyUrl, "gateway-internal-proxy-url", o.InternalProxyUrl,
+		"gateway proxy url as reachable from neutree-core, used by alert probes; defaults to --gateway-proxy-url")
 	fs.StringVar(&o.AdminUrl, "gateway-admin-url", o.AdminUrl, "gateway admin url")
 	fs.StringVar(&o.LogRemoteWriteUrl, "gateway-log-remote-write-url", o.LogRemoteWriteUrl, "log remote write url")
 }

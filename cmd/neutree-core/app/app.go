@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/neutree-ai/neutree/cmd/neutree-core/app/config"
 	"github.com/neutree-ai/neutree/controllers"
+	"github.com/neutree-ai/neutree/internal/alert"
+	"github.com/neutree-ai/neutree/internal/alert/rules"
 	"github.com/neutree-ai/neutree/internal/cron"
 	"github.com/neutree-ai/neutree/internal/leader"
 	"github.com/neutree-ai/neutree/internal/lease"
@@ -39,6 +42,9 @@ const (
 type App struct {
 	config      *config.CoreConfig
 	controllers map[string]controllers.Controller
+
+	// gatewayReady is set once Gateway.Init has succeeded in this process.
+	gatewayReady atomic.Bool
 }
 
 // NewApp creates a new application instance
@@ -159,6 +165,8 @@ func (a *App) startLeaderWork(ctx context.Context) {
 
 	go cron.StartCrons(ctx, a.config.Storage) //nolint:errcheck
 
+	a.startAlerting(ctx)
+
 	if a.config.LeaseCleaner != nil {
 		go wait.UntilWithContext(ctx, func(ctx context.Context) {
 			cleanupLeases(ctx, a.config.LeaseCleaner)
@@ -171,6 +179,24 @@ func (a *App) startLeaderWork(ctx context.Context) {
 			ctrl.Start(ctx)
 		}(name, ctrl)
 	}
+}
+
+// startAlerting starts the alert notification outbox and the alert rules.
+func (a *App) startAlerting(ctx context.Context) {
+	go alert.NewDispatcher(a.config.Storage).Start(ctx)
+
+	cfg := a.config.AlertConfig
+	if a.config.Gateway == nil || cfg == nil || cfg.ProbeKey == "" {
+		klog.Infof("Endpoint probe alert rule is off: no gateway to probe through")
+		return
+	}
+
+	go rules.Run(ctx, a.config.Storage, rules.NewEndpointUnavailable(rules.EndpointUnavailableOptions{
+		Storage:    a.config.Storage,
+		GatewayURL: cfg.ProbeGatewayURL,
+		ProbeKey:   cfg.ProbeKey,
+		Ready:      a.gatewayReady.Load,
+	}))
 }
 
 func trySend(ch chan<- error, err error) {
@@ -189,6 +215,8 @@ func (a *App) initGatewayWithRetry(ctx context.Context) {
 		err := a.config.Gateway.Init()
 		if err == nil {
 			klog.Infof("Gateway initialized")
+			a.gatewayReady.Store(true)
+
 			return
 		}
 
