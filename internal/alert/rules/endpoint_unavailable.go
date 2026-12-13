@@ -35,8 +35,10 @@ const (
 	// probeFailureThreshold consecutive failed probes fire the alert; one
 	// success resolves it.
 	probeFailureThreshold = 3
-	probeConcurrency      = 8
-	probeErrorBodyLimit   = 256
+	// probeConcurrency bounds parallel probes; up to this many hung endpoints
+	// are all probed within one round.
+	probeConcurrency    = 32
+	probeErrorBodyLimit = 256
 )
 
 // EndpointProbeStorage is what the rule reads.
@@ -64,20 +66,24 @@ type EndpointUnavailableOptions struct {
 // the data plane still serves. When the gateway itself is unreachable it
 // raises one global GatewayUnreachable instead of counting endpoint failures.
 type EndpointUnavailable struct {
-	opts    EndpointUnavailableOptions
-	client  *http.Client
-	now     func() time.Time
-	tracker *probeTracker
-	gateway *probeTracker
+	opts         EndpointUnavailableOptions
+	client       *http.Client
+	now          func() time.Time
+	probeTimeout time.Duration
+	concurrency  int
+	tracker      *probeTracker
+	gateway      *probeTracker
 }
 
 func NewEndpointUnavailable(opts EndpointUnavailableOptions) *EndpointUnavailable {
 	return &EndpointUnavailable{
-		opts:    opts,
-		client:  &http.Client{Timeout: probeTimeout},
-		now:     time.Now,
-		tracker: newProbeTracker(probeFailureThreshold),
-		gateway: newProbeTracker(probeFailureThreshold),
+		opts:         opts,
+		client:       &http.Client{Timeout: probeTimeout},
+		now:          time.Now,
+		probeTimeout: probeTimeout,
+		concurrency:  probeConcurrency,
+		tracker:      newProbeTracker(probeFailureThreshold),
+		gateway:      newProbeTracker(probeFailureThreshold),
 	}
 }
 
@@ -143,7 +149,17 @@ func (r *EndpointUnavailable) Evaluate(ctx context.Context) ([]alert.PostableAle
 
 	r.tracker.retain(targets)
 
-	for key, errMsg := range r.probeAll(ctx, targets) {
+	results := r.probeAll(ctx, targets)
+
+	// A target left unprobed this round keeps its count; a firing one stays refreshed.
+	for _, key := range r.tracker.firingKeys() {
+		if _, probed := results[key]; !probed {
+			t := targets[key]
+			alerts = append(alerts, endpointUnavailableAlert(t.workspace, t.name, r.tracker.lastError(key)))
+		}
+	}
+
+	for key, errMsg := range results {
 		t := targets[key]
 
 		switch r.tracker.observe(key, errMsg) {
@@ -247,15 +263,17 @@ func probeRequest(task, model string) (string, []byte) {
 	return path, body
 }
 
-// probeAll probes targets concurrently; the result maps each key to "" on
-// success or the failure.
+// probeAll probes targets concurrently; the result maps each probed key to ""
+// on success or the failure. A probe that could not get its full timeout
+// before ctx's deadline is not started, and one cut short by ctx is dropped,
+// so the end of a round never counts as a failure.
 func (r *EndpointUnavailable) probeAll(ctx context.Context, targets map[string]*probeTarget) map[string]string {
 	results := make(map[string]string, len(targets))
 
 	var (
 		mu  sync.Mutex
 		wg  sync.WaitGroup
-		sem = make(chan struct{}, probeConcurrency)
+		sem = make(chan struct{}, r.concurrency)
 	)
 
 	for key, t := range targets {
@@ -267,9 +285,17 @@ func (r *EndpointUnavailable) probeAll(ctx context.Context, targets map[string]*
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < r.probeTimeout {
+				return
+			}
+
 			errMsg := ""
 			if err := r.probe(ctx, t); err != nil {
 				errMsg = err.Error()
+			}
+
+			if ctx.Err() != nil {
+				return
 			}
 
 			mu.Lock()
@@ -284,6 +310,9 @@ func (r *EndpointUnavailable) probeAll(ctx context.Context, targets map[string]*
 }
 
 func (r *EndpointUnavailable) probe(ctx context.Context, t *probeTarget) error {
+	ctx, cancel := context.WithTimeout(ctx, r.probeTimeout)
+	defer cancel()
+
 	target := strings.TrimRight(r.opts.GatewayURL, "/") +
 		"/workspace/" + url.PathEscape(t.workspace) + "/endpoint/" + url.PathEscape(t.name) + t.path
 

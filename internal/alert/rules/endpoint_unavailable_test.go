@@ -399,3 +399,97 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 	require.Len(t, alerts, 1)
 	assert.False(t, alerts[0].EndsAt.IsZero())
 }
+
+// slowGateway answers every probe after delay.
+type slowGateway struct {
+	delay time.Duration
+	mu    sync.Mutex
+	paths []string
+}
+
+func (g *slowGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+
+	g.mu.Lock()
+	g.paths = append(g.paths, r.URL.Path)
+	g.mu.Unlock()
+
+	select {
+	case <-time.After(g.delay):
+		w.WriteHeader(http.StatusServiceUnavailable)
+	case <-r.Context().Done():
+	}
+}
+
+func (g *slowGateway) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return len(g.paths)
+}
+
+// A probe that cannot get its full timeout before the round ends is not
+// started, and does not count as a failure.
+func TestEndpointUnavailableProbeBudget(t *testing.T) {
+	gw := &slowGateway{delay: 200 * time.Millisecond}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+
+	store := &fakeProbeStorage{endpoints: []v1.Endpoint{
+		endpoint("a", v1.TextGenerationModelTask, nil),
+		endpoint("b", v1.TextGenerationModelTask, nil),
+		endpoint("c", v1.TextGenerationModelTask, nil),
+	}}
+	rule := NewEndpointUnavailable(EndpointUnavailableOptions{Storage: store, GatewayURL: srv.URL})
+	rule.concurrency = 1
+	rule.probeTimeout = 400 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	_, err := rule.Evaluate(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, gw.count(), "only the first probe had its full timeout left")
+
+	failures := 0
+	for _, s := range rule.tracker.states {
+		failures += s.failures
+	}
+
+	assert.Equal(t, 1, failures, "unprobed endpoints keep their count")
+}
+
+// An endpoint left unprobed by a short round keeps its firing alert refreshed.
+func TestEndpointUnavailableRefreshesUnprobedFiring(t *testing.T) {
+	gw := &fakeGateway{status: map[string]int{"bad": http.StatusServiceUnavailable}}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+
+	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("bad", v1.TextGenerationModelTask, nil)}}
+	rule := NewEndpointUnavailable(EndpointUnavailableOptions{Storage: store, GatewayURL: srv.URL})
+
+	for i := 0; i < probeFailureThreshold; i++ {
+		_, err := rule.Evaluate(context.Background())
+		require.NoError(t, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), rule.probeTimeout/2)
+	defer cancel()
+
+	gw.mu.Lock()
+	before := len(gw.requests)
+	gw.mu.Unlock()
+
+	alerts, err := rule.Evaluate(ctx)
+	require.NoError(t, err)
+	require.Len(t, alerts, 1)
+	assert.True(t, alerts[0].EndsAt.IsZero())
+	assert.Equal(t, AlertEndpointUnavailable, alerts[0].Labels[alert.LabelAlertName])
+
+	gw.mu.Lock()
+	assert.Equal(t, before, len(gw.requests), "no probe was started")
+	gw.mu.Unlock()
+}

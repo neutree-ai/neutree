@@ -23,9 +23,15 @@ type Rule interface {
 // SourcePrefix marks alerts written by a rule; the source is SourcePrefix + Name().
 const SourcePrefix = "core:"
 
-// Run evaluates rule every Interval() until ctx ends and records the result.
+// Run evaluates rule every Interval(), counted from the start of each round,
+// until ctx ends and records the result. Rounds run one at a time, and each
+// gets a context that ends at the next round's start; a late round delays the
+// next instead of overlapping it.
 func Run(ctx context.Context, rpc alert.RPCCaller, rule Rule) {
-	wait.UntilWithContext(ctx, func(ctx context.Context) {
+	wait.NonSlidingUntilWithContext(ctx, func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, rule.Interval())
+		defer cancel()
+
 		alerts, err := rule.Evaluate(ctx)
 		if err != nil {
 			klog.Errorf("Alert rule %s failed: %v", rule.Name(), err)
