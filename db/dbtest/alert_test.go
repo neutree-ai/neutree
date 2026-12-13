@@ -232,9 +232,9 @@ func TestAlertIngest_Lifecycle(t *testing.T) {
 		t.Fatalf("firing after resolve = %+v, want a new firing row", r)
 	}
 
-	want := []string{"firing", "stale", "stale", "resolved", "firing"}
+	want := []string{"firing", "stale", "firing", "stale", "resolved", "firing"}
 	if got := notificationEvents(t, name); strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("notifications = %v, want %v (refreshes notify nobody)", got, want)
+		t.Errorf("notifications = %v, want %v (only a refresh of a stale alert notifies)", got, want)
 	}
 }
 

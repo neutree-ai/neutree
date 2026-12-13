@@ -311,8 +311,9 @@ $$;
 -- p_alerts is an array of {fingerprint, labels, annotations, starts_at,
 -- ends_at, generator_url}. A missing starts_at means now; a missing ends_at
 -- means now + 5 minutes. ends_at in the future is a firing alert (new, or a
--- refresh of the active one, which also brings a stale alert back to
--- firing); ends_at not in the future resolves the active alert, if any.
+-- refresh of the active one; a refresh that brings a stale alert back to
+-- firing notifies 'firing' again, so receivers learn the sender is back and the
+-- alert is still open); ends_at not in the future resolves the active alert, if any.
 -- Every alert needs alert:create in the workspace of its labels.workspace
 -- (none: a global grant); one denial rejects the whole batch. p_source is kept
 -- for service_role callers only, every other caller is 'external'.
@@ -334,6 +335,7 @@ DECLARE
     v_ends TIMESTAMPTZ;
     v_id BIGINT;
     v_inserted BOOLEAN;
+    v_was_stale BOOLEAN;
     v_row api.alerts;
     v_created INTEGER := 0;
     v_refreshed INTEGER := 0;
@@ -394,6 +396,12 @@ BEGIN
         v_ends := COALESCE((v_item->>'ends_at')::timestamptz, v_now + interval '5 minutes');
 
         IF v_ends > v_now THEN
+            -- The lock keeps the state read here until the upsert below.
+            SELECT state = 'stale' INTO v_was_stale
+            FROM api.alerts
+            WHERE fingerprint = v_item->>'fingerprint' AND state IN ('firing', 'stale')
+            FOR UPDATE;
+
             INSERT INTO api.alerts AS a (
                 fingerprint, workspace, alertname, labels, annotations, state,
                 starts_at, ends_at, last_received_at, generator_url, source
@@ -416,6 +424,11 @@ BEGIN
                 PERFORM api.enqueue_alert_notifications(v_row, 'firing');
                 v_created := v_created + 1;
             ELSE
+                IF v_was_stale IS TRUE THEN
+                    SELECT * INTO v_row FROM api.alerts WHERE id = v_id;
+                    PERFORM api.enqueue_alert_notifications(v_row, 'firing');
+                END IF;
+
                 v_refreshed := v_refreshed + 1;
             END IF;
         ELSE
