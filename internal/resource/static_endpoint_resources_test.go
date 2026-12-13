@@ -70,6 +70,10 @@ func TestStaticNodeResourceClientActorFirstAllocations(t *testing.T) {
 			d.actors["actor-a"] = actor
 		}, want: []string{"replica-a", "replica-b"}, moved: true},
 		{name: "Actor query failure is not a static fallback", change: func(d *hostAllocationDashboard, _ map[string]string) { d.err = errors.New("Actor API unavailable") }, wantErr: true},
+		{name: "partial Actor query failure is not a successful snapshot", change: func(d *hostAllocationDashboard, _ map[string]string) {
+			d.err = errors.New("Actor query unavailable")
+			d.errActor = "actor-b"
+		}, wantErr: true},
 		{name: "empty application actor set cannot restore static instances", change: func(_ *hostAllocationDashboard, states map[string]string) { clear(states) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
