@@ -249,6 +249,29 @@ func NewModelCatalogControllerFactory() ControllerFactory {
 	}
 }
 
+func NewAlertReceiverControllerFactory() ControllerFactory {
+	return func(opts *ControllerOptions) (controllers.Controller, error) {
+		alertReceiverController, err := controllers.NewAlertReceiverController(&controllers.AlertReceiverControllerOption{
+			Storage: opts.config.Storage,
+		})
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to create alert receiver controller")
+		}
+
+		ctrl := controllers.NewController(opts.name,
+			controllers.WithWorkers(opts.config.ControllerConfig.Workers),
+			controllers.WithBeforeReconcileHook(opts.beforeHooks),
+			controllers.WithAfterReconcileHook(opts.afterHooks),
+			controllers.WithReconciler(alertReceiverController),
+			controllers.WithObject(&v1.AlertReceiver{}),
+			controllers.WithScheme(opts.scheme),
+			controllers.WithStorage(opts.storage),
+		)
+
+		return ctrl, nil
+	}
+}
+
 func NewModelRegistryControllerFactory() ControllerFactory {
 	return func(opts *ControllerOptions) (controllers.Controller, error) {
 		modelRegistryController, err := controllers.NewModelRegistryController(&controllers.ModelRegistryControllerOption{

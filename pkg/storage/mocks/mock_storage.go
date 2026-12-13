@@ -229,6 +229,52 @@ func (_c *MockStorage_Count_Call) RunAndReturn(run func(string, []storage.Filter
 	return _c
 }
 
+// CreateAlertReceiver provides a mock function with given fields: data
+func (_m *MockStorage) CreateAlertReceiver(data *v1.AlertReceiver) error {
+	ret := _m.Called(data)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreateAlertReceiver")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(*v1.AlertReceiver) error); ok {
+		r0 = rf(data)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockStorage_CreateAlertReceiver_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CreateAlertReceiver'
+type MockStorage_CreateAlertReceiver_Call struct {
+	*mock.Call
+}
+
+// CreateAlertReceiver is a helper method to define mock.On call
+//   - data *v1.AlertReceiver
+func (_e *MockStorage_Expecter) CreateAlertReceiver(data interface{}) *MockStorage_CreateAlertReceiver_Call {
+	return &MockStorage_CreateAlertReceiver_Call{Call: _e.mock.On("CreateAlertReceiver", data)}
+}
+
+func (_c *MockStorage_CreateAlertReceiver_Call) Run(run func(data *v1.AlertReceiver)) *MockStorage_CreateAlertReceiver_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(*v1.AlertReceiver))
+	})
+	return _c
+}
+
+func (_c *MockStorage_CreateAlertReceiver_Call) Return(_a0 error) *MockStorage_CreateAlertReceiver_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockStorage_CreateAlertReceiver_Call) RunAndReturn(run func(*v1.AlertReceiver) error) *MockStorage_CreateAlertReceiver_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // CreateApiKey provides a mock function with given fields: data
 func (_m *MockStorage) CreateApiKey(data *v1.ApiKey) error {
 	ret := _m.Called(data)
@@ -1145,6 +1191,52 @@ func (_c *MockStorage_CreateWorkspace_Call) Return(_a0 error) *MockStorage_Creat
 }
 
 func (_c *MockStorage_CreateWorkspace_Call) RunAndReturn(run func(*v1.Workspace) error) *MockStorage_CreateWorkspace_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// DeleteAlertReceiver provides a mock function with given fields: id
+func (_m *MockStorage) DeleteAlertReceiver(id string) error {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteAlertReceiver")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(string) error); ok {
+		r0 = rf(id)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockStorage_DeleteAlertReceiver_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeleteAlertReceiver'
+type MockStorage_DeleteAlertReceiver_Call struct {
+	*mock.Call
+}
+
+// DeleteAlertReceiver is a helper method to define mock.On call
+//   - id string
+func (_e *MockStorage_Expecter) DeleteAlertReceiver(id interface{}) *MockStorage_DeleteAlertReceiver_Call {
+	return &MockStorage_DeleteAlertReceiver_Call{Call: _e.mock.On("DeleteAlertReceiver", id)}
+}
+
+func (_c *MockStorage_DeleteAlertReceiver_Call) Run(run func(id string)) *MockStorage_DeleteAlertReceiver_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string))
+	})
+	return _c
+}
+
+func (_c *MockStorage_DeleteAlertReceiver_Call) Return(_a0 error) *MockStorage_DeleteAlertReceiver_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockStorage_DeleteAlertReceiver_Call) RunAndReturn(run func(string) error) *MockStorage_DeleteAlertReceiver_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -2069,6 +2161,64 @@ func (_c *MockStorage_GenericQuery_Call) Return(_a0 error) *MockStorage_GenericQ
 }
 
 func (_c *MockStorage_GenericQuery_Call) RunAndReturn(run func(string, string, []storage.Filter, interface{}) error) *MockStorage_GenericQuery_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetAlertReceiver provides a mock function with given fields: id
+func (_m *MockStorage) GetAlertReceiver(id string) (*v1.AlertReceiver, error) {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetAlertReceiver")
+	}
+
+	var r0 *v1.AlertReceiver
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string) (*v1.AlertReceiver, error)); ok {
+		return rf(id)
+	}
+	if rf, ok := ret.Get(0).(func(string) *v1.AlertReceiver); ok {
+		r0 = rf(id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*v1.AlertReceiver)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string) error); ok {
+		r1 = rf(id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockStorage_GetAlertReceiver_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetAlertReceiver'
+type MockStorage_GetAlertReceiver_Call struct {
+	*mock.Call
+}
+
+// GetAlertReceiver is a helper method to define mock.On call
+//   - id string
+func (_e *MockStorage_Expecter) GetAlertReceiver(id interface{}) *MockStorage_GetAlertReceiver_Call {
+	return &MockStorage_GetAlertReceiver_Call{Call: _e.mock.On("GetAlertReceiver", id)}
+}
+
+func (_c *MockStorage_GetAlertReceiver_Call) Run(run func(id string)) *MockStorage_GetAlertReceiver_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string))
+	})
+	return _c
+}
+
+func (_c *MockStorage_GetAlertReceiver_Call) Return(_a0 *v1.AlertReceiver, _a1 error) *MockStorage_GetAlertReceiver_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockStorage_GetAlertReceiver_Call) RunAndReturn(run func(string) (*v1.AlertReceiver, error)) *MockStorage_GetAlertReceiver_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -3113,6 +3263,64 @@ func (_c *MockStorage_IsSessionActive_Call) Return(_a0 bool, _a1 error) *MockSto
 }
 
 func (_c *MockStorage_IsSessionActive_Call) RunAndReturn(run func(string, string) (bool, error)) *MockStorage_IsSessionActive_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ListAlertReceiver provides a mock function with given fields: option
+func (_m *MockStorage) ListAlertReceiver(option storage.ListOption) ([]v1.AlertReceiver, error) {
+	ret := _m.Called(option)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListAlertReceiver")
+	}
+
+	var r0 []v1.AlertReceiver
+	var r1 error
+	if rf, ok := ret.Get(0).(func(storage.ListOption) ([]v1.AlertReceiver, error)); ok {
+		return rf(option)
+	}
+	if rf, ok := ret.Get(0).(func(storage.ListOption) []v1.AlertReceiver); ok {
+		r0 = rf(option)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]v1.AlertReceiver)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(storage.ListOption) error); ok {
+		r1 = rf(option)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockStorage_ListAlertReceiver_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListAlertReceiver'
+type MockStorage_ListAlertReceiver_Call struct {
+	*mock.Call
+}
+
+// ListAlertReceiver is a helper method to define mock.On call
+//   - option storage.ListOption
+func (_e *MockStorage_Expecter) ListAlertReceiver(option interface{}) *MockStorage_ListAlertReceiver_Call {
+	return &MockStorage_ListAlertReceiver_Call{Call: _e.mock.On("ListAlertReceiver", option)}
+}
+
+func (_c *MockStorage_ListAlertReceiver_Call) Run(run func(option storage.ListOption)) *MockStorage_ListAlertReceiver_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(storage.ListOption))
+	})
+	return _c
+}
+
+func (_c *MockStorage_ListAlertReceiver_Call) Return(_a0 []v1.AlertReceiver, _a1 error) *MockStorage_ListAlertReceiver_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockStorage_ListAlertReceiver_Call) RunAndReturn(run func(storage.ListOption) ([]v1.AlertReceiver, error)) *MockStorage_ListAlertReceiver_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -4586,6 +4794,53 @@ func (_c *MockStorage_SetOrgUnitMember_Call) Return(_a0 error) *MockStorage_SetO
 }
 
 func (_c *MockStorage_SetOrgUnitMember_Call) RunAndReturn(run func(*storage.OrgUnitMember) error) *MockStorage_SetOrgUnitMember_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// UpdateAlertReceiver provides a mock function with given fields: id, data
+func (_m *MockStorage) UpdateAlertReceiver(id string, data *v1.AlertReceiver) error {
+	ret := _m.Called(id, data)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateAlertReceiver")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(string, *v1.AlertReceiver) error); ok {
+		r0 = rf(id, data)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockStorage_UpdateAlertReceiver_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateAlertReceiver'
+type MockStorage_UpdateAlertReceiver_Call struct {
+	*mock.Call
+}
+
+// UpdateAlertReceiver is a helper method to define mock.On call
+//   - id string
+//   - data *v1.AlertReceiver
+func (_e *MockStorage_Expecter) UpdateAlertReceiver(id interface{}, data interface{}) *MockStorage_UpdateAlertReceiver_Call {
+	return &MockStorage_UpdateAlertReceiver_Call{Call: _e.mock.On("UpdateAlertReceiver", id, data)}
+}
+
+func (_c *MockStorage_UpdateAlertReceiver_Call) Run(run func(id string, data *v1.AlertReceiver)) *MockStorage_UpdateAlertReceiver_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(*v1.AlertReceiver))
+	})
+	return _c
+}
+
+func (_c *MockStorage_UpdateAlertReceiver_Call) Return(_a0 error) *MockStorage_UpdateAlertReceiver_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockStorage_UpdateAlertReceiver_Call) RunAndReturn(run func(string, *v1.AlertReceiver) error) *MockStorage_UpdateAlertReceiver_Call {
 	_c.Call.Return(run)
 	return _c
 }

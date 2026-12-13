@@ -182,6 +182,56 @@ func (s *postgrestStorage) GetLogSink(id string) (*v1.LogSink, error) {
 	return &response[0], nil
 }
 
+func (s *postgrestStorage) ListAlertReceiver(option ListOption) ([]v1.AlertReceiver, error) {
+	var response []v1.AlertReceiver
+	err := s.genericList(ALERT_RECEIVER_TABLE, &response, option)
+
+	return response, err
+}
+
+func (s *postgrestStorage) CreateAlertReceiver(data *v1.AlertReceiver) error {
+	if _, _, err := s.postgrestClient.From(ALERT_RECEIVER_TABLE).Insert(data, true, "", "", "").Execute(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *postgrestStorage) DeleteAlertReceiver(id string) error {
+	if _, _, err := s.postgrestClient.From(ALERT_RECEIVER_TABLE).Delete("", "").Filter("id", "eq", id).Execute(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *postgrestStorage) UpdateAlertReceiver(id string, data *v1.AlertReceiver) error {
+	if _, _, err := s.postgrestClient.From(ALERT_RECEIVER_TABLE).Update(data, "", "").Filter("id", "eq", id).Execute(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *postgrestStorage) GetAlertReceiver(id string) (*v1.AlertReceiver, error) {
+	var response []v1.AlertReceiver
+
+	responseContent, _, err := s.postgrestClient.From(ALERT_RECEIVER_TABLE).Select("*", "", false).Filter("id", "eq", id).Execute()
+	if err != nil {
+		return nil, err
+	}
+
+	if err = parseResponse(&response, responseContent); err != nil {
+		return nil, err
+	}
+
+	if len(response) == 0 {
+		return nil, ErrResourceNotFound
+	}
+
+	return &response[0], nil
+}
+
 func (s *postgrestStorage) ListModelRegistry(option ListOption) ([]v1.ModelRegistry, error) {
 	var response []v1.ModelRegistry
 	err := s.genericList(MODEL_REGISTRY_TABLE, &response, option)
