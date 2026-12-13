@@ -156,7 +156,7 @@ func (r *EndpointUnavailable) Evaluate(ctx context.Context) ([]alert.PostableAle
 	}
 
 	// Close alerts of endpoints no longer probed (deleted, paused, scaled to
-	// zero), including those raised before a leader change.
+	// zero, or no longer probeable), including those raised before a leader change.
 	orphans, err := r.orphanAlerts(targets, now)
 	if err != nil {
 		return alerts, err
@@ -168,10 +168,11 @@ func (r *EndpointUnavailable) Evaluate(ctx context.Context) ([]alert.PostableAle
 const gatewayKey = "gateway"
 
 // targetOf returns the probe for an endpoint, or nil when it is not probed:
-// deleted, scaled to zero, never Running, being (re)deployed or paused, or
-// with no task a probe request exists for. An endpoint once Running stays a
-// target while its phase is Failed or Running, because a controller that
-// cannot reach the cluster may report either while the data plane serves.
+// deleted or being deleted, paused or scaled to zero, never Running, or with
+// no task a probe request exists for. An endpoint once Running stays a target
+// in every other phase: a controller that cannot reach the cluster may report
+// any phase while the data plane serves, and a rollout (Deploying) or a crash
+// loop does not make a failing endpoint less unavailable to its users.
 func targetOf(ep *v1.Endpoint) *probeTarget {
 	if ep.Metadata == nil || ep.Metadata.DeletionTimestamp != "" || ep.Spec == nil || ep.Status == nil {
 		return nil
@@ -181,13 +182,16 @@ func targetOf(ep *v1.Endpoint) *probeTarget {
 		return nil
 	}
 
-	// ServiceURL is set on the first Running observation and kept since.
+	// ServiceURL is set on the first Running observation and kept since, so a
+	// new endpoint is not probed during its first deployment.
 	if ep.Status.ServiceURL == "" {
 		return nil
 	}
 
-	if ep.Status.Phase != v1.EndpointPhaseRUNNING && ep.Status.Phase != v1.EndpointPhaseFAILED {
+	switch ep.Status.Phase {
+	case v1.EndpointPhasePAUSED, v1.EndpointPhaseDELETING, v1.EndpointPhaseDELETED:
 		return nil
+	default:
 	}
 
 	if ep.Spec.Model == nil {

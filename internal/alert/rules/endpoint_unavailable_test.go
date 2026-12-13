@@ -96,22 +96,32 @@ func TestTargetOf(t *testing.T) {
 	assert.Equal(t, v1.RouteTypeRerank, target.path)
 	assert.JSONEq(t, `{"model":"served-model","query":"ping","documents":["pong"]}`, string(target.body))
 
-	// The controller may report Failed when it cannot reach the cluster.
-	failed := endpoint("f", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhaseFAILED })
-	assert.NotNil(t, targetOf(&failed))
+	// Once Running, an endpoint is probed in every phase but paused or deleted:
+	// the controller may report Failed when it cannot reach the cluster, and a
+	// rollout or a crash loop shows as Deploying while users still get errors.
+	for _, phase := range []v1.EndpointPhase{
+		v1.EndpointPhaseFAILED, v1.EndpointPhaseDEPLOYING, v1.EndpointPhasePENDING, v1.EndpointPhaseMODELDOWNLOADING, "",
+	} {
+		ep := endpoint("p", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = phase })
+		assert.NotNil(t, targetOf(&ep), "phase %q", phase)
+	}
 
 	skipped := map[string]v1.Endpoint{
 		"deleted": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Metadata.DeletionTimestamp = "now" }),
 		"zero replicas": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) {
 			ep.Spec.Replicas.Num = intPtr(0)
 		}),
-		"never running": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) {
+		"never running, failed": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) {
 			ep.Status.ServiceURL = ""
 			ep.Status.Phase = v1.EndpointPhaseFAILED
 		}),
-		"deploying":  endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhaseDEPLOYING }),
+		"first deployment": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) {
+			ep.Status.ServiceURL = ""
+			ep.Status.Phase = v1.EndpointPhaseDEPLOYING
+		}),
 		"paused":     endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhasePAUSED }),
-		"pending":    endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhasePENDING }),
+		"deleting":   endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhaseDELETING }),
+		"phase gone": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhaseDELETED }),
 		"no model":   endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Spec.Model = nil }),
 		"no status":  endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status = nil }),
 		"other task": endpoint("x", "text-to-speech", nil),
@@ -339,4 +349,53 @@ func TestEndpointUnavailableResolvesOrphans(t *testing.T) {
 	require.Len(t, store.queries, 1)
 	assert.Contains(t, store.queries[0], storage.Filter{Column: "source", Operator: "eq", Value: "core:endpoint-unavailable"})
 	assert.Contains(t, store.queries[0], storage.Filter{Column: "state", Operator: "in", Value: "(firing,stale)"})
+}
+
+// A firing endpoint that goes Deploying while it still fails, as in a rollout
+// after a fault, stays firing; only a successful probe resolves it.
+func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
+	gw := &fakeGateway{status: map[string]int{"bad": http.StatusServiceUnavailable}}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+
+	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("bad", v1.TextGenerationModelTask, nil)}}
+	rule := NewEndpointUnavailable(EndpointUnavailableOptions{Storage: store, GatewayURL: srv.URL})
+	ctx := context.Background()
+
+	var alerts []alert.PostableAlert
+
+	for i := 0; i < probeFailureThreshold; i++ {
+		var err error
+		alerts, err = rule.Evaluate(ctx)
+		require.NoError(t, err)
+	}
+
+	require.Len(t, alerts, 1)
+	require.True(t, alerts[0].EndsAt.IsZero())
+
+	firing := []storage.Alert{{Labels: alerts[0].Labels}}
+	store.openAlerts = firing
+	store.endpoints[0].Status.Phase = v1.EndpointPhaseDEPLOYING
+
+	alerts, err := rule.Evaluate(ctx)
+	require.NoError(t, err)
+	require.Len(t, alerts, 1)
+	assert.True(t, alerts[0].EndsAt.IsZero(), "still firing, not resolved as an orphan")
+
+	gw.mu.Lock()
+	delete(gw.status, "bad")
+	gw.mu.Unlock()
+
+	alerts, err = rule.Evaluate(ctx)
+	require.NoError(t, err)
+	require.Len(t, alerts, 1)
+	assert.False(t, alerts[0].EndsAt.IsZero(), "resolved by the successful probe")
+
+	// Pausing is intentional: the open alert closes as an orphan.
+	store.endpoints[0].Spec.Replicas.Num = intPtr(0)
+
+	alerts, err = rule.Evaluate(ctx)
+	require.NoError(t, err)
+	require.Len(t, alerts, 1)
+	assert.False(t, alerts[0].EndsAt.IsZero())
 }
