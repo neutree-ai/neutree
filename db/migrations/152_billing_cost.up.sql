@@ -10,8 +10,10 @@
 -- The group_daily_usage rows the caller reads: a key the caller reads
 -- directly (direct), a deleted key whose recorded owner the caller reads, or
 -- a row recorded under a Team or OrgUnit whose usage the caller reads. The
--- filters are those of get_usage_by_dimension and only narrow the rows;
--- p_skip_direct leaves out the direct rows.
+-- filters are those of get_usage_by_dimension and only narrow the rows:
+-- p_direct without p_org_unit keeps the users' usage recorded under no
+-- OrgUnit, or under one since deleted. p_skip_direct leaves out the direct
+-- rows.
 CREATE FUNCTION api.readable_group_usage(
     p_start_date DATE,
     p_end_date DATE,
@@ -54,12 +56,15 @@ SET plan_cache_mode = force_custom_plan
 AS $$
 DECLARE
     v_uid UUID := auth.uid();
+    v_direct BOOLEAN := COALESCE(p_direct, FALSE);
+    -- Users' usage under no OrgUnit, or under one since deleted.
+    v_unassigned BOOLEAN := v_direct AND p_org_unit IS NULL;
     -- Teams and OrgUnits whose usage the caller reads.
     v_teams INTEGER[] := api.readable_usage_team_ids(v_uid);
     v_units INTEGER[] := api.readable_usage_org_unit_ids(v_uid);
     -- NULL = no filter; an unknown name matches no row.
     v_filter_team INTEGER := api.usage_filter_team_id(p_team);
-    v_filter_units INTEGER[] := api.usage_filter_org_unit_ids(p_org_unit, COALESCE(p_direct, FALSE));
+    v_filter_units INTEGER[] := api.usage_filter_org_unit_ids(p_org_unit, v_direct);
 BEGIN
     RETURN QUERY
     WITH g AS (
@@ -71,6 +76,10 @@ BEGIN
           AND (p_workspace IS NULL OR u.workspace = p_workspace)
           AND (v_filter_team IS NULL OR v_filter_team = ANY (u.team_ids))
           AND (v_filter_units IS NULL OR u.org_unit_id = ANY (v_filter_units))
+          AND (NOT v_unassigned
+               OR (u.user_id IS NOT NULL
+                   AND (u.org_unit_id IS NULL
+                        OR NOT EXISTS (SELECT 1 FROM api.org_units ou WHERE ou.id = u.org_unit_id))))
           AND (p_user_id IS NULL OR u.user_id = p_user_id)
           AND (p_service_account_id IS NULL OR u.service_account_id = p_service_account_id)
     ), keys AS MATERIALIZED (
@@ -124,7 +133,7 @@ $$;
 -- Usage by key
 -- ----------------------
 
--- Same parameters, result and visibility as migration 138; the group rows now
+-- Same parameters, result and visibility as migration 151; the group rows now
 -- come from api.readable_group_usage. Unscoped, a directly readable key is
 -- still read from api_daily_usage, history included.
 CREATE OR REPLACE FUNCTION api.get_usage_by_dimension(
@@ -163,7 +172,8 @@ LANGUAGE plpgsql
 SET plan_cache_mode = force_custom_plan
 AS $$
 DECLARE
-    v_scoped BOOLEAN := p_team IS NOT NULL OR p_org_unit IS NOT NULL;
+    -- p_direct without p_org_unit is a scope too: the users under no OrgUnit.
+    v_scoped BOOLEAN := p_team IS NOT NULL OR p_org_unit IS NOT NULL OR COALESCE(p_direct, FALSE);
 BEGIN
     RETURN QUERY
     WITH h AS (
@@ -339,7 +349,8 @@ AS $$
 $$;
 
 -- The next level below the queried scope, in entries that do not overlap: a
--- Team into its users and applications; an OrgUnit into its child OrgUnits
+-- Team into its users and applications, and the users under no OrgUnit into
+-- themselves (p_by_consumer); an OrgUnit into its child OrgUnits
 -- ('unit:<name>') and its direct users; no scope into the top OrgUnits, the
 -- usage under none ('_none') and the applications ('_app'). p_department is the
 -- row's api.cost_department_key. No SET clause, so it is inlined.
@@ -347,14 +358,14 @@ CREATE FUNCTION api.cost_breakdown_key(
     p_user_id UUID,
     p_service_account_id UUID,
     p_department TEXT,
-    p_in_team BOOLEAN
+    p_by_consumer BOOLEAN
 )
 RETURNS TEXT
 LANGUAGE sql
 STABLE
 AS $$
     SELECT CASE
-        WHEN p_in_team THEN api.cost_consumer_key(p_user_id, p_service_account_id)
+        WHEN p_by_consumer THEN api.cost_consumer_key(p_user_id, p_service_account_id)
         WHEN p_service_account_id IS NOT NULL THEN '_app'
         WHEN p_department OPERATOR(pg_catalog.=) '_direct' THEN api.cost_consumer_key(p_user_id, NULL)
         WHEN p_department OPERATOR(pg_catalog.=) '_none' THEN '_none'
@@ -364,8 +375,9 @@ $$;
 
 -- The keys a usage row has in a cost dimension. Application usage belongs to
 -- no department ('_app'). p_department is the row's api.cost_department_key,
--- computed once per OrgUnit by the caller, and p_in_team whether the query is
--- scoped to a Team; they set the department and breakdown keys. A row may carry several Teams, so Team sums
+-- computed once per OrgUnit by the caller, and p_by_consumer whether the
+-- query is scoped to a Team or to the users under no OrgUnit; they set the
+-- department and breakdown keys. A row may carry several Teams, so Team sums
 -- can exceed the total. No SET clause and no sub-select, so it is inlined: it
 -- runs once per row.
 CREATE FUNCTION api.cost_dimension_keys(
@@ -378,7 +390,7 @@ CREATE FUNCTION api.cost_dimension_keys(
     p_service_account_id UUID,
     p_department TEXT,
     p_team_ids INTEGER[],
-    p_in_team BOOLEAN
+    p_by_consumer BOOLEAN
 )
 RETURNS TEXT[]
 LANGUAGE sql
@@ -397,7 +409,7 @@ AS $$
         END]
         WHEN 'consumer' THEN ARRAY[api.cost_consumer_key(p_user_id, p_service_account_id)]
         WHEN 'breakdown' THEN ARRAY[api.cost_breakdown_key(
-            p_user_id, p_service_account_id, p_department, p_in_team)]
+            p_user_id, p_service_account_id, p_department, p_by_consumer)]
         ELSE ARRAY[NULL::TEXT]
     END;
 $$;
@@ -453,8 +465,9 @@ $$;
 -- p_within_dim and p_within_key keep the rows with that key (a drill-down).
 -- p_team, p_org_unit, p_direct, p_user_id and p_service_account_id scope the
 -- usage as they do in get_usage_by_dimension; they only narrow what the
--- caller reads. p_org_unit also sets the level of the department and
--- breakdown keys.
+-- caller reads. p_direct without p_org_unit keeps the users' usage recorded
+-- under no OrgUnit, or under one since deleted. p_org_unit also sets the
+-- level of the department and breakdown keys.
 -- cache_read_tokens sums the rows with a usable cache-hit count; bad_cache_*
 -- are the rows whose count is missing or above the prompt count, which are
 -- priced without the cache price. Included in the totals.
@@ -511,6 +524,9 @@ DECLARE
     v_known TEXT[] := ARRAY['model', 'endpoint', 'user', 'application', 'team', 'department', 'date',
                             'consumer', 'breakdown'];
     v_direct BOOLEAN := COALESCE(p_direct, FALSE);
+    v_unassigned BOOLEAN := v_direct AND p_org_unit IS NULL;
+    -- A Team and the users under no OrgUnit break down into who used them.
+    v_by_consumer BOOLEAN := p_team IS NOT NULL OR v_unassigned;
     -- NULL = no filter; an unknown name matches no row.
     v_filter_team INTEGER := api.usage_filter_team_id(p_team);
     v_filter_units INTEGER[] := api.usage_filter_org_unit_ids(p_org_unit, v_direct);
@@ -565,6 +581,10 @@ BEGIN
                     AND (p_workspace IS NULL OR g.workspace = p_workspace)
                     AND (v_filter_team IS NULL OR v_filter_team = ANY (g.team_ids))
                     AND (v_filter_units IS NULL OR g.org_unit_id = ANY (v_filter_units))
+                    AND (NOT v_unassigned
+                         OR (g.user_id IS NOT NULL
+                             AND (g.org_unit_id IS NULL
+                                  OR NOT EXISTS (SELECT 1 FROM api.org_units ou WHERE ou.id = g.org_unit_id))))
                     AND (p_user_id IS NULL OR g.user_id = p_user_id)
                     AND (p_service_account_id IS NULL OR g.service_account_id = p_service_account_id)
                   GROUP BY g.usage_date) c
@@ -609,11 +629,11 @@ BEGIN
             LEFT JOIN u ON u.ou = a.ou
             CROSS JOIN LATERAL unnest(api.cost_dimension_keys(
                 p_dimension, a.usage_date, a.et, a.en, a.m, a.uid, a.sa, COALESCE(u.dep, '_none'), a.teams,
-                p_team IS NOT NULL)) AS dk(key)
+                v_by_consumer)) AS dk(key)
             WHERE p_within_dim IS NULL
                OR p_within_key = ANY (api.cost_dimension_keys(
                     p_within_dim, a.usage_date, a.et, a.en, a.m, a.uid, a.sa, COALESCE(u.dep, '_none'), a.teams,
-                    p_team IS NOT NULL))
+                    v_by_consumer))
         ), lines AS (
             SELECT
                 k.usage_date, k.ws, k.et, k.en, k.m, k.sort_key, k.key,
@@ -653,7 +673,7 @@ END;
 $$;
 
 -- The last day with usage the caller reads in a scope, for the empty state of
--- a range with none.
+-- a range with none. The scope parameters are those of get_cost_usage.
 CREATE FUNCTION api.get_cost_last_usage_date(
     p_workspace TEXT DEFAULT NULL,
     p_team TEXT DEFAULT NULL,

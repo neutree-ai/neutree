@@ -1,4 +1,4 @@
--- Restores get_usage_by_dimension of migrations 138 and 143 and drops the cost RPCs.
+-- Restores get_usage_by_dimension of migration 151 and drops the cost RPCs.
 DROP FUNCTION IF EXISTS api.get_cost_last_usage_date(TEXT, TEXT, TEXT, BOOLEAN, UUID, UUID);
 DROP FUNCTION IF EXISTS api.get_cost_usage(DATE, DATE, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, INTEGER, TEXT[], TEXT, TEXT, BOOLEAN, UUID, UUID);
 DROP FUNCTION IF EXISTS api.cost_dimension_label(TEXT, TEXT);
@@ -40,18 +40,19 @@ RETURNS TABLE (
 )
 SECURITY DEFINER
 LANGUAGE plpgsql
--- Kept from 143: CREATE OR REPLACE resets the function's settings.
-SET plan_cache_mode = force_custom_plan
 AS $$
 DECLARE
     v_uid UUID := auth.uid();
-    v_scoped BOOLEAN := p_team IS NOT NULL OR p_org_unit IS NOT NULL;
+    v_direct BOOLEAN := COALESCE(p_direct, FALSE);
+    -- Users' usage under no OrgUnit, or under one since deleted.
+    v_unassigned BOOLEAN := v_direct AND p_org_unit IS NULL;
+    v_scoped BOOLEAN := p_team IS NOT NULL OR p_org_unit IS NOT NULL OR v_unassigned;
     -- Teams and OrgUnits whose usage the caller reads.
     v_teams INTEGER[] := api.readable_usage_team_ids(v_uid);
     v_units INTEGER[] := api.readable_usage_org_unit_ids(v_uid);
     -- NULL = no filter; an unknown name matches no row.
     v_filter_team INTEGER := api.usage_filter_team_id(p_team);
-    v_filter_units INTEGER[] := api.usage_filter_org_unit_ids(p_org_unit, COALESCE(p_direct, FALSE));
+    v_filter_units INTEGER[] := api.usage_filter_org_unit_ids(p_org_unit, v_direct);
 BEGIN
     RETURN QUERY
     WITH g AS (
@@ -62,6 +63,10 @@ BEGIN
           AND (p_api_key_id IS NULL OR u.api_key_id = p_api_key_id)
           AND (v_filter_team IS NULL OR v_filter_team = ANY (u.team_ids))
           AND (v_filter_units IS NULL OR u.org_unit_id = ANY (v_filter_units))
+          AND (NOT v_unassigned
+               OR (u.user_id IS NOT NULL
+                   AND (u.org_unit_id IS NULL
+                        OR NOT EXISTS (SELECT 1 FROM api.org_units ou WHERE ou.id = u.org_unit_id))))
           AND (p_user_id IS NULL OR u.user_id = p_user_id)
           AND (p_service_account_id IS NULL OR u.service_account_id = p_service_account_id)
     ), keys AS MATERIALIZED (
@@ -194,5 +199,8 @@ BEGIN
     ORDER BY d.usage_date DESC, d.api_key_id, d.endpoint_name;
 END;
 $$;
+
+ALTER FUNCTION api.get_usage_by_dimension(DATE, DATE, UUID, TEXT, TEXT, TEXT, TEXT, UUID, UUID, BOOLEAN)
+    SET plan_cache_mode = force_custom_plan;
 
 DROP FUNCTION IF EXISTS api.readable_group_usage(DATE, DATE, UUID, TEXT, TEXT, TEXT, UUID, UUID, BOOLEAN, BOOLEAN);

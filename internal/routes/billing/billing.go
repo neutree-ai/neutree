@@ -126,8 +126,9 @@ func parseQuery(c *gin.Context) (costQuery, bool) {
 
 	if v := c.Query("direct"); v != "" {
 		direct, err := strconv.ParseBool(v)
-		if err != nil || (direct && q.OrgUnit == "") {
-			badQuery(c, "direct must be true or false, and needs org_unit", "Pass direct=true together with org_unit")
+		if err != nil {
+			badQuery(c, "direct must be true or false",
+				"Pass direct=true with org_unit for its own usage, or without for the users under no department")
 			return q, false
 		}
 

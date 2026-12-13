@@ -33,7 +33,7 @@ const (
 	CostDimConsumer = "consumer"
 	// CostDimBreakdown is the next level below the queried scope: a Team's
 	// users and applications, an OrgUnit's child OrgUnits ("unit:<name>") and
-	// direct users, or the top OrgUnits.
+	// direct users, the users under no OrgUnit, or the top OrgUnits.
 	CostDimBreakdown = "breakdown"
 )
 
@@ -79,7 +79,8 @@ type CostQuery struct {
 	Model        string
 	// Team, OrgUnit (metadata.name), UserID and ServiceAccountID scope the
 	// usage as in the usage center. Direct keeps only the usage recorded
-	// under OrgUnit itself.
+	// under OrgUnit itself; without OrgUnit, the users' usage recorded under
+	// no OrgUnit.
 	Team             string
 	OrgUnit          string
 	Direct           bool

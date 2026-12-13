@@ -97,6 +97,7 @@ func TestCostUsage_Scopes(t *testing.T) {
 	t.Run("read the same rows as usage, for every viewer", func(t *testing.T) { testCostScopeMatchesUsage(t, f) })
 	t.Run("pages add up to the whole", func(t *testing.T) { testCostScopedPages(t, f) })
 	t.Run("the last usage date is the scope's", func(t *testing.T) { testCostScopedLastUsageDate(t, f) })
+	t.Run("the users under no department", func(t *testing.T) { testCostUnassigned(t, f) })
 	t.Run("departments split one level at a time", func(t *testing.T) { testCostDepartmentLevels(t, f) })
 }
 
@@ -113,6 +114,10 @@ func testCostScopeMatchesUsage(t *testing.T, f *costFixture) {
 		"unit P1":           {orgUnit: f.names["P1"]},
 		"unit Q":            {orgUnit: f.names["Q"]},
 		"unit P direct":     {orgUnit: f.names["P"], direct: true},
+		"no unit":           {direct: true},
+		"carol in no unit":  {user: f.users["carol"], direct: true},
+		"alice in no unit":  {user: f.users["alice"], direct: true},
+		"T2 in no unit":     {team: f.names["T2"], direct: true},
 		"alice":             {user: f.users["alice"]},
 		"alice in P1":       {user: f.users["alice"], orgUnit: f.names["P1"], direct: true},
 		"alice in T2":       {user: f.users["alice"], team: f.names["T2"]},
@@ -150,8 +155,78 @@ func testCostScopeMatchesUsage(t *testing.T, f *costFixture) {
 	// The comparison is not vacuous, and scopes do narrow.
 	if visible["reader/all"] <= visible["reader/unit P"] || visible["reader/unit P"] == 0 ||
 		visible["dadmin/unit P"] != visible["reader/unit P"] || visible["dadmin/unit Q"] != 0 ||
-		visible["outsider/all"] != 0 || visible["alice/bob"] != 0 || visible["tadmin/unit Q"] != 0 {
+		visible["outsider/all"] != 0 || visible["alice/bob"] != 0 || visible["tadmin/unit Q"] != 0 ||
+		visible["reader/no unit"] == 0 || visible["reader/no unit"] != visible["carol/carol in no unit"] ||
+		visible["reader/alice in no unit"] != 0 || visible["dadmin/no unit"] != 0 {
 		t.Errorf("visible tokens: %v", visible)
+	}
+}
+
+// direct without a department is the users' usage under no OrgUnit or under
+// a deleted one: the platform breakdown's '_none', split by user, without the
+// applications.
+func testCostUnassigned(t *testing.T, f *costFixture) {
+	reader := f.users["reader"]
+	unassigned := costScope{direct: true}
+
+	// frank's usage was recorded under an OrgUnit deleted since.
+	f.users["frank-gone"] = rawUser(t, f.db, "cost-frank-gone")
+	goneKey := createTestAPIKey(t, f.users["frank-gone"], saWorkspace, 0)
+	f.keys[goneKey] = costKey{user: f.users["frank-gone"], dept: "_none"}
+
+	mustExec(t, f.db, `
+		INSERT INTO api.group_daily_usage (usage_date, user_id, org_unit_id, workspace,
+		    endpoint_type, endpoint_name, model_name, requests, total_tokens, prompt_tokens, completion_tokens, api_key_id)
+		VALUES (CURRENT_DATE, $1, -1, $2, 'endpoint', $3, 'm1', 1, 9, 8, 1, $4)`,
+		f.users["frank-gone"], saWorkspace, f.endpoint, goneKey)
+
+	got := f.scopedTokens(t, reader, unassigned, "breakdown")
+	want := map[string]int64{"user:" + f.users["carol"]: 330, "user:" + f.users["frank-gone"]: 9}
+
+	if !equalTokens(got, want) {
+		t.Errorf("breakdown under no department: %v, want %v", got, want)
+	}
+
+	if top := f.scopedTokens(t, reader, costScope{}, "breakdown"); top["_none"] != sumOf(want) {
+		t.Errorf("platform breakdown counts %d under no department, the scope %d", top["_none"], sumOf(want))
+	}
+
+	if got := f.scopedTokens(t, reader, unassigned, "application"); len(got) != 1 || got["_none"] != sumOf(want) {
+		t.Errorf("applications under no department: %v", got)
+	}
+
+	// Pages count the same rows.
+	var paged int64
+
+	if err := asUser(t, f.db, reader, nil, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
+			SELECT COALESCE(sum(total_tokens), 0)
+			FROM api.get_cost_usage('1970-01-01', '2999-12-31', p_endpoint_name => $1, p_limit => 100,
+			    p_direct => TRUE)`, f.endpoint).Scan(&paged)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if paged != sumOf(want) {
+		t.Errorf("a page under no department has %d tokens, want %d", paged, sumOf(want))
+	}
+
+	last := func(viewer string) (d sql.NullString) {
+		if err := asUser(t, f.db, f.users[viewer], nil, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT api.get_cost_last_usage_date(p_direct => TRUE)::text`).Scan(&d)
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		return d
+	}
+
+	if !last("reader").Valid || !last("carol").Valid {
+		t.Error("no last usage date under no department for a reader of it")
+	}
+
+	if d := last("dadmin"); d.Valid {
+		t.Errorf("a department admin reads %s under no department", d.String)
 	}
 }
 

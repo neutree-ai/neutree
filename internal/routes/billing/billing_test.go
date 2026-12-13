@@ -685,15 +685,30 @@ func TestQuery_ScopePassedToTheRPC(t *testing.T) {
 	assert.True(t, out.Direct)
 }
 
+// direct without org_unit is the users under no department.
+func TestQuery_DirectWithoutOrgUnitPassedToTheRPC(t *testing.T) {
+	e, pg, _ := storyServer(t)
+
+	w := get(t, e, "/api/v1/billing/cost?from=2000-01-01&to=2000-01-02&dimension=breakdown&direct=true")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Len(t, pg.calls, 1)
+	assert.Equal(t, true, pg.calls[0]["p_direct"])
+	assert.NotContains(t, pg.calls[0], "p_org_unit")
+
+	var out client.CostSummaryResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+	assert.Empty(t, out.OrgUnit)
+	assert.True(t, out.Direct)
+}
+
 func TestQuery_ScopeRefused(t *testing.T) {
 	e, pg, _ := storyServer(t)
 
 	for name, q := range map[string]string{
-		"bad user id":           "user_id=x",
-		"bad application id":    "service_account_id=x",
-		"bad direct":            "org_unit=rd&direct=maybe",
-		"direct without a unit": "direct=true",
-		"bad top":               "top=0",
+		"bad user id":        "user_id=x",
+		"bad application id": "service_account_id=x",
+		"bad direct":         "org_unit=rd&direct=maybe",
+		"bad top":            "top=0",
 	} {
 		w := get(t, e, "/api/v1/billing/cost?from=2026-11-01&to=2026-11-02&"+q)
 		assert.Equal(t, http.StatusBadRequest, w.Code, name)
