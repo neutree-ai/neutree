@@ -43,6 +43,8 @@ const (
 	GROUP_POLICY_TABLE        = "group_policies"
 	SERVICE_ACCOUNT_TABLE     = "service_accounts"
 	TEAM_APP_PERMISSION_TABLE = "team_application_permissions"
+	ALERT_RECEIVER_TABLE      = "alert_receivers"
+	ALERT_TABLE               = "alerts"
 )
 
 type ImageRegistryStorage interface {

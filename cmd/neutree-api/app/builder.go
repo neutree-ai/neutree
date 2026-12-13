@@ -95,6 +95,8 @@ func NewBuilder() *Builder {
 		"rest/group-policies":               ProxiesRouteFactory(proxies.RegisterGroupPolicyRoutes),
 		"rest/service-accounts":             ProxiesRouteFactory(proxies.RegisterServiceAccountRoutes),
 		"rest/team-application-permissions": ProxiesRouteFactory(proxies.RegisterTeamApplicationPermissionRoutes),
+		"rest/alert-receivers":              ProxiesRouteFactory(proxies.RegisterAlertReceiverRoutes),
+		"rest/alerts":                       ProxiesRouteFactory(proxies.RegisterAlertRoutes),
 	}
 
 	for name, routeInit := range defaultRouteInits {
@@ -149,6 +151,8 @@ func NewBuilder() *Builder {
 		"rest/group-policies":               {"auth"},
 		"rest/service-accounts":             {"auth"},
 		"rest/team-application-permissions": {"auth"},
+		"rest/alert-receivers":              {"auth"},
+		"rest/alerts":                       {"auth"},
 		"credentials":                       {"auth"},
 	}
 
