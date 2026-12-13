@@ -449,7 +449,7 @@ describe("unmetered consumers", function()
         _G.kong, _G.ngx = previous_kong, previous_ngx
     end)
 
-    local function log_success(consumer)
+    local function log_success(consumer, shared)
         local values = {}
         local finished = false
         _G.ngx = { var = {} }
@@ -458,7 +458,7 @@ describe("unmetered consumers", function()
                 request_model = "m", response_model = "m", request_body_raw = "{}", response_body_raw = "{}",
                 prompt_tokens = 1, completions_tokens = 1, total_tokens = 2,
                 routing_state = {},
-            }, shared = {} },
+            }, shared = shared or {} },
             service = { response = { get_status = function() return 200 end } },
             log = { set_serialize_value = function(k, v) values[k] = v end },
             client = { get_consumer = function() return consumer end },
@@ -472,9 +472,21 @@ describe("unmetered consumers", function()
     end
 
     it("exports no usage or trace for a consumer tagged neutree-unmetered", function()
-        local values, finished = log_success({ username = "neutree-alert-probe", tags = { "x", "neutree-unmetered" } })
+        local shared = {}
+        local values, finished = log_success({ username = "neutree-alert-probe", tags = { "x", "neutree-unmetered" } }, shared)
         assert.is_true(finished, "routing state is still released")
         assert.are.same({}, values)
+        assert.is_true(shared.neutree_unmetered, "flagged for neutree-ai-statistics")
+    end)
+
+    it("flags an unmetered consumer even when the request skipped the plugin", function()
+        local shared = {}
+        _G.kong = {
+            ctx = { plugin = { skip = true }, shared = shared },
+            client = { get_consumer = function() return { tags = { "neutree-unmetered" } } end },
+        }
+        handler:log({})
+        assert.is_true(shared.neutree_unmetered)
     end)
 
     it("still exports usage and trace for other consumers", function()
@@ -483,8 +495,10 @@ describe("unmetered consumers", function()
             assert.are.equal("{}", values["ai.trace.request_body"])
             assert.are.equal(2, values["ai.statistics.usage"].total_tokens)
         end
-        local values = log_success(nil)
+        local shared = {}
+        local values = log_success(nil, shared)
         assert.are.equal(2, values["ai.statistics.usage"].total_tokens)
+        assert.is_false(shared.neutree_unmetered)
     end)
 end)
 
@@ -581,6 +595,7 @@ describe("trusted front proxy routing", function()
             local shared = { neutree_internal_unpacked = true, neutree_request_model = "alias", neutree_request_stream = false }
             _G.kong = {
                 ctx = {shared = shared, plugin = {}},
+                client = {get_consumer = function() return nil end},
                 request = {
                     get_path = function() return tc.suffix or "/v1/audio/transcriptions" end,
                     get_method = function() return "POST" end,

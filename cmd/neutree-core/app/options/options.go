@@ -10,6 +10,7 @@ import (
 	"k8s.io/klog"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-core/app/config"
+	"github.com/neutree-ai/neutree/internal/alert/rules"
 	"github.com/neutree-ai/neutree/internal/gateway"
 	"github.com/neutree-ai/neutree/internal/lease"
 	"github.com/neutree-ai/neutree/internal/model_registry"
@@ -143,16 +144,17 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 		return nil, errors.Wrapf(err, "failed to create gateway service token")
 	}
 
+	// The one place that turns the endpoint probe on; an empty key means off.
 	var probeKey string
+
 	if o.Gateway.Type == "kong" && probeGatewayURL != "" {
 		if probeKey, err = gateway.NewProbeKey(); err != nil {
 			return nil, errors.Wrap(err, "failed to create the alert probe key")
 		}
-	}
 
-	c.AlertConfig = &config.AlertConfig{
-		ProbeGatewayURL: probeGatewayURL,
-		ProbeKey:        probeKey,
+		c.AlertRules = append(c.AlertRules, rules.NewEndpointUnavailable(s, probeGatewayURL, probeKey))
+	} else {
+		klog.Infof("Endpoint probe alert rule is off: no gateway to probe through")
 	}
 
 	gw, err := gateway.GetGateway(o.Gateway.Type, gateway.GatewayOptions{

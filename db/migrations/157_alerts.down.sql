@@ -6,7 +6,6 @@ DROP FUNCTION IF EXISTS api.mark_stale_alerts(INTEGER);
 DROP FUNCTION IF EXISTS api.ingest_alerts(JSONB, TEXT);
 DROP FUNCTION IF EXISTS api.enqueue_alert_notifications(api.alerts, TEXT);
 DROP FUNCTION IF EXISTS api.alert_is_service_role();
-DROP FUNCTION IF EXISTS api.alert_raise(TEXT, INTEGER, TEXT, TEXT);
 
 DROP TABLE IF EXISTS api.alert_notifications;
 DROP TABLE IF EXISTS api.alerts;

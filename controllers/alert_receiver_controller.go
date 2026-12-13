@@ -51,7 +51,8 @@ func (c *AlertReceiverController) sync(obj *v1.AlertReceiver) error {
 		return c.updateStatus(obj, v1.AlertReceiverPhaseDELETED, nil)
 	}
 
-	phase, err := v1.AlertReceiverPhaseREADY, validateAlertReceiver(obj.Spec)
+	err := validateAlertReceiver(obj.Spec)
+	phase := v1.AlertReceiverPhaseREADY
 
 	switch {
 	case err != nil:

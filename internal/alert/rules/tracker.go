@@ -1,93 +1,106 @@
 package rules
 
-import "sort"
+import (
+	"iter"
+	"maps"
+	"slices"
+	"time"
 
-type verdict int
-
-const (
-	verdictNone verdict = iota
-	// verdictFire reports (or refreshes) the firing alert.
-	verdictFire
-	// verdictResolve reports the alert resolved.
-	verdictResolve
+	"github.com/neutree-ai/neutree/internal/alert"
 )
 
-// probeTracker turns probe results into alert verdicts: threshold consecutive
-// failures fire, and keep firing on every further failure; a success resolves.
+// endpointRef names a probed endpoint; the gateway check uses the zero value.
+type endpointRef struct {
+	workspace string
+	name      string
+}
+
+func (r endpointRef) key() string {
+	return r.workspace + "/" + r.name
+}
+
+// probeTracker turns probe results into alerts: threshold consecutive failures
+// fire, and keep firing on every further failure; a success resolves.
 type probeTracker struct {
 	threshold int
-	states    map[string]*probeState
+	// alertOf renders a state's alert; an empty lastErr renders the resolved one.
+	alertOf func(s *probeState) alert.PostableAlert
+	states  map[string]*probeState
 }
 
 type probeState struct {
+	endpointRef
 	failures int
 	firing   bool
 	lastErr  string
 }
 
-func newProbeTracker(threshold int) *probeTracker {
-	return &probeTracker{threshold: threshold, states: map[string]*probeState{}}
+func newProbeTracker(threshold int, alertOf func(s *probeState) alert.PostableAlert) *probeTracker {
+	return &probeTracker{threshold: threshold, alertOf: alertOf, states: map[string]*probeState{}}
 }
 
-// observe records one probe of key; errMsg is empty on success.
-func (t *probeTracker) observe(key, errMsg string) verdict {
-	s, known := t.states[key]
+// observe records one probe of ref, errMsg empty on success, and returns the
+// alert to report, if any.
+func (t *probeTracker) observe(ref endpointRef, errMsg string, now time.Time) *alert.PostableAlert {
+	s, known := t.states[ref.key()]
 	if !known {
-		s = &probeState{}
-		t.states[key] = s
+		s = &probeState{endpointRef: ref}
+		t.states[ref.key()] = s
 	}
 
 	if errMsg == "" {
 		wasFiring := s.firing
-		*s = probeState{}
+		*s = probeState{endpointRef: ref}
 
 		// An unknown key may have an alert open from before this process
 		// (another leader); resolving a closed one is a no-op.
-		if wasFiring || !known {
-			return verdictResolve
+		if !wasFiring && known {
+			return nil
 		}
 
-		return verdictNone
+		a := t.alertOf(s)
+		a.EndsAt = now
+
+		return &a
 	}
 
 	s.failures++
 	s.lastErr = errMsg
 
-	if s.failures >= t.threshold {
-		s.firing = true
-		return verdictFire
+	if s.failures < t.threshold {
+		return nil
 	}
 
-	return verdictNone
+	s.firing = true
+	a := t.alertOf(s)
+
+	return &a
+}
+
+// refreshFiring returns the firing alerts of every key not in probed, in key order.
+func (t *probeTracker) refreshFiring(probed map[string]string) []alert.PostableAlert {
+	var alerts []alert.PostableAlert
+
+	for _, key := range slices.Sorted(maps.Keys(t.states)) {
+		if _, ok := probed[key]; ok || !t.states[key].firing {
+			continue
+		}
+
+		alerts = append(alerts, t.alertOf(t.states[key]))
+	}
+
+	return alerts
 }
 
 // retain forgets every key not in keep.
-func (t *probeTracker) retain(keep map[string]*probeTarget) {
-	for key := range t.states {
-		if _, ok := keep[key]; !ok {
-			delete(t.states, key)
-		}
-	}
-}
+func (t *probeTracker) retain(keep iter.Seq[string]) {
+	kept := make(map[string]*probeState)
 
-func (t *probeTracker) firingKeys() []string {
-	var keys []string
-
-	for key, s := range t.states {
-		if s.firing {
-			keys = append(keys, key)
+	for key := range keep {
+		if s, ok := t.states[key]; ok {
+			kept[key] = s
 		}
 	}
 
-	sort.Strings(keys)
-
-	return keys
-}
-
-func (t *probeTracker) lastError(key string) string {
-	if s, ok := t.states[key]; ok {
-		return s.lastErr
-	}
-
-	return ""
+	t.states = kept
 }

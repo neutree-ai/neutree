@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sync/atomic"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -14,7 +13,6 @@ import (
 	"github.com/neutree-ai/neutree/cmd/neutree-core/app/config"
 	"github.com/neutree-ai/neutree/controllers"
 	"github.com/neutree-ai/neutree/internal/alert"
-	"github.com/neutree-ai/neutree/internal/alert/rules"
 	"github.com/neutree-ai/neutree/internal/cron"
 	"github.com/neutree-ai/neutree/internal/leader"
 	"github.com/neutree-ai/neutree/internal/lease"
@@ -42,9 +40,6 @@ const (
 type App struct {
 	config      *config.CoreConfig
 	controllers map[string]controllers.Controller
-
-	// gatewayReady is set once Gateway.Init has succeeded in this process.
-	gatewayReady atomic.Bool
 }
 
 // NewApp creates a new application instance
@@ -155,17 +150,26 @@ var (
 func (a *App) startLeaderWork(ctx context.Context) {
 	klog.Infof("Starting leader-only background work")
 
+	// Alert rules probe through the gateway, so they wait for its probe consumer.
+	gatewayReady := make(chan struct{})
+
 	if a.config.Gateway != nil {
 		// A new leader often takes over while the gateway is also recovering;
 		// exiting here would hand the lease around without anyone making progress.
-		go a.initGatewayWithRetry(ctx)
+		go func() {
+			if a.initGatewayWithRetry(ctx) {
+				close(gatewayReady)
+			}
+		}()
+	} else {
+		close(gatewayReady)
 	}
 
 	go a.config.ObsCollectConfigManager.Start(ctx)
 
 	go cron.StartCrons(ctx, a.config.Storage) //nolint:errcheck
 
-	a.startAlerting(ctx)
+	alert.Start(ctx, a.config.Storage, gatewayReady, a.config.AlertRules...)
 
 	if a.config.LeaseCleaner != nil {
 		go wait.UntilWithContext(ctx, func(ctx context.Context) {
@@ -181,24 +185,6 @@ func (a *App) startLeaderWork(ctx context.Context) {
 	}
 }
 
-// startAlerting starts the alert notification outbox and the alert rules.
-func (a *App) startAlerting(ctx context.Context) {
-	go alert.NewDispatcher(a.config.Storage).Start(ctx)
-
-	cfg := a.config.AlertConfig
-	if a.config.Gateway == nil || cfg == nil || cfg.ProbeKey == "" {
-		klog.Infof("Endpoint probe alert rule is off: no gateway to probe through")
-		return
-	}
-
-	go rules.Run(ctx, a.config.Storage, rules.NewEndpointUnavailable(rules.EndpointUnavailableOptions{
-		Storage:    a.config.Storage,
-		GatewayURL: cfg.ProbeGatewayURL,
-		ProbeKey:   cfg.ProbeKey,
-		Ready:      a.gatewayReady.Load,
-	}))
-}
-
 func trySend(ch chan<- error, err error) {
 	select {
 	case ch <- err:
@@ -207,24 +193,22 @@ func trySend(ch chan<- error, err error) {
 }
 
 // initGatewayWithRetry keeps calling Gateway.Init until it succeeds or the
-// leader context ends. Init is idempotent (get-or-create).
-func (a *App) initGatewayWithRetry(ctx context.Context) {
+// leader context ends, and reports whether it succeeded. Init is idempotent (get-or-create).
+func (a *App) initGatewayWithRetry(ctx context.Context) bool {
 	backoff := gatewayInitBackoffMin
 
 	for {
 		err := a.config.Gateway.Init()
 		if err == nil {
 			klog.Infof("Gateway initialized")
-			a.gatewayReady.Store(true)
-
-			return
+			return true
 		}
 
 		klog.Warningf("Init gateway failed, retrying in %v: %v", backoff, err)
 
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(backoff):
 		}
 

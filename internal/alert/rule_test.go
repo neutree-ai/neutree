@@ -1,4 +1,4 @@
-package rules
+package alert
 
 import (
 	"context"
@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
-
-	"github.com/neutree-ai/neutree/internal/alert"
 )
 
 type timedRule struct {
@@ -26,7 +24,7 @@ type timedRule struct {
 func (r *timedRule) Name() string            { return "timed" }
 func (r *timedRule) Interval() time.Duration { return r.interval }
 
-func (r *timedRule) Evaluate(ctx context.Context) ([]alert.PostableAlert, error) {
+func (r *timedRule) Evaluate(ctx context.Context) ([]PostableAlert, error) {
 	if atomic.AddInt32(&r.running, 1) > 1 {
 		r.overlap = true
 	}
@@ -55,7 +53,7 @@ func TestRunNonSliding(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1100*time.Millisecond)
 	defer cancel()
 
-	Run(ctx, nil, rule)
+	RunRule(ctx, nil, rule)
 
 	rule.mu.Lock()
 	defer rule.mu.Unlock()
@@ -82,7 +80,7 @@ func TestRunLateRoundDoesNotOverlap(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 	defer cancel()
 
-	Run(ctx, nil, rule)
+	RunRule(ctx, nil, rule)
 
 	rule.mu.Lock()
 	defer rule.mu.Unlock()

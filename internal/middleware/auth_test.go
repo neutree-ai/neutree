@@ -236,6 +236,34 @@ func TestAuth(t *testing.T) {
 			expectedStatus: http.StatusUnauthorized,
 		},
 		{
+			name: "Valid API key sent as a bearer token",
+			setupAuth: func() string {
+				return "Bearer " + rotatedKeyValue
+			},
+			setupStorage: func() *storagemocks.MockStorage {
+				s := &storagemocks.MockStorage{}
+				s.On("GetApiKey", testKeyID).Return(&v1.ApiKey{
+					ID:       testKeyID,
+					Metadata: &v1.Metadata{Name: "rotated"},
+					Spec:     &v1.ApiKeySpec{},
+					Status:   &v1.ApiKeyStatus{SkValue: rotatedKeyValue},
+				}, nil)
+				expectOwnerActive(s, testKeyID, true, nil)
+
+				return s
+			},
+			expectedStatus:       http.StatusOK,
+			expectUserID:         testUserID,
+			expectPostgrestToken: true,
+		},
+		{
+			name: "Invalid API key sent as a bearer token",
+			setupAuth: func() string {
+				return "Bearer sk_invalid_format"
+			},
+			expectedStatus: http.StatusUnauthorized,
+		},
+		{
 			name: "Valid API key with a nonce in its payload",
 			setupAuth: func() string {
 				return rotatedKeyValue

@@ -2,18 +2,15 @@
 package alerts
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"strconv"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/neutree-ai/neutree/internal/alert"
 	"github.com/neutree-ai/neutree/internal/routes/proxies"
+	"github.com/neutree-ai/neutree/internal/utils/request"
 )
 
 // maxIngestBody bounds one ingest request; 1000 alerts fit with room to spare.
@@ -25,21 +22,9 @@ const maxIngestBody = 8 << 20
 // for each alert's workspace.
 func RegisterIngestRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *proxies.Dependencies) {
 	ingestGroup := group.Group("/alertmanager/api/v2")
-	ingestGroup.Use(append([]gin.HandlerFunc{AcceptBearerAPIKey}, middlewares...)...)
+	ingestGroup.Use(middlewares...)
 
 	ingestGroup.POST("/alerts", handleIngest(deps))
-}
-
-// AcceptBearerAPIKey turns "Authorization: Bearer sk_..." into the bare
-// "sk_..." the auth middleware expects for API keys. Prometheus-style senders
-// (vmalert) can only send a bearer token.
-func AcceptBearerAPIKey(c *gin.Context) {
-	header := c.GetHeader("Authorization")
-	if token, ok := strings.CutPrefix(header, "Bearer "); ok && strings.HasPrefix(token, "sk_") {
-		c.Request.Header.Set("Authorization", token)
-	}
-
-	c.Next()
 }
 
 func handleIngest(deps *proxies.Dependencies) gin.HandlerFunc {
@@ -71,9 +56,7 @@ func handleIngest(deps *proxies.Dependencies) gin.HandlerFunc {
 			return
 		}
 
-		c.Request.Body = io.NopCloser(bytes.NewReader(body))
-		c.Request.ContentLength = int64(len(body))
-		c.Request.Header.Set("Content-Length", strconv.Itoa(len(body)))
+		request.RestoreBody(c, body)
 		c.Request.Header.Set("Content-Type", "application/json")
 		c.Request.URL.RawQuery = ""
 

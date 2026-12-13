@@ -22,8 +22,8 @@ type postgrestCall struct {
 }
 
 // newRouter serves the ingest route behind a stand-in for the auth
-// middleware: it refuses a request without a bare sk_ key and otherwise sets
-// the PostgREST token the real middleware mints for an API key.
+// middleware: it refuses a request without an sk_ key, bare or as a bearer
+// token, and otherwise sets the PostgREST token the real middleware mints.
 func newRouter(t *testing.T, status int, response string) (*gin.Engine, *[]postgrestCall) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -44,7 +44,7 @@ func newRouter(t *testing.T, status int, response string) (*gin.Engine, *[]postg
 	t.Cleanup(pg.Close)
 
 	auth := func(c *gin.Context) {
-		if !strings.HasPrefix(c.GetHeader("Authorization"), "sk_") {
+		if !strings.HasPrefix(strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer "), "sk_") {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 			return
 		}
@@ -130,31 +130,4 @@ func TestIngestPassesDatabaseErrorsThrough(t *testing.T) {
 	w := post(r, "sk_abc", vmalertBody)
 	assert.Equal(t, http.StatusForbidden, w.Code)
 	assert.Contains(t, w.Body.String(), "10350")
-}
-
-func TestAcceptBearerAPIKey(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-
-	cases := map[string]string{
-		"Bearer sk_abc":   "sk_abc",
-		"sk_abc":          "sk_abc",
-		"Bearer eyJhbGci": "Bearer eyJhbGci",
-		"":                "",
-	}
-
-	for in, want := range cases {
-		r := gin.New()
-		r.Use(AcceptBearerAPIKey)
-
-		var got string
-		r.GET("/", func(c *gin.Context) { got = c.GetHeader("Authorization") })
-
-		req := httptest.NewRequest(http.MethodGet, "/", nil)
-		if in != "" {
-			req.Header.Set("Authorization", in)
-		}
-
-		r.ServeHTTP(httptest.NewRecorder(), req)
-		assert.Equal(t, want, got, "input %q", in)
-	}
 }

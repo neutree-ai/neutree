@@ -35,10 +35,9 @@ func TestClassify(t *testing.T) {
 	}
 
 	for code, want := range cases {
-		assert.Equal(t, want, Classify(code, nil), "HTTP %d", code)
+		assert.Equal(t, want, Classify(code), "HTTP %d", code)
 	}
 
-	assert.Equal(t, Retry, Classify(0, errors.New("connection refused")))
 }
 
 func TestRetryDelay(t *testing.T) {

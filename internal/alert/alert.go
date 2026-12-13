@@ -4,7 +4,6 @@
 package alert
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/pkg/errors"
@@ -64,23 +63,10 @@ func Fingerprint(labels map[string]string) string {
 	return set.Fingerprint().String()
 }
 
-// ValidationError is an ingest request the caller has to fix.
-type ValidationError struct {
-	msg string
-}
-
-func (e *ValidationError) Error() string {
-	return e.msg
-}
-
-func invalid(format string, args ...interface{}) error {
-	return &ValidationError{msg: fmt.Sprintf(format, args...)}
-}
-
 // Prepare validates alerts and turns them into ingest records.
 func Prepare(alerts []PostableAlert) ([]Record, error) {
 	if len(alerts) > MaxAlertsPerRequest {
-		return nil, invalid("too many alerts: %d, at most %d per request", len(alerts), MaxAlertsPerRequest)
+		return nil, errors.Errorf("too many alerts: %d, at most %d per request", len(alerts), MaxAlertsPerRequest)
 	}
 
 	records := make([]Record, 0, len(alerts))
@@ -89,12 +75,12 @@ func Prepare(alerts []PostableAlert) ([]Record, error) {
 		a := &alerts[i]
 
 		if a.Labels[LabelAlertName] == "" {
-			return nil, invalid("alert %d: label %q is required", i, LabelAlertName)
+			return nil, errors.Errorf("alert %d: label %q is required", i, LabelAlertName)
 		}
 
 		for name := range a.Labels {
 			if name == "" {
-				return nil, invalid("alert %d: label names must not be empty", i)
+				return nil, errors.Errorf("alert %d: label names must not be empty", i)
 			}
 		}
 
@@ -146,27 +132,19 @@ func Ingest(rpc RPCCaller, alerts []PostableAlert, source string) (*IngestResult
 		return &IngestResult{}, nil
 	}
 
-	// The RPC client returns an error body as the result, so require every
-	// field to tell a result from an error object.
-	var raw struct {
-		Created   *int `json:"created"`
-		Refreshed *int `json:"refreshed"`
-		Resolved  *int `json:"resolved"`
-		Ignored   *int `json:"ignored"`
+	// The RPC client hands back PostgREST's error body as the result.
+	var res struct {
+		IngestResult
+		Message *string `json:"message"`
 	}
 
-	if err := rpc.CallDatabaseFunction(ingestRPC, IngestParams(records, source), &raw); err != nil {
+	if err := rpc.CallDatabaseFunction(ingestRPC, IngestParams(records, source), &res); err != nil {
 		return nil, errors.Wrap(err, "failed to ingest alerts")
 	}
 
-	if raw.Created == nil || raw.Refreshed == nil || raw.Resolved == nil || raw.Ignored == nil {
-		return nil, errors.New("failed to ingest alerts: unexpected response")
+	if res.Message != nil {
+		return nil, errors.Errorf("failed to ingest alerts: %s", *res.Message)
 	}
 
-	return &IngestResult{
-		Created:   *raw.Created,
-		Refreshed: *raw.Refreshed,
-		Resolved:  *raw.Resolved,
-		Ignored:   *raw.Ignored,
-	}, nil
+	return &res.IngestResult, nil
 }

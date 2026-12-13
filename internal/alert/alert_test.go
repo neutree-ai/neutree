@@ -2,7 +2,6 @@ package alert
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"sort"
@@ -93,9 +92,7 @@ func TestPrepareRejects(t *testing.T) {
 		"too many":         tooMany,
 	} {
 		_, err := Prepare(alerts)
-
-		var verr *ValidationError
-		assert.True(t, errors.As(err, &verr), "%s: got %v", name, err)
+		assert.Error(t, err, name)
 	}
 
 	records, err := Prepare(nil)

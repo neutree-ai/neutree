@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,36 +21,49 @@ import (
 )
 
 func TestProbeTracker(t *testing.T) {
-	tr := newProbeTracker(3)
+	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	tr := newProbeTracker(3, func(s *probeState) alert.PostableAlert {
+		return alert.PostableAlert{Labels: map[string]string{"name": s.name, "err": s.lastErr}}
+	})
+	a, b := endpointRef{workspace: "w", name: "a"}, endpointRef{workspace: "w", name: "b"}
+
+	fires := func(ref endpointRef, errMsg string) bool {
+		got := tr.observe(ref, errMsg, now)
+		return got != nil && got.EndsAt.IsZero()
+	}
+	resolves := func(ref endpointRef) bool {
+		got := tr.observe(ref, "", now)
+		return got != nil && got.EndsAt.Equal(now)
+	}
 
 	// First success of an unknown key resolves anything left by an earlier process.
-	assert.Equal(t, verdictResolve, tr.observe("a", ""))
-	assert.Equal(t, verdictNone, tr.observe("a", ""))
+	assert.True(t, resolves(a))
+	assert.Nil(t, tr.observe(a, "", now))
 
-	assert.Equal(t, verdictNone, tr.observe("a", "e1"))
-	assert.Equal(t, verdictNone, tr.observe("a", "e2"))
-	assert.Equal(t, verdictFire, tr.observe("a", "e3"))
-	assert.Equal(t, verdictFire, tr.observe("a", "e4"), "keeps firing so the alert is refreshed")
-	assert.Equal(t, []string{"a"}, tr.firingKeys())
-	assert.Equal(t, "e4", tr.lastError("a"))
+	assert.Nil(t, tr.observe(a, "e1", now))
+	assert.Nil(t, tr.observe(a, "e2", now))
+	assert.True(t, fires(a, "e3"))
+	assert.True(t, fires(a, "e4"), "keeps firing so the alert is refreshed")
+	assert.Equal(t, []alert.PostableAlert{{Labels: map[string]string{"name": "a", "err": "e4"}}}, tr.refreshFiring(nil))
+	assert.Empty(t, tr.refreshFiring(map[string]string{a.key(): ""}), "probed keys are left out")
 
-	assert.Equal(t, verdictResolve, tr.observe("a", ""))
-	assert.Empty(t, tr.firingKeys())
+	assert.True(t, resolves(a))
+	assert.Empty(t, tr.refreshFiring(nil))
 
 	// A success in between restarts the count.
-	assert.Equal(t, verdictNone, tr.observe("a", "e"))
-	assert.Equal(t, verdictNone, tr.observe("a", "e"))
-	assert.Equal(t, verdictNone, tr.observe("a", ""))
-	assert.Equal(t, verdictNone, tr.observe("a", "e"))
-	assert.Equal(t, verdictNone, tr.observe("a", "e"))
-	assert.Equal(t, verdictFire, tr.observe("a", "e"))
+	assert.Nil(t, tr.observe(a, "e", now))
+	assert.Nil(t, tr.observe(a, "e", now))
+	assert.Nil(t, tr.observe(a, "", now))
+	assert.Nil(t, tr.observe(a, "e", now))
+	assert.Nil(t, tr.observe(a, "e", now))
+	assert.True(t, fires(a, "e"))
 
 	// A failing unknown key does not resolve.
-	assert.Equal(t, verdictNone, tr.observe("b", "e"))
+	assert.Nil(t, tr.observe(b, "e", now))
 
-	tr.retain(map[string]*probeTarget{"b": nil})
-	assert.Empty(t, tr.firingKeys())
-	assert.Equal(t, "", tr.lastError("a"))
+	tr.retain(maps.Keys(map[string]bool{b.key(): true}))
+	assert.Empty(t, tr.refreshFiring(nil))
+	assert.NotContains(t, tr.states, a.key())
 }
 
 func intPtr(i int) *int { return &i }
@@ -223,28 +237,15 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 		endpoint("paused", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhasePAUSED }),
 	}}
 
-	ready := false
 	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
-	rule := NewEndpointUnavailable(EndpointUnavailableOptions{
-		Storage:    store,
-		GatewayURL: srv.URL + "/",
-		ProbeKey:   "probe-key",
-		Ready:      func() bool { return ready },
-	})
+	rule := NewEndpointUnavailable(store, srv.URL+"/", "probe-key")
 	rule.now = func() time.Time { return now }
 
 	ctx := context.Background()
-
-	alerts, err := rule.Evaluate(ctx)
-	require.NoError(t, err)
-	assert.Empty(t, alerts, "nothing is probed before the gateway has the probe consumer")
-	assert.Empty(t, gw.requests)
-
-	ready = true
 	gw.status["bad"] = http.StatusServiceUnavailable
 
 	// Round 1: everything is unknown; successes resolve leftovers.
-	alerts, err = rule.Evaluate(ctx)
+	alerts, err := rule.Evaluate(ctx)
 	require.NoError(t, err)
 	got := byName(alerts)
 	assert.Len(t, got, 2)
@@ -334,7 +335,7 @@ func TestEndpointUnavailableResolvesOrphans(t *testing.T) {
 		openAlerts: []storage.Alert{{Labels: orphanLabels}, {Labels: liveLabels}},
 	}
 
-	rule := NewEndpointUnavailable(EndpointUnavailableOptions{Storage: store, GatewayURL: srv.URL})
+	rule := NewEndpointUnavailable(store, srv.URL, "")
 	now := time.Now()
 	rule.now = func() time.Time { return now }
 
@@ -359,7 +360,7 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 	defer srv.Close()
 
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("bad", v1.TextGenerationModelTask, nil)}}
-	rule := NewEndpointUnavailable(EndpointUnavailableOptions{Storage: store, GatewayURL: srv.URL})
+	rule := NewEndpointUnavailable(store, srv.URL, "")
 	ctx := context.Background()
 
 	var alerts []alert.PostableAlert
@@ -443,7 +444,7 @@ func TestEndpointUnavailableProbeBudget(t *testing.T) {
 		endpoint("b", v1.TextGenerationModelTask, nil),
 		endpoint("c", v1.TextGenerationModelTask, nil),
 	}}
-	rule := NewEndpointUnavailable(EndpointUnavailableOptions{Storage: store, GatewayURL: srv.URL})
+	rule := NewEndpointUnavailable(store, srv.URL, "")
 	rule.concurrency = 1
 	rule.probeTimeout = 400 * time.Millisecond
 
@@ -469,7 +470,7 @@ func TestEndpointUnavailableRefreshesUnprobedFiring(t *testing.T) {
 	defer srv.Close()
 
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("bad", v1.TextGenerationModelTask, nil)}}
-	rule := NewEndpointUnavailable(EndpointUnavailableOptions{Storage: store, GatewayURL: srv.URL})
+	rule := NewEndpointUnavailable(store, srv.URL, "")
 
 	for i := 0; i < probeFailureThreshold; i++ {
 		_, err := rule.Evaluate(context.Background())

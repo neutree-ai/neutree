@@ -71,32 +71,6 @@ func StartCrons(ctx context.Context, storage storage.Storage) error {
 		return errors.Wrapf(err, "failed to add cleanup gateway rate limit counters cron job")
 	}
 
-	_, err = s.NewJob(gocron.DurationJob(time.Second*30), gocron.NewTask(func() {
-		klog.V(4).Infof("Start to mark stale alerts")
-
-		marked, jobErr := markStaleAlerts(storage)
-		if jobErr != nil {
-			klog.Errorf("Failed to mark stale alerts after marking %d: %v", marked, jobErr)
-		}
-	}), gocron.WithSingletonMode(gocron.LimitModeWait))
-	if err != nil {
-		return errors.Wrapf(err, "failed to add mark stale alerts cron job")
-	}
-
-	_, err = s.NewJob(gocron.DurationJob(time.Minute*5), gocron.NewTask(func() {
-		klog.V(4).Infof("Start to cleanup alert history")
-
-		for _, job := range alertCleanupJobs {
-			deleted, jobErr := cleanupInBatches(storage, job.rpc, job.olderThan, alertCleanupBatchSize, alertCleanupMaxBatches)
-			if jobErr != nil {
-				klog.Errorf("Failed to %s after deleting %d: %v", job.rpc, deleted, jobErr)
-			}
-		}
-	}), gocron.WithSingletonMode(gocron.LimitModeWait))
-	if err != nil {
-		return errors.Wrapf(err, "failed to add cleanup alert history cron job")
-	}
-
 	s.Start()
 
 	go func() {
@@ -118,129 +92,51 @@ const (
 	// drains far more than a single batch could, so the raw table cannot grow
 	// without bound under sustained traffic.
 	cleanupMaxBatches = 100
-)
 
-// cleanupAggregatedRecords deletes aggregated raw usage records past the
-// retention window, one batch per call so each delete is its own short
-// transaction, until a batch comes back short or the per-run cap is reached.
-// Only records already folded into the daily usage are ever deleted.
-func cleanupAggregatedRecords(s storage.Storage) (int, error) {
-	total := 0
-
-	for range cleanupMaxBatches {
-		var deleted int
-
-		err := s.CallDatabaseFunction("cleanup_aggregated_records", map[string]interface{}{
-			"p_older_than": aggregatedRecordRetention,
-			"p_batch_size": cleanupBatchSize,
-		}, &deleted)
-		if err != nil {
-			return total, err
-		}
-
-		total += deleted
-
-		if deleted < cleanupBatchSize {
-			break
-		}
-	}
-
-	return total, nil
-}
-
-const (
 	// Longer than the longest window the gateway counts in PostgreSQL (a
 	// minute), so a window is never deleted while it is still counting.
 	rateLimitCounterRetention = "2 minutes"
 	rateLimitCleanupBatchSize = 5000
-	rateLimitCleanupMaxBatch  = 100
 )
 
-// cleanupRateLimitCounters deletes the gateway's expired rate-limit windows
-// in short batches, like cleanupAggregatedRecords.
-func cleanupRateLimitCounters(s storage.Storage) (int, error) {
-	total := 0
-
-	for range rateLimitCleanupMaxBatch {
-		var deleted int
-
-		err := s.CallDatabaseFunction("cleanup_gateway_rate_limit_counters", map[string]interface{}{
-			"p_older_than": rateLimitCounterRetention,
-			"p_batch_size": rateLimitCleanupBatchSize,
-		}, &deleted)
-		if err != nil {
-			return total, err
-		}
-
-		total += deleted
-
-		if deleted < rateLimitCleanupBatchSize {
-			break
-		}
-	}
-
-	return total, nil
+// cleanupAggregatedRecords deletes aggregated raw usage records past the
+// retention window. Only records already folded into the daily usage are ever deleted.
+func cleanupAggregatedRecords(s RPCCaller) (int, error) {
+	return DrainInBatches(s, "cleanup_aggregated_records", map[string]interface{}{
+		"p_older_than": aggregatedRecordRetention,
+		"p_batch_size": cleanupBatchSize,
+	}, cleanupBatchSize, cleanupMaxBatches)
 }
 
-const (
-	staleAlertBatchSize  = 1000
-	staleAlertMaxBatches = 100
-
-	alertCleanupBatchSize  = 1000
-	alertCleanupMaxBatches = 100
-)
-
-// Stale alerts are kept until they are closed; only finished history expires.
-var alertCleanupJobs = []struct {
-	rpc       string
-	olderThan string
-}{
-	{rpc: "cleanup_resolved_alerts", olderThan: "30 days"},
-	{rpc: "cleanup_alert_notifications", olderThan: "7 days"},
+// cleanupRateLimitCounters deletes the gateway's expired rate-limit windows.
+func cleanupRateLimitCounters(s RPCCaller) (int, error) {
+	return DrainInBatches(s, "cleanup_gateway_rate_limit_counters", map[string]interface{}{
+		"p_older_than": rateLimitCounterRetention,
+		"p_batch_size": rateLimitCleanupBatchSize,
+	}, rateLimitCleanupBatchSize, cleanupMaxBatches)
 }
 
-// markStaleAlerts marks firing alerts whose refresh stopped as stale, in
-// batches until one comes back short.
-func markStaleAlerts(s storage.Storage) (int, error) {
-	total := 0
-
-	for range staleAlertMaxBatches {
-		var marked int
-
-		if err := s.CallDatabaseFunction("mark_stale_alerts", map[string]interface{}{
-			"p_limit": staleAlertBatchSize,
-		}, &marked); err != nil {
-			return total, err
-		}
-
-		total += marked
-
-		if marked < staleAlertBatchSize {
-			break
-		}
-	}
-
-	return total, nil
+// RPCCaller calls a database function; storage.Storage implements it.
+type RPCCaller interface {
+	CallDatabaseFunction(name string, params map[string]interface{}, result interface{}) error
 }
 
-// cleanupInBatches calls a cleanup RPC taking p_older_than and p_batch_size
-// until a batch comes back short or maxBatches is reached.
-func cleanupInBatches(s storage.Storage, rpc, olderThan string, batchSize, maxBatches int) (int, error) {
+// DrainInBatches calls fn, which returns how many rows it handled, until a call
+// handles fewer than batchSize or maxBatches calls are made. Each call is its
+// own short transaction.
+func DrainInBatches(s RPCCaller, fn string, params map[string]interface{}, batchSize, maxBatches int) (int, error) {
 	total := 0
 
 	for range maxBatches {
-		var deleted int
+		var n int
 
-		if err := s.CallDatabaseFunction(rpc, map[string]interface{}{
-			"p_older_than": olderThan,
-			"p_batch_size": batchSize,
-		}, &deleted); err != nil {
+		if err := s.CallDatabaseFunction(fn, params, &n); err != nil {
 			return total, err
 		}
 
-		total += deleted
+		total += n
 
-		if deleted < batchSize {
+		if n < batchSize {
 			break
 		}
 	}

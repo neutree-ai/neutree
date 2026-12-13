@@ -116,6 +116,17 @@ func BuildMessage(n *Notification) *WebhookMessage {
 		labels = map[string]string{}
 	}
 
+	wa := WebhookAlert{
+		Status:       status,
+		State:        n.Event,
+		Labels:       labels,
+		Annotations:  annotations,
+		StartsAt:     a.StartsAt,
+		EndsAt:       endsAt,
+		GeneratorURL: a.GeneratorURL,
+		Fingerprint:  a.Fingerprint,
+	}
+
 	return &WebhookMessage{
 		Version:           "4",
 		GroupKey:          a.Fingerprint,
@@ -123,18 +134,9 @@ func BuildMessage(n *Notification) *WebhookMessage {
 		State:             n.Event,
 		Receiver:          n.ReceiverName,
 		GroupLabels:       map[string]string{},
-		CommonLabels:      labels,
-		CommonAnnotations: annotations,
-		Alerts: []WebhookAlert{{
-			Status:       status,
-			State:        n.Event,
-			Labels:       labels,
-			Annotations:  annotations,
-			StartsAt:     a.StartsAt,
-			EndsAt:       endsAt,
-			GeneratorURL: a.GeneratorURL,
-			Fingerprint:  a.Fingerprint,
-		}},
+		CommonLabels:      wa.Labels,
+		CommonAnnotations: wa.Annotations,
+		Alerts:            []WebhookAlert{wa},
 	}
 }
 
@@ -160,14 +162,9 @@ const (
 	Dead
 )
 
-// Classify maps a delivery result to an outcome: 2xx is delivered; network
-// errors, 408, 429 and 5xx are retried; any other status will not succeed by
-// retrying.
-func Classify(statusCode int, err error) Outcome {
-	if err != nil {
-		return Retry
-	}
-
+// Classify maps a receiver's HTTP status to an outcome: 2xx is delivered;
+// 408, 429 and 5xx are retried; any other status will not succeed by retrying.
+func Classify(statusCode int) Outcome {
 	switch {
 	case statusCode >= 200 && statusCode < 300:
 		return Delivered
@@ -221,11 +218,11 @@ func Deliver(ctx context.Context, client *http.Client, n *Notification, now time
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return Classify(0, err), err
+		return Retry, err
 	}
 	defer resp.Body.Close()
 
-	outcome := Classify(resp.StatusCode, nil)
+	outcome := Classify(resp.StatusCode)
 	if outcome == Delivered {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
 		return Delivered, nil

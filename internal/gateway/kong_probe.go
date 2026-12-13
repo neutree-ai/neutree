@@ -40,11 +40,9 @@ func (k *Kong) syncProbeConsumer() error {
 	ctx := context.Background()
 
 	consumer, err := k.kongClient.Consumers.Get(ctx, pointy.String(ProbeConsumerUsername))
-	if err != nil && !isResourceNotFoundError(err) {
-		return errors.Wrap(err, "failed to get the probe consumer")
-	}
 
-	if isResourceNotFoundError(err) {
+	switch {
+	case isResourceNotFoundError(err):
 		consumer, err = k.kongClient.Consumers.Create(ctx, &kong.Consumer{
 			Username: pointy.String(ProbeConsumerUsername),
 			Tags:     []*string{pointy.String(UnmeteredConsumerTag)},
@@ -52,7 +50,9 @@ func (k *Kong) syncProbeConsumer() error {
 		if err != nil {
 			return errors.Wrap(err, "failed to create the probe consumer")
 		}
-	} else if !slices.ContainsFunc(consumer.Tags, func(t *string) bool { return t != nil && *t == UnmeteredConsumerTag }) {
+	case err != nil:
+		return errors.Wrap(err, "failed to get the probe consumer")
+	case !slices.ContainsFunc(consumer.Tags, ptrEquals(UnmeteredConsumerTag)):
 		consumer.Tags = append(consumer.Tags, pointy.String(UnmeteredConsumerTag))
 
 		if consumer, err = k.kongClient.Consumers.Update(ctx, consumer); err != nil {
@@ -65,11 +65,10 @@ func (k *Kong) syncProbeConsumer() error {
 		return errors.Wrap(err, "failed to list the probe consumer credentials")
 	}
 
-	hasKey := false
+	isProbeKey := func(a *kong.KeyAuth) bool { return ptrEquals(k.probeKey)(a.Key) }
 
 	for _, keyAuth := range keyAuths {
-		if keyAuth.Key != nil && *keyAuth.Key == k.probeKey {
-			hasKey = true
+		if isProbeKey(keyAuth) {
 			continue
 		}
 
@@ -78,7 +77,7 @@ func (k *Kong) syncProbeConsumer() error {
 		}
 	}
 
-	if !hasKey {
+	if !slices.ContainsFunc(keyAuths, isProbeKey) {
 		if _, err := k.kongClient.KeyAuths.Create(ctx, consumer.ID, &kong.KeyAuth{Key: pointy.String(k.probeKey)}); err != nil {
 			return errors.Wrap(err, "failed to create the probe credential")
 		}
@@ -89,15 +88,15 @@ func (k *Kong) syncProbeConsumer() error {
 		return errors.Wrap(err, "failed to list the probe consumer ACL groups")
 	}
 
-	for _, group := range groups {
-		if group.Group != nil && *group.Group == ProbeACLGroup {
-			return nil
+	if !slices.ContainsFunc(groups, func(g *kong.ACLGroup) bool { return ptrEquals(ProbeACLGroup)(g.Group) }) {
+		if _, err := k.kongClient.ACLs.Create(ctx, consumer.ID, &kong.ACLGroup{Group: pointy.String(ProbeACLGroup)}); err != nil {
+			return errors.Wrap(err, "failed to add the probe consumer ACL group")
 		}
 	}
 
-	if _, err := k.kongClient.ACLs.Create(ctx, consumer.ID, &kong.ACLGroup{Group: pointy.String(ProbeACLGroup)}); err != nil {
-		return errors.Wrap(err, "failed to add the probe consumer ACL group")
-	}
-
 	return nil
+}
+
+func ptrEquals(want string) func(*string) bool {
+	return func(s *string) bool { return s != nil && *s == want }
 }

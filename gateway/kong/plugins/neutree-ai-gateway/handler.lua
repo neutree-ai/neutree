@@ -1725,13 +1725,20 @@ end
 
 function AIGatewayHandler:log(conf)
     routing.finish(kong.ctx.plugin.routing_state)
+
+    -- Decided here, before any early return, because log runs even when access
+    -- was cut short; neutree-ai-statistics (lower priority) logs after this and
+    -- reads the flag.
+    local unmetered = is_unmetered_consumer()
+    kong.ctx.shared.neutree_unmetered = unmetered
+
     if kong.ctx.shared.neutree_internal_unpacked or kong.ctx.plugin.skip then
         return
     end
 
     local response_status = kong.service.response.get_status()
 
-    if is_unmetered_consumer() then
+    if unmetered then
         return
     end
 

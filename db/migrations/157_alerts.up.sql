@@ -206,6 +206,9 @@ COMMENT ON TABLE api.alerts IS
 -- One active row per fingerprint; a resolved alert that fires again gets a new row.
 CREATE UNIQUE INDEX alerts_active_fingerprint_idx ON api.alerts (fingerprint) WHERE state IN ('firing', 'stale');
 CREATE INDEX alerts_workspace_state_starts_at_idx ON api.alerts (workspace, state, starts_at DESC);
+-- Lists across workspaces, and the open alerts of an endpoint, which its page polls.
+CREATE INDEX alerts_state_starts_at_idx ON api.alerts (state, starts_at DESC);
+CREATE INDEX alerts_active_endpoint_idx ON api.alerts ((labels->>'endpoint')) WHERE state IN ('firing', 'stale');
 CREATE INDEX alerts_firing_ends_at_idx ON api.alerts (ends_at) WHERE state = 'firing';
 CREATE INDEX alerts_resolved_at_idx ON api.alerts (resolved_at) WHERE state = 'resolved';
 
@@ -255,18 +258,6 @@ REVOKE ALL ON api.alert_notifications FROM api_user, anonymous;
 -- RPCs
 -- ----------------------
 
-CREATE OR REPLACE FUNCTION api.alert_raise(p_code TEXT, p_status INTEGER, p_message TEXT, p_hint TEXT DEFAULT NULL)
-RETURNS VOID
-LANGUAGE plpgsql
-SET search_path = pg_catalog
-AS $$
-BEGIN
-    RAISE sqlstate 'PGRST'
-        USING message = json_build_object('code', p_code, 'message', p_message, 'hint', p_hint)::text,
-              detail = json_build_object('status', p_status, 'headers', json_build_object('X-Powered-By', 'Neutree'))::text;
-END;
-$$;
-
 CREATE OR REPLACE FUNCTION api.alert_is_service_role()
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -315,7 +306,7 @@ $$;
 -- firing notifies 'firing' again, so receivers learn the sender is back and the
 -- alert is still open); ends_at not in the future resolves the active alert, if any.
 -- Every alert needs alert:create in the workspace of its labels.workspace
--- (none: a global grant); one denial rejects the whole batch. p_source is kept
+-- (none: a global grant), checked once per workspace; one denial rejects the whole batch. p_source is kept
 -- for service_role callers only, every other caller is 'external'.
 CREATE OR REPLACE FUNCTION api.ingest_alerts(p_alerts JSONB, p_source TEXT DEFAULT 'external')
 RETURNS JSONB
@@ -333,8 +324,7 @@ DECLARE
     v_workspace TEXT;
     v_starts TIMESTAMPTZ;
     v_ends TIMESTAMPTZ;
-    v_id BIGINT;
-    v_inserted BOOLEAN;
+    v_upsert RECORD;
     v_was_stale BOOLEAN;
     v_row api.alerts;
     v_created INTEGER := 0;
@@ -347,11 +337,15 @@ BEGIN
     END IF;
 
     IF jsonb_typeof(p_alerts) IS DISTINCT FROM 'array' THEN
-        PERFORM api.alert_raise('10345', 400, 'alerts must be a JSON array');
+        RAISE sqlstate 'PGRST'
+            USING message = '{"code": "10345","message": "alerts must be a JSON array"}',
+            detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
     IF jsonb_array_length(p_alerts) > 1000 THEN
-        PERFORM api.alert_raise('10346', 400, 'too many alerts in one request', 'Send at most 1000 alerts per request');
+        RAISE sqlstate 'PGRST'
+            USING message = '{"code": "10346","message": "too many alerts in one request","hint": "Send at most 1000 alerts per request"}',
+            detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
     -- Validate and authorize everything before the first write.
@@ -361,32 +355,43 @@ BEGIN
         IF jsonb_typeof(v_labels) IS DISTINCT FROM 'object'
            OR jsonb_typeof(v_labels->'alertname') IS DISTINCT FROM 'string'
            OR v_labels->>'alertname' = '' THEN
-            PERFORM api.alert_raise('10347', 400, 'labels.alertname is required');
+            RAISE sqlstate 'PGRST'
+                USING message = '{"code": "10347","message": "labels.alertname is required"}',
+                detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
         END IF;
 
         IF EXISTS (SELECT 1 FROM jsonb_each(v_labels) e WHERE jsonb_typeof(e.value) <> 'string') THEN
-            PERFORM api.alert_raise('10348', 400, 'label values must be strings');
+            RAISE sqlstate 'PGRST'
+                USING message = '{"code": "10348","message": "label values must be strings"}',
+                detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
         END IF;
 
         IF v_item->'annotations' IS NOT NULL AND jsonb_typeof(v_item->'annotations') <> 'null'
            AND (jsonb_typeof(v_item->'annotations') <> 'object'
                 OR EXISTS (SELECT 1 FROM jsonb_each(v_item->'annotations') e WHERE jsonb_typeof(e.value) <> 'string')) THEN
-            PERFORM api.alert_raise('10352', 400, 'annotations must map names to string values');
+            RAISE sqlstate 'PGRST'
+                USING message = '{"code": "10352","message": "annotations must map names to string values"}',
+                detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
         END IF;
 
         IF jsonb_typeof(v_item->'fingerprint') IS DISTINCT FROM 'string'
            OR NOT (v_item->>'fingerprint' ~ '^[0-9a-f]{16}$') THEN
-            PERFORM api.alert_raise('10349', 400, 'fingerprint must be 16 lowercase hex digits');
+            RAISE sqlstate 'PGRST'
+                USING message = '{"code": "10349","message": "fingerprint must be 16 lowercase hex digits"}',
+                detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
         END IF;
 
-        IF NOT v_service THEN
-            IF auth.uid() IS NULL
-               OR api.has_permission(auth.uid(), 'alert:create', NULLIF(v_labels->>'workspace', '')) IS NOT TRUE THEN
-                PERFORM api.alert_raise('10350', 403, 'permission denied: alert:create is required',
-                    'Alerts without a workspace label need a global alert:create grant');
-            END IF;
-        END IF;
     END LOOP;
+
+    IF NOT v_service AND (auth.uid() IS NULL OR EXISTS (
+        SELECT 1
+        FROM (SELECT DISTINCT NULLIF(value->'labels'->>'workspace', '') AS workspace FROM jsonb_array_elements(p_alerts)) w
+        WHERE api.has_permission(auth.uid(), 'alert:create', w.workspace) IS NOT TRUE
+    )) THEN
+        RAISE sqlstate 'PGRST'
+            USING message = '{"code": "10350","message": "permission denied: alert:create is required","hint": "Alerts without a workspace label need a global alert:create grant"}',
+            detail = '{"status": 403, "headers": {"X-Powered-By": "Neutree"}}';
+    END IF;
 
     FOR v_item IN SELECT value FROM jsonb_array_elements(p_alerts) LOOP
         v_labels := v_item->'labels';
@@ -417,18 +422,15 @@ BEGIN
                 ends_at = EXCLUDED.ends_at,
                 last_received_at = EXCLUDED.last_received_at,
                 generator_url = EXCLUDED.generator_url
-            RETURNING a.id, (a.xmax = 0) INTO v_id, v_inserted;
+            RETURNING a AS alert, (a.xmax = 0) AS inserted INTO v_upsert;
 
-            IF v_inserted THEN
-                SELECT * INTO v_row FROM api.alerts WHERE id = v_id;
-                PERFORM api.enqueue_alert_notifications(v_row, 'firing');
+            IF v_upsert.inserted OR v_was_stale IS TRUE THEN
+                PERFORM api.enqueue_alert_notifications(v_upsert.alert, 'firing');
+            END IF;
+
+            IF v_upsert.inserted THEN
                 v_created := v_created + 1;
             ELSE
-                IF v_was_stale IS TRUE THEN
-                    SELECT * INTO v_row FROM api.alerts WHERE id = v_id;
-                    PERFORM api.enqueue_alert_notifications(v_row, 'firing');
-                END IF;
-
                 v_refreshed := v_refreshed + 1;
             END IF;
         ELSE
@@ -566,11 +568,15 @@ SET search_path = pg_catalog
 AS $$
 BEGIN
     IF p_status NOT IN ('delivered', 'dead', 'pending') THEN
-        PERFORM api.alert_raise('10351', 400, 'status must be delivered, dead or pending');
+        RAISE sqlstate 'PGRST'
+            USING message = '{"code": "10351","message": "status must be delivered, dead or pending"}',
+            detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
     IF p_status = 'pending' AND p_next_attempt_at IS NULL THEN
-        PERFORM api.alert_raise('10351', 400, 'a retry needs next_attempt_at');
+        RAISE sqlstate 'PGRST'
+            USING message = '{"code": "10351","message": "a retry needs next_attempt_at"}',
+            detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
     UPDATE api.alert_notifications
@@ -633,7 +639,6 @@ END;
 $$;
 
 -- neutree-core only.
-REVOKE ALL ON FUNCTION api.alert_raise(TEXT, INTEGER, TEXT, TEXT) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.alert_is_service_role() FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.enqueue_alert_notifications(api.alerts, TEXT) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.mark_stale_alerts(INTEGER) FROM PUBLIC, anonymous, api_user;

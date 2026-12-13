@@ -727,8 +727,12 @@ func (k *Kong) generateAIGatewayPlugin(ep *v1.Endpoint, curRoute *kong.Route) *k
 
 // Endpoints on our clusters also admit the alert probe consumer.
 func (k *Kong) generateEndpointACLPlugin(ep *v1.Endpoint, curRoute *kong.Route) *kong.Plugin {
-	group := BuildNeutreeACLGroup(ep.Metadata.Workspace, ACLResourceEndpoint, ep.Metadata.Name)
-	return k.generateACLPlugin("neutree-acl-"+util.HashString(ep.Key()), curRoute, group, ProbeACLGroup)
+	groups := []string{BuildNeutreeACLGroup(ep.Metadata.Workspace, ACLResourceEndpoint, ep.Metadata.Name)}
+	if k.probeKey != "" {
+		groups = append(groups, ProbeACLGroup)
+	}
+
+	return k.generateACLPlugin("neutree-acl-"+util.HashString(ep.Key()), curRoute, groups...)
 }
 
 func (k *Kong) generateExternalEndpointACLPlugin(ee *v1.ExternalEndpoint, curRoute *kong.Route) *kong.Plugin {

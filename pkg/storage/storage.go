@@ -73,17 +73,13 @@ type LogSinkStorage interface {
 	ListLogSink(option ListOption) ([]v1.LogSink, error)
 }
 
+// AlertReceiverStorage is what the AlertReceiver controller writes; the
+// generic controller lists receivers through ObjectStorage.
 type AlertReceiverStorage interface {
-	// CreateAlertReceiver creates a new alert receiver in the database.
-	CreateAlertReceiver(data *v1.AlertReceiver) error
 	// DeleteAlertReceiver deletes an alert receiver by its ID.
 	DeleteAlertReceiver(id string) error
 	// UpdateAlertReceiver updates an existing alert receiver in the database.
 	UpdateAlertReceiver(id string, data *v1.AlertReceiver) error
-	// GetAlertReceiver retrieves an alert receiver by its ID.
-	GetAlertReceiver(id string) (*v1.AlertReceiver, error)
-	// ListAlertReceiver retrieves a list of alert receivers with optional filters.
-	ListAlertReceiver(option ListOption) ([]v1.AlertReceiver, error)
 }
 
 type ModelRegistryStorage interface {
