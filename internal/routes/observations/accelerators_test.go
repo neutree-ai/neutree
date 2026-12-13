@@ -281,23 +281,23 @@ func (resourceObserver) ResourceQueries(scope cacheobservations.Scope) []cacheob
 
 func TestRuntimeSamplesWithoutAcceleratorUUID(t *testing.T) {
 	now := time.Now()
+	latestAt := now.Unix() - 15
 	for _, tc := range []struct {
 		name     string
 		previous string
 		latest   string
-		offset   int64
 		wantRate float64
 		hasRate  bool
 	}{
-		{name: "CPU cores from the last scrape interval", previous: "10", latest: "13", offset: 15, wantRate: 0.2, hasRate: true},
-		{name: "counter reset", previous: "10", latest: "3", offset: 15, wantRate: 0.2, hasRate: true},
-		{name: "zero CPU rate remains known", previous: "3", latest: "3", offset: 15, hasRate: true},
-		{name: "first scrape has no rate", latest: "3", offset: 15},
+		{name: "CPU cores from the last scrape interval", previous: "10", latest: "13", wantRate: 0.2, hasRate: true},
+		{name: "counter reset", previous: "10", latest: "3", wantRate: 0.2, hasRate: true},
+		{name: "zero CPU rate remains known", previous: "3", latest: "3", hasRate: true},
+		{name: "first scrape has no rate", latest: "3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			points := fmt.Sprintf(`[%d,%q]`, now.Unix()-tc.offset, tc.latest)
+			points := fmt.Sprintf(`[%d,%q]`, latestAt, tc.latest)
 			if tc.previous != "" {
-				points = fmt.Sprintf(`[%d,%q],`, now.Unix()-tc.offset-15, tc.previous) + points
+				points = fmt.Sprintf(`[%d,"0"],[%d,%q],`, latestAt-45, latestAt-15, tc.previous) + points
 			}
 			body := fmt.Sprintf(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"neutree_endpoint_replica_cpu_usage_seconds_total","node":"worker","endpoint":"model","replica":"replica-a","instance_id":"actor-a","container":"Backend","container_id":"container-a","workload_role":"backend","private":"hidden"},"values":[%s]}]}}`, points)
 			samples, err := decodeSamples([]byte(body), now)
@@ -313,7 +313,7 @@ func TestRuntimeSamplesWithoutAcceleratorUUID(t *testing.T) {
 			if tc.hasRate {
 				require.Equal(t, "neutree_endpoint_replica_cpu_usage_cores", samples[1].Metric)
 				require.InDelta(t, tc.wantRate, samples[1].Value, 1e-12)
-				require.Equal(t, float64(now.Unix()-tc.offset), samples[1].ObservedAt)
+				require.Equal(t, float64(latestAt), samples[1].ObservedAt)
 			}
 		})
 	}
@@ -321,5 +321,7 @@ func TestRuntimeSamplesWithoutAcceleratorUUID(t *testing.T) {
 	samples, err := decodeSamples([]byte(body), now)
 	require.NoError(t, err)
 	require.Len(t, samples, 1)
+	require.Equal(t, runtimeMemoryWorkingSet, samples[0].Metric)
+	require.Equal(t, float64(now.Unix()-15), samples[0].ObservedAt)
 	require.Zero(t, samples[0].Value)
 }
