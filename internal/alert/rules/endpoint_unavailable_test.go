@@ -1,0 +1,342 @@
+package rules
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/alert"
+	"github.com/neutree-ai/neutree/pkg/storage"
+)
+
+func TestProbeTracker(t *testing.T) {
+	tr := newProbeTracker(3)
+
+	// First success of an unknown key resolves anything left by an earlier process.
+	assert.Equal(t, verdictResolve, tr.observe("a", ""))
+	assert.Equal(t, verdictNone, tr.observe("a", ""))
+
+	assert.Equal(t, verdictNone, tr.observe("a", "e1"))
+	assert.Equal(t, verdictNone, tr.observe("a", "e2"))
+	assert.Equal(t, verdictFire, tr.observe("a", "e3"))
+	assert.Equal(t, verdictFire, tr.observe("a", "e4"), "keeps firing so the alert is refreshed")
+	assert.Equal(t, []string{"a"}, tr.firingKeys())
+	assert.Equal(t, "e4", tr.lastError("a"))
+
+	assert.Equal(t, verdictResolve, tr.observe("a", ""))
+	assert.Empty(t, tr.firingKeys())
+
+	// A success in between restarts the count.
+	assert.Equal(t, verdictNone, tr.observe("a", "e"))
+	assert.Equal(t, verdictNone, tr.observe("a", "e"))
+	assert.Equal(t, verdictNone, tr.observe("a", ""))
+	assert.Equal(t, verdictNone, tr.observe("a", "e"))
+	assert.Equal(t, verdictNone, tr.observe("a", "e"))
+	assert.Equal(t, verdictFire, tr.observe("a", "e"))
+
+	// A failing unknown key does not resolve.
+	assert.Equal(t, verdictNone, tr.observe("b", "e"))
+
+	tr.retain(map[string]*probeTarget{"b": nil})
+	assert.Empty(t, tr.firingKeys())
+	assert.Equal(t, "", tr.lastError("a"))
+}
+
+func intPtr(i int) *int { return &i }
+
+func endpoint(name, task string, mutate func(*v1.Endpoint)) v1.Endpoint {
+	ep := v1.Endpoint{
+		Metadata: &v1.Metadata{Name: name, Workspace: "default"},
+		Spec: &v1.EndpointSpec{
+			Model:    &v1.ModelSpec{Name: "spec-model", Task: task},
+			Replicas: v1.ReplicaSpec{Num: intPtr(1)},
+		},
+		Status: &v1.EndpointStatus{
+			Phase:        v1.EndpointPhaseRUNNING,
+			ServiceURL:   "http://gw/workspace/default/endpoint/" + name,
+			ServedModels: []string{"served-model"},
+		},
+	}
+
+	if mutate != nil {
+		mutate(&ep)
+	}
+
+	return ep
+}
+
+func TestTargetOf(t *testing.T) {
+	chat := endpoint("chat", v1.TextGenerationModelTask, nil)
+	target := targetOf(&chat)
+	require.NotNil(t, target)
+	assert.Equal(t, v1.RouteTypeChatCompletions, target.path)
+	assert.JSONEq(t,
+		`{"model":"served-model","messages":[{"role":"user","content":"ping"}],"max_tokens":1,"stream":false}`,
+		string(target.body))
+
+	emb := endpoint("emb", v1.TextEmbeddingModelTask, func(ep *v1.Endpoint) { ep.Status.ServedModels = nil })
+	target = targetOf(&emb)
+	require.NotNil(t, target)
+	assert.Equal(t, v1.RouteTypeEmbeddings, target.path)
+	assert.JSONEq(t, `{"model":"spec-model","input":"ping"}`, string(target.body))
+
+	rerank := endpoint("rr", v1.TextRerankModelTask, nil)
+	target = targetOf(&rerank)
+	require.NotNil(t, target)
+	assert.Equal(t, v1.RouteTypeRerank, target.path)
+	assert.JSONEq(t, `{"model":"served-model","query":"ping","documents":["pong"]}`, string(target.body))
+
+	// The controller may report Failed when it cannot reach the cluster.
+	failed := endpoint("f", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhaseFAILED })
+	assert.NotNil(t, targetOf(&failed))
+
+	skipped := map[string]v1.Endpoint{
+		"deleted": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Metadata.DeletionTimestamp = "now" }),
+		"zero replicas": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) {
+			ep.Spec.Replicas.Num = intPtr(0)
+		}),
+		"never running": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) {
+			ep.Status.ServiceURL = ""
+			ep.Status.Phase = v1.EndpointPhaseFAILED
+		}),
+		"deploying": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhaseDEPLOYING }),
+		"paused":    endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhasePAUSED }),
+		"pending":   endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhasePENDING }),
+		"no model":  endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Spec.Model = nil }),
+		"no status": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status = nil }),
+		"other task": endpoint("x", "text-to-speech", nil),
+	}
+
+	for name, ep := range skipped {
+		assert.Nil(t, targetOf(&ep), name)
+	}
+}
+
+type fakeProbeStorage struct {
+	endpoints  []v1.Endpoint
+	openAlerts []storage.Alert
+	queries    [][]storage.Filter
+}
+
+func (f *fakeProbeStorage) ListEndpoint(storage.ListOption) ([]v1.Endpoint, error) {
+	return f.endpoints, nil
+}
+
+func (f *fakeProbeStorage) GenericQuery(table, _ string, filters []storage.Filter, result interface{}) error {
+	f.queries = append(f.queries, filters)
+
+	if table != storage.ALERT_TABLE {
+		return nil
+	}
+
+	raw, err := json.Marshal(f.openAlerts)
+	if err != nil {
+		return err
+	}
+
+	return json.Unmarshal(raw, result)
+}
+
+// fakeGateway answers probes per endpoint name; an unset name succeeds.
+type fakeGateway struct {
+	mu       sync.Mutex
+	down     bool
+	status   map[string]int
+	requests []*http.Request
+	bodies   []string
+}
+
+func (g *fakeGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.down {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+
+	if r.URL.Path == "/" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+
+	g.requests = append(g.requests, r)
+	g.bodies = append(g.bodies, string(body))
+
+	parts := strings.Split(r.URL.Path, "/")
+	if code, ok := g.status[parts[4]]; ok {
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte("no healthy replica"))
+
+		return
+	}
+
+	_, _ = w.Write([]byte(`{}`))
+}
+
+func (g *fakeGateway) setDown(down bool) {
+	g.mu.Lock()
+	g.down = down
+	g.mu.Unlock()
+}
+
+func byName(alerts []alert.PostableAlert) map[string]alert.PostableAlert {
+	out := map[string]alert.PostableAlert{}
+	for _, a := range alerts {
+		key := a.Labels[alert.LabelAlertName] + ":" + a.Labels[LabelEndpoint]
+		out[key] = a
+	}
+
+	return out
+}
+
+func TestEndpointUnavailableEvaluate(t *testing.T) {
+	gw := &fakeGateway{status: map[string]int{}}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+
+	store := &fakeProbeStorage{endpoints: []v1.Endpoint{
+		endpoint("good", v1.TextGenerationModelTask, nil),
+		endpoint("bad", v1.TextEmbeddingModelTask, nil),
+		endpoint("paused", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status.Phase = v1.EndpointPhasePAUSED }),
+	}}
+
+	ready := false
+	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	rule := NewEndpointUnavailable(EndpointUnavailableOptions{
+		Storage:    store,
+		GatewayURL: srv.URL + "/",
+		ProbeKey:   "probe-key",
+		Ready:      func() bool { return ready },
+	})
+	rule.now = func() time.Time { return now }
+
+	ctx := context.Background()
+
+	alerts, err := rule.Evaluate(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, alerts, "nothing is probed before the gateway has the probe consumer")
+	assert.Empty(t, gw.requests)
+
+	ready = true
+	gw.status["bad"] = http.StatusServiceUnavailable
+
+	// Round 1: everything is unknown; successes resolve leftovers.
+	alerts, err = rule.Evaluate(ctx)
+	require.NoError(t, err)
+	got := byName(alerts)
+	assert.Len(t, got, 2)
+	assert.Equal(t, now, got[AlertGatewayUnreachable+":"].EndsAt)
+	assert.Equal(t, now, got[AlertEndpointUnavailable+":good"].EndsAt)
+
+	require.Len(t, gw.requests, 2, "the paused endpoint is not probed")
+
+	for i, r := range gw.requests {
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "Bearer probe-key", r.Header.Get("Authorization"))
+
+		if strings.Contains(r.URL.Path, "/bad/") {
+			assert.Equal(t, "/workspace/default/endpoint/bad/v1/embeddings", r.URL.Path)
+			assert.JSONEq(t, `{"model":"served-model","input":"ping"}`, gw.bodies[i])
+		}
+	}
+
+	// Rounds 2 and 3: the third consecutive failure fires.
+	alerts, err = rule.Evaluate(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, alerts)
+
+	alerts, err = rule.Evaluate(ctx)
+	require.NoError(t, err)
+	require.Len(t, alerts, 1)
+
+	fired := alerts[0]
+	assert.True(t, fired.EndsAt.IsZero())
+	assert.Equal(t, map[string]string{
+		"alertname": AlertEndpointUnavailable, "workspace": "default", "endpoint": "bad", "severity": "critical",
+	}, fired.Labels)
+	assert.Contains(t, fired.Annotations["description"], "HTTP 503: no healthy replica")
+
+	// The gateway goes away: endpoint counts stop, the firing alert stays
+	// refreshed, and GatewayUnreachable fires after three rounds.
+	gw.setDown(true)
+
+	for i := 0; i < 2; i++ {
+		alerts, err = rule.Evaluate(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, []string{AlertEndpointUnavailable + ":bad"}, keys(byName(alerts)))
+	}
+
+	alerts, err = rule.Evaluate(ctx)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{AlertEndpointUnavailable + ":bad", AlertGatewayUnreachable + ":"}, keys(byName(alerts)))
+	assert.NotContains(t, byName(alerts)[AlertGatewayUnreachable+":"].Labels, alert.LabelWorkspace, "a global alert")
+
+	// Back: the gateway alert and the recovered endpoint resolve.
+	gw.setDown(false)
+	gw.mu.Lock()
+	delete(gw.status, "bad")
+	gw.mu.Unlock()
+
+	alerts, err = rule.Evaluate(ctx)
+	require.NoError(t, err)
+	got = byName(alerts)
+	assert.ElementsMatch(t, []string{AlertEndpointUnavailable + ":bad", AlertGatewayUnreachable + ":"}, keys(got))
+	assert.Equal(t, now, got[AlertGatewayUnreachable+":"].EndsAt)
+	assert.Equal(t, now, got[AlertEndpointUnavailable+":bad"].EndsAt)
+	assert.Equal(t, fired.Labels, got[AlertEndpointUnavailable+":bad"].Labels, "same labels, same fingerprint")
+}
+
+func keys(m map[string]alert.PostableAlert) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+
+	return out
+}
+
+func TestEndpointUnavailableResolvesOrphans(t *testing.T) {
+	srv := httptest.NewServer(&fakeGateway{status: map[string]int{}})
+	defer srv.Close()
+
+	orphanLabels := map[string]string{
+		"alertname": AlertEndpointUnavailable, "workspace": "default", "endpoint": "deleted", "severity": "critical",
+	}
+	liveLabels := map[string]string{
+		"alertname": AlertEndpointUnavailable, "workspace": "default", "endpoint": "live", "severity": "critical",
+	}
+
+	store := &fakeProbeStorage{
+		endpoints:  []v1.Endpoint{endpoint("live", v1.TextGenerationModelTask, nil)},
+		openAlerts: []storage.Alert{{Labels: orphanLabels}, {Labels: liveLabels}},
+	}
+
+	rule := NewEndpointUnavailable(EndpointUnavailableOptions{Storage: store, GatewayURL: srv.URL})
+	now := time.Now()
+	rule.now = func() time.Time { return now }
+
+	alerts, err := rule.Evaluate(context.Background())
+	require.NoError(t, err)
+
+	got := byName(alerts)
+	require.Contains(t, got, AlertEndpointUnavailable+":deleted")
+	assert.Equal(t, orphanLabels, got[AlertEndpointUnavailable+":deleted"].Labels)
+	assert.Equal(t, now, got[AlertEndpointUnavailable+":deleted"].EndsAt)
+
+	require.Len(t, store.queries, 1)
+	assert.Contains(t, store.queries[0], storage.Filter{Column: "source", Operator: "eq", Value: "core:endpoint-unavailable"})
+	assert.Contains(t, store.queries[0], storage.Filter{Column: "state", Operator: "in", Value: "(firing,stale)"})
+}

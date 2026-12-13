@@ -539,13 +539,14 @@ $$;
 
 -- Records the result of a delivery attempt of a claimed notification.
 -- p_status: 'delivered'; 'dead' (give up); 'pending' (retry at p_next_attempt_at).
+-- Returns false when the notification is no longer pending.
 CREATE OR REPLACE FUNCTION api.complete_alert_notification(
     p_id BIGINT,
     p_status TEXT,
     p_error TEXT DEFAULT NULL,
     p_next_attempt_at TIMESTAMPTZ DEFAULT NULL
 )
-RETURNS VOID
+RETURNS BOOLEAN
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog
@@ -565,6 +566,8 @@ BEGIN
         delivered_at = CASE WHEN p_status = 'delivered' THEN now() ELSE NULL END,
         next_attempt_at = COALESCE(p_next_attempt_at, next_attempt_at)
     WHERE id = p_id AND status = 'pending';
+
+    RETURN FOUND;
 END;
 $$;
 

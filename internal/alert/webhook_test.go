@@ -1,0 +1,276 @@
+package alert
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
+)
+
+func TestSign(t *testing.T) {
+	// Expected value computed independently:
+	// python3 -c "import hmac,hashlib;print(hmac.new(b'topsecret',b'1700000000.{\"a\":1}',hashlib.sha256).hexdigest())"
+	assert.Equal(t,
+		"t=1700000000,v1=6a939b0c71853d606167625a15168ee9188c6a511c773ef4f42d307f3849e50f",
+		Sign("topsecret", 1700000000, []byte(`{"a":1}`)))
+}
+
+func TestClassify(t *testing.T) {
+	cases := map[int]Outcome{
+		200: Delivered, 202: Delivered, 204: Delivered,
+		301: Dead, 400: Dead, 401: Dead, 404: Dead, 410: Dead,
+		408: Retry, 429: Retry, 500: Retry, 502: Retry, 503: Retry,
+	}
+
+	for code, want := range cases {
+		assert.Equal(t, want, Classify(code, nil), "HTTP %d", code)
+	}
+
+	assert.Equal(t, Retry, Classify(0, errors.New("connection refused")))
+}
+
+func TestRetryDelay(t *testing.T) {
+	want := []time.Duration{
+		10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second,
+		320 * time.Second, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute,
+	}
+
+	var total time.Duration
+
+	for i, d := range want {
+		assert.Equal(t, d, RetryDelay(i+1), "after attempt %d", i+1)
+		total += d
+	}
+
+	// Waits between the 12 attempts add up to about an hour.
+	assert.Equal(t, 60*time.Minute+30*time.Second, total)
+}
+
+// The timestamps come from to_jsonb(timestamptz).
+const pgPayload = `{
+	"fingerprint": "0123456789abcdef",
+	"state": "firing",
+	"labels": {"alertname": "EndpointUnavailable", "workspace": "default"},
+	"annotations": {"summary": "down"},
+	"starts_at": "2026-12-14T08:00:00.123456+00:00",
+	"ends_at": "2026-12-14T08:05:00+00:00",
+	"stale_at": null,
+	"resolved_at": null,
+	"generator_url": "http://vmalert/x"
+}`
+
+func testNotification(t *testing.T, event string) *Notification {
+	t.Helper()
+
+	n := &Notification{ID: 42, Event: event, Attempts: 1, ReceiverName: "ops"}
+	require.NoError(t, json.Unmarshal([]byte(pgPayload), &n.Payload))
+
+	return n
+}
+
+func TestBuildMessage(t *testing.T) {
+	firing := BuildMessage(testNotification(t, EventFiring))
+	assert.Equal(t, "4", firing.Version)
+	assert.Equal(t, "firing", firing.Status)
+	assert.Equal(t, "firing", firing.State)
+	assert.Equal(t, "ops", firing.Receiver)
+	assert.Equal(t, "0123456789abcdef", firing.GroupKey)
+	require.Len(t, firing.Alerts, 1)
+	assert.True(t, firing.Alerts[0].EndsAt.IsZero(), "an open alert has a zero endsAt, as in Alertmanager")
+	assert.Equal(t, time.Date(2026, 12, 14, 8, 0, 0, 123456000, time.UTC), firing.Alerts[0].StartsAt.UTC())
+	assert.Equal(t, map[string]string{"summary": "down"}, firing.Alerts[0].Annotations)
+	assert.Equal(t, "http://vmalert/x", firing.Alerts[0].GeneratorURL)
+
+	stale := BuildMessage(testNotification(t, EventStale))
+	assert.Equal(t, "firing", stale.Status, "a stale alert is still open")
+	assert.Equal(t, EventStale, stale.State)
+	assert.Equal(t, EventStale, stale.Alerts[0].State)
+	assert.Contains(t, stale.Alerts[0].Annotations[StaleAnnotation], "2026-12-14T08:05:00Z")
+	assert.Equal(t, "down", stale.CommonAnnotations["summary"])
+
+	n := testNotification(t, EventResolved)
+	resolved := BuildMessage(n)
+	assert.Equal(t, "resolved", resolved.Status)
+	assert.Equal(t, n.Payload.EndsAt, resolved.Alerts[0].EndsAt)
+	assert.NotContains(t, resolved.Alerts[0].Annotations, StaleAnnotation)
+	assert.NotContains(t, n.Payload.Annotations, StaleAnnotation, "the payload is not modified")
+
+	body, err := json.Marshal(firing)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"endsAt":"0001-01-01T00:00:00Z"`)
+	assert.Contains(t, string(body), `"truncatedAlerts":0`)
+}
+
+type receivedRequest struct {
+	header http.Header
+	body   []byte
+}
+
+func TestDeliver(t *testing.T) {
+	var got receivedRequest
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.header = r.Header.Clone()
+		got.body, _ = io.ReadAll(r.Body)
+	}))
+	defer srv.Close()
+
+	now := time.Unix(1700000000, 0)
+	n := testNotification(t, EventStale)
+	n.Webhook = &v1.AlertReceiverWebhookSpec{URL: srv.URL, Secret: "topsecret"}
+
+	outcome, err := Deliver(context.Background(), NewWebhookClient(), n, now)
+	require.NoError(t, err)
+	assert.Equal(t, Delivered, outcome)
+
+	assert.Equal(t, "application/json", got.header.Get("Content-Type"))
+	assert.Equal(t, "stale", got.header.Get(HeaderEvent))
+	assert.Equal(t, "42", got.header.Get(HeaderDelivery))
+	assert.Equal(t, Sign("topsecret", now.Unix(), got.body), got.header.Get(HeaderSignature))
+
+	var msg WebhookMessage
+	require.NoError(t, json.Unmarshal(got.body, &msg))
+	assert.Equal(t, "ops", msg.Receiver)
+
+	// No secret: unsigned.
+	n.Webhook.Secret = ""
+	_, err = Deliver(context.Background(), NewWebhookClient(), n, now)
+	require.NoError(t, err)
+	assert.Empty(t, got.header.Get(HeaderSignature))
+}
+
+func TestDeliverFailures(t *testing.T) {
+	status := http.StatusServiceUnavailable
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status == http.StatusFound {
+			http.Redirect(w, r, "/elsewhere", status)
+			return
+		}
+
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte("try later"))
+	}))
+	defer srv.Close()
+
+	n := testNotification(t, EventFiring)
+	n.Webhook = &v1.AlertReceiverWebhookSpec{URL: srv.URL}
+
+	outcome, err := Deliver(context.Background(), NewWebhookClient(), n, time.Now())
+	assert.Equal(t, Retry, outcome)
+	assert.ErrorContains(t, err, "HTTP 503: try later")
+
+	status = http.StatusFound
+	outcome, err = Deliver(context.Background(), NewWebhookClient(), n, time.Now())
+	assert.Equal(t, Dead, outcome, "redirects are not followed")
+	assert.ErrorContains(t, err, "HTTP 302")
+
+	n.Webhook = &v1.AlertReceiverWebhookSpec{URL: "http://127.0.0.1:1"}
+	outcome, err = Deliver(context.Background(), NewWebhookClient(), n, time.Now())
+	assert.Equal(t, Retry, outcome)
+	assert.Error(t, err)
+
+	n.Webhook = nil
+	outcome, _ = Deliver(context.Background(), NewWebhookClient(), n, time.Now())
+	assert.Equal(t, Dead, outcome)
+}
+
+func TestDispatcherRunOnce(t *testing.T) {
+	codes := map[string]int{"/ok": 200, "/busy": 503, "/gone": 404}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(codes[r.URL.Path])
+	}))
+	defer srv.Close()
+
+	claimed := []map[string]interface{}{
+		{"id": 1, "event": "firing", "attempts": 1, "receiver_name": "a", "webhook": map[string]string{"url": srv.URL + "/ok"}},
+		{"id": 2, "event": "firing", "attempts": 3, "receiver_name": "b", "webhook": map[string]string{"url": srv.URL + "/busy"}},
+		{"id": 3, "event": "firing", "attempts": MaxAttempts, "receiver_name": "c", "webhook": map[string]string{"url": srv.URL + "/busy"}},
+		{"id": 4, "event": "resolved", "attempts": 1, "receiver_name": "d", "webhook": map[string]string{"url": srv.URL + "/gone"}},
+	}
+	for _, c := range claimed {
+		c["payload"] = json.RawMessage(pgPayload)
+	}
+
+	claimBody, err := json.Marshal(claimed)
+	require.NoError(t, err)
+
+	results := map[int64]map[string]interface{}{}
+
+	rpc := &lockedRPC{fn: func(name string, params map[string]interface{}) (string, error) {
+		switch name {
+		case "claim_alert_notifications":
+			assert.Equal(t, dispatchBatch, params["p_limit"])
+			assert.Equal(t, 300, params["p_lease_seconds"])
+
+			return string(claimBody), nil
+		case "complete_alert_notification":
+			results[params["p_id"].(int64)] = params
+
+			return "true", nil
+		}
+
+		return "", errors.New("unexpected rpc " + name)
+	}}
+
+	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	d := &Dispatcher{rpc: rpc, client: NewWebhookClient(), now: func() time.Time { return now }}
+
+	n, err := d.RunOnce(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 4, n)
+	require.Len(t, results, 4)
+
+	assert.Equal(t, "delivered", results[1]["p_status"])
+	assert.NotContains(t, results[1], "p_error")
+
+	assert.Equal(t, "pending", results[2]["p_status"])
+	assert.Equal(t, now.Add(40*time.Second).Format(time.RFC3339Nano), results[2]["p_next_attempt_at"])
+	assert.Contains(t, results[2]["p_error"], "HTTP 503")
+
+	assert.Equal(t, "dead", results[3]["p_status"])
+	assert.Contains(t, results[3]["p_error"], "gave up after "+strconv.Itoa(MaxAttempts)+" attempts")
+
+	assert.Equal(t, "dead", results[4]["p_status"])
+	assert.True(t, strings.Contains(results[4]["p_error"].(string), "HTTP 404"))
+}
+
+func TestDispatcherClaimError(t *testing.T) {
+	rpc := &lockedRPC{fn: func(string, map[string]interface{}) (string, error) {
+		return `{"code":"42501","message":"permission denied"}`, nil
+	}}
+
+	d := NewDispatcher(rpc)
+	_, err := d.RunOnce(context.Background())
+	assert.Error(t, err, "an error body must not read as an empty batch")
+}
+
+type lockedRPC struct {
+	mu sync.Mutex
+	fn func(name string, params map[string]interface{}) (string, error)
+}
+
+func (l *lockedRPC) CallDatabaseFunction(name string, params map[string]interface{}, result interface{}) error {
+	l.mu.Lock()
+	raw, err := l.fn(name, params)
+	l.mu.Unlock()
+
+	if err != nil {
+		return err
+	}
+
+	return json.Unmarshal([]byte(raw), result)
+}
