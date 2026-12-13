@@ -277,9 +277,7 @@ func TestResourceActorIDsIncludeAllocatedTransitions(t *testing.T) {
 			app := dashboard.RayServeApplicationStatus{Deployments: map[string]dashboard.Deployment{
 				"Backend": {Replicas: []dashboard.Replica{{ActorID: "actor", State: state}, {State: state}}},
 			}}
-			ids := serveActorStates(app)
-			require.Contains(t, ids, "actor")
-			require.Len(t, ids, 1)
+			require.Equal(t, map[string]string{"actor": state}, serveActorStates(app))
 		})
 	}
 }
