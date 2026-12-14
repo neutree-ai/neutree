@@ -47,7 +47,7 @@ func isNewClusterVersion(cluster *v1.Cluster) (bool, error) {
 var clusterLocks sync.Map
 
 const (
-	modelDownloadLogTailLines = 200
+	modelDownloadLogHeadLines = 200
 
 	modelDownloadStartMarker  = "NEUTREE_MODEL_DOWNLOAD_START"
 	modelDownloadDoneMarker   = "NEUTREE_MODEL_DOWNLOAD_DONE"
@@ -589,7 +589,7 @@ func inspectRayModelDownloadLogs(svc dashboard.DashboardService, appStatus dashb
 			replicaState := modelDownloadMarkerNone
 
 			for _, suffix := range []string{"out", "err"} {
-				logText, err := svc.GetActorLog(replica.ActorID, suffix, modelDownloadLogTailLines)
+				logText, err := svc.GetActorLog(replica.ActorID, suffix, modelDownloadLogHeadLines)
 				if err != nil {
 					if firstErr == nil {
 						firstErr = errors.Wrapf(err, "failed to get %s log for actor %s", suffix, replica.ActorID)
