@@ -99,6 +99,7 @@ func NewBuilder() *Builder {
 		"rest/alert-receivers":              ProxiesRouteFactory(proxies.RegisterAlertReceiverRoutes),
 		"rest/alerts":                       ProxiesRouteFactory(proxies.RegisterAlertRoutes),
 		"alert-ingest":                      ProxiesRouteFactory(alerts.RegisterIngestRoutes),
+		"alert-rules":                       ProxiesRouteFactory(alerts.RegisterRuleRoutes),
 	}
 
 	for name, routeInit := range defaultRouteInits {
@@ -156,6 +157,7 @@ func NewBuilder() *Builder {
 		"rest/alert-receivers":              {"auth"},
 		"rest/alerts":                       {"auth"},
 		"alert-ingest":                      {"auth"},
+		"alert-rules":                       {"auth"},
 		"credentials":                       {"auth"},
 	}
 
