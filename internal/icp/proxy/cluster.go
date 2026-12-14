@@ -60,6 +60,7 @@ func (s *Server) metrics(w http.ResponseWriter) {
 
 	fmt.Fprintf(w, "# TYPE neutree_callout_requests_total counter\nneutree_callout_requests_total %d\n", s.CalloutRequests.Load())
 	fmt.Fprintf(w, "# TYPE neutree_callout_errors_total counter\nneutree_callout_errors_total %d\n", s.CalloutErrors.Load())
+	fmt.Fprintf(w, "# TYPE neutree_callout_config_rejected_total counter\nneutree_callout_config_rejected_total %d\n", s.CalloutConfigRejected.Load())
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request, ep string) int {

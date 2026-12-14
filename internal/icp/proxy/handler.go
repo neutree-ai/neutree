@@ -25,22 +25,23 @@ import (
 )
 
 type Server struct {
-	Options         Options
-	Store           *state.Store
-	Runtime         *state.RuntimeTable
-	Pickers         router.Registry
-	Codecs          map[protocol.ID]protocol.Codec
-	Observers       map[protocol.ID]protocol.Observer
-	Sink            UsageSink
-	Plugins         []Plugin
-	streamSlots     chan struct{}
-	CalloutRuntime  *callout.Runtime
-	CalloutRequests atomic.Uint64
-	CalloutErrors   atomic.Uint64
-	PodsReady       func() bool
-	Draining        atomic.Bool
-	spillSlots      chan struct{}
-	transport       *http.Transport
+	Options               Options
+	Store                 *state.Store
+	Runtime               *state.RuntimeTable
+	Pickers               router.Registry
+	Codecs                map[protocol.ID]protocol.Codec
+	Observers             map[protocol.ID]protocol.Observer
+	Sink                  UsageSink
+	Plugins               []Plugin
+	streamSlots           chan struct{}
+	CalloutRuntime        *callout.Runtime
+	CalloutRequests       atomic.Uint64
+	CalloutErrors         atomic.Uint64
+	CalloutConfigRejected atomic.Uint64
+	PodsReady             func() bool
+	Draining              atomic.Bool
+	spillSlots            chan struct{}
+	transport             *http.Transport
 }
 
 func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {

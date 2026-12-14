@@ -2,7 +2,6 @@ package source
 
 import (
 	"context"
-	"github.com/neutree-ai/neutree/internal/icp/state"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/icp/event"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 func TestStaticConfigSourceReloadsPolicyFile(t *testing.T) {
@@ -18,30 +18,49 @@ func TestStaticConfigSourceReloadsPolicyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	reload := make(chan os.Signal, 1)
-	source := StaticConfigSource{File: file, Reload: reload}
+	var store state.Store
+	results := make(chan string, 3)
+	source := StaticConfigSource{File: file, Reload: reload, OnReject: func() { results <- "rejected" }}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	got := make(chan event.Event, 2)
 	done := make(chan error, 1)
-	go func() { done <- source.Run(ctx, func(_ context.Context, e event.Event) error { got <- e; return nil }) }()
-	select {
-	case <-got:
-	case <-time.After(time.Second):
-		t.Fatal("initial config not emitted")
+	go func() {
+		done <- source.Run(ctx, func(_ context.Context, e event.Event) error {
+			if err := store.Apply(e); err != nil {
+				return err
+			}
+			results <- "published"
+			return nil
+		})
+	}()
+	expect := func(result, policy string) {
+		t.Helper()
+		select {
+		case got := <-results:
+			if got != result || store.Config() == nil || store.Config().Policies["global"].Request[0].ID != policy {
+				t.Fatalf("got %s with snapshot %+v, want %s with policy %s", got, store.Config(), result, policy)
+			}
+		case err := <-done:
+			t.Fatalf("source exited early: %v", err)
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for %s", result)
+		}
+	}
+	expect("published", "p")
+	old := store.Config()
+	if err := os.WriteFile(file, []byte(`{"policies":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reload <- syscall.SIGHUP
+	expect("rejected", "p")
+	if store.Config() != old {
+		t.Fatal("invalid reload replaced the active snapshot")
 	}
 	if err := os.WriteFile(file, []byte(`{"kong":"http://kong","policies":{"global":{"request":[{"id":"q","url":"https://policy.example"}]}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	reload <- syscall.SIGHUP
-	select {
-	case e := <-got:
-		var store state.Store
-		if err := store.Apply(e); err != nil || store.Config().Policies["global"].Request[0].ID != "q" {
-			t.Fatal("reloaded policy not published", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("reload config not emitted")
-	}
+	expect("published", "q")
 	cancel()
 	select {
 	case <-done:

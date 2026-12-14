@@ -77,6 +77,7 @@ func TestCatchUpSkipsInvalidAndResumesAfterReadError(t *testing.T) {
 	db, mock := deltaDB(t)
 	ctx := context.Background()
 	var rev int64
+	var src PGDeltaSource
 	var delivered, want []int64
 	emit := func(_ context.Context, e event.Event) error {
 		delivered = append(delivered, e.Rev)
@@ -95,12 +96,41 @@ func TestCatchUpSkipsInvalidAndResumesAfterReadError(t *testing.T) {
 	mock.ExpectQuery("WHERE rev").WithArgs(deltaPageSize, deltaPageSize).WillReturnRows(deltaRows().
 		AddRow(next, "route", "delete", "team", nil).
 		AddRow(next+1, "route", "delete", "team", nil).RowError(1, disconnected))
-	require.ErrorIs(t, catchUp(ctx, db, &rev, emit), disconnected)
+	require.ErrorIs(t, src.catchUp(ctx, db, &rev, emit), disconnected)
 	require.Equal(t, next, rev)
 
 	mock.ExpectQuery("WHERE rev").WithArgs(next, deltaPageSize).WillReturnRows(deltaRows().
 		AddRow(next+1, "route", "delete", "team", nil))
-	require.NoError(t, catchUp(ctx, db, &rev, emit))
+	require.NoError(t, src.catchUp(ctx, db, &rev, emit))
 	require.Equal(t, next+1, rev)
 	require.Equal(t, append(want, next, next+1), delivered)
+}
+
+func TestEmitPageCountsInvalidPolicyOnly(t *testing.T) {
+	for _, resource := range []string{"policy", "route"} {
+		t.Run(resource, func(t *testing.T) {
+			db, mock := deltaDB(t)
+			// Valid JSONB, but an array cannot decode into a policy chain or route.
+			mock.ExpectQuery("WHERE rev").WithArgs(0, deltaPageSize).WillReturnRows(deltaRows().
+				AddRow(1, resource, "upsert", "global", []byte("[]")).
+				AddRow(2, "policy", "delete", "global", nil))
+
+			var rejected int
+			src := PGDeltaSource{OnReject: func() { rejected++ }}
+			var rev int64
+			var delivered []int64
+			err := src.catchUp(context.Background(), db, &rev, func(_ context.Context, e event.Event) error {
+				delivered = append(delivered, e.Rev)
+				return nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, []int64{2}, delivered)
+			require.Equal(t, int64(2), rev)
+			if resource == "policy" {
+				require.Equal(t, 1, rejected)
+			} else {
+				require.Zero(t, rejected)
+			}
+		})
+	}
 }

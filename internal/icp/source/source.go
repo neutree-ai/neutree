@@ -11,9 +11,10 @@ import (
 )
 
 type StaticConfigSource struct {
-	File   string
-	Config state.ConfigSnapshot
-	Reload <-chan os.Signal
+	File     string
+	Config   state.ConfigSnapshot
+	Reload   <-chan os.Signal
+	OnReject func()
 }
 
 func (StaticConfigSource) Name() string { return "static" }
@@ -59,7 +60,12 @@ func (s StaticConfigSource) Run(ctx context.Context, emit event.Emit) error {
 
 			next, err := s.load()
 			if err != nil {
+				if s.OnReject != nil {
+					s.OnReject()
+				}
+
 				slog.Error("rejecting gateway file reload", "error", err)
+
 				continue
 			}
 

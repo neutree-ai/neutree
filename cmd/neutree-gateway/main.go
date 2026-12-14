@@ -58,11 +58,18 @@ func run(args []string) error {
 		}()
 	}
 
-	start(configSource(opts, hup), func(ctx context.Context, e event.Event) error {
+	onReject := func() { app.CalloutConfigRejected.Add(1) }
+
+	start(configSource(opts, hup, onReject), func(ctx context.Context, e event.Event) error {
 		first := store.Config() == nil
 		if err := store.Apply(e); err != nil {
 			if first {
 				return err
+			}
+
+			switch e.Kind {
+			case state.ConfigReplace, state.PolicyUpsert, state.PolicyDelete:
+				onReject()
 			}
 
 			slog.Error("rejecting configuration", "rev", e.Rev, "kind", e.Kind, "key", e.Key, "error", err)
@@ -118,15 +125,10 @@ func run(args []string) error {
 	return serve(ctx, listener, app)
 }
 
-func configSource(opts proxy.Options, signals ...<-chan os.Signal) event.Source {
-	var hup <-chan os.Signal
-	if len(signals) > 0 {
-		hup = signals[0]
-	}
-
-	base := source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}, Reload: hup}
+func configSource(opts proxy.Options, hup <-chan os.Signal, onReject func()) event.Source {
+	base := source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}, Reload: hup, OnReject: onReject}
 	if opts.PGDSN != "" {
-		return source.PGDeltaSource{DSN: opts.PGDSN, Base: base}
+		return source.PGDeltaSource{DSN: opts.PGDSN, Base: base, OnReject: onReject}
 	}
 
 	return base

@@ -123,6 +123,57 @@ func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 	}
 }
 
+func TestCalloutRewriteIsStableAcrossReplayAttempts(t *testing.T) {
+	var decisions atomic.Int32
+	policy := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		decisions.Add(1)
+		io.WriteString(w, `{"decision":"allow","mutations":{"model":"B","messages":[{"id":0,"text":"rewritten"}]}}`)
+	})
+
+	type request struct {
+		body, hash, model string
+		length            int64
+	}
+	received := make(chan request, 2)
+	backend := func(status int) *httptest.Server {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			received <- request{string(body), r.Header.Get(internal + "Prefix-Hash"), r.Header.Get(internal + "Model"), r.ContentLength}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			io.WriteString(w, `{"model":"B","choices":[]}`)
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	primary, backup := backend(http.StatusServiceUnavailable), backend(http.StatusOK)
+	item := state.PolicyItem{ID: "rewrite", URL: policy.URL, Input: "conversation", AllowMutations: []string{"model", "messages"}}
+	app := calloutApp(t, primary.URL, policy, state.PolicyChain{Request: []state.PolicyItem{item}})
+	app.Plugins = []Plugin{func(*RequestContext) any {
+		return planAttempt(func(a *Attempt) error {
+			a.CanRetry = a.Number == 1
+			if a.Number == 2 {
+				a.Target.URL = backup.URL
+			}
+			return nil
+		})
+	}}
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(chatPath, `{"model":"A","messages":[{"role":"user","content":"original"}]}`))
+	if rec.Code != http.StatusOK || decisions.Load() != 1 || len(received) != 2 {
+		t.Fatalf("status=%d policy calls=%d attempts=%d", rec.Code, decisions.Load(), len(received))
+	}
+	first, second := <-received, <-received
+	env, err := protocol.Inspect([]byte(first.body))
+	if err != nil || first != second || first.length != int64(len(first.body)) || first.model != "B" || env.Model != "B" ||
+		!env.HasPrefix || first.hash != strconv.FormatUint(env.PrefixHash, 16) || !strings.Contains(first.body, `"content":"rewritten"`) {
+		t.Fatalf("inconsistent replay: first=%+v second=%+v err=%v", first, second, err)
+	}
+}
+
 func TestCalloutAdmission(t *testing.T) {
 	for _, stage := range []string{"ingress", "request"} {
 		for _, mode := range []string{"deny", "error_open", "error_close"} {
