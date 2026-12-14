@@ -589,7 +589,7 @@ func inspectRayModelDownloadLogs(svc dashboard.DashboardService, appStatus dashb
 			replicaState := modelDownloadMarkerNone
 
 			for _, suffix := range []string{"out", "err"} {
-				logText, err := svc.GetActorLog(replica.ActorID, suffix, modelDownloadLogHeadLines)
+				logText, err := svc.GetActorLogHeadLines(replica.ActorID, suffix, modelDownloadLogHeadLines)
 				if err != nil {
 					if firstErr == nil {
 						firstErr = errors.Wrapf(err, "failed to get %s log for actor %s", suffix, replica.ActorID)

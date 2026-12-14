@@ -21,6 +21,7 @@ type DashboardService interface {
 	GetServeApplications() (*RayServeApplicationsResponse, error)
 	UpdateServeApplications(appsReq RayServeApplicationsRequest) error
 	GetActorLog(actorID, suffix string, lines int) (string, error)
+	GetActorLogHeadLines(actorID, suffix string, lines int) (string, error)
 	GetActorLogHead(ctx context.Context, actorID, suffix string, maxBytes int64) (string, error)
 
 	// State API: actor listing with filters
