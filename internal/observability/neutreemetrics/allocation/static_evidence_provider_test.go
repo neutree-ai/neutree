@@ -236,10 +236,6 @@ func (f *fakeRayDashboardService) GetActorLog(string, string, int) (string, erro
 	return "", nil
 }
 
-func (*fakeRayDashboardService) GetActorLogHeadLines(string, string, int) (string, error) {
-	return "", nil
-}
-
 func (f *fakeRayDashboardService) GetActorLogHead(context.Context, string, string, int64) (string, error) {
 	return "", nil
 }

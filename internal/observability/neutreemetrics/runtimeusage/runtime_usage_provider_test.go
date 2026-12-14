@@ -353,10 +353,6 @@ func (f fakeRuntimeDashboard) GetActorLog(_, _ string, _ int) (string, error) {
 	return "", nil
 }
 
-func (fakeRuntimeDashboard) GetActorLogHeadLines(string, string, int) (string, error) {
-	return "", nil
-}
-
 func (f fakeRuntimeDashboard) GetActorLogHead(context.Context, string, string, int64) (string, error) {
 	return "", nil
 }

@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -2545,6 +2546,10 @@ func TestEndpointToApplication_setEngineSpecialEnv(t *testing.T) {
 }
 
 func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
+	expectLogHead := func(client *dashboardmocks.MockDashboardService, actorID, suffix string) *mock.Call {
+		return client.On("GetActorLogHead", mock.Anything, actorID, suffix, int64(2*1024*1024))
+	}
+
 	newEndpoint := func() *v1.Endpoint {
 		return &v1.Endpoint{
 			Metadata: &v1.Metadata{
@@ -3108,8 +3113,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "out", 200).Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "out").Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3117,7 +3122,7 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 			expectError:                  false,
 		},
 		{
-			name: "return Deploying and mark model download completed when backend actor log contains done marker",
+			name: "return Deploying and mark model download completed when the done marker appears after 200 lines",
 			inputEndpoint: func() *v1.Endpoint {
 				return newEndpoint()
 			},
@@ -3149,9 +3154,9 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "out", 200).
-					Return("NEUTREE_MODEL_DOWNLOAD_START\nNEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "out").
+					Return("NEUTREE_MODEL_DOWNLOAD_START\n"+strings.Repeat("loading\n", 199)+"NEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
 			},
 			expectedPhase:          v1.EndpointPhaseDEPLOYING,
 			expectCurrentModelHash: true,
@@ -3190,9 +3195,9 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "out", 200).
+				expectLogHead(mockDashboard, "actor-1", "out").
 					Return("[Backend] Model download completed.\n", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
 			},
 			expectedPhase:          v1.EndpointPhaseDEPLOYING,
 			expectCurrentModelHash: true,
@@ -3231,9 +3236,9 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "out", 200).
+				expectLogHead(mockDashboard, "actor-1", "out").
 					Return("NEUTREE_MODEL_DOWNLOAD_FAILED\n[Backend] Model download completed.\n", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "err", 200).Maybe().Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Maybe().Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseFAILED,
 			expectModelDownloadHashEmpty: true,
@@ -3283,11 +3288,11 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-backend", "out", 200).
+				expectLogHead(mockDashboard, "actor-backend", "out").
 					Return("NEUTREE_MODEL_DOWNLOAD_START\nNEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-backend", "err", 200).Return("", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-controller", "out", 200).Maybe().Return("", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-controller", "err", 200).Maybe().Return("", nil)
+				expectLogHead(mockDashboard, "actor-backend", "err").Return("", nil)
+				expectLogHead(mockDashboard, "actor-controller", "out").Maybe().Return("", nil)
+				expectLogHead(mockDashboard, "actor-controller", "err").Maybe().Return("", nil)
 			},
 			expectedPhase:          v1.EndpointPhaseDEPLOYING,
 			expectCurrentModelHash: true,
@@ -3330,12 +3335,12 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "out", 200).
+				expectLogHead(mockDashboard, "actor-1", "out").
 					Return("NEUTREE_MODEL_DOWNLOAD_START\nNEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "err", 200).Return("", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-2", "out", 200).
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
+				expectLogHead(mockDashboard, "actor-2", "out").
 					Return("NEUTREE_MODEL_DOWNLOAD_START\nNEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-2", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-2", "err").Return("", nil)
 			},
 			expectedPhase:          v1.EndpointPhaseDEPLOYING,
 			expectCurrentModelHash: true,
@@ -3378,11 +3383,11 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "out", 200).
+				expectLogHead(mockDashboard, "actor-1", "out").
 					Return("NEUTREE_MODEL_DOWNLOAD_START\nNEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "err", 200).Return("", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-2", "out", 200).Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-2", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
+				expectLogHead(mockDashboard, "actor-2", "out").Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
+				expectLogHead(mockDashboard, "actor-2", "err").Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3432,11 +3437,11 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "out", 200).
+				expectLogHead(mockDashboard, "actor-1", "out").
 					Return("NEUTREE_MODEL_DOWNLOAD_START\nNEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "err", 200).Return("", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-2", "out", 200).Return("", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-2", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
+				expectLogHead(mockDashboard, "actor-2", "out").Return("", nil)
+				expectLogHead(mockDashboard, "actor-2", "err").Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3482,8 +3487,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "out", 200).Return("", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "out").Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3529,8 +3534,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "out", 200).Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "out").Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3575,8 +3580,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "out", 200).Return("", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "out").Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3619,8 +3624,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-log-error", "out", 200).Return("", assert.AnError)
-				mockDashboard.On("GetActorLogHeadLines", "actor-log-error", "err", 200).Return("", assert.AnError)
+				expectLogHead(mockDashboard, "actor-log-error", "out").Return("", assert.AnError)
+				expectLogHead(mockDashboard, "actor-log-error", "err").Return("", assert.AnError)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3660,8 +3665,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "out", 200).Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "err", 200).Return("NEUTREE_MODEL_DOWNLOAD_FAILED\n", nil)
+				expectLogHead(mockDashboard, "actor-1", "out").Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("NEUTREE_MODEL_DOWNLOAD_FAILED\n", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseFAILED,
 			expectModelDownloadHashEmpty: true,
@@ -3701,8 +3706,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "out", 200).Return("", assert.AnError)
-				mockDashboard.On("GetActorLogHeadLines", "actor-1", "err", 200).Return("", assert.AnError)
+				expectLogHead(mockDashboard, "actor-1", "out").Return("", assert.AnError)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", assert.AnError)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,

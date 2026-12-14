@@ -1,14 +1,12 @@
 package dashboard
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 
 	"github.com/pkg/errors"
 )
@@ -30,37 +28,11 @@ func (c *Client) GetActorLog(actorID, suffix string, lines int) (string, error) 
 	return c.getActorLog(context.Background(), actorID, suffix, linesParam, -1)
 }
 
-func (c *Client) GetActorLogHeadLines(actorID, suffix string, lines int) (string, error) {
-	if lines <= 0 {
-		return "", nil
-	}
-
-	body, err := c.openActorLog(context.Background(), actorID, suffix, "-1")
-	if err != nil {
-		return "", err
-	}
-	defer body.Close()
-
-	reader := bufio.NewReader(body)
-	var text strings.Builder
-
-	for range lines {
-		line, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return "", errors.Wrap(err, "failed to read actor log response")
-		}
-
-		text.WriteString(line)
-
-		if err == io.EOF {
-			break
-		}
-	}
-
-	return text.String(), nil
-}
-
-func (c *Client) openActorLog(ctx context.Context, actorID, suffix, linesParam string) (io.ReadCloser, error) {
+func (c *Client) getActorLog(
+	ctx context.Context,
+	actorID, suffix, linesParam string,
+	maxBytes int64,
+) (string, error) {
 	q := url.Values{}
 	q.Set("actor_id", actorID)
 	q.Set("suffix", suffix)
@@ -72,37 +44,22 @@ func (c *Client) openActorLog(ctx context.Context, actorID, suffix, linesParam s
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.dashboardURL+"/api/v0/logs/file?"+q.Encode(), nil)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, err
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-
-		return nil, fmt.Errorf("API request failed: %s", resp.Status)
-	}
-
-	return resp.Body, nil
-}
-
-func (c *Client) getActorLog(
-	ctx context.Context,
-	actorID, suffix, linesParam string,
-	maxBytes int64,
-) (string, error) {
-	body, err := c.openActorLog(ctx, actorID, suffix, linesParam)
-	if err != nil {
 		return "", err
 	}
-	defer body.Close()
+	defer resp.Body.Close()
 
-	var reader io.Reader = body
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("API request failed: %s", resp.Status)
+	}
+
+	var reader io.Reader = resp.Body
 	if maxBytes >= 0 {
-		reader = io.LimitReader(body, maxBytes)
+		reader = io.LimitReader(resp.Body, maxBytes)
 	}
 
 	data, err := io.ReadAll(reader)
