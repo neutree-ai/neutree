@@ -141,7 +141,7 @@ func RegisterModelsRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc,
 
 				// Upload a new model
 				models.POST("",
-					middleware.RequirePermission("model:push", permissionDeps),
+					middleware.RequireWorkspacePermission("model:push", permissionDeps),
 					uploadModel(deps))
 
 				// Finalize a direct model push after the client writes to shared storage
@@ -156,7 +156,7 @@ func RegisterModelsRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc,
 
 				// Download a model
 				models.GET("/:model/download",
-					middleware.RequirePermission("model:pull", permissionDeps),
+					middleware.RequireWorkspacePermission("model:pull", permissionDeps),
 					downloadModel(deps))
 
 				// Delete a model
