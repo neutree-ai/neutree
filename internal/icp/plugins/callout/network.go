@@ -10,8 +10,8 @@ import (
 )
 
 type NetworkOptions struct {
-	AllowCIDRs, DenyCIDRs, AllowHTTPHosts []string
-	MaxInflightTotal                      int
+	AllowCIDRs, DenyCIDRs []string
+	MaxInflightTotal      int
 }
 
 func (o NetworkOptions) Validate() error {

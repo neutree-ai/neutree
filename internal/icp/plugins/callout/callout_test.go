@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -163,7 +165,7 @@ func TestResponseFailures(t *testing.T) {
 	}
 }
 func TestNetworkRestrictions(t *testing.T) {
-	cfg := NetworkOptions{AllowHTTPHosts: []string{"iam.internal"}, DenyCIDRs: []string{"192.0.2.0/24"}}
+	cfg := NetworkOptions{DenyCIDRs: []string{"192.0.2.0/24"}}
 	for _, address := range []string{"localhost:443", "127.0.0.1:80", "[::1]:443", "169.254.169.254:80", "192.0.2.2:443", "0.0.0.0:80"} {
 		_, err := restrictedDialer(cfg)(context.Background(), "tcp", address)
 		if err == nil || !strings.Contains(err.Error(), "restricted") {
@@ -171,15 +173,36 @@ func TestNetworkRestrictions(t *testing.T) {
 		}
 	}
 	rt := NewRuntime(cfg)
-	for _, p := range []state.PolicyItem{{URL: "http://iam.internal", CredentialRef: "token"}, {URL: "http://wrong.internal"}} {
-		if _, err := rt.Client("scope/p", p); err == nil {
-			t.Fatal("accepted", p.URL)
+	for _, endpoint := range []string{"ftp://iam.internal/check", "file://iam.internal/check"} {
+		if _, err := rt.Client("scope/p", state.PolicyItem{URL: endpoint}); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(endpoint, err)
 		}
 	}
-	if _, err := rt.Client("scope/p", state.PolicyItem{URL: "http://iam.internal"}); err != nil {
+}
+
+func TestHTTPWithCredential(t *testing.T) {
+	s := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		io.WriteString(w, `{"decision":"allow"}`)
+	})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("Bearer test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rt := NewRuntime(NetworkOptions{})
+	rt.SetSecretDir(dir)
+	c, err := rt.Client("scope/p", state.PolicyItem{URL: s.URL, CredentialRef: "token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Do(context.Background(), Request{}, nil); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func TestWindowUTF8(t *testing.T) {
 	for _, hold := range []int{0, 1, 2, 3, 4} {
 		w := Window{Holdback: hold}

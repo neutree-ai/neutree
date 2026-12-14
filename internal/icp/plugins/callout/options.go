@@ -11,15 +11,14 @@ import (
 )
 
 type Options struct {
-	SecretDir, AllowCIDRs, DenyCIDRs, AllowHTTPHosts string
-	MaxInflightTotal, MaxStreams                     int
+	SecretDir, AllowCIDRs, DenyCIDRs string
+	MaxInflightTotal, MaxStreams     int
 }
 
 func (o *Options) BindFlags(f *flag.FlagSet) {
 	f.StringVar(&o.SecretDir, "callout-secret-dir", "", "directory containing callout credentials")
 	f.StringVar(&o.AllowCIDRs, "callout-allow-cidrs", "", "CIDRs allowed for callout DNS destinations")
 	f.StringVar(&o.DenyCIDRs, "callout-deny-cidrs", "", "CIDRs denied for callout DNS destinations")
-	f.StringVar(&o.AllowHTTPHosts, "callout-allow-http-hosts", "", "hosts allowed to use plaintext callout HTTP")
 	f.IntVar(&o.MaxInflightTotal, "callout-max-inflight-total", 128, "gateway-wide callout concurrency")
 	f.IntVar(&o.MaxStreams, "callout-max-inspected-streams", 256, "maximum active callout streams")
 }
@@ -45,7 +44,6 @@ func (o Options) network() NetworkOptions {
 	return NetworkOptions{
 		AllowCIDRs:       splitCSV(o.AllowCIDRs),
 		DenyCIDRs:        splitCSV(o.DenyCIDRs),
-		AllowHTTPHosts:   splitCSV(o.AllowHTTPHosts),
 		MaxInflightTotal: o.MaxInflightTotal,
 	}
 }

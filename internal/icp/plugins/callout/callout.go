@@ -46,7 +46,6 @@ var ErrUnavailable = errors.New("policy service unavailable")
 type Runtime struct {
 	mu        sync.Mutex
 	gates     map[string]*gate
-	network   NetworkOptions
 	http      *http.Client
 	secretDir string
 	total     chan struct{}
@@ -65,7 +64,7 @@ func NewRuntime(cfg NetworkOptions) *Runtime {
 	}
 
 	return &Runtime{
-		network: cfg, gates: make(map[string]*gate), total: make(chan struct{}, cfg.MaxInflightTotal), streams: make(chan struct{}, 256),
+		gates: make(map[string]*gate), total: make(chan struct{}, cfg.MaxInflightTotal), streams: make(chan struct{}, 256),
 		http: &http.Client{
 			Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
@@ -92,7 +91,7 @@ func (r *Runtime) Client(id string, p state.PolicyItem) (*Client, error) {
 		return nil, ErrUnavailable
 	}
 
-	if u.Scheme != "https" && !(u.Scheme == "http" && p.CredentialRef == "" && containsFold(r.network.AllowHTTPHosts, u.Hostname())) {
+	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, ErrUnavailable
 	}
 
@@ -277,7 +276,7 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 }
 func (c *Client) credential(req *http.Request) error {
 	ref := c.item.CredentialRef
-	if req.URL.Scheme != "https" || c.runtime.secretDir == "" || !filepath.IsLocal(ref) || filepath.Base(ref) != ref || ref == "." {
+	if c.runtime.secretDir == "" || !filepath.IsLocal(ref) || filepath.Base(ref) != ref || ref == "." {
 		return ErrUnavailable
 	}
 

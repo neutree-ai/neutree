@@ -74,7 +74,6 @@ func calloutAppWithPlugin(t *testing.T, kong string, service *httptest.Server, c
 	o, err := proxy.ParseOptions([]string{
 		"--mode=" + proxy.Front,
 		"--sse-keepalive-seconds=0",
-		"--callout-allow-http-hosts=" + host,
 		"--callout-allow-cidrs=" + host + "/32",
 	}, &opts)
 	if err != nil {
