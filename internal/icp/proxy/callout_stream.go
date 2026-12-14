@@ -256,7 +256,7 @@ func (s *streamCallout) release(index int, b *streamBlock, final, timed bool) er
 		err := s.decide(callout.Request{"model": s.rc.Model, "window": window}, func(m map[string]json.RawMessage) error {
 			if raw := m[blockText]; raw != nil {
 				var value *string
-				if n == 0 || b.kind != blockText && b.kind != blockRefusal || json.Unmarshal(raw, &value) != nil || value == nil {
+				if b.kind != blockText && b.kind != blockRefusal || json.Unmarshal(raw, &value) != nil || value == nil || n == 0 && *value != "" {
 					return callout.ErrUnavailable
 				}
 

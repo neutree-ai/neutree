@@ -306,6 +306,62 @@ func TestStreamWindowApprovalAndPostCommitDeny(t *testing.T) {
 	}
 }
 
+func TestStreamEmptyFinalWindowMutation(t *testing.T) {
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: "+`{"choices":[{"delta":{"content":"abcd"}}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer kong.Close()
+
+	for _, tc := range []struct {
+		name, replacement string
+		wantError         bool
+	}{
+		{"empty no-op", "", false},
+		{"reject insertion", "injected", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			svc := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Window struct {
+						Text  *string
+						Final bool `json:"is_final"`
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				final := calls.Add(1) == 2
+				want, replacement := "abcd", "safe"
+				if final {
+					want, replacement = "", tc.replacement
+				}
+				if req.Window.Final != final || req.Window.Text == nil || *req.Window.Text != want {
+					t.Errorf("expected final=%t text=%q, got %+v", final, want, req.Window)
+				}
+				fmt.Fprintf(w, `{"decision":"allow","mutations":{"text":%q}}`, replacement)
+			})
+			p := state.PolicyItem{ID: "edit", URL: svc.URL, WindowBytes: 4, AllowMutations: []string{"text"}}
+			app := calloutApp(t, kong.URL, svc, state.PolicyChain{ResponseStream: []state.PolicyItem{p}})
+			rec := httptest.NewRecorder()
+			app.ServeHTTP(rec, post(chatPath, `{"model":"m","stream":true}`))
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK || calls.Load() != 2 || strings.Count(body, `"content":"safe"`) != 1 || strings.Contains(body, "injected") {
+				t.Fatal(rec.Code, calls.Load(), body)
+			}
+			if tc.wantError {
+				if !strings.Contains(body, `"code":"policy_service_unavailable"`) || strings.Contains(body, "[DONE]") {
+					t.Fatal(body)
+				}
+			} else if strings.Contains(body, `"error"`) || !strings.HasSuffix(body, "data: [DONE]\n\n") {
+				t.Fatal(body)
+			}
+		})
+	}
+}
+
 // Both policies retain the last block until EOF. Its replacement must traverse
 // the second hook before the encoder creates the single terminal frame.
 func TestTwoStreamPoliciesFinishInOrder(t *testing.T) {
