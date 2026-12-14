@@ -1,6 +1,7 @@
-package proxy
+package callout
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,8 +16,21 @@ import (
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
+	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
+
+type recordSink chan proxy.Record
+
+func (s recordSink) Enqueue(r proxy.Record) bool {
+	select {
+	case s <- r:
+		return true
+	default:
+		return false
+	}
+}
+func (recordSink) Drain(context.Context) error { return nil }
 
 // Use a local interface address; the production dialer deliberately rejects loopback.
 func policyServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
@@ -44,18 +58,56 @@ func policyServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Fatal("callout integration requires a non-loopback IPv4 interface")
 	return nil
 }
-func calloutApp(t *testing.T, kong string, service *httptest.Server, chain state.PolicyChain) *Server {
+func calloutApp(t *testing.T, kong string, service *httptest.Server, chain state.PolicyChain) *proxy.Server {
+	t.Helper()
+	s, _ := calloutAppWithPlugin(t, kong, service, chain)
+	return s
+}
+
+func calloutAppWithPlugin(t *testing.T, kong string, service *httptest.Server, chain state.PolicyChain) (*proxy.Server, *Plugin) {
 	t.Helper()
 	host, _, err := net.SplitHostPort(service.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := appFor(t, Front, kong, "--callout-allow-http-hosts="+host, "--callout-allow-cidrs="+host+"/32", "--sse-keepalive-seconds=0")
+	var opts Options
+	o, err := proxy.ParseOptions([]string{
+		"--mode=" + proxy.Front,
+		"--sse-keepalive-seconds=0",
+		"--callout-allow-http-hosts=" + host,
+		"--callout-allow-cidrs=" + host + "/32",
+	}, &opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &state.Store{}
+	if err := cfg.Apply(state.ConfigReplaceEvent(state.ConfigSnapshot{Kong: kong})); err != nil {
+		t.Fatal(err)
+	}
+	s := proxy.NewServer(o, cfg, state.NewRuntime(1))
+	plugin := New(opts)
+	s.Plugins = append(s.Plugins, plugin.Factory())
+	s.MetricsWriters = append(s.MetricsWriters, plugin.WriteMetrics)
 	if err := s.Store.Apply(state.PolicyUpsertEvent("global", chain)); err != nil {
 		t.Fatal(err)
 	}
-	return s
+	return s, plugin
 }
+
+const chatPath = "/workspace/ws/endpoint/ep/v1/chat/completions"
+const proxyInternal = "X-Neutree-Internal-"
+
+func post(path, body string) *http.Request {
+	r := httptest.NewRequest("POST", path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
+type attemptPlan func(*proxy.Attempt) error
+
+func (p attemptPlan) OnAttemptStart(a *proxy.Attempt) error                { return p(a) }
+func (attemptPlan) OnAttemptResponse(*proxy.Attempt, *http.Response) error { return nil }
+func (attemptPlan) OnAttemptDone(*proxy.Attempt)                           {}
 
 func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 	orig := `{"model":"A","messages":[{"role":"user","content":"before"}],"vendor_field":9}`
@@ -97,8 +149,8 @@ func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if env.Model != "B" || r.Header.Get(internal+"Model") != "B" || r.Header.Get(internal+"Prefix-Hash") != strconv.FormatUint(env.PrefixHash, 16) || !strings.Contains(string(b), "after") || env.Fields["vendor_field"] == nil || r.Header.Get("X-Dept") != "risk" {
-			t.Error("inconsistent rewritten request", string(b), r.Header.Get(internal+"Model"))
+		if env.Model != "B" || r.Header.Get(proxyInternal+"Model") != "B" || r.Header.Get(proxyInternal+"Prefix-Hash") != strconv.FormatUint(env.PrefixHash, 16) || !strings.Contains(string(b), "after") || env.Fields["vendor_field"] == nil || r.Header.Get("X-Dept") != "risk" {
+			t.Error("inconsistent rewritten request", string(b), r.Header.Get(proxyInternal+"Model"))
 		}
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"model":"B","choices":[{"message":{"role":"assistant","content":"original"},"finish_reason":"stop"}]}`)
@@ -141,7 +193,7 @@ func TestCalloutRewriteIsStableAcrossReplayAttempts(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			received <- request{string(body), r.Header.Get(internal + "Prefix-Hash"), r.Header.Get(internal + "Model"), r.ContentLength}
+			received <- request{string(body), r.Header.Get(proxyInternal + "Prefix-Hash"), r.Header.Get(proxyInternal + "Model"), r.ContentLength}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
 			io.WriteString(w, `{"model":"B","choices":[]}`)
@@ -152,15 +204,15 @@ func TestCalloutRewriteIsStableAcrossReplayAttempts(t *testing.T) {
 	primary, backup := backend(http.StatusServiceUnavailable), backend(http.StatusOK)
 	item := state.PolicyItem{ID: "rewrite", URL: policy.URL, Input: "conversation", AllowMutations: []string{"model", "messages"}}
 	app := calloutApp(t, primary.URL, policy, state.PolicyChain{Request: []state.PolicyItem{item}})
-	app.Plugins = []Plugin{func(*RequestContext) any {
-		return planAttempt(func(a *Attempt) error {
+	app.Plugins = append(app.Plugins, func(*proxy.RequestContext) any {
+		return attemptPlan(func(a *proxy.Attempt) error {
 			a.CanRetry = a.Number == 1
 			if a.Number == 2 {
 				a.Target.URL = backup.URL
 			}
 			return nil
 		})
-	}}
+	})
 	rec := httptest.NewRecorder()
 	app.ServeHTTP(rec, post(chatPath, `{"model":"A","messages":[{"role":"user","content":"original"}]}`))
 	if rec.Code != http.StatusOK || decisions.Load() != 1 || len(received) != 2 {
@@ -207,7 +259,7 @@ func TestCalloutAdmission(t *testing.T) {
 				app.Sink = sink
 				rec := httptest.NewRecorder()
 				app.ServeHTTP(rec, post(chatPath, `{"model":"m"}`))
-				audit, _ := json.Marshal((<-sink)["ai"].(Record)["policy"])
+				audit, _ := json.Marshal((<-sink)["ai"].(proxy.Record)["policy"])
 				want := 503
 				if mode == "error_open" {
 					want = 200
@@ -235,9 +287,9 @@ func TestOutputTimeoutDoesNotReplay(t *testing.T) {
 	}))
 	defer kong.Close()
 	app := calloutApp(t, kong.URL, svc, state.PolicyChain{Response: []state.PolicyItem{{ID: "slow", URL: svc.URL, TimeoutMS: 40}}})
-	app.Plugins = []Plugin{func(*RequestContext) any {
-		return planAttempt(func(a *Attempt) error { a.CanRetry = a.Number == 1; return nil })
-	}}
+	app.Plugins = append(app.Plugins, func(*proxy.RequestContext) any {
+		return attemptPlan(func(a *proxy.Attempt) error { a.CanRetry = a.Number == 1; return nil })
+	})
 	rec := httptest.NewRecorder()
 	app.ServeHTTP(rec, post(chatPath, `{"model":"m"}`))
 	if rec.Code != 503 || upstream.Load() != 1 || !strings.Contains(rec.Body.String(), "policy_service_unavailable") {
@@ -295,9 +347,9 @@ func TestStreamWindowApprovalAndPostCommitDeny(t *testing.T) {
 	defer kong.Close()
 	p := state.PolicyItem{ID: "guard", URL: svc.URL, WindowBytes: 512, HoldbackBytes: 2, WindowMaxWaitMS: 20, AllowMutations: []string{"text"}}
 	app := calloutApp(t, kong.URL, svc, state.PolicyChain{ResponseStream: []state.PolicyItem{p}})
-	app.Plugins = []Plugin{func(*RequestContext) any {
-		return planAttempt(func(a *Attempt) error { a.CanRetry = a.Number == 1; return nil })
-	}}
+	app.Plugins = append(app.Plugins, func(*proxy.RequestContext) any {
+		return attemptPlan(func(a *proxy.Attempt) error { a.CanRetry = a.Number == 1; return nil })
+	})
 	rec := httptest.NewRecorder()
 	app.ServeHTTP(rec, post(chatPath, `{"model":"m","stream":true}`))
 	b := rec.Body.String()
@@ -422,15 +474,14 @@ func TestStreamReplacementOverBudget(t *testing.T) {
 	})
 	for _, mode := range []string{"open", "close"} {
 		item := state.PolicyItem{ID: "p", URL: svc.URL, WindowBytes: 4, MaxBufferBytes: 12, FailMode: mode, AllowMutations: []string{"text"}}
-		app := calloutApp(t, "http://kong", svc, state.PolicyChain{ResponseStream: []state.PolicyItem{item}})
+		app, plugin := calloutAppWithPlugin(t, "http://kong", svc, state.PolicyChain{ResponseStream: []state.PolicyItem{item}})
 		// The same healthy service can exceed different requests' local budgets.
 		// Six requests also exercise the five-failure circuit threshold.
 		before := calls.Load()
 		for i := 0; i < 6; i++ {
-			rc := RequestContext{Request: post(chatPath, "{}"), Wire: protocol.OpenAIChat}
-			metrics := &CalloutMetrics{Requests: &app.CalloutRequests, Errors: &app.CalloutErrors}
-			plugins := NewCalloutPlugins(app.Store.Config(), app.CalloutRuntime, &rc, metrics)
-			h := plugins[0](&rc).(StreamHook)
+			rc := proxy.RequestContext{Request: post(chatPath, "{}"), Config: app.Store.Config(), RouteKey: "/workspace/ws/endpoint/ep", Wire: protocol.OpenAIChat}
+			hooks := plugin.Hooks(&rc)
+			h := hooks[0].(proxy.StreamHook)
 			var output []string
 			emit := func(e protocol.Event) error {
 				output = append(output, fmt.Sprintf("%d:%s", e.Index, e.Block.Text))
@@ -444,7 +495,7 @@ func TestStreamReplacementOverBudget(t *testing.T) {
 			}
 			err := push(1, "bcde")
 			if mode == "close" {
-				var e *HTTPError
+				var e *proxy.HTTPError
 				if !errors.As(err, &e) || e.Status != 502 || e.Code != "policy_buffer_limit" || len(output) != 0 {
 					t.Fatal(err, output)
 				}
@@ -471,16 +522,16 @@ func TestStreamPoliciesShareRetainedByteLimit(t *testing.T) {
 	})
 	a := state.PolicyItem{ID: "first", URL: svc.URL, WindowBytes: 4, MaxBufferBytes: 8}
 	b := state.PolicyItem{ID: "second", URL: svc.URL, MaxBufferBytes: 8}
-	app := calloutApp(t, "http://kong", svc, state.PolicyChain{ResponseStream: []state.PolicyItem{a, b}})
-	x := exchange{RequestContext: RequestContext{Request: post(chatPath, "{}"), Wire: protocol.OpenAIChat}}
-	plugins := NewCalloutPlugins(app.Store.Config(), app.CalloutRuntime, &x.RequestContext, &CalloutMetrics{Requests: &app.CalloutRequests, Errors: &app.CalloutErrors})
-	if err := x.initHooks(plugins); err != nil {
-		t.Fatal(err)
-	}
+	app, plugin := calloutAppWithPlugin(t, "http://kong", svc, state.PolicyChain{ResponseStream: []state.PolicyItem{a, b}})
+	rc := proxy.RequestContext{Request: post(chatPath, "{}"), Config: app.Store.Config(), RouteKey: "/workspace/ws/endpoint/ep", Wire: protocol.OpenAIChat}
+	hooks := plugin.Hooks(&rc)
+	h0, h1 := hooks[0].(proxy.StreamHook), hooks[1].(proxy.StreamHook)
 	push := func(text string) error {
-		return streamChain(x.streamHooks).push(protocol.Event{Kind: "block", Block: protocol.Block{Kind: "text", Text: text}}, func(protocol.Event) error {
-			t.Error("second policy released a pending window")
-			return nil
+		return h0.OnStreamEvent(&protocol.Event{Kind: "block", Block: protocol.Block{Kind: "text", Text: text}}, func(ev protocol.Event) error {
+			return h1.OnStreamEvent(&ev, func(protocol.Event) error {
+				t.Error("second policy released a pending window")
+				return nil
+			})
 		})
 	}
 	// The first policy holds four bytes of history. The second holds the
@@ -488,8 +539,21 @@ func TestStreamPoliciesShareRetainedByteLimit(t *testing.T) {
 	if err := push("abcd"); err != nil {
 		t.Fatal(err)
 	}
-	var failure *HTTPError
+	var failure *proxy.HTTPError
 	if err := push("e"); !errors.As(err, &failure) || failure.Code != "policy_buffer_limit" || calls.Load() != 1 {
 		t.Fatal(err, calls.Load())
+	}
+}
+
+func TestMetricsExposeCalloutConfigRejections(t *testing.T) {
+	svc := policyServer(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"decision":"allow"}`) })
+	app, plugin := calloutAppWithPlugin(t, "http://kong", svc, state.PolicyChain{})
+	plugin.RecordConfigRejected()
+	plugin.RecordConfigRejected()
+	plugin.RecordConfigRejected()
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "# TYPE neutree_callout_config_rejected_total counter") || !strings.Contains(rec.Body.String(), "neutree_callout_config_rejected_total 3") {
+		t.Fatal(rec.Code, rec.Body.String())
 	}
 }

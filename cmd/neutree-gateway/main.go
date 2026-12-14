@@ -15,13 +15,16 @@ import (
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/icp/event"
+	"github.com/neutree-ai/neutree/internal/icp/plugins/callout"
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/source"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 func run(args []string) error {
-	opts, err := proxy.ParseOptions(args)
+	var calloutOpts callout.Options
+
+	opts, err := proxy.ParseOptions(args, &calloutOpts)
 	if err != nil {
 		return err
 	}
@@ -42,6 +45,14 @@ func run(args []string) error {
 	store := &state.Store{}
 	rt := state.NewRuntime(opts.Connections)
 	app := proxy.NewServer(opts, store, rt)
+	var calloutPlugin *callout.Plugin
+
+	if opts.Mode == proxy.Front {
+		calloutPlugin = callout.New(calloutOpts)
+		app.Plugins = append(app.Plugins, calloutPlugin.Factory())
+		app.MetricsWriters = append(app.MetricsWriters, calloutPlugin.WriteMetrics)
+	}
+
 	initial := make(chan error, 1)
 	start := func(src event.Source, emit event.Emit) {
 		workers.Add(1)
@@ -58,7 +69,10 @@ func run(args []string) error {
 		}()
 	}
 
-	onReject := func() { app.CalloutConfigRejected.Add(1) }
+	var onReject func()
+	if calloutPlugin != nil {
+		onReject = calloutPlugin.RecordConfigRejected
+	}
 
 	start(configSource(opts, hup, onReject), func(ctx context.Context, e event.Event) error {
 		first := store.Config() == nil
@@ -69,7 +83,9 @@ func run(args []string) error {
 
 			switch e.Kind {
 			case state.ConfigReplace, state.PolicyUpsert, state.PolicyDelete:
-				onReject()
+				if onReject != nil {
+					onReject()
+				}
 			}
 
 			slog.Error("rejecting configuration", "rev", e.Rev, "kind", e.Kind, "key", e.Key, "error", err)

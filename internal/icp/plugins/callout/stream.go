@@ -1,4 +1,4 @@
-package proxy
+package callout
 
 import (
 	"encoding/json"
@@ -9,8 +9,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/neutree-ai/neutree/internal/icp/callout"
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
+	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
@@ -38,6 +38,36 @@ type streamBlock struct {
 	index            int
 	due              time.Time
 }
+type streamSlotGuard struct {
+	runtime             *Runtime
+	attempted, acquired bool
+	released            bool
+}
+
+func newStreamSlotGuard(r *Runtime) *streamSlotGuard { return &streamSlotGuard{runtime: r} }
+
+func (g *streamSlotGuard) open() (bool, func()) {
+	if g.attempted {
+		return g.acquired, nil
+	}
+
+	g.attempted = true
+
+	select {
+	case g.runtime.streams <- struct{}{}:
+		g.acquired = true
+
+		return true, func() {
+			if !g.released {
+				g.released = true
+				<-g.runtime.streams
+			}
+		}
+	default:
+		return false, nil
+	}
+}
+
 type streamCallout struct {
 	*policyHook
 	queue                  []*streamEntry
@@ -47,13 +77,14 @@ type streamCallout struct {
 	retained               int
 	size, limit, tailBytes int
 	wait                   time.Duration
+	guard                  *streamSlotGuard
 }
 
-func newStreamCallout(h *policyHook, budget *streamBudget) *streamCallout {
+func newStreamCallout(h *policyHook, budget *streamBudget, guard *streamSlotGuard) *streamCallout {
 	s := &streamCallout{
 		policyHook: h, budget: budget, blocks: map[int]*streamBlock{},
 		size: h.item.WindowBytes, limit: h.item.MaxBufferBytes, tailBytes: h.item.ContextTailBytes,
-		wait: time.Duration(h.item.WindowMaxWaitMS) * time.Millisecond,
+		wait: time.Duration(h.item.WindowMaxWaitMS) * time.Millisecond, guard: guard,
 	}
 	if s.size == 0 {
 		s.size = 512
@@ -76,6 +107,23 @@ func newStreamCallout(h *policyHook, budget *streamBudget) *streamCallout {
 	return s
 }
 
+func (s *streamCallout) OnStreamOpen() (bool, func(), error) {
+	active, release := s.guard.open()
+	if active {
+		return true, release, nil
+	}
+
+	s.rc.AuditRequired = true
+
+	if err := s.failure(); err != nil {
+		return false, nil, err
+	}
+
+	s.disabled = true
+
+	return false, nil, nil
+}
+
 // Hooks run serially on the handler goroutine. Bytes leave this hook before
 // emit transfers the event to the next one, so chained windows share one cap.
 func (s *streamCallout) charge(delta int) {
@@ -88,7 +136,7 @@ func (s *streamCallout) exceeds(delta int) bool {
 }
 
 func (s *streamCallout) overflow(emit func(protocol.Event) error) error {
-	s.rc.CalloutHit = true
+	s.rc.AuditRequired = true
 	if s.item.FailMode != state.FailOpen {
 		s.audit("error_close", "", nil)
 		return policyFailure(502, "policy_buffer_limit", "stream window exceeds policy limits")
@@ -243,9 +291,12 @@ func (s *streamCallout) release(index int, b *streamBlock, final, timed bool) er
 
 		text := pending[:n]
 		last := final && n == len(pending)
-		ahead := callout.Prefix(pending[n:], s.item.HoldbackBytes)
+		ahead := Prefix(pending[n:], s.item.HoldbackBytes)
 
-		window := Record{"block_type": b.kind, "block_index": index, "window_index": b.index, "is_final": last, "context_tail": b.tail, blockText: text, "lookahead": ahead}
+		window := proxy.Record{
+			"block_type": b.kind, "block_index": index, "window_index": b.index,
+			"is_final": last, "context_tail": b.tail, blockText: text, "lookahead": ahead,
+		}
 		if b.kind == blockToolUse {
 			window["name"] = b.name
 			window["arguments"] = text
@@ -253,11 +304,11 @@ func (s *streamCallout) release(index int, b *streamBlock, final, timed bool) er
 
 		replacement := text
 
-		err := s.decide(callout.Request{"model": s.rc.Model, "window": window}, func(m map[string]json.RawMessage) error {
+		err := s.decide(Request{"model": s.rc.Model, "window": window}, func(m map[string]json.RawMessage) error {
 			if raw := m[blockText]; raw != nil {
 				var value *string
 				if b.kind != blockText && b.kind != blockRefusal || json.Unmarshal(raw, &value) != nil || value == nil || n == 0 && *value != "" {
-					return callout.ErrUnavailable
+					return ErrUnavailable
 				}
 
 				replacement = *value
@@ -301,7 +352,7 @@ func (s *streamCallout) windowLength(b *streamBlock, pending string, final, time
 			available -= s.item.HoldbackBytes
 		}
 
-		part := callout.Prefix(pending, min(s.size, available))
+		part := Prefix(pending, min(s.size, available))
 		if !final && (len(part) == 0 || !timed && available < s.size) {
 			if len(part) > 0 && b.due.IsZero() {
 				b.due = time.Now().Add(s.wait)
@@ -342,7 +393,7 @@ func (s *streamCallout) approveEntries(index int, kind string, left int, replace
 		output := replacement
 
 		if left != 0 {
-			output = callout.Prefix(replacement, take)
+			output = Prefix(replacement, take)
 		}
 
 		e.output += output

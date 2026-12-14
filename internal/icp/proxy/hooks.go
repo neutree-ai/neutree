@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"time"
 	"unicode/utf8"
@@ -22,9 +23,10 @@ type RequestContext struct {
 	Model, ResponseModel, MessageID, FinishReason   string
 	Consumer, Upstream, UpstreamModel               string
 	RouteKey, Workspace, EndpointType, EndpointName string
+	PathSuffix                                      string
 	Usage                                           *protocol.Usage
-	CalloutHit                                      bool
-	Policy                                          Record
+	AuditRequired                                   bool
+	AuditAI                                         Record
 	rewrite                                         func(map[string]json.RawMessage) error
 	cleanup                                         []func()
 	Status                                          int
@@ -74,6 +76,10 @@ type ResponseHook interface {
 type StreamHook interface {
 	OnStreamEvent(*protocol.Event, func(protocol.Event) error) error
 	OnStreamEnd(func(protocol.Event) error) error
+}
+
+type StreamOpenHook interface {
+	OnStreamOpen() (active bool, release func(), err error)
 }
 
 type StreamFlushHook interface {
@@ -137,10 +143,14 @@ func (x *exchange) record() Record {
 		"upstream": x.Upstream, "upstream_model": x.UpstreamModel,
 	}
 
-	ai := Record{"trace": trace}
-	if len(x.Policy) > 0 {
-		ai["policy"] = x.Policy
+	ai := maps.Clone(x.AuditAI)
+	if ai == nil {
+		ai = Record{}
 	}
+
+	delete(ai, "trace")
+	delete(ai, "statistics")
+	ai["trace"] = trace
 
 	if x.Status == 200 && x.Consumer != "" && x.Usage != nil && x.Usage.Total > 0 {
 		ai["statistics"] = Record{
@@ -156,32 +166,69 @@ func (x *exchange) record() Record {
 	}
 }
 
+func (x *exchange) appendHook(value any) error {
+	if value == nil {
+		return nil
+	}
+
+	if hooks, ok := value.([]any); ok {
+		var firstErr error
+
+		for _, hook := range hooks {
+			if hook == nil {
+				continue
+			}
+
+			var err error
+			if _, nested := hook.([]any); nested {
+				err = &HTTPError{Status: 500, Code: "invalid_plugin", Message: "nested plugin hook list"}
+			} else {
+				err = x.appendHookValue(hook)
+			}
+
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+
+		return firstErr
+	}
+
+	return x.appendHookValue(value)
+}
+
+func (x *exchange) appendHookValue(h any) error {
+	switch h.(type) {
+	case IngressHook, RequestHook, AttemptHook, StreamHook, ResponseHook, CompleteHook:
+		x.hooks = append(x.hooks, h)
+		if stream, ok := h.(StreamHook); ok {
+			x.streamHooks = append(x.streamHooks, stream)
+		}
+
+		if response, ok := h.(ResponseHook); ok {
+			x.responseHooks = append(x.responseHooks, response)
+		}
+
+		return nil
+	default:
+		return &HTTPError{Status: 500, Code: "invalid_plugin", Message: "plugin implements no gateway hook"}
+	}
+}
+
 func (x *exchange) initHooks(plugins []Plugin) error {
-	var err error
+	var firstErr error
 
 	for _, newHook := range plugins {
 		if newHook == nil {
 			continue
 		}
 
-		h := newHook(&x.RequestContext)
-		switch h.(type) {
-		case nil:
-		case IngressHook, RequestHook, AttemptHook, StreamHook, ResponseHook, CompleteHook:
-			x.hooks = append(x.hooks, h)
-			if stream, ok := h.(StreamHook); ok {
-				x.streamHooks = append(x.streamHooks, stream)
-			}
-
-			if response, ok := h.(ResponseHook); ok {
-				x.responseHooks = append(x.responseHooks, response)
-			}
-		default:
-			err = &HTTPError{Status: 500, Code: "invalid_plugin", Message: "plugin implements no gateway hook"}
+		if err := x.appendHook(newHook(&x.RequestContext)); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
 
-	return err
+	return firstErr
 }
 
 func (x *exchange) complete(sink UsageSink) {
@@ -214,7 +261,7 @@ func (x *exchange) complete(sink UsageSink) {
 		}
 	}
 
-	if (x.managed || x.CalloutHit) && sink != nil {
+	if (x.managed || x.AuditRequired) && sink != nil {
 		sink.Enqueue(x.record())
 	}
 }

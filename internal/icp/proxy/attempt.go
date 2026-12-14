@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -141,7 +140,7 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 
 	err = s.relayResponse(w, x, a, resp, body, first, stream, media)
 
-	if policyError(err) {
+	if terminalError(err) {
 		return false, err
 	}
 
@@ -160,9 +159,9 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	return a.CanRetry && !x.committed && retryable, err
 }
 
-func policyError(err error) bool {
+func terminalError(err error) bool {
 	var h *HTTPError
-	return errors.As(err, &h) && h.policy
+	return errors.As(err, &h) && h.Terminal
 }
 
 func (x *exchange) commit(w http.ResponseWriter, resp *http.Response, a *Attempt, stopFirst func()) error {
@@ -238,13 +237,21 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 		if x.managed {
 			x.streaming = true
 
-			release, err := s.acquireStreamSlot(x)
+			if len(x.streamHooks) > 0 {
+				a.CanRetry = false
+			}
+
+			releases, err := x.openStreamHooks()
 			if err != nil {
 				return err
 			}
 
-			if release != nil {
-				defer release()
+			if len(releases) > 0 {
+				defer func() {
+					for i := len(releases) - 1; i >= 0; i-- {
+						releases[i]()
+					}
+				}()
 			}
 
 			return x.streamResponse(w, body, frames, stopFirst, a, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
@@ -287,34 +294,39 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 	return copyBody(reader, commit, deliver)
 }
 
-// A paused stream owns its buffers even when no HTTP call is in flight.
-func (s *Server) acquireStreamSlot(x *exchange) (func(), error) {
-	isCallout := func(h StreamHook) bool {
-		_, ok := h.(*streamCallout)
-		return ok
-	}
-	if !slices.ContainsFunc(x.streamHooks, isCallout) {
-		return nil, nil
-	}
+// openStreamHooks gives stream plugins one chance to acquire request-scoped resources.
+func (x *exchange) openStreamHooks() ([]func(), error) {
+	var releases []func()
+	active := x.streamHooks[:0]
 
-	select {
-	case s.streamSlots <- struct{}{}:
-		return func() { <-s.streamSlots }, nil
-	default:
-	}
+	for _, hook := range x.streamHooks {
+		open, ok := hook.(StreamOpenHook)
+		if !ok {
+			active = append(active, hook)
+			continue
+		}
 
-	for _, h := range x.streamHooks {
-		if p, ok := h.(*streamCallout); ok {
-			p.rc.CalloutHit = true
-			if err := p.failure(); err != nil {
-				return nil, err
+		isActive, release, err := open.OnStreamOpen()
+		if err != nil {
+			for i := len(releases) - 1; i >= 0; i-- {
+				releases[i]()
 			}
+
+			return nil, err
+		}
+
+		if release != nil {
+			releases = append(releases, release)
+		}
+
+		if isActive {
+			active = append(active, hook)
 		}
 	}
 
-	x.streamHooks = slices.DeleteFunc(x.streamHooks, isCallout)
+	x.streamHooks = active
 
-	return nil, nil
+	return releases, nil
 }
 
 func copyBody(reader io.Reader, commit func() error, deliver func([]byte, bool) error) error {

@@ -275,10 +275,10 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 	if err != nil && x.committed && !x.terminal && x.downstream.Err() == nil {
 		x.FinishReason = errorType
 		code, message := "upstream_error", "upstream stream interrupted"
-		var policy *HTTPError
+		var terminal *HTTPError
 
-		if errors.As(err, &policy) && policy.policy {
-			code, message = policy.Code, policy.Message
+		if errors.As(err, &terminal) && terminal.Terminal {
+			code, message = terminal.Code, terminal.Message
 		}
 
 		_ = deliver(protocol.ErrorFrameWithCode(x.Wire, sequence, code, message), true)

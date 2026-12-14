@@ -1,17 +1,16 @@
-package proxy
+package callout
 
 import (
 	"encoding/json"
 	"maps"
 	"net/http"
 	"slices"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/http/httpguts"
 
-	"github.com/neutree-ai/neutree/internal/icp/callout"
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
+	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
@@ -25,18 +24,18 @@ const (
 )
 
 type policyHook struct {
-	rc        *RequestContext
-	client    *callout.Client
+	rc        *proxy.RequestContext
+	client    *Client
 	initErr   error
 	id, stage string
 	item      state.PolicyItem
-	metrics   *CalloutMetrics
+	metrics   *Metrics
 }
-type CalloutMetrics struct{ Requests, Errors *atomic.Uint64 }
 
-func NewCalloutPlugins(cfg *state.ConfigSnapshot, runtime *callout.Runtime, rc *RequestContext, m *CalloutMetrics) []Plugin {
-	var plugins []Plugin
+func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, rc *proxy.RequestContext, m *Metrics) []any {
+	var plugins []any
 	var budget streamBudget
+	guard := newStreamSlotGuard(runtime)
 
 	for _, scope := range []string{"global", "workspace:" + rc.Workspace, "route:" + rc.RouteKey} {
 		chain := cfg.Policies[scope]
@@ -61,28 +60,39 @@ func NewCalloutPlugins(cfg *state.ConfigSnapshot, runtime *callout.Runtime, rc *
 				case state.StageResponse:
 					hook = responseCallout{h}
 				case state.StageResponseStream:
-					hook = newStreamCallout(h, &budget)
+					hook = newStreamCallout(h, &budget, guard)
 				}
 
-				plugins = append(plugins, func(*RequestContext) any { return hook })
+				plugins = append(plugins, hook)
 			}
 		}
 	}
 
 	return plugins
 }
-func (p *policyHook) audit(outcome, revision string, tags map[string]string) {
+func (p *policyHook) policyAudit() proxy.Record {
 	rc := p.rc
-	if rc.Policy == nil {
-		rc.Policy = Record{}
+	if rc.AuditAI == nil {
+		rc.AuditAI = proxy.Record{}
 	}
 
+	policy, _ := rc.AuditAI["policy"].(proxy.Record)
+	if policy == nil {
+		policy = proxy.Record{}
+		rc.AuditAI["policy"] = policy
+	}
+
+	return policy
+}
+
+func (p *policyHook) audit(outcome, revision string, tags map[string]string) {
+	policy := p.policyAudit()
 	key := p.id + "#" + p.stage
 
-	rec, _ := rc.Policy[key].(Record)
+	rec, _ := policy[key].(proxy.Record)
 	if rec == nil {
-		rec = Record{"policy_id": p.id, "stage": p.stage}
-		rc.Policy[key] = rec
+		rec = proxy.Record{"policy_id": p.id, "stage": p.stage}
+		policy[key] = rec
 	}
 
 	rec["outcome"] = outcome
@@ -101,10 +111,10 @@ func (p *policyHook) audit(outcome, revision string, tags map[string]string) {
 	}
 
 	if len(tags) > 0 {
-		grouped, _ := rc.Policy["audit_tags"].(map[string]map[string]string)
+		grouped, _ := policy["audit_tags"].(map[string]map[string]string)
 		if grouped == nil {
 			grouped = map[string]map[string]string{}
-			rc.Policy["audit_tags"] = grouped
+			policy["audit_tags"] = grouped
 		}
 
 		grouped[p.id] = tags
@@ -122,25 +132,25 @@ func (p *policyHook) failure() error {
 
 	return policyFailure(503, "policy_service_unavailable", "policy service unavailable")
 }
-func policyFailure(status int, code, message string) *HTTPError {
-	return &HTTPError{Status: status, Code: code, Message: message, policy: true}
+func policyFailure(status int, code, message string) *proxy.HTTPError {
+	return &proxy.HTTPError{Status: status, Code: code, Message: message, Terminal: true}
 }
 
 type applyPolicy func(map[string]json.RawMessage) error
 
-func (p *policyHook) decide(data callout.Request, apply applyPolicy) error {
+func (p *policyHook) decide(data Request, apply applyPolicy) error {
 	rc := p.rc
-	rc.CalloutHit = true
+	rc.AuditRequired = true
 	data["api_version"], data["stage"], data["request_id"], data["policy_id"] = "v1", p.stage, rc.ID, p.id
 	data["timestamp"], data["principal"] = time.Now().UTC(), nil
-	data["route"] = Record{
+	data["route"] = proxy.Record{
 		"key": rc.RouteKey, "workspace": rc.Workspace, "endpoint_type": rc.EndpointType,
 		"endpoint_name": rc.EndpointName, "wire_protocol": rc.Wire, "stream": rc.Envelope.Stream,
 	}
 	headers := make(http.Header)
 
 	for _, k := range p.item.ForwardHeaders {
-		if callout.HeaderAllowed(k, p.item.ForwardHeaders) {
+		if HeaderAllowed(k, p.item.ForwardHeaders) {
 			if vs := rc.Request.Header.Values(k); len(vs) > 0 {
 				headers[k] = vs
 			}
@@ -156,7 +166,7 @@ func (p *policyHook) decide(data callout.Request, apply applyPolicy) error {
 	}
 	var tags map[string]string
 
-	res, err := p.client.Do(rc.Request.Context(), data, func(res callout.Response) error {
+	res, err := p.client.Do(rc.Request.Context(), data, func(res Response) error {
 		var err error
 		tags, err = p.applyDecision(res, apply)
 
@@ -172,19 +182,19 @@ func (p *policyHook) decide(data callout.Request, apply applyPolicy) error {
 
 	p.audit(res.Decision, res.PolicyRevision, tags)
 
-	if res.Decision == callout.DecisionDeny {
+	if res.Decision == DecisionDeny {
 		return policyFailure(res.Deny.HTTPStatus, res.Deny.Code, res.Deny.Message)
 	}
 
 	return nil
 }
 
-func (p *policyHook) applyDecision(res callout.Response, apply applyPolicy) (map[string]string, error) {
+func (p *policyHook) applyDecision(res Response, apply applyPolicy) (map[string]string, error) {
 	mut := res.Mutations
 	for k := range mut {
 		if !p.item.SupportsMutation(p.stage, k) || !slices.Contains(p.item.AllowMutations, k) ||
-			res.Decision == callout.DecisionDeny && k != "audit_tags" {
-			return nil, callout.ErrUnavailable
+			res.Decision == DecisionDeny && k != "audit_tags" {
+			return nil, ErrUnavailable
 		}
 	}
 
@@ -196,12 +206,12 @@ func (p *policyHook) applyDecision(res callout.Response, apply applyPolicy) (map
 	var edits map[string]string
 	if raw, ok := mut["set_headers"]; ok {
 		if err := json.Unmarshal(raw, &edits); err != nil || edits == nil {
-			return nil, callout.ErrUnavailable
+			return nil, ErrUnavailable
 		}
 
 		for k, v := range edits {
-			if !callout.HeaderAllowed(k, p.item.WriteHeaders) || !httpguts.ValidHeaderFieldValue(v) {
-				return nil, callout.ErrUnavailable
+			if !HeaderAllowed(k, p.item.WriteHeaders) || !httpguts.ValidHeaderFieldValue(v) {
+				return nil, ErrUnavailable
 			}
 		}
 	}
@@ -226,12 +236,12 @@ func (p *policyHook) auditTags(raw json.RawMessage) (map[string]string, error) {
 
 	var tags map[string]string
 	if err := json.Unmarshal(raw, &tags); err != nil || tags == nil || len(tags) > 8 {
-		return nil, callout.ErrUnavailable
+		return nil, ErrUnavailable
 	}
 
 	for key, value := range tags {
 		if key == "" || len(key) > 32 || len(value) > 128 || !httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(value) {
-			return nil, callout.ErrUnavailable
+			return nil, ErrUnavailable
 		}
 
 		if p.item.AllowedAuditTagKeys != nil && !slices.Contains(p.item.AllowedAuditTagKeys, key) {
@@ -242,7 +252,9 @@ func (p *policyHook) auditTags(raw json.RawMessage) (map[string]string, error) {
 	if len(tags) > 0 {
 		size := 0
 
-		grouped, _ := p.rc.Policy["audit_tags"].(map[string]map[string]string)
+		policy, _ := p.rc.AuditAI["policy"].(proxy.Record)
+		grouped, _ := policy["audit_tags"].(map[string]map[string]string)
+
 		for id, old := range grouped {
 			if id == p.id {
 				continue
@@ -258,7 +270,7 @@ func (p *policyHook) auditTags(raw json.RawMessage) (map[string]string, error) {
 		}
 
 		if size > 8192 {
-			return nil, callout.ErrUnavailable
+			return nil, ErrUnavailable
 		}
 	}
 
@@ -267,10 +279,10 @@ func (p *policyHook) auditTags(raw json.RawMessage) (map[string]string, error) {
 
 type ingressCallout struct{ *policyHook }
 
-func (p ingressCallout) OnIngress(rc *RequestContext) error {
-	suffix, _, _, _ := requestRoute(Front, rc.Request.URL.EscapedPath())
+func (p ingressCallout) OnIngress(rc *proxy.RequestContext) error {
+	suffix := rc.PathSuffix
 
-	return p.decide(callout.Request{
+	return p.decide(Request{
 		"method": rc.Request.Method, "path_suffix": suffix,
 		"content_type": rc.Request.Header.Get("Content-Type"), "content_length": rc.Request.ContentLength,
 	}, nil)
@@ -278,8 +290,8 @@ func (p ingressCallout) OnIngress(rc *RequestContext) error {
 
 type requestCallout struct{ *policyHook }
 
-func (p requestCallout) OnRequest(rc *RequestContext) error {
-	data := callout.Request{"model": rc.Model}
+func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
+	data := Request{"model": rc.Model}
 	var view *conversationView
 
 	if p.item.Input == state.InputConversation {
@@ -302,15 +314,15 @@ func (p requestCallout) OnRequest(rc *RequestContext) error {
 		}
 
 		if rc.Wire.Path() == "" || rc.Envelope.Fields == nil {
-			return callout.ErrUnavailable
+			return ErrUnavailable
 		}
 
 		fields := maps.Clone(rc.Envelope.Fields)
 
 		if raw := mut["model"]; raw != nil {
 			var model string
-			if json.Unmarshal(raw, &model) != nil || !validModel(model) {
-				return callout.ErrUnavailable
+			if json.Unmarshal(raw, &model) != nil || !proxy.ValidModel(model) {
+				return ErrUnavailable
 			}
 
 			fields["model"] = raw
@@ -318,7 +330,7 @@ func (p requestCallout) OnRequest(rc *RequestContext) error {
 
 		if mut["messages"] != nil || mut["system_prompt_prefix"] != nil {
 			if view == nil || view.truncated {
-				return callout.ErrUnavailable
+				return ErrUnavailable
 			}
 
 			if err := view.edit(fields, rc.Wire, mut); err != nil {
@@ -326,7 +338,7 @@ func (p requestCallout) OnRequest(rc *RequestContext) error {
 			}
 		}
 
-		return rc.rewrite(fields)
+		return rc.RewriteRequest(fields)
 	})
 }
 
@@ -350,11 +362,11 @@ type replacement struct {
 }
 
 func (p responseCallout) OnCanonicalResponse(r *protocol.Response) error {
-	blocks := []Record{}
+	blocks := []proxy.Record{}
 
 	for i, b := range r.Blocks {
 		if p.inspects(b.Kind) {
-			block := Record{"id": i, "type": b.Kind}
+			block := proxy.Record{"id": i, "type": b.Kind}
 
 			switch b.Kind {
 			case blockText, "thinking", blockRefusal:
@@ -367,7 +379,7 @@ func (p responseCallout) OnCanonicalResponse(r *protocol.Response) error {
 		}
 	}
 
-	data := callout.Request{"model": p.rc.Model, "response_model": r.Model, "finish_reason": r.FinishReason, "blocks": blocks}
+	data := Request{"model": p.rc.Model, "response_model": r.Model, "finish_reason": r.FinishReason, "blocks": blocks}
 
 	return p.decide(data, func(mut map[string]json.RawMessage) error {
 		raw := mut[blockText]
@@ -377,18 +389,18 @@ func (p responseCallout) OnCanonicalResponse(r *protocol.Response) error {
 
 		var edits []replacement
 		if err := json.Unmarshal(raw, &edits); err != nil || edits == nil {
-			return callout.ErrUnavailable
+			return ErrUnavailable
 		}
 
 		seen := make(map[int]bool)
 		for _, e := range edits {
 			if e.ID == nil || e.Text == nil || *e.ID < 0 || *e.ID >= len(r.Blocks) || seen[*e.ID] {
-				return callout.ErrUnavailable
+				return ErrUnavailable
 			}
 
 			kind := r.Blocks[*e.ID].Kind
 			if !p.inspects(kind) || kind != blockText && kind != blockRefusal {
-				return callout.ErrUnavailable
+				return ErrUnavailable
 			}
 
 			seen[*e.ID] = true

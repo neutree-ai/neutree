@@ -50,6 +50,7 @@ type Runtime struct {
 	http      *http.Client
 	secretDir string
 	total     chan struct{}
+	streams   chan struct{}
 }
 
 func NewRuntime(cfg NetworkOptions) *Runtime {
@@ -64,13 +65,19 @@ func NewRuntime(cfg NetworkOptions) *Runtime {
 	}
 
 	return &Runtime{
-		network: cfg, gates: make(map[string]*gate), total: make(chan struct{}, cfg.MaxInflightTotal),
+		network: cfg, gates: make(map[string]*gate), total: make(chan struct{}, cfg.MaxInflightTotal), streams: make(chan struct{}, 256),
 		http: &http.Client{
 			Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 }
-func (r *Runtime) Inflight() int           { return len(r.total) }
+func (r *Runtime) Inflight() int { return len(r.total) }
+func (r *Runtime) Streams() int  { return len(r.streams) }
+func (r *Runtime) SetMaxStreams(n int) {
+	if n > 0 {
+		r.streams = make(chan struct{}, n)
+	}
+}
 func (r *Runtime) SetSecretDir(dir string) { r.secretDir = dir }
 
 type Client struct {

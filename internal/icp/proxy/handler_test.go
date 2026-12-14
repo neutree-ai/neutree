@@ -497,16 +497,6 @@ func TestProxyResponseRequestID(t *testing.T) {
 	}
 }
 
-func TestMetricsExposeCalloutConfigRejections(t *testing.T) {
-	s := appFor(t, Front, "http://kong:8000")
-	s.CalloutConfigRejected.Store(3)
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "# TYPE neutree_callout_config_rejected_total counter") || !strings.Contains(rec.Body.String(), "neutree_callout_config_rejected_total 3") {
-		t.Fatal(rec.Code, rec.Body.String())
-	}
-}
-
 func TestFrontManagedInferenceRoutes(t *testing.T) {
 	const usage = `{"model":"served","usage":{"total_tokens":12}}`
 	for _, tc := range []struct {

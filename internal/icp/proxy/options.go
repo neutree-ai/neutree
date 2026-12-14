@@ -6,8 +6,6 @@ import (
 	"io"
 	"math"
 	"time"
-
-	"github.com/neutree-ai/neutree/internal/icp/callout"
 )
 
 const (
@@ -16,18 +14,21 @@ const (
 )
 
 type Options struct {
-	MultipartPrefixLimit                                                                    int64
-	MultipartSpillSlots                                                                     int
-	MultipartModelTimeout                                                                   time.Duration
-	PGDSN                                                                                   string
-	Mode, Host, Namespace, Selector, SessionKey, ConfigFile, Kong, Vector, CalloutSecretDir string
-	CalloutAllowCIDRs, CalloutDenyCIDRs, CalloutAllowHTTPHosts                              string
-	CalloutMaxInflightTotal, CalloutMaxStreams, VectorQueueSize                             int
-	Port, Connections                                                                       int
-	Connect, Dial, First, Idle, Total, KeepAlive                                            time.Duration
+	MultipartPrefixLimit                                                  int64
+	MultipartSpillSlots                                                   int
+	MultipartModelTimeout                                                 time.Duration
+	PGDSN                                                                 string
+	Mode, Host, Namespace, Selector, SessionKey, ConfigFile, Kong, Vector string
+	Port, Connections, VectorQueueSize                                    int
+	Connect, Dial, First, Idle, Total, KeepAlive                          time.Duration
 }
 
-func ParseOptions(args []string) (Options, error) {
+type OptionBinder interface {
+	BindFlags(*flag.FlagSet)
+	Validate() error
+}
+
+func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	var o Options
 	var sd string
 	var connect, dial, read, total, keepAlive, multipartTimeout float64
@@ -53,14 +54,14 @@ func ParseOptions(args []string) (Options, error) {
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
 	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration")
 	f.StringVar(&o.ConfigFile, "config", "", "optional route config JSON")
-	f.StringVar(&o.CalloutSecretDir, "callout-secret-dir", "", "directory containing callout credentials")
-	f.StringVar(&o.CalloutAllowCIDRs, "callout-allow-cidrs", "", "CIDRs allowed for callout DNS destinations")
-	f.StringVar(&o.CalloutDenyCIDRs, "callout-deny-cidrs", "", "CIDRs denied for callout DNS destinations")
-	f.StringVar(&o.CalloutAllowHTTPHosts, "callout-allow-http-hosts", "", "hosts allowed to use plaintext callout HTTP")
-	f.IntVar(&o.CalloutMaxInflightTotal, "callout-max-inflight-total", 128, "gateway-wide callout concurrency")
 
-	f.IntVar(&o.CalloutMaxStreams, "callout-max-inspected-streams", 256, "maximum active callout streams")
 	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 1024, "maximum queued audit records")
+
+	for _, extra := range extras {
+		if extra != nil {
+			extra.BindFlags(f)
+		}
+	}
 
 	if err := f.Parse(args); err != nil {
 		return o, err
@@ -78,25 +79,7 @@ func ParseOptions(args []string) (Options, error) {
 		return o, fmt.Errorf("unexpected argument %q", f.Arg(0))
 	}
 
-	switch o.Mode {
-	case Front, Cluster:
-	default:
-		return o, fmt.Errorf("unknown mode %q", o.Mode)
-	}
-
-	if sd != "" && sd != "k8s" {
-		return o, fmt.Errorf("unknown discovery %q", sd)
-	}
-
-	if o.MultipartPrefixLimit <= 0 || o.MultipartSpillSlots <= 0 || multipartTimeout <= 0 {
-		return o, fmt.Errorf("multipart limits and timeout must be positive")
-	}
-
-	if o.Port < 0 || o.Port > 65535 || o.Connections < 0 || o.Connections > 65535 {
-		return o, fmt.Errorf("port and connection limit must be in [0, 65535]")
-	}
-
-	if err := o.validateCallout(); err != nil {
+	if err := o.validateCore(sd, multipartTimeout); err != nil {
 		return o, err
 	}
 
@@ -132,27 +115,38 @@ func ParseOptions(args []string) (Options, error) {
 		o.First = 30 * time.Second
 	}
 
+	for _, extra := range extras {
+		if extra != nil {
+			if err := extra.Validate(); err != nil {
+				return o, err
+			}
+		}
+	}
+
 	return o, nil
 }
 
-func (o Options) calloutNetwork() callout.NetworkOptions {
-	return callout.NetworkOptions{
-		AllowCIDRs: splitCSV(o.CalloutAllowCIDRs), DenyCIDRs: splitCSV(o.CalloutDenyCIDRs),
-		AllowHTTPHosts: splitCSV(o.CalloutAllowHTTPHosts), MaxInflightTotal: o.CalloutMaxInflightTotal,
-	}
-}
-
-func (o Options) validateCallout() error {
-	if err := o.calloutNetwork().Validate(); err != nil {
-		return err
+func (o Options) validateCore(sd string, multipartTimeout float64) error {
+	switch o.Mode {
+	case Front, Cluster:
+	default:
+		return fmt.Errorf("unknown mode %q", o.Mode)
 	}
 
-	if o.CalloutMaxStreams <= 0 || o.VectorQueueSize <= 0 {
-		return fmt.Errorf("stream and audit queue limits must be positive")
+	if sd != "" && sd != "k8s" {
+		return fmt.Errorf("unknown discovery %q", sd)
 	}
 
-	if o.CalloutMaxInflightTotal <= 0 || o.CalloutMaxInflightTotal > 4096 {
-		return fmt.Errorf("invalid callout concurrency")
+	if o.MultipartPrefixLimit <= 0 || o.MultipartSpillSlots <= 0 || multipartTimeout <= 0 {
+		return fmt.Errorf("multipart limits and timeout must be positive")
+	}
+
+	if o.Port < 0 || o.Port > 65535 || o.Connections < 0 || o.Connections > 65535 {
+		return fmt.Errorf("port and connection limit must be in [0, 65535]")
+	}
+
+	if o.VectorQueueSize <= 0 {
+		return fmt.Errorf("audit queue limit must be positive")
 	}
 
 	return nil

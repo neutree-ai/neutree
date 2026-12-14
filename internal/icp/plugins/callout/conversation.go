@@ -1,19 +1,19 @@
-package proxy
+package callout
 
 import (
 	"bytes"
 	"encoding/json"
 	"strings"
 
-	"github.com/neutree-ai/neutree/internal/icp/callout"
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
+	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 type conversationView struct {
 	roots     map[string]any
-	messages  []Record
-	media     []Record
+	messages  []proxy.Record
+	media     []proxy.Record
 	replace   []func(string)
 	truncated bool
 }
@@ -21,7 +21,7 @@ type conversationView struct {
 // Work on native message fields so an edit preserves extensions, media and
 // number precision in a same-wire request.
 func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.PolicyItem) (*conversationView, error) {
-	v := &conversationView{roots: map[string]any{}, messages: []Record{}, media: []Record{}}
+	v := &conversationView{roots: map[string]any{}, messages: []proxy.Record{}, media: []proxy.Record{}}
 
 	limit := policy.MaxRequestBytes
 	if limit == 0 {
@@ -29,18 +29,18 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 	}
 
 	add := func(role string, content any, set func(string)) {
-		parts := []Record{}
+		parts := []proxy.Record{}
 
 		leaf := func(text string, write func(string)) {
 			if len(text) > limit {
 				v.truncated = true
-				text = callout.Prefix(text, limit)
+				text = Prefix(text, limit)
 				limit = 0
 			} else {
 				limit -= len(text)
 			}
 
-			parts = append(parts, Record{"id": len(v.replace), blockText: text})
+			parts = append(parts, proxy.Record{"id": len(v.replace), blockText: text})
 			v.replace = append(v.replace, write)
 		}
 		switch value := content.(type) {
@@ -57,7 +57,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 						leaf(text, func(s string) { part[blockText] = s })
 					}
 				case "image", "image_url", "input_image", "input_audio", "input_file", "document":
-					media := Record{"message_index": len(v.messages), "part_index": i, "type": typ}
+					media := proxy.Record{"message_index": len(v.messages), "part_index": i, "type": typ}
 
 					if source, ok := part["source"].(map[string]any); ok {
 						if mime, ok := source["media_type"].(string); ok && len(mime) < 128 {
@@ -74,7 +74,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 			}
 		}
 
-		v.messages = append(v.messages, Record{"role": role, "parts": parts})
+		v.messages = append(v.messages, proxy.Record{"role": role, "parts": parts})
 	}
 
 	keys := []string{"system", "messages"}
@@ -92,7 +92,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 		dec.UseNumber()
 
 		if err := dec.Decode(&root); err != nil {
-			return nil, bad(err)
+			return nil, &proxy.HTTPError{Status: 400, Code: "invalid_request_error", Message: err.Error()}
 		}
 
 		v.roots[key] = root
@@ -130,13 +130,13 @@ func (v *conversationView) edit(fields map[string]json.RawMessage, wire protocol
 	if raw := mut["messages"]; raw != nil {
 		var edits []replacement
 		if json.Unmarshal(raw, &edits) != nil || edits == nil {
-			return callout.ErrUnavailable
+			return ErrUnavailable
 		}
 
 		seen := map[int]bool{}
 		for _, e := range edits {
 			if e.ID == nil || e.Text == nil || *e.ID < 0 || *e.ID >= len(v.replace) || seen[*e.ID] {
-				return callout.ErrUnavailable
+				return ErrUnavailable
 			}
 
 			seen[*e.ID] = true
@@ -148,13 +148,13 @@ func (v *conversationView) edit(fields map[string]json.RawMessage, wire protocol
 	if raw := mut["system_prompt_prefix"]; raw != nil {
 		var prefix *string
 		if json.Unmarshal(raw, &prefix) != nil || prefix == nil {
-			return callout.ErrUnavailable
+			return ErrUnavailable
 		}
 
 		switch wire {
 		case protocol.OpenAIChat:
 			old, _ := v.roots["messages"].([]any)
-			v.roots["messages"] = append([]any{Record{"role": "system", "content": *prefix}}, old...)
+			v.roots["messages"] = append([]any{proxy.Record{"role": "system", "content": *prefix}}, old...)
 		default:
 			key := "system"
 			if wire == protocol.OpenAIResponses {
@@ -167,9 +167,9 @@ func (v *conversationView) edit(fields map[string]json.RawMessage, wire protocol
 			case string:
 				v.roots[key] = *prefix + old
 			case []any:
-				v.roots[key] = append([]any{Record{"type": blockText, blockText: *prefix}}, old...)
+				v.roots[key] = append([]any{proxy.Record{"type": blockText, blockText: *prefix}}, old...)
 			default:
-				return callout.ErrUnavailable
+				return ErrUnavailable
 			}
 		}
 	}
