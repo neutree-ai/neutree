@@ -321,6 +321,10 @@ func decodeSamples(body []byte, now time.Time, extraLabels ...string) ([]Sample,
 		return nil, fmt.Errorf("invalid monitoring response")
 	}
 
+	labelKeys := append(strings.Fields("node accelerator_uuid accelerator_index accelerator_type product endpoint replica instance_id vdevice_index "+
+		"memory_total_bytes architecture cuda_capability driver_version cuda_driver_version pcie_bus_id pcie_generation pcie_width numa_node nvlink nvswitch"),
+		extraLabels...)
+	hostKeys := strings.Fields("node endpoint replica instance_id container container_id workload_role")
 	result := []Sample{}
 
 	for _, series := range response.Data.Result {
@@ -330,29 +334,30 @@ func decodeSamples(body []byte, now time.Time, extraLabels ...string) ([]Sample,
 
 		name := series.Metric["__name__"]
 
-		hostMetric := name == runtimeCPUCounter || name == runtimeMemoryWorkingSet
-		if hostMetric && (series.Metric["workload_role"] != "backend" ||
-			series.Metric["node"] == "" || series.Metric["replica"] == "" || series.Metric["container"] == "") {
+		keys := labelKeys
+
+		if name == runtimeCPUCounter || name == runtimeMemoryWorkingSet {
+			if series.Metric["workload_role"] != "backend" || series.Metric["node"] == "" ||
+				series.Metric["replica"] == "" || series.Metric["container"] == "" ||
+				(series.Metric["container_id"] == "" && series.Metric["instance_id"] == "") {
+				continue
+			}
+
+			keys = hostKeys
+		} else if series.Metric["accelerator_uuid"] == "" {
 			continue
 		}
 
-		if !hostMetric && series.Metric["accelerator_uuid"] == "" {
-			continue
-		}
+		last := len(series.Values) - 1
 
-		last := series.Values[len(series.Values)-1]
-
-		timestamp, value, valid := observationPoint(last, now)
+		timestamp, value, valid := observationPoint(series.Values[last], now)
 		if !valid {
 			continue
 		}
 
 		labels := map[string]string{}
 
-		for _, key := range append(strings.Fields("node accelerator_uuid accelerator_index accelerator_type product endpoint replica instance_id vdevice_index "+
-			"memory_total_bytes architecture cuda_capability driver_version cuda_driver_version pcie_bus_id pcie_generation pcie_width numa_node nvlink nvswitch "+
-			"container container_id workload_role"),
-			extraLabels...) {
+		for _, key := range keys {
 			if value, ok := series.Metric[key]; ok {
 				labels[key] = value
 			}
@@ -364,18 +369,26 @@ func decodeSamples(body []byte, now time.Time, extraLabels ...string) ([]Sample,
 
 		result = append(result, Sample{Metric: name, Labels: labels, Value: value, ObservedAt: timestamp})
 
-		if name == runtimeCPUCounter && len(series.Values) > 1 {
-			previousAt, previous, ok := observationPoint(series.Values[len(series.Values)-2], now)
-			if ok && timestamp > previousAt {
-				delta := value - previous
-				if delta < 0 {
-					// Counter resets follow irate semantics: work since reset starts at zero.
-					delta = value
-				}
+		if name != runtimeCPUCounter {
+			continue
+		}
 
-				result = append(result, Sample{Metric: runtimeCPUCores, Labels: labels,
-					Value: delta / (timestamp - previousAt), ObservedAt: timestamp})
+		// Keep the first counter sample so a replacement can supersede an old rate.
+		for i := last - 1; i >= 0; i-- {
+			previousAt, previous, ok := observationPoint(series.Values[i], now)
+			if !ok || previousAt >= timestamp {
+				continue
 			}
+
+			if previous > value {
+				// After a counter reset only work since the reset is known.
+				previous = 0
+			}
+
+			result = append(result, Sample{Metric: runtimeCPUCores, Labels: labels,
+				Value: (value - previous) / (timestamp - previousAt), ObservedAt: timestamp})
+
+			break
 		}
 	}
 
