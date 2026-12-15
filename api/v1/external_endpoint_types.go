@@ -1,12 +1,16 @@
 package v1
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/url"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/neutree-ai/neutree/pkg/scheme"
 )
@@ -119,6 +123,88 @@ type ExternalEndpointModelRoute struct {
 	// Strategy is an optional UI presentation hint. Routing behavior is still
 	// determined by the target priority and weight fields.
 	Strategy string `json:"strategy,omitempty"`
+	// DefaultParameters supplies per-model request defaults injected by the
+	// gateway when the client omits a parameter or sends null.
+	DefaultParameters map[string]json.RawMessage `json:"default_parameters,omitempty"`
+}
+
+const maxJSSafeInteger int64 = 9007199254740991
+
+// ValidateModelDefaultParameters validates per-model default request parameters
+// shared by control-plane admission and gateway translation.
+func ValidateModelDefaultParameters(params map[string]json.RawMessage) error {
+	for key, raw := range params {
+		if strings.TrimSpace(key) == "" {
+			return fmt.Errorf("default parameter key must not be empty")
+		}
+
+		switch strings.ToLower(key) {
+		case "model", "stream", "messages", "input", "stream_options", "conversation", "previous_response_id", "background", "store", "tools":
+			return fmt.Errorf("reserved default parameter %q", key)
+		}
+
+		if err := validateModelDefaultJSONValue(key, raw); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func validateModelDefaultJSONValue(key string, raw json.RawMessage) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return fmt.Errorf("invalid JSON value for default parameter %q", key)
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return fmt.Errorf("invalid JSON value for default parameter %q: %w", key, err)
+	}
+
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return fmt.Errorf("invalid JSON value for default parameter %q", key)
+	}
+
+	return validateModelDefaultNumbers(key, value)
+}
+
+func validateModelDefaultNumbers(key string, value any) error {
+	switch v := value.(type) {
+	case json.Number:
+		s := v.String()
+		if !strings.ContainsAny(s, ".eE") {
+			n, err := strconv.ParseInt(s, 10, 64)
+			if err != nil || n < -maxJSSafeInteger || n > maxJSSafeInteger {
+				return fmt.Errorf("default parameter %q integer %s exceeds safe integer range", key, s)
+			}
+
+			return nil
+		}
+
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Errorf("default parameter %q number %s must be finite", key, s)
+		}
+	case []any:
+		for _, item := range v {
+			if err := validateModelDefaultNumbers(key, item); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for _, item := range v {
+			if err := validateModelDefaultNumbers(key, item); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 // Upstream entry kinds, used to describe an entry in the status without

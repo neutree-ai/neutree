@@ -184,3 +184,71 @@ func TestUpstreamResolveSupportedProtocols(t *testing.T) {
 	upstream := &ExternalEndpointUpstreamSpec{SupportedProtocols: []string{ProtocolAnthropicMessages, ProtocolOpenAIChat}}
 	assert.Equal(t, []string{ProtocolAnthropicMessages, ProtocolOpenAIChat}, upstream.ResolveSupportedProtocols())
 }
+
+func TestValidateModelDefaultParameters(t *testing.T) {
+	tests := []struct {
+		name    string
+		params  map[string]json.RawMessage
+		wantErr string
+	}{
+		{name: "nil map", params: nil},
+		{name: "empty map", params: map[string]json.RawMessage{}},
+		{
+			name: "valid scalar and nested json values",
+			params: map[string]json.RawMessage{
+				"temperature":      json.RawMessage(`0.7`),
+				"max_tokens":       json.RawMessage(`4096`),
+				"reasoning_effort": json.RawMessage(`"medium"`),
+				"safe_max":         json.RawMessage(`9007199254740991`),
+				"safe_min":         json.RawMessage(`-9007199254740991`),
+				"thinking":         json.RawMessage(`{"type":"enabled","budget_tokens":1024}`),
+			},
+		},
+		{
+			name:    "empty key",
+			params:  map[string]json.RawMessage{"  ": json.RawMessage(`1`)},
+			wantErr: "must not be empty",
+		},
+		{
+			name:    "reserved key case insensitive",
+			params:  map[string]json.RawMessage{"Model": json.RawMessage(`"gpt-4"`)},
+			wantErr: "reserved default parameter",
+		},
+		{
+			name:    "reserved tools key",
+			params:  map[string]json.RawMessage{"tools": json.RawMessage(`[]`)},
+			wantErr: "reserved default parameter",
+		},
+		{
+			name:    "unsafe positive integer",
+			params:  map[string]json.RawMessage{"seed": json.RawMessage(`9007199254740992`)},
+			wantErr: "safe integer range",
+		},
+		{
+			name:    "nested unsafe negative integer",
+			params:  map[string]json.RawMessage{"extra": json.RawMessage(`{"ids":[-9007199254740992]}`)},
+			wantErr: "safe integer range",
+		},
+		{
+			name:    "overflow float",
+			params:  map[string]json.RawMessage{"temp": json.RawMessage(`1e309`)},
+			wantErr: "must be finite",
+		},
+		{
+			name:    "invalid json",
+			params:  map[string]json.RawMessage{"temp": json.RawMessage(`{bad`)},
+			wantErr: "invalid JSON value",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateModelDefaultParameters(tt.params)
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, tt.wantErr)
+			}
+		})
+	}
+}
