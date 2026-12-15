@@ -227,6 +227,20 @@ func finalizeModel(deps *Dependencies) gin.HandlerFunc {
 
 		modelVersion, err := handle.client.GetModelVersion(modelName, version)
 		if err != nil {
+			context := fmt.Sprintf("Failed to finalize model %s:%s", modelName, version)
+			if errors.Is(err, model_registry.ErrNotFound) {
+				c.JSON(http.StatusNotFound, gin.H{
+					"message": context + ": the model files were not found in the registry",
+					"reason":  reasonNotFound,
+				})
+
+				return
+			}
+
+			if respondRegistryError(c, context, err) {
+				return
+			}
+
 			klog.Errorf("Failed to finalize model %s:%s: %v", modelName, version, err)
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"message": fmt.Sprintf("Failed to finalize model %s:%s: %v", modelName, version, err),
