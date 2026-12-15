@@ -13,9 +13,24 @@ import (
 )
 
 const (
+	ServiceRoute    event.Kind = "service.route"
 	EndpointTargets event.Kind = "pod.endpoint_targets"
 	BlockHint       event.Kind = "kv.block_hint"
 )
+
+type RouteMode string
+
+const (
+	Direct      RouteMode = "direct"
+	Passthrough RouteMode = "passthrough"
+	Delegate    RouteMode = "delegate"
+	Invalid     RouteMode = "invalid"
+)
+
+type RouteBinding struct {
+	Mode                      RouteMode
+	RoutingLogic, DelegateURL string
+}
 
 type KVHint struct {
 	Endpoint, PodUID string
@@ -45,12 +60,18 @@ type membership struct {
 type RuntimeTable struct {
 	mu       sync.RWMutex
 	members  map[string]membership
+	bindings map[string]RouteBinding
 	hints    map[KVHint]time.Time
 	capacity int
 }
 
 func NewRuntime(capacity int) *RuntimeTable {
 	return &RuntimeTable{capacity: capacity, members: make(map[string]membership), hints: make(map[KVHint]time.Time)}
+}
+
+// EnableServiceRoutes selects authoritative discovery before watchers start.
+func (t *RuntimeTable) EnableServiceRoutes() {
+	t.bindings = make(map[string]RouteBinding)
 }
 
 // EndpointTargets carries a full replacement, including an empty set on deletion.
@@ -60,6 +81,12 @@ func (t *RuntimeTable) Apply(e event.Event) {
 	defer t.mu.Unlock()
 
 	switch e.Kind {
+	case ServiceRoute:
+		if binding, ok := e.Value.(RouteBinding); ok && binding.Mode != "" {
+			t.bindings[e.Key] = binding
+		} else {
+			delete(t.bindings, e.Key)
+		}
 	case EndpointTargets:
 		pods, ok := e.Value.([]PodTarget)
 		if !ok {
@@ -141,6 +168,7 @@ func (t *RuntimeTable) Expire(now time.Time) {
 }
 
 type RuntimeView struct {
+	Binding  RouteBinding
 	Pods     []PodTarget
 	Endpoint string
 	table    *RuntimeTable
@@ -151,10 +179,25 @@ func (t *RuntimeTable) View(endpoint string, now time.Time) RuntimeView {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	v := RuntimeView{table: t, now: now, Endpoint: endpoint}
+
+	if t.bindings != nil {
+		v.Binding = t.bindings[endpoint]
+		if v.Binding.Mode != Direct && v.Binding.Mode != Passthrough {
+			return v
+		}
+	}
+
 	m := t.members[endpoint]
 
 	if m.until.IsZero() || now.Before(m.until) {
 		v.Pods = m.pods
+	}
+
+	if t.bindings == nil && len(v.Pods) > 0 {
+		v.Binding = RouteBinding{Mode: Direct, RoutingLogic: v.Pods[0].RoutingLogic}
+		if v.Pods[0].Passthrough {
+			v.Binding.Mode = Passthrough
+		}
 	}
 
 	return v

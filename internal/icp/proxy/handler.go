@@ -24,18 +24,18 @@ import (
 )
 
 type Server struct {
-	Options    Options
-	Store      *state.Store
-	Runtime    *state.RuntimeTable
-	Pickers    router.Registry
-	Codecs     map[protocol.ID]protocol.Codec
-	Observers  map[protocol.ID]protocol.Observer
-	Sink       UsageSink
-	Plugins    []Plugin
-	PodsReady  func() bool
-	Draining   atomic.Bool
-	spillSlots chan struct{}
-	transport  *http.Transport
+	Options        Options
+	Store          *state.Store
+	Runtime        *state.RuntimeTable
+	Pickers        router.Registry
+	Codecs         map[protocol.ID]protocol.Codec
+	Observers      map[protocol.ID]protocol.Observer
+	Sink           UsageSink
+	Plugins        []Plugin
+	DiscoveryReady func() bool
+	Draining       atomic.Bool
+	spillSlots     chan struct{}
+	transport      *http.Transport
 }
 
 func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
@@ -122,8 +122,9 @@ func (x *exchange) fail(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	synced := s.DiscoveryReady == nil || s.DiscoveryReady()
 	if r.URL.Path == "/health" {
-		if s.Draining.Load() || s.Store.Config() == nil || s.PodsReady != nil && !s.PodsReady() {
+		if s.Draining.Load() || s.Store.Config() == nil || !synced {
 			http.Error(w, "not ready", 503)
 			return
 		}
@@ -142,7 +143,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.Store.Config() == nil {
+	if s.Store.Config() == nil || s.Options.RouteSelector != "" && !synced {
 		http.Error(w, "not ready", 503)
 		return
 	}
@@ -151,13 +152,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer done()
 
 	x := exchange{RequestContext: RequestContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()}, started: time.Now(), downstream: r.Context()}
-	w.Header().Set("X-Request-Id", x.ID)
+	cleanHop(out.Header)
 
 	if s.Options.Mode == Cluster {
+		if ids := out.Header.Values("X-Request-Id"); len(ids) == 1 && requestID.MatchString(ids[0]) {
+			x.ID = ids[0]
+		}
+
+		out.Header.Set("X-Request-Id", x.ID)
 		readAffinity(out.Header, &x.Signals)
 	}
 
-	cleanHop(out.Header)
+	w.Header().Set("X-Request-Id", x.ID)
 	cleanInternal(out.Header)
 
 	path := r.URL.EscapedPath()
@@ -200,32 +206,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if s.Options.Mode == Cluster {
-		if suffix == "/health" {
-			if len(s.Runtime.View(endpoint, time.Now()).Pods) == 0 {
-				x.Status = 404
-
-				http.NotFound(w, out)
-
-				return
-			}
-
-			x.Status = 200
-			if _, err := io.WriteString(w, `{"status":"healthy"}`); err != nil {
-				x.Err = err
-
-				panic(http.ErrAbortHandler)
-			}
-
-			return
-		}
-
-		if out.Method == "GET" && strings.TrimSuffix(suffix, "/") == "/v1/models" {
-			x.Status = s.models(w, out, endpoint)
-			return
-		}
-	}
-
 	s.forward(w, out, &x, path, suffix, key, media, params["boundary"])
 }
 
@@ -238,7 +218,16 @@ func requestRoute(mode, path string) (suffix, key, endpoint string, err error) {
 			return "", "", "", &HTTPError{Status: 404, Code: "not_found", Message: "missing endpoint"}
 		}
 
-		endpoint, err = url.PathUnescape(parts[0] + "/" + parts[1])
+		for i := range 2 {
+			part, e := url.PathUnescape(parts[i])
+			if e != nil || part == "." || part == ".." || strings.Contains(part, "/") {
+				return "", "", "", bad(errors.New("invalid endpoint path"))
+			}
+
+			parts[i] = part
+		}
+
+		endpoint = parts[0] + "/" + parts[1]
 
 		suffix = "/"
 		if len(parts) == 3 {
@@ -272,12 +261,12 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 
 	if s.Options.Mode == Cluster {
 		view = s.Runtime.View(x.Signals.Endpoint, time.Now())
-		if len(view.Pods) == 0 {
-			x.fail(w, router.ErrNoBackend)
+		if s.handleCluster(w, out, x, suffix, view) {
 			return
 		}
 
-		passthrough = view.Pods[0].Passthrough
+		x.routeMode = view.Binding.Mode
+		passthrough = x.routeMode != state.Direct
 		path = suffix
 	}
 
@@ -329,10 +318,17 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 }
 
 func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route, view state.RuntimeView) error {
+	if x.routeMode == state.Delegate {
+		a := Attempt{Request: &x.RequestContext, Number: 1, Target: state.PodTarget{URL: view.Binding.DelegateURL}, UpstreamProtocol: x.Wire}
+		_, err := s.attempt(w, out, x, &a, path, suffix, route, false)
+
+		return err
+	}
+
 	var picker router.EndpointPicker
 
 	if len(view.Pods) > 0 {
-		picker = s.Pickers.Resolve(view.Pods[0].RoutingLogic)
+		picker = s.Pickers.Resolve(view.Binding.RoutingLogic)
 	}
 
 	canReplay := x.replay != nil || out.Body == nil || out.Body == http.NoBody

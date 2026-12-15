@@ -27,7 +27,7 @@ type K8sPodSource struct {
 	Ready    atomic.Bool
 }
 
-func NewInCluster(namespace, selector string) (*K8sPodSource, error) {
+func NewInCluster() (*typed.CoreV1Client, error) {
 	var cfg *rest.Config
 	var err error
 
@@ -41,12 +41,7 @@ func NewInCluster(namespace, selector string) (*K8sPodSource, error) {
 		return nil, err
 	}
 
-	client, err := typed.NewForConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	return &K8sPodSource{Pods: client.Pods(namespace), Selector: selector}, nil
+	return typed.NewForConfig(cfg)
 }
 
 func (*K8sPodSource) Name() string { return "k8s-pods" }

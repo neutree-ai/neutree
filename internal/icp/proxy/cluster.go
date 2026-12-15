@@ -4,11 +4,45 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
 	"time"
+
+	"github.com/neutree-ai/neutree/internal/icp/router"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 )
+
+func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request, x *exchange, suffix string, view state.RuntimeView) bool {
+	managed := s.Options.RouteSelector != ""
+	health := suffix == "/health"
+
+	switch {
+	case view.Binding.Mode == state.Delegate:
+		return false
+	case managed && view.Binding.Mode == "", !managed && health && len(view.Pods) == 0:
+		x.Status = http.StatusNotFound
+		http.NotFound(w, r)
+	case managed && len(view.Pods) == 0:
+		x.fail(w, router.ErrNoBackend)
+	case health:
+		x.Status = http.StatusOK
+		if _, err := io.WriteString(w, `{"status":"healthy"}`); err != nil {
+			x.Err = err
+
+			panic(http.ErrAbortHandler)
+		}
+	case r.Method == http.MethodGet && strings.TrimSuffix(suffix, "/") == "/v1/models" && (!managed || view.Binding.Mode == state.Direct):
+		x.Status = s.models(w, r, view.Pods)
+	case len(view.Pods) == 0:
+		x.fail(w, router.ErrNoBackend)
+	default:
+		return false
+	}
+
+	return true
+}
 
 func (s *Server) metrics(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
@@ -48,10 +82,9 @@ func (s *Server) metrics(w http.ResponseWriter) {
 	}
 }
 
-func (s *Server) models(w http.ResponseWriter, r *http.Request, ep string) int {
+func (s *Server) models(w http.ResponseWriter, r *http.Request, pods []state.PodTarget) int {
 	seen := make(map[string]bool)
 	models := []json.RawMessage{}
-	pods := s.Runtime.View(ep, time.Now()).Pods
 	successful := 0
 
 	for _, pod := range pods {

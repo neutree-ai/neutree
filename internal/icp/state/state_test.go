@@ -5,7 +5,29 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/neutree-ai/neutree/internal/icp/event"
 )
+
+func TestServiceRouteSnapshot(t *testing.T) {
+	rt := NewRuntime(0)
+	rt.EnableServiceRoutes()
+	rt.Apply(EndpointTargetsEvent("ep", []PodTarget{{UID: "a", Passthrough: true, RoutingLogic: "other"}}))
+	bind := func(b RouteBinding) RuntimeView {
+		rt.Apply(event.Event{Kind: ServiceRoute, Key: "ep", Value: b})
+		return rt.View("ep", time.Now())
+	}
+	direct := bind(RouteBinding{Mode: Direct, RoutingLogic: "rr"})
+	if v := bind(RouteBinding{Mode: Delegate, DelegateURL: "http://pool"}); len(v.Pods) != 0 {
+		t.Fatal("delegate exposed ordinary pods")
+	}
+	if direct.Binding.Mode != Direct || direct.Binding.RoutingLogic != "rr" || len(direct.Pods) != 1 {
+		t.Fatalf("lost direct snapshot: %+v", direct)
+	}
+	if v := bind(RouteBinding{Mode: Passthrough, RoutingLogic: "rr"}); len(v.Pods) != 1 || v.Pods[0].Load != direct.Pods[0].Load {
+		t.Fatal("binding change discarded live membership")
+	}
+}
 
 func TestSnapshotPublication(t *testing.T) {
 	var s Store

@@ -77,16 +77,28 @@ func run(args []string) error {
 	})
 
 	if opts.Mode == proxy.Cluster {
-		pods, err := source.NewInCluster(opts.Namespace, opts.Selector)
+		client, err := source.NewInCluster()
 		if err != nil {
 			return err
 		}
 
-		app.PodsReady = pods.Ready.Load
-		start(pods, func(_ context.Context, e event.Event) error {
+		pods := &source.K8sPodSource{Pods: client.Pods(opts.Namespace), Selector: opts.Selector}
+		apply := func(_ context.Context, e event.Event) error {
 			rt.Apply(e)
 			return nil
-		})
+		}
+		app.DiscoveryReady = pods.Ready.Load
+
+		if opts.RouteSelector != "" {
+			rt.EnableServiceRoutes()
+
+			services := &source.K8sServiceSource{Services: client.Services(opts.Namespace), Selector: opts.RouteSelector, Pickers: app.Pickers}
+			app.DiscoveryReady = func() bool { return pods.Ready.Load() && services.Ready.Load() }
+
+			start(services, apply)
+		}
+
+		start(pods, apply)
 		workers.Add(1)
 
 		go func() { defer workers.Done(); rt.Run(background) }()

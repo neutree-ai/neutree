@@ -73,6 +73,7 @@ type StreamHook interface {
 
 type exchange struct {
 	RequestContext
+	routeMode                    state.RouteMode
 	downstream                   context.Context
 	streamHooks                  []StreamHook
 	responseHooks                []ResponseHook

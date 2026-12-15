@@ -3,6 +3,7 @@ package proxy
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -10,6 +11,26 @@ import (
 )
 
 const internal = "X-Neutree-Internal-"
+
+var requestID = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
+
+// Scheduling headers belong to the pool, including its legacy aliases.
+func cleanPoolHeaders(h http.Header) {
+	for k := range h {
+		key := strings.ToLower(strings.ReplaceAll(k, "_", "-"))
+		if strings.HasPrefix(key, "x-llm-d-") || strings.HasPrefix(key, "x-envoy-") || strings.HasPrefix(key, "x-data-parallel-") {
+			delete(h, k)
+			continue
+		}
+
+		switch key {
+		case "x-gateway-destination-endpoint", "x-gateway-destination-endpoint-subset", "x-gateway-destination-endpoint-served",
+			"x-gateway-inference-fairness-id", "x-gateway-inference-objective", "x-gateway-model-name-rewrite",
+			"x-slo-ttft-ms", "x-slo-tpot-ms", "x-prefiller-host-port", "x-encoder-hosts-ports", "x-kv-cache-source-host-port":
+			delete(h, k)
+		}
+	}
+}
 
 func cleanInternal(h http.Header) {
 	for k := range h {
