@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,10 @@ func init() { //nolint:gochecknoinits
 }
 
 type Kong struct {
+	deltas interface {
+		DeltaWriter
+		io.Closer
+	}
 	kongClient        *kong.Client
 	storage           storage.Storage
 	logRemoteWriteUrl string
@@ -43,14 +48,33 @@ func newKong(opts GatewayOptions) (Gateway, error) {
 		return nil, err
 	}
 
-	return &Kong{
+	k := &Kong{
 		kongClient:        kongClient,
 		storage:           opts.Storage,
 		logRemoteWriteUrl: opts.LogRemoteWriteUrl,
 		proxyUrl:          opts.ProxyUrl,
 		quotaAPIURL:       opts.QuotaAPIURL,
 		serviceToken:      opts.ServiceToken,
-	}, nil
+	}
+
+	if opts.PGDSN != "" {
+		w, err := NewPGDeltaWriter(opts.PGDSN)
+		if err != nil {
+			return nil, err
+		}
+
+		k.deltas = w
+	}
+
+	return k, nil
+}
+
+func (k *Kong) Close() error {
+	if k.deltas != nil {
+		return k.deltas.Close()
+	}
+
+	return nil
 }
 
 func (k *Kong) Init() error {
@@ -562,6 +586,11 @@ func (k *Kong) SyncEndpoint(ep *v1.Endpoint) error {
 		return err
 	}
 
+	events, err := k.translate(EndpointRouteTranslator{}, ResourceChange{Object: target})
+	if err != nil {
+		return err
+	}
+
 	gwService, err := k.syncEndpointService(ep, target.address)
 	if err != nil {
 		return errors.Wrapf(err, "failed to get gateway service by endpoint %s", ep.Metadata.Name)
@@ -612,7 +641,7 @@ func (k *Kong) SyncEndpoint(ep *v1.Endpoint) error {
 		}
 	}
 
-	return nil
+	return k.appendDeltas(events)
 }
 
 func (k *Kong) GetEndpointServeUrl(ep *v1.Endpoint) (string, error) {
@@ -630,7 +659,12 @@ func (k *Kong) DeleteEndpoint(ep *v1.Endpoint) error {
 		return errors.Wrapf(err, "failed to delete endpoint service %s", ep.Metadata.Name)
 	}
 
-	return nil
+	events, err := k.translate(EndpointRouteTranslator{}, ResourceChange{Key: getEndpointRoutePath(ep)})
+	if err != nil {
+		return err
+	}
+
+	return k.appendDeltas(events)
 }
 
 func (k *Kong) generateKeyAuthenticationPlugin() *kong.Plugin {
@@ -1057,6 +1091,11 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 		return statuses, errors.Wrap(err, "invalid model routes")
 	}
 
+	events, err := k.translate(ExternalEndpointRouteTranslator{}, ResourceChange{Object: compiled})
+	if err != nil {
+		return statuses, err
+	}
+
 	// Kong requires a service address even when no target is available. The
 	// plugin rejects inference requests before proxying in that state.
 	serviceTarget := resolvedUpstream{scheme: "http", host: "127.0.0.1", port: 1, path: "/"}
@@ -1114,7 +1153,7 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 		}
 	}
 
-	return statuses, nil
+	return statuses, k.appendDeltas(events)
 }
 
 // DeleteExternalEndpoint removes an external endpoint configuration from Kong
@@ -1129,7 +1168,12 @@ func (k *Kong) DeleteExternalEndpoint(ee *v1.ExternalEndpoint) error {
 		return errors.Wrapf(err, "failed to delete external endpoint service %s", ee.Metadata.Name)
 	}
 
-	return nil
+	events, err := k.translate(ExternalEndpointRouteTranslator{}, ResourceChange{Key: getExternalEndpointRoutePath(ee)})
+	if err != nil {
+		return err
+	}
+
+	return k.appendDeltas(events)
 }
 
 // GetExternalEndpointServeUrl returns the external endpoint serving url

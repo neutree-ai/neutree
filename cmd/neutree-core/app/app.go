@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -53,6 +54,14 @@ func NewApp(c *config.CoreConfig, controllers map[string]controllers.Controller)
 // (gateway init, controllers, crons, collect config sync) only on the leader.
 func (a *App) Run(ctx context.Context) error {
 	klog.Infof("Starting Neutree Core Application")
+
+	if gw, ok := a.config.Gateway.(io.Closer); ok {
+		defer func() {
+			if err := gw.Close(); err != nil {
+				klog.Errorf("closing gateway: %v", err)
+			}
+		}()
+	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
