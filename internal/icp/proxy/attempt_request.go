@@ -13,7 +13,7 @@ import (
 // opaque requests retain their original body and path.
 func (s *Server) attemptRequest(ctx context.Context, out *http.Request, x *exchange, a *Attempt, path, suffix string, route state.Route) (*http.Request, error) {
 	if !x.managed {
-		return upstreamRequest(out, ctx, a.Target.URL, path, x.replay)
+		return a.upstreamRequest(ctx, out, path, x.replay)
 	}
 
 	wire := a.UpstreamProtocol
@@ -29,8 +29,11 @@ func (s *Server) attemptRequest(ctx context.Context, out *http.Request, x *excha
 	}
 
 	if x.Envelope.Fields == nil {
+		if a.model != "" && a.model != x.Model {
+			return nil, bad(errMultipartMapping)
+		}
 		// Multipart is a one-shot body, not a JSON envelope.
-		return upstreamRequest(out, ctx, a.Target.URL, path, x.replay)
+		return a.upstreamRequest(ctx, out, path, x.replay)
 	}
 
 	if x.Wire.Path() == "" {
@@ -39,7 +42,12 @@ func (s *Server) attemptRequest(ctx context.Context, out *http.Request, x *excha
 
 	a.UpstreamProtocol = wire
 
-	body, err := s.encodeAttempt(x, wire, route)
+	model := a.model
+	if model == "" {
+		model = x.Model
+	}
+
+	body, err := s.encodeAttempt(x, wire, route, model)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +56,7 @@ func (s *Server) attemptRequest(ctx context.Context, out *http.Request, x *excha
 		path = strings.TrimSuffix(path, suffix) + suffixPath
 	}
 
-	req, err := upstreamRequest(out, ctx, a.Target.URL, path, body)
+	req, err := a.upstreamRequest(ctx, out, path, body)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +82,7 @@ func conversionUnavailable() error {
 	return &HTTPError{Status: http.StatusNotImplemented, Code: "protocol_conversion_unavailable", Message: "protocol conversion unavailable"}
 }
 
-func (s *Server) encodeAttempt(x *exchange, wire protocol.ID, route state.Route) ([]byte, error) {
+func (s *Server) encodeAttempt(x *exchange, wire protocol.ID, route state.Route, model string) ([]byte, error) {
 	if wire != x.Wire {
 		x.clientCodec, x.upstreamCodec = s.Codecs[x.Wire], s.Codecs[wire]
 		if x.clientCodec == nil || x.upstreamCodec == nil {
@@ -82,7 +90,7 @@ func (s *Server) encodeAttempt(x *exchange, wire protocol.ID, route state.Route)
 		}
 	}
 
-	if x.encodedBody != nil && x.encodedWire == wire {
+	if x.encodedBody != nil && x.encodedWire == wire && x.encodedModel == model {
 		return x.encodedBody, nil
 	}
 
@@ -91,7 +99,7 @@ func (s *Server) encodeAttempt(x *exchange, wire protocol.ID, route state.Route)
 
 	var err error
 	if wire == x.Wire {
-		body, err = protocol.RewriteSame(wire, x.Envelope, defaults)
+		body, err = protocol.RewriteModel(wire, x.Envelope, defaults, model)
 	} else {
 		if x.requestIR == nil {
 			ir, err := x.clientCodec.DecodeRequest(x.Envelope)
@@ -102,14 +110,14 @@ func (s *Server) encodeAttempt(x *exchange, wire protocol.ID, route state.Route)
 			x.requestIR = &ir
 		}
 
-		body, err = x.upstreamCodec.EncodeRequest(*x.requestIR, protocol.EncodeOpts{Model: x.Model, Defaults: defaults, IncludeUsage: x.Envelope.Stream})
+		body, err = x.upstreamCodec.EncodeRequest(*x.requestIR, protocol.EncodeOpts{Model: model, Defaults: defaults, IncludeUsage: x.Envelope.Stream})
 	}
 
 	if err != nil {
 		return nil, bad(err)
 	}
 
-	x.encodedWire, x.encodedBody = wire, body
+	x.encodedWire, x.encodedModel, x.encodedBody = wire, model, body
 
 	return body, nil
 }

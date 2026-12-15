@@ -8,11 +8,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
+	"github.com/neutree-ai/neutree/internal/icp/router"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
@@ -50,6 +52,10 @@ func (r *idleReader) Read(p []byte) (int, error) {
 func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, a *Attempt, path, suffix string,
 	route state.Route, canReplay bool,
 ) (again bool, err error) {
+	if a.release != nil {
+		defer a.release()
+	}
+
 	ctx, cancel := context.WithCancelCause(out.Context())
 	defer cancel(nil)
 
@@ -91,25 +97,16 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 
 	resp, err := s.transport.RoundTrip(req)
 	if err != nil {
-		coolOnDialFailure(a.Target.Load, err)
-
-		if cause := context.Cause(ctx); cause != nil {
-			err = cause
-		}
-
-		return a.CanRetry, err
+		return a.transportFailure(ctx, err)
 	}
 
 	defer resp.Body.Close()
 
-	if a.CanRetry {
-		switch resp.StatusCode {
-		case 429, 502, 503, 504:
-			return true, errors.New(resp.Status)
-		}
+	if a.retryStatus(resp.StatusCode) {
+		return true, errors.New(resp.Status)
 	}
 
-	if x.managed {
+	if x.managed && a.provider == nil {
 		x.Consumer = resp.Header.Get(internal + "Consumer-Id")
 		x.Upstream = resp.Header.Get(internal + "Selected-Upstream")
 		x.UpstreamModel = resp.Header.Get(internal + "Upstream-Model")
@@ -153,10 +150,48 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 		// net/http must not produce a clean chunked EOF after a partial binary/JSON body.
 		panic(http.ErrAbortHandler)
 	}
-	var network net.Error
-	retryable := errors.Is(err, errFirstEvent) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &network)
 
-	return a.CanRetry && !x.committed && retryable, err
+	return !x.committed && a.retryRead(err), err
+}
+
+func (a *Attempt) transportFailure(ctx context.Context, err error) (bool, error) {
+	coolOnDialFailure(a.Target.Load, err)
+
+	var op *net.OpError
+
+	if cause := context.Cause(ctx); cause != nil {
+		err = cause
+	} else if a.provider != nil && errors.As(err, &op) && op.Op == "dial" && !op.Timeout() {
+		err = router.ErrNoBackend
+	}
+
+	return a.retryTransport(err), err
+}
+
+func (a *Attempt) retryStatus(status int) bool {
+	switch status {
+	case 429, 502, 503, 504:
+		return a.CanRetry && (a.reserveRetry == nil || a.reserveRetry("http_"+strconv.Itoa(status)))
+	default:
+		return false
+	}
+}
+
+func (a *Attempt) retryRead(err error) bool {
+	if !a.CanRetry || err == nil {
+		return false
+	}
+
+	if errors.Is(err, errFirstEvent) {
+		return true
+	}
+
+	if a.provider != nil {
+		return a.retryTransport(err)
+	}
+	var network net.Error
+
+	return errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &network)
 }
 
 func terminalError(err error) bool {
@@ -257,7 +292,7 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 			return x.streamResponse(w, body, frames, stopFirst, a, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
 		}
 
-		if err := x.writeFirstFrame(frames, a.CanRetry, stopFirst, deliver); err != nil {
+		if err := x.writeFirstFrame(frames, a, stopFirst, deliver); err != nil {
 			return err
 		}
 
@@ -366,7 +401,7 @@ func relaysSSE(mode string, x *exchange, target state.PodTarget, status int, med
 	return status == 200 && media == "text/event-stream" && (x.managed || mode == Cluster && x.Wire != "" && !target.Passthrough)
 }
 
-func (x *exchange) acceptFrame(f protocol.Frame, canRetry bool, stopFirst func()) (bool, error) {
+func (x *exchange) acceptFrame(f protocol.Frame, a *Attempt, stopFirst func()) (bool, error) {
 	if x.committed {
 		return true, nil
 	}
@@ -375,7 +410,7 @@ func (x *exchange) acceptFrame(f protocol.Frame, canRetry bool, stopFirst func()
 		return false, nil
 	}
 
-	if canRetry && f.Failed() {
+	if a.CanRetry && f.Failed() && (a.reserveRetry == nil || a.reserveRetry(firstErrorCondition(f))) {
 		return false, errFirstEvent
 	}
 
@@ -384,7 +419,7 @@ func (x *exchange) acceptFrame(f protocol.Frame, canRetry bool, stopFirst func()
 	return true, nil
 }
 
-func (x *exchange) writeFirstFrame(frames *protocol.FrameReader, canRetry bool, stopFirst func(), deliver func([]byte, bool) error) error {
+func (x *exchange) writeFirstFrame(frames *protocol.FrameReader, a *Attempt, stopFirst func(), deliver func([]byte, bool) error) error {
 	for {
 		frame, err := frames.Next()
 		if err == io.EOF {
@@ -395,7 +430,7 @@ func (x *exchange) writeFirstFrame(frames *protocol.FrameReader, canRetry bool, 
 			return err
 		}
 
-		ok, err := x.acceptFrame(frame, canRetry, stopFirst)
+		ok, err := x.acceptFrame(frame, a, stopFirst)
 		if err != nil {
 			return err
 		}

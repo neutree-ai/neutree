@@ -37,6 +37,7 @@ type Server struct {
 	Draining       atomic.Bool
 	spillSlots     chan struct{}
 	transport      *http.Transport
+	leases         targetLeases
 }
 
 func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
@@ -230,7 +231,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if out.Method == "GET" && strings.TrimSuffix(suffix, "/") == "/v1/models" {
+		if out.Method == "GET" && strings.TrimSuffix(suffix, "/") == modelsPath {
 			x.Status = s.models(w, out, endpoint)
 			return
 		}
@@ -268,7 +269,7 @@ func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
 
 	x.Envelope, x.Model = env, env.Model
 	x.Signals.HasPrefix, x.Signals.PrefixHash = env.HasPrefix, env.PrefixHash
-	x.replay, x.requestIR, x.encodedBody, x.encodedWire = raw, nil, nil, ""
+	x.replay, x.requestIR, x.encodedBody, x.encodedWire, x.encodedModel = raw, nil, nil, "", ""
 	x.Request.Header.Set(internal+"Model", x.Model)
 
 	return nil
@@ -314,6 +315,14 @@ func requestRoute(mode, path string) (suffix, key, endpoint string, err error) {
 func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix, routeKey, media, boundary string) {
 	var view state.RuntimeView
 	passthrough := false
+
+	route, known := x.Config.Routes[routeKey]
+	direct := s.Options.Direct()
+
+	if direct && (!known || routeKey == "") {
+		x.fail(w, &HTTPError{Status: 404, Code: "not_found", Message: "unknown inference route"})
+		return
+	}
 
 	if s.Options.Mode == Cluster {
 		view = s.Runtime.View(x.Signals.Endpoint, time.Now())
@@ -368,7 +377,15 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 		out.Header.Set("Accept-Encoding", "identity")
 	}
 
-	if err := s.dispatch(w, out, x, path, suffix, x.Config.Routes[routeKey], view); err != nil {
+	if direct {
+		if err := s.forwardDirect(w, out, x, routeKey, suffix, route); err != nil {
+			x.fail(w, err)
+		}
+
+		return
+	}
+
+	if err := s.dispatch(w, out, x, path, suffix, route, view); err != nil {
 		x.fail(w, err)
 	}
 }

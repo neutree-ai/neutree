@@ -39,6 +39,7 @@ type chainRecord struct {
 	}
 	AI struct {
 		Trace *struct {
+			RequestModel  string `json:"request_model"`
 			Upstream      string
 			UpstreamModel string `json:"upstream_model"`
 		}
