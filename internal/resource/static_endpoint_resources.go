@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -12,14 +13,14 @@ import (
 	"github.com/neutree-ai/neutree/internal/ray/rayserve"
 )
 
-func (c *StaticNodeResourceClient) listEndpointActors(ctx context.Context) ([]EndpointInstanceResource, []string, error) {
+func (c *StaticNodeResourceClient) listEndpointActors(ctx context.Context) (map[string]*EndpointInstanceResource, error) {
 	if c.dashboard == nil {
-		return nil, nil, fmt.Errorf("Ray dashboard is unavailable")
+		return nil, errors.New("Ray dashboard is unavailable")
 	}
 
 	nodes, err := c.dashboard.ListNodes()
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to resolve Ray Actor nodes: %w", err)
+		return nil, fmt.Errorf("failed to resolve Ray Actor nodes: %w", err)
 	}
 
 	nodeIPs := make(map[string]string, len(nodes))
@@ -30,21 +31,12 @@ func (c *StaticNodeResourceClient) listEndpointActors(ctx context.Context) ([]En
 		}
 	}
 
-	ids := make([]string, 0, len(c.actorStates))
-
-	for id := range c.actorStates {
-		ids = append(ids, id)
-	}
-
-	sort.Strings(ids)
-
-	instances := make([]EndpointInstanceResource, 0, len(ids))
-	actorIDs := make([]string, 0, len(ids))
+	byActor := make(map[string]*EndpointInstanceResource, len(c.actorStates))
 	var failures []error
 
-	for _, id := range ids {
+	for _, id := range slices.Sorted(maps.Keys(c.actorStates)) {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 
 		actor, err := rayserve.ActorByID(c.dashboard, id)
@@ -73,10 +65,8 @@ func (c *StaticNodeResourceClient) listEndpointActors(ctx context.Context) ([]En
 			instance.MemoryGiB = &memory
 		}
 
-		instances = append(instances, instance)
-
-		actorIDs = append(actorIDs, id)
+		byActor[id] = &instance
 	}
 
-	return instances, actorIDs, errors.Join(failures...)
+	return byActor, errors.Join(failures...)
 }

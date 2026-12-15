@@ -239,21 +239,16 @@ func (c *K8sResourceClient) ListEndpointInstances(
 		return nil, fmt.Errorf("failed to list endpoint pods: %w", err)
 	}
 
-	pods := make([]resourceparser.KubernetesPodResourceContext, 0, len(podList.Items))
+	product := endpointAcceleratorProduct(endpoint)
+	instances := make([]EndpointInstanceResource, 0, len(podList.Items))
 
 	for _, pod := range podList.Items {
 		if pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
 			continue
 		}
 
-		pods = append(pods, kubernetesPodResourceContext(pod))
+		instances = append(instances, endpointInstanceFromPod(pod, product))
 	}
-
-	instances := endpointInstancesFromKubernetesPods(resourceparser.KubernetesEndpointResourceContext{
-		EndpointName: endpoint.Metadata.Name,
-		Namespace:    namespace,
-		Pods:         pods,
-	}, endpointAcceleratorProduct(endpoint))
 
 	if len(instances) == 0 {
 		return nil, nil
@@ -535,43 +530,34 @@ func kubernetesNeutreeAcceleratorResourcesFromAnnotations(
 	return buildKubernetesNeutreeAcceleratorResources(devices, usage, acceleratorType, product), true, nil
 }
 
-func endpointInstancesFromKubernetesPods(
-	input resourceparser.KubernetesEndpointResourceContext,
-	product string,
-) []EndpointInstanceResource {
-	instances := make([]EndpointInstanceResource, 0, len(input.Pods))
-
-	for _, pod := range input.Pods {
-		devices, err := parseKubernetesNeutreeEndpointAllocations(
-			pod.Annotations[resourceparser.NeutreeAcceleratorAllocationsAnnotation],
-			pod.NodeName,
-		)
-		if err != nil {
-			klog.Warningf("Skipping malformed Neutree accelerator allocation annotation for pod %s/%s: %v",
-				pod.Namespace, pod.Name, err)
-		}
-
-		if product != "" {
-			for i := range devices {
-				devices[i].Product = product
-			}
-		}
-
-		cpu := pod.Requests[corev1.ResourceCPU]
-		memory := pod.Requests[corev1.ResourceMemory]
-		cpuCores := cpu.AsApproximateFloat64()
-		memoryGiB := memory.AsApproximateFloat64() / BytesPerGiB
-		instances = append(instances, EndpointInstanceResource{
-			CPUCores:   &cpuCores,
-			MemoryGiB:  &memoryGiB,
-			InstanceID: pod.Name,
-			ReplicaID:  pod.Name,
-			NodeID:     pod.NodeName,
-			Devices:    devices,
-		})
+func endpointInstanceFromPod(pod corev1.Pod, product string) EndpointInstanceResource {
+	devices, err := parseKubernetesNeutreeEndpointAllocations(
+		pod.Annotations[resourceparser.NeutreeAcceleratorAllocationsAnnotation],
+		pod.Spec.NodeName,
+	)
+	if err != nil {
+		klog.Warningf("Skipping malformed Neutree accelerator allocation annotation for pod %s/%s: %v",
+			pod.Namespace, pod.Name, err)
 	}
 
-	return instances
+	if product != "" {
+		for i := range devices {
+			devices[i].Product = product
+		}
+	}
+
+	requests, _ := resourceutil.PodRequestsAndLimits(&pod)
+	cpuCores := requests.Cpu().AsApproximateFloat64()
+	memoryGiB := requests.Memory().AsApproximateFloat64() / BytesPerGiB
+
+	return EndpointInstanceResource{
+		CPUCores:   &cpuCores,
+		MemoryGiB:  &memoryGiB,
+		InstanceID: pod.Name,
+		ReplicaID:  pod.Name,
+		NodeID:     pod.Spec.NodeName,
+		Devices:    devices,
+	}
 }
 
 func parseKubernetesNeutreeEndpointAllocations(

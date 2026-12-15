@@ -3,6 +3,8 @@ package resource
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -96,23 +98,14 @@ func (c *StaticNodeResourceClient) ListEndpointInstances(
 		return nil, nil
 	}
 
-	instances, actorIDs, err := c.listEndpointActors(ctx)
-	if err != nil {
+	byActor, err := c.listEndpointActors(ctx)
+	if err != nil || len(byActor) == 0 {
 		return nil, err
-	}
-
-	if len(instances) == 0 {
-		return nil, nil
 	}
 
 	nodes, err := c.staticNodes(cluster)
 	if err != nil {
 		return nil, err
-	}
-
-	byActor := make(map[string]int, len(actorIDs))
-	for i, id := range actorIDs {
-		byActor[id] = i
 	}
 
 	product := endpointAcceleratorProduct(endpoint)
@@ -129,17 +122,23 @@ func (c *StaticNodeResourceClient) ListEndpointInstances(
 				continue
 			}
 
-			index, exists := byActor[allocation.RuntimeID]
-			if !exists || instances[index].NodeID != nodeID {
+			instance := byActor[allocation.RuntimeID]
+			if instance == nil || instance.NodeID != nodeID {
 				continue
 			}
 
 			devices := staticNodeEndpointAllocationDevices(allocation.Devices, nodeID, product)
-			instances[index].Devices = append(instances[index].Devices, devices...)
+			instance.Devices = append(instance.Devices, devices...)
 		}
 	}
 
-	c.populateEndpointStartupMemoryStats(ctx, endpoint, instances, actorIDs)
+	c.populateEndpointStartupMemoryStats(ctx, endpoint, byActor)
+
+	instances := make([]EndpointInstanceResource, 0, len(byActor))
+	for _, instance := range byActor {
+		instances = append(instances, *instance)
+	}
+
 	sortEndpointInstanceResources(instances)
 
 	return instances, nil
@@ -148,8 +147,7 @@ func (c *StaticNodeResourceClient) ListEndpointInstances(
 func (c *StaticNodeResourceClient) populateEndpointStartupMemoryStats(
 	ctx context.Context,
 	endpoint *v1.Endpoint,
-	instances []EndpointInstanceResource,
-	actorIDs []string,
+	byActor map[string]*EndpointInstanceResource,
 ) {
 	if c == nil || c.dashboard == nil || !isVLLMEndpoint(endpoint) {
 		return
@@ -162,24 +160,17 @@ func (c *StaticNodeResourceClient) populateEndpointStartupMemoryStats(
 	logCtx, cancel := context.WithTimeout(ctx, startupLogTimeout)
 	defer cancel()
 
-	for i := range instances {
-		if i >= len(actorIDs) {
-			break
-		}
+	for _, actorID := range slices.Sorted(maps.Keys(byActor)) {
+		instance := byActor[actorID]
 
-		actorID := actorIDs[i]
-		if actorID == "" {
-			continue
-		}
-
-		key := replicaAllocationKey(instances[i].ReplicaID, instances[i].InstanceID)
+		key := replicaAllocationKey(instance.ReplicaID, instance.InstanceID)
 		if prev, exists := prevByKey[key]; exists && prev.ContainerID == actorID {
-			applyCachedStartupMemory(&instances[i], prev, blocksOverride)
+			applyCachedStartupMemory(instance, prev, blocksOverride)
 
 			continue
 		}
 
-		if !isRunningActor(c.actorStates, actorID) || logCtx.Err() != nil {
+		if c.actorStates[actorID] != dashboard.ApplicationStatusRunning || logCtx.Err() != nil {
 			continue
 		}
 
@@ -194,9 +185,9 @@ func (c *StaticNodeResourceClient) populateEndpointStartupMemoryStats(
 
 		// A successful read completes collection for this running actor, even without matching logs.
 
-		instances[i].ContainerID = actorID
-		instances[i].ModelWeightsMiB = weightsMiB
-		instances[i].KVCacheCapacityMiB = kvCacheMiB
+		instance.ContainerID = actorID
+		instance.ModelWeightsMiB = weightsMiB
+		instance.KVCacheCapacityMiB = kvCacheMiB
 	}
 }
 
@@ -221,10 +212,6 @@ func (c *StaticNodeResourceClient) readActorStartupMemoryMiB(
 	weightsMiB, kvCacheMiB := parseVLLMStartupMemoryMiB(logs.String())
 
 	return weightsMiB, kvCacheMiB, true
-}
-
-func isRunningActor(actorStates map[string]string, actorID string) bool {
-	return actorStates[actorID] == dashboard.ApplicationStatusRunning
 }
 
 func isVLLMEndpoint(endpoint *v1.Endpoint) bool {
