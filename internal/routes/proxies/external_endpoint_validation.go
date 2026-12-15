@@ -170,6 +170,10 @@ func validateExternalEndpointSpec(
 		return validationErr
 	}
 
+	if validationErr := validateExternalEndpointModelRoutes(spec["model_routes"]); validationErr != nil {
+		return validationErr
+	}
+
 	upstreamsRaw, ok := spec["upstreams"]
 	if !ok || isJSONNull(upstreamsRaw) {
 		return nil
@@ -256,6 +260,25 @@ func validateExternalEndpointTimeout(raw json.RawMessage) *validationError {
 	value, err := strconv.ParseInt(string(bytes.TrimSpace(raw)), 10, 64)
 	if err != nil || value < 1 || value > v1.MaxExternalEndpointTimeoutMs {
 		return invalidExternalEndpointTimeoutError()
+	}
+
+	return nil
+}
+
+func validateExternalEndpointModelRoutes(raw json.RawMessage) *validationError {
+	if raw == nil || isJSONNull(raw) {
+		return nil
+	}
+
+	var routes []v1.ExternalEndpointModelRoute
+	if err := json.Unmarshal(raw, &routes); err != nil {
+		return invalidExternalEndpointPayloadError(err.Error())
+	}
+
+	for i := range routes {
+		if err := v1.ValidateModelDefaultParameters(routes[i].DefaultParameters); err != nil {
+			return invalidExternalEndpointPayloadError(fmt.Sprintf("spec.model_routes[%d].default_parameters: %v", i, err))
+		}
 	}
 
 	return nil

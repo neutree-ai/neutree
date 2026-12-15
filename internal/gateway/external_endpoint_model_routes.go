@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -14,6 +15,7 @@ type compiledExternalEndpoint struct {
 	endpoint       *v1.ExternalEndpoint
 	kongRoutes     []map[string]interface{}
 	modelProtocols map[string][]string
+	modelDefaults  map[string]map[string]json.RawMessage
 }
 
 // compileExternalEndpointModelRoutes resolves the provider references in the
@@ -57,6 +59,7 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 	routes := make([]map[string]interface{}, 0, len(modelRoutes))
 
 	modelProtocols := make(map[string][]string)
+	var modelDefaults map[string]map[string]json.RawMessage
 
 	for _, route := range modelRoutes {
 		if route.Model == "" {
@@ -143,6 +146,10 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 			modelProtocols[route.Model] = ids
 		}
 
+		if err := addModelRouteDefaults(route, &modelDefaults); err != nil {
+			return nil, err
+		}
+
 		routes = append(routes, map[string]interface{}{
 			"model":                route.Model,
 			"retryable_conditions": route.RetryableConditions,
@@ -151,7 +158,30 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 		})
 	}
 
-	return &compiledExternalEndpoint{endpoint: ee, kongRoutes: routes, modelProtocols: modelProtocols}, nil
+	return &compiledExternalEndpoint{
+		endpoint:       ee,
+		kongRoutes:     routes,
+		modelProtocols: modelProtocols,
+		modelDefaults:  modelDefaults,
+	}, nil
+}
+
+func addModelRouteDefaults(route v1.ExternalEndpointModelRoute, dest *map[string]map[string]json.RawMessage) error {
+	if len(route.DefaultParameters) == 0 {
+		return nil
+	}
+
+	if err := v1.ValidateModelDefaultParameters(route.DefaultParameters); err != nil {
+		return fmt.Errorf("model route %q default_parameters: %w", route.Model, err)
+	}
+
+	if *dest == nil {
+		*dest = make(map[string]map[string]json.RawMessage)
+	}
+
+	(*dest)[route.Model] = route.DefaultParameters
+
+	return nil
 }
 
 // Kong may pick any ready, positive-weight target, including a lower-priority
