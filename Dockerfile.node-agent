@@ -1,6 +1,6 @@
 ARG ARCH
 
-FROM --platform=linux/${ARCH} golang:1.23 as builder
+FROM --platform=linux/${ARCH} golang:1.26.12 as builder
 WORKDIR /workspace
 
 ARG ARCH

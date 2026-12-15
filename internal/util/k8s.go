@@ -2,20 +2,27 @@ package util
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/pkg/errors"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const ResourceSkipPatchAnnotation = "neutree.ai/skip-patch"
 
 func CreateOrPatch(ctx context.Context, obj client.Object, ctrClient client.Client) error {
-	err := ctrClient.Patch(ctx, obj, client.Apply, client.ForceOwnership, client.FieldOwner("neutree-controller"))
+	data, err := json.Marshal(obj)
 	if err != nil {
+		return errors.Wrap(err, "failed to marshal object for apply")
+	}
+
+	patch := client.RawPatch(types.ApplyPatchType, data)
+	if err := ctrClient.Patch(ctx, obj, patch, client.ForceOwnership, client.FieldOwner("neutree-controller")); err != nil {
 		return errors.Wrap(err, "failed to apply object")
 	}
 

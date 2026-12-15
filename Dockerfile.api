@@ -35,7 +35,7 @@ COPY . .
 RUN yarn build
 
 # Build the api binary
-FROM golang:1.23 as go-builder
+FROM golang:1.26.12 as go-builder
 WORKDIR /workspace
 
 # Copy the Go Modules manifests

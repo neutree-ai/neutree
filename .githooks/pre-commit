@@ -77,10 +77,7 @@ echo "[6/7] golangci-lint (full)..."
 CHANGED_GO=$(git diff --cached --name-only --diff-filter=ACMR -- '*.go' || true)
 CHANGED_LINT_GO=$(echo "$CHANGED_GO" | grep -Ev '(^|/)mock_[^/]*\.go$|_test\.go$' | grep -v '/mocks/' || true)
 if [ -n "$CHANGED_LINT_GO" ]; then
-  if [ ! -x ./bin/golangci-lint ]; then
-    echo "   installing ./bin/golangci-lint..."
-    make golangci-lint
-  fi
+  make golangci-lint
 
   if ! env GOOS=linux CGO_ENABLED=1 ./bin/golangci-lint run; then
     echo "   ✅ FIX: see contributing/coding-standards.md#lint-error-cheatsheet"
