@@ -84,7 +84,7 @@ func TestModelSource(t *testing.T) {
 			mapping = append(mapping, "'"+m+"', 'upstream-model'")
 		}
 
-		upstream := "ROW('https://upstream.example.com')::api.external_endpoint_upstream_spec, " +
+		upstream := "ROW('https://upstream.example.com', NULL)::api.external_endpoint_upstream_spec, " +
 			"ROW('bearer', 'cred')::api.external_endpoint_auth_spec"
 		ref := "NULL"
 
