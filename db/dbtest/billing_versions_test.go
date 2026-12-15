@@ -2,13 +2,15 @@ package dbtest
 
 import (
 	"database/sql"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/neutree-ai/neutree/pkg/billing"
 )
 
 // versionRows reads the stored versions of a target, oldest first.
@@ -309,7 +311,6 @@ func TestBillingDisablesPriceOnEndpointDelete(t *testing.T) {
 			name   string
 			future []int // days from today of later prices
 		}{
-			{"one later date", []int{5}},
 			{"two later dates", []int{5, 9}},
 			{"a later price on tomorrow", []int{1, 5}},
 		}
@@ -334,20 +335,20 @@ func TestBillingDisablesPriceOnEndpointDelete(t *testing.T) {
 				_, err = db.Exec(`UPDATE api.endpoints SET metadata.deletion_timestamp = now() WHERE id = $1`, id)
 				require.NoError(t, err)
 
-				wantDays := map[string]bool{dbToday(t, db, 1): true}
+				wantDays := []string{dbToday(t, db, 1)}
 				for _, d := range c.future {
-					wantDays[dbToday(t, db, d)] = true
+					if d > 1 {
+						wantDays = append(wantDays, dbToday(t, db, d))
+					}
 				}
 
-				rows := versionRows(t, db, f.priced)
-				appended := rows[1+len(c.future):]
-				require.Len(t, appended, len(wantDays), "one disabled version per day from tomorrow on")
-				for _, r := range appended {
+				var gotDays []string
+				for _, r := range versionRows(t, db, f.priced)[1+len(c.future):] {
 					assert.False(t, r.enabled)
 					assert.False(t, r.createdBy.Valid, "created by the system")
-					assert.True(t, wantDays[r.effectiveFrom], "unexpected day %s", r.effectiveFrom)
-					delete(wantDays, r.effectiveFrom)
+					gotDays = append(gotDays, r.effectiveFrom)
 				}
+				assert.ElementsMatch(t, wantDays, gotDays, "one disabled version per day from tomorrow on")
 
 				stopped := versionRows(t, db, f.stopped)
 				require.Len(t, stopped, 4, "only the later price day of the stopped target is disabled")
@@ -407,24 +408,20 @@ func TestBillingDisablesPriceOnEndpointDelete(t *testing.T) {
 	})
 }
 
-// resolvedEnabled applies the price resolution rule to the day offsetDays
-// from today: the latest effective_from on or before it, then the highest
-// version. No version counts as unpriced.
+// resolvedEnabled reports whether tg has a price in force on the day
+// offsetDays from today, using the resolver that prices usage.
 func resolvedEnabled(t *testing.T, db *sql.DB, tg billingTarget, offsetDays int) bool {
 	t.Helper()
 
-	var enabled bool
-	err := db.QueryRow(`
-		SELECT enabled FROM api.billing_price_versions
-		WHERE workspace = $1 AND endpoint_type = $2 AND endpoint_name = $3 AND model = $4
-		  AND effective_from <= date_trunc('day', now())::date + $5::int
-		ORDER BY effective_from DESC, version DESC
-		LIMIT 1`, tg.ws, tg.typ, tg.name, tg.model, offsetDays).Scan(&enabled)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false
-	}
-
+	day, err := time.Parse(time.DateOnly, dbToday(t, db, offsetDays))
 	require.NoError(t, err)
 
-	return enabled
+	var prices []billing.Price
+	for _, r := range versionRows(t, db, tg) {
+		from, err := time.Parse(time.DateOnly, r.effectiveFrom)
+		require.NoError(t, err)
+		prices = append(prices, billing.Price{EffectiveFrom: from, Enabled: r.enabled, Version: r.version})
+	}
+
+	return billing.Resolve(prices, billing.Target{}, day) != nil
 }

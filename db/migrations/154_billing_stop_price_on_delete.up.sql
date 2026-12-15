@@ -1,10 +1,6 @@
--- A deleted endpoint is unpriced from the day after its deletion, also over
--- versions dated later than that day. Each day a version may start on from
--- tomorrow onward (tomorrow itself and every later effective_from of the
--- target) gets a disabled version unless that day already resolves to a
--- disabled one. A target that already resolves to disabled on all those days
--- gets nothing, so the second of the soft-delete and hard-delete events is a
--- no-op.
+-- A deleted endpoint is unpriced from tomorrow on, also over later-dated
+-- versions. Appending only on days that still resolve to enabled makes the
+-- second delete event (soft, then hard) a no-op.
 CREATE OR REPLACE FUNCTION api.billing_disable_deleted_endpoint()
 RETURNS TRIGGER
 LANGUAGE plpgsql
