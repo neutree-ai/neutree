@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/kong/go-kong/kong"
@@ -77,4 +78,37 @@ func TestKongPublishesRouteDeltas(t *testing.T) {
 	require.NoError(t, k.DeleteExternalEndpoint(ee))
 	require.NoError(t, k.DeleteEndpoint(ep))
 	require.Equal(t, []event.Event{state.RouteDeleteEvent(key), state.RouteDeleteEvent(epKey)}, writer.events[2:])
+}
+
+func TestKongPublishesRouteModelDefaults(t *testing.T) {
+	var pushed kong.Configuration
+	server := fakeKongForExternalEndpoint(t, &pushed)
+	defer server.Close()
+	client, err := kong.NewClient(pointy.String(server.URL), server.Client())
+	require.NoError(t, err)
+
+	writer := &recordingDeltas{}
+	k := &Kong{kongClient: client, deltas: writer}
+	ee := testExternalEndpoint(externalUpstream("https://api.example.com/v1", map[string]string{"alias": "engine"}))
+	ee.Spec.Upstreams[0].Name = "provider-1"
+	ee.Spec.ModelRoutes = []v1.ExternalEndpointModelRoute{{
+		Model:   "alias",
+		Targets: []v1.ExternalEndpointModelRouteTarget{{Upstream: "provider-1", UpstreamModel: "engine"}},
+		DefaultParameters: map[string]json.RawMessage{
+			"temperature":      json.RawMessage(`0.7`),
+			"reasoning_effort": json.RawMessage(`"medium"`),
+		},
+	}}
+
+	_, err = k.SyncExternalEndpoint(ee)
+	require.NoError(t, err)
+	require.Equal(t, []event.Event{state.RouteUpsertEvent(getExternalEndpointRoutePath(ee), state.Route{
+		ModelProtocols: map[string][]string{"alias": {v1.ProtocolOpenAIChat}},
+		ModelDefaults: map[string]map[string]json.RawMessage{
+			"alias": {
+				"temperature":      json.RawMessage(`0.7`),
+				"reasoning_effort": json.RawMessage(`"medium"`),
+			},
+		},
+	})}, writer.events)
 }
