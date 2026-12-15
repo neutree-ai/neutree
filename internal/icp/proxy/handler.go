@@ -161,6 +161,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		readAffinity(out.Header, &x.Signals)
 	}
 
+	if s.Options.Direct() {
+		x.APIKey = x.Config.LookupAPIKey(directCredential(out))
+		out.Header.Del("Authorization")
+		out.Header.Del("X-Api-Key")
+
+		x.AuditRequired = true
+	}
+
 	cleanHop(out.Header)
 	cleanInternal(out.Header)
 
@@ -190,25 +198,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Scrub before plugin factories run, but let completion hooks observe a rejected query.
+	var queryErr error
+
+	out.URL.RawQuery, queryErr = scrubQuery(out.URL.RawQuery)
+	out.RequestURI = out.URL.RequestURI()
+
 	if err := x.initHooks(s.Plugins); err != nil {
 		x.fail(w, err)
 		return
 	}
-	var err error
 
-	out.URL.RawQuery, err = scrubQuery(out.URL.RawQuery)
-	if err != nil {
-		x.fail(w, bad(err))
+	if queryErr != nil {
+		x.fail(w, bad(queryErr))
 		return
 	}
 
-	for _, h := range x.hooks {
-		if hook, ok := h.(IngressHook); ok {
-			if err := hook.OnIngress(&x.RequestContext); err != nil {
-				x.fail(w, err)
-				return
-			}
-		}
+	if err := x.runIngress(); err != nil {
+		x.fail(w, err)
+		return
 	}
 
 	if s.Options.Mode == Cluster {
@@ -316,13 +324,8 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 	var view state.RuntimeView
 	passthrough := false
 
-	route, known := x.Config.Routes[routeKey]
+	route := x.Config.Routes[routeKey]
 	direct := s.Options.Direct()
-
-	if direct && (!known || routeKey == "") {
-		x.fail(w, &HTTPError{Status: 404, Code: "not_found", Message: "unknown inference route"})
-		return
-	}
 
 	if s.Options.Mode == Cluster {
 		view = s.Runtime.View(x.Signals.Endpoint, time.Now())

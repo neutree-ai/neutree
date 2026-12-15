@@ -2,6 +2,8 @@ FROM golang:1.23 AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/neutree-gateway ./cmd/neutree-gateway
+COPY api/v1 ./api/v1
+COPY pkg/scheme ./pkg/scheme
 COPY internal/icp ./internal/icp
 RUN CGO_ENABLED=0 go build -trimpath -o /neutree-gateway ./cmd/neutree-gateway
 

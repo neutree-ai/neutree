@@ -10,7 +10,7 @@ import (
 	"github.com/kong/go-kong/kong"
 	"github.com/pkg/errors"
 
-	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -35,25 +35,12 @@ func IsNeutreeACLGroup(group string) bool {
 // calling its model are granted apart.
 const permissionModelInvoke = "model:invoke"
 
-func (k *Kong) desiredAPIKeyACLGroups(apiKey *v1.ApiKey) ([]string, error) {
-	if apiKey == nil || apiKey.Metadata == nil || apiKey.Metadata.Workspace == "" || apiKey.OwnerID() == "" {
+func (k *Kong) desiredAPIKeyACLGroups(policy *state.APIKey) ([]string, error) {
+	if !policy.CanInvoke {
 		return nil, nil
 	}
 
-	workspace := apiKey.Metadata.Workspace
-
-	// The owner is a user or a ServiceAccount; both are decided by their own
-	// role assignments.
-	canInvoke, err := k.hasGatewayPermission(apiKey.OwnerID(), workspace, permissionModelInvoke)
-	if err != nil {
-		return nil, err
-	}
-
-	if !canInvoke {
-		return []string{}, nil
-	}
-
-	return k.workspaceACLGroups(workspace)
+	return k.workspaceACLGroups(policy.Workspace)
 }
 
 // workspaceACLGroups are the ACL groups of every live endpoint and external
@@ -75,9 +62,9 @@ func (k *Kong) workspaceACLGroups(workspace string) ([]string, error) {
 	return groups, nil
 }
 
-func (k *Kong) hasGatewayPermission(userID, workspace, permission string) (bool, error) {
+func hasGatewayPermission(store storage.Storage, userID, workspace, permission string) (bool, error) {
 	var result bool
-	err := k.storage.CallDatabaseFunction("has_permission", map[string]interface{}{
+	err := store.CallDatabaseFunction("has_permission", map[string]interface{}{
 		"user_uuid":           userID,
 		"required_permission": permission,
 		"workspace":           workspace,

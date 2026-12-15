@@ -33,11 +33,20 @@ func (g *icpGateway) Close() error                  { return g.writer.Close() }
 func (*icpGateway) Init() error                     { return nil }
 func (*icpGateway) SyncCluster(*v1.Cluster) error   { return nil }
 func (*icpGateway) DeleteCluster(*v1.Cluster) error { return nil }
-func (*icpGateway) SyncAPIKey(*v1.ApiKey) error {
-	return errors.New("direct gateway API key synchronization is not supported")
+func (g *icpGateway) SyncAPIKey(apiKey *v1.ApiKey) error {
+	policy, err := compileAPIKey(g.store, apiKey)
+	if err != nil {
+		return err
+	}
+
+	return publishAPIKey(g.writer, apiKey.ID, policy)
 }
-func (*icpGateway) DeleteAPIKey(*v1.ApiKey) error {
-	return errors.New("direct gateway API key synchronization is not supported")
+func (g *icpGateway) DeleteAPIKey(apiKey *v1.ApiKey) error {
+	if apiKey == nil || apiKey.ID == "" {
+		return errors.New("api key id is required")
+	}
+
+	return publishAPIKey(g.writer, apiKey.ID, nil)
 }
 func (g *icpGateway) GetEndpointServeUrl(ep *v1.Endpoint) (string, error) {
 	return g.proxyURL + getEndpointRoutePath(ep), nil

@@ -264,6 +264,13 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 	var reader io.Reader = body
 
 	switch {
+	case x.IsDirectModelList() && resp.StatusCode/100 == 2:
+		b, err := x.filterModelList(resp, body)
+		if err != nil {
+			return err
+		}
+
+		return deliver(b, false)
 	case stream:
 		resp.Header.Del("Content-Length")
 
@@ -308,25 +315,29 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 
 		return deliver(protocol.UpstreamErrorEnvelope(x.Wire, resp.StatusCode, b, x.clientCodec == nil), false)
 	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode == 200:
-		if len(x.responseHooks) > 0 {
-			a.CanRetry = false
-		}
-
-		decode, encode := x.responseCodecs(len(x.responseHooks) > 0, s.Codecs[x.Wire])
-		b, err := x.jsonResponse(body, decode, encode)
-
-		if err == nil {
-			if encode != nil {
-				resp.Header.Del("Content-Length")
-			}
-
-			err = deliver(b, false)
-		}
-
-		return err
+		return s.relayJSON(x, a, resp, body, deliver)
 	}
 
 	return copyBody(reader, commit, deliver)
+}
+
+func (s *Server) relayJSON(x *exchange, a *Attempt, resp *http.Response, body io.Reader, deliver func([]byte, bool) error) error {
+	if len(x.responseHooks) > 0 {
+		a.CanRetry = false
+	}
+
+	decode, encode := x.responseCodecs(len(x.responseHooks) > 0, s.Codecs[x.Wire])
+	b, err := x.jsonResponse(body, decode, encode)
+
+	if err == nil {
+		if encode != nil {
+			resp.Header.Del("Content-Length")
+		}
+
+		err = deliver(b, false)
+	}
+
+	return err
 }
 
 // openStreamHooks gives stream plugins one chance to acquire request-scoped resources.

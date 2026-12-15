@@ -13,6 +13,8 @@ func TestRecordRoundTrip(t *testing.T) {
 	for _, e := range []event.Event{
 		state.RouteUpsertEvent("ee", state.Route{ModelProtocols: map[string][]string{"model": {"openai.responses", "openai.chat"}}}),
 		state.RouteDeleteEvent("ee"),
+		state.APIKeyUpsertEvent("k", state.APIKey{ID: "k", SecretHash: state.HashSecret("secret"), AllowedModels: []state.AllowedModel{}}),
+		state.APIKeyDeleteEvent("k"),
 	} {
 		r, err := FromEvent(e)
 		require.NoError(t, err)
@@ -25,8 +27,13 @@ func TestRecordRoundTrip(t *testing.T) {
 }
 
 func TestInvalidRecord(t *testing.T) {
-	_, err := FromEvent(state.ConfigReplaceEvent(state.ConfigSnapshot{}))
-	require.Error(t, err)
+	for _, e := range []event.Event{
+		state.ConfigReplaceEvent(state.ConfigSnapshot{}),
+		state.APIKeyUpsertEvent("k", state.APIKey{ID: "k", SecretHash: "unhashed"}),
+	} {
+		_, err := FromEvent(e)
+		require.Error(t, err)
+	}
 	for _, r := range []Record{
 		{Resource: "route", Op: "unknown"},
 		{Resource: "route", Op: "upsert", Payload: []byte("null")},

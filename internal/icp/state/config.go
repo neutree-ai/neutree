@@ -128,6 +128,8 @@ func (r Route) ValidateProtocols() error {
 }
 
 type ConfigSnapshot struct {
+	APIKeys  map[string]APIKey `json:"api_keys,omitempty"`
+	byHash   map[string]*APIKey
 	Kong     string                 `json:"kong"`
 	Routes   map[string]Route       `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
 	Policies map[string]PolicyChain `json:"policies,omitempty"`
@@ -197,6 +199,8 @@ func validBackendURL(raw string) bool {
 // Clone copies the configuration maps so a source can fold deltas into a private snapshot.
 func (c ConfigSnapshot) Clone() ConfigSnapshot {
 	c.Routes = maps.Clone(c.Routes)
+	c.APIKeys = maps.Clone(c.APIKeys)
+
 	if c.Policies != nil {
 		c.Policies = maps.Clone(c.Policies)
 		for key, policy := range c.Policies {
@@ -231,6 +235,22 @@ func (c *ConfigSnapshot) Fold(e event.Event) error {
 		}
 
 		c.Routes[e.Key] = route
+	case APIKeyUpsert, APIKeyDelete:
+		if c.APIKeys == nil {
+			c.APIKeys = make(map[string]APIKey)
+		}
+
+		if e.Kind == APIKeyDelete {
+			delete(c.APIKeys, e.Key)
+			return nil
+		}
+
+		key, ok := e.Value.(APIKey)
+		if !ok {
+			return errors.New("expected API key")
+		}
+
+		c.APIKeys[e.Key] = key
 	case PolicyUpsert, PolicyDelete:
 		if c.Policies == nil {
 			c.Policies = make(map[string]PolicyChain)
@@ -307,9 +327,25 @@ func (s *Store) Apply(e event.Event) error {
 			return errors.New("missing initial config")
 		}
 
-		next = cur.Clone()
+		// Published snapshots are immutable. Copy only the map Fold will change.
+		next = *cur
+
+		switch e.Kind {
+		case RouteUpsert, RouteDelete:
+			next.Routes = maps.Clone(cur.Routes)
+		case PolicyUpsert, PolicyDelete:
+			next.Policies = maps.Clone(cur.Policies)
+		case APIKeyUpsert, APIKeyDelete:
+			next.APIKeys = maps.Clone(cur.APIKeys)
+		}
 
 		if err := next.Fold(e); err != nil {
+			return err
+		}
+	}
+
+	if e.Kind == ConfigReplace || e.Kind == APIKeyUpsert || e.Kind == APIKeyDelete {
+		if err := next.indexKeys(); err != nil {
 			return err
 		}
 	}

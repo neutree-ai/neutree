@@ -46,7 +46,7 @@ func TestEffectiveModelRules(t *testing.T) {
 	t.Run("a key without owner or workspace keeps its own list", func(t *testing.T) {
 		k := &Kong{storage: storagemocks.NewMockStorage(t)}
 
-		got, err := k.effectiveModelRules(&v1.ApiKey{ID: "k", Spec: &v1.ApiKeySpec{Limits: &v1.ApiKeyLimits{AllowedModels: own}}})
+		got, err := effectiveModelRules(k.storage, &v1.ApiKey{ID: "k", Spec: &v1.ApiKeySpec{Limits: &v1.ApiKeyLimits{AllowedModels: own}}})
 		require.NoError(t, err)
 		assert.Equal(t, modelRules{Allowed: own}, got)
 	})
@@ -73,7 +73,7 @@ func TestEffectiveModelRules(t *testing.T) {
 			s := storagemocks.NewMockStorage(t)
 			expectModelRules(s, c.own, c.body, nil)
 
-			got, err := (&Kong{storage: s}).effectiveModelRules(groupPolicyKey(c.own))
+			got, err := effectiveModelRules(s, groupPolicyKey(c.own))
 			require.NoError(t, err)
 			assert.Equal(t, c.want, got)
 		})
@@ -85,7 +85,7 @@ func TestEffectiveModelRules(t *testing.T) {
 			s := storagemocks.NewMockStorage(t)
 			expectModelRules(s, nil, body, nil)
 
-			_, err := (&Kong{storage: s}).effectiveModelRules(groupPolicyKey(nil))
+			_, err := effectiveModelRules(s, groupPolicyKey(nil))
 			assert.Error(t, err)
 		})
 	}
@@ -174,7 +174,7 @@ func TestEffectiveModelRulesServiceAccountKey(t *testing.T) {
 		_ = json.Unmarshal([]byte(`{"allowed_models":[{"model":"a"}],"denied_models":["b"],"group_token_pool":true}`), args.Get(2))
 	}).Return(nil).Once()
 
-	got, err := (&Kong{storage: s}).effectiveModelRules(&v1.ApiKey{
+	got, err := effectiveModelRules(s, &v1.ApiKey{
 		ID:               "sa-key",
 		ServiceAccountID: "sa-1",
 		Metadata:         &v1.Metadata{Workspace: "workspace-a"},

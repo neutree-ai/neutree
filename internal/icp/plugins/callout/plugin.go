@@ -45,6 +45,10 @@ func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, rc *proxy.RequestCont
 					continue
 				}
 
+				if stage == state.StageRequest && rc.IsDirectModelList() && item.Input == state.InputConversation {
+					continue
+				}
+
 				id := scope + "/" + item.ID
 				// Keep a stage adapter on invalid deployment configuration so fail_mode is
 				// applied and audited at that stage. An absent client can never dial.

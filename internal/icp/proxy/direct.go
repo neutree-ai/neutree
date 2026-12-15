@@ -76,14 +76,13 @@ func (l *targetLeases) pick(route string, model state.ModelRoute, tried map[targ
 }
 
 func (s *Server) forwardDirect(w http.ResponseWriter, out *http.Request, x *exchange, key, suffix string, r state.Route) error {
-	list := strings.TrimSuffix(suffix, "/")
-	models := out.Method == http.MethodGet && (list == modelsPath || list == anthropicModelsPath)
+	models := x.IsDirectModelList()
 	var policy *state.ModelRoute
 
 	if r.EndpointType == "external" {
 		if models {
 			x.Status = http.StatusOK
-			return writeModelList(w, r.ModelRoutes, list == anthropicModelsPath)
+			return writeModelList(w, r, x.APIKey, strings.TrimSuffix(suffix, "/") == anthropicModelsPath)
 		}
 
 		for i := range r.ModelRoutes {
@@ -101,6 +100,14 @@ func (s *Server) forwardDirect(w http.ResponseWriter, out *http.Request, x *exch
 	}
 
 	if models {
+		// The IE list is personalized here; fetch the whole page even when
+		// the client cached a previous policy's representation.
+		for _, h := range []string{"Range", "If-Range", "If-Modified-Since", "If-None-Match"} {
+			out.Header.Del(h)
+		}
+
+		out.Header.Set("Accept-Encoding", "identity")
+
 		suffix = modelsPath
 	}
 

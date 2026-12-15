@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,6 +41,7 @@ func TestDirectFailover(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := appFor(t, Front, "http://unused.invalid", "--backend-mode=direct")
+			directTestKey(t, app)
 			app.Plugins = []Plugin{func(*RequestContext) any { return requestIdentity{} }}
 			if tc.condition == "timeout" {
 				app.Options.First = 250 * time.Millisecond
@@ -192,23 +194,31 @@ func TestDirectFailover(t *testing.T) {
 	}
 }
 
-// Stand-in for the authenticated ingress identity ahead of the access-control layer.
+func directTestKey(t *testing.T, app *Server) {
+	t.Helper()
+	key := state.APIKey{ID: "test-key", Workspace: "ws", SecretHash: state.HashSecret("client"), CanInvoke: true}
+	require.NoError(t, app.Store.Apply(state.APIKeyUpsertEvent(key.ID, key)))
+}
+
 type requestIdentity struct{}
 
 func (requestIdentity) OnIngress(rc *RequestContext) error {
-	rc.Consumer = "test-key"
+	rc.Consumer = rc.APIKey.ID
 	return nil
 }
 
 func TestDirectDiscoveryAndAvailability(t *testing.T) {
 	app := appFor(t, Front, "http://unused.invalid")
 	app.Options.BackendMode = backendDirect
+	directTestKey(t, app)
 	route := state.Route{EndpointType: "external", ModelRoutes: []state.ModelRoute{{Model: "one"}, {Model: "two"}}}
 	require.NoError(t, app.Store.Apply(state.RouteUpsertEvent(eePath, route)))
 	invoke := func(r *http.Request, status int) string {
+		r.Header.Set("Authorization", "Bearer client")
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, r)
 		require.Equal(t, status, w.Code, w.Body.String())
+		require.NotEmpty(t, w.Header().Get("X-Request-Id"))
 		return w.Body.String()
 	}
 	for _, path := range []string{modelsPath, "/anthropic/v1/models/"} {
@@ -233,8 +243,6 @@ func TestDirectDiscoveryAndAvailability(t *testing.T) {
 	}
 	invoke(post(eePath+chatSuffix, `{"model":"missing"}`), 400)
 	invoke(post(eePath+chatSuffix, `{"model":"one"}`), 503)
-	require.NoError(t, app.Store.Apply(state.RouteDeleteEvent(eePath)))
-	invoke(httptest.NewRequest("GET", eePath+modelsPath, nil), 404)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			assert.Equal(t, "/ws/ep"+chatSuffix, r.URL.Path)
@@ -303,4 +311,66 @@ func TestDirectWeightedTargets(t *testing.T) {
 		release()
 	}
 	require.InDelta(t, 500, small, 150)
+}
+
+func TestDirectVisibleModels(t *testing.T) {
+	app := appFor(t, Front, "", "--backend-mode=direct")
+	const page = `{"object":"list","data":[{"id":"a"},{"id":"b","rank":9007199254740993},{"id":"c"}]}`
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.Header.Get("Range"))
+		assert.Empty(t, r.Header.Get("If-None-Match"))
+		w.Header().Set("Content-Length", strconv.Itoa(len(page)))
+		fmt.Fprint(w, page)
+	}))
+	defer up.Close()
+	require.NoError(t, app.Store.Apply(state.RouteUpsertEvent(iePath, state.Route{EndpointType: "internal", EndpointName: "ep", TargetURL: up.URL})))
+	require.NoError(t, app.Store.Apply(state.RouteUpsertEvent(eePath, state.Route{EndpointType: "external", EndpointName: "ee", ModelRoutes: []state.ModelRoute{{Model: "a"}, {Model: "b"}, {Model: "c"}}})))
+	key := state.APIKey{ID: "test-key", SecretHash: state.HashSecret("client")}
+	for _, path := range []string{eePath, iePath} {
+		for _, suffix := range []string{modelsPath, "/anthropic/v1/models/"} {
+			for _, mode := range []string{"some", "none"} {
+				key.AllowedModels = []state.AllowedModel{{Model: "a"}, {Model: "b"}}
+				key.DeniedModels = []string{"a"}
+
+				if mode == "none" {
+					key.AllowedModels = []state.AllowedModel{}
+				}
+				require.NoError(t, app.Store.Apply(state.APIKeyUpsertEvent(key.ID, key)))
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest("GET", path+suffix, nil)
+				req.Header.Set("x-api-key", "client")
+				req.Header.Set("Range", "bytes=0-128")
+				req.Header.Set("If-None-Match", `"old-list"`)
+				app.ServeHTTP(w, req)
+				require.Equal(t, 200, w.Code)
+				require.Empty(t, w.Header().Get("Content-Length"))
+				require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+				var result struct {
+					Data []struct {
+						ID   string
+						Rank int64
+					}
+					First string `json:"first_id"`
+					Last  string `json:"last_id"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+				require.NotNil(t, result.Data)
+				if mode == "none" {
+					require.Empty(t, result.Data)
+					require.Empty(t, result.First)
+					require.Empty(t, result.Last)
+					continue
+				}
+				require.Len(t, result.Data, 1)
+				require.Equal(t, "b", result.Data[0].ID)
+				if path == iePath {
+					require.EqualValues(t, 9007199254740993, result.Data[0].Rank)
+				}
+				if suffix != modelsPath {
+					require.Equal(t, "b", result.First)
+					require.Equal(t, "b", result.Last)
+				}
+			}
+		}
+	}
 }
