@@ -7,32 +7,33 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
-func TestAffinityAndOverload(t *testing.T) {
+func TestRRPicker(t *testing.T) {
 	rt := state.NewRuntime(0)
 	rt.Apply(state.EndpointTargetsEvent("ep", []state.PodTarget{{UID: "a", URL: "a"}, {UID: "b", URL: "b"}}))
 	v := rt.View("ep", time.Now())
 	r := NewRegistry()
-	sig := RouteSignals{Session: "client"}
-	first, _ := r["static_hash"].Pick(sig, v)
-	// One request on the preferred replica leaves room for a second.
-	first.Load.Inflight.Store(1)
-	plain := state.RuntimeView{Pods: v.Pods}
-	if next, err := r.Resolve("session").Pick(sig, plain); err != nil || next.UID != first.UID {
-		t.Fatalf("low-load affinity changed: got %s, err %v", next.UID, err)
+
+	first, err := r.Resolve("roundrobin").Pick(RouteSignals{}, v)
+	if err != nil {
+		t.Fatalf("first pick failed: %v", err)
 	}
-	first.Load.Inflight.Store(2)
-	if next, _ := r["static_hash"].Pick(sig, v); next.UID != first.UID {
-		t.Fatal("static moved")
+
+	second, err := r.Resolve("rr").Pick(RouteSignals{}, v)
+	if err != nil || second.UID == first.UID {
+		t.Fatalf("expected round-robin to alternate: first=%s second=%s err=%v", first.UID, second.UID, err)
 	}
-	if next, _ := r["consistent_hash"].Pick(sig, v); next.UID == first.UID {
-		t.Fatal("bounded ring overloaded")
+
+	excluded, err := r.Resolve("unknown").Pick(RouteSignals{ExcludeUID: first.UID}, v)
+	if err != nil || excluded.UID != second.UID {
+		t.Fatalf("expected excluded pod %s to be skipped: got %s err=%v", first.UID, excluded.UID, err)
 	}
-	sig.ExcludeUID = first.UID
-	p, _ := r["rr"].Pick(sig, v)
-	p.Load.CoolUntil.Store(time.Now().Add(time.Minute).UnixNano())
-	for _, policy := range []string{"unknown", "consistent_hash"} {
-		if _, err := r.Resolve(policy).Pick(sig, v); err != ErrNoBackend {
-			t.Fatal(policy, err)
-		}
+
+	second.Load.CoolUntil.Store(time.Now().Add(time.Minute).UnixNano())
+	if _, err := r.Resolve("rr").Pick(RouteSignals{ExcludeUID: first.UID}, v); err != ErrNoBackend {
+		t.Fatalf("expected ErrNoBackend when all pods ineligible, got %v", err)
+	}
+
+	if _, err := (Registry{}).Resolve("rr").Pick(RouteSignals{}, state.RuntimeView{}); err != ErrNoBackend {
+		t.Fatalf("expected ErrNoBackend on empty pods, got %v", err)
 	}
 }

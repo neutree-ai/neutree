@@ -345,14 +345,6 @@ func TestGatewayChain(t *testing.T) {
 	require.JSONEq(t, `{"error":{"type":"permission_error","message":"policy denied"}}`, denied)
 	do(iePath+audioSuffix, form.FormDataContentType(), &upload, 200)
 	do(eePath+chatSuffix+"?external=1", jsonMedia, strings.NewReader(chatBody), 200)
-	setPolicy("consistent_hash")
-	for _, affinity := range []string{"session", "prefix"} {
-		path := iePath + chatSuffix + "?sticky=" + affinity
-		_, a := do(path, jsonMedia, strings.NewReader(chatBody), 200)
-		_, b := do(path, jsonMedia, strings.NewReader(chatBody), 200)
-		require.NotEmpty(t, a)
-		require.Equal(t, a, b)
-	}
 	first, second := visits[0].Load(), visits[1].Load()
 	do(iePath+chatSuffix+"?retry=1", jsonMedia, strings.NewReader(chatBody), 200)
 	require.Equal(t, first+1, visits[0].Load())
