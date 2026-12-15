@@ -30,6 +30,12 @@ const maxResponseBytes = 8 << 20
 
 const monitoringSuccess = "success"
 
+const endpointReadPermission = "endpoint:read"
+
+const runtimeCPUCounter = "neutree_endpoint_replica_cpu_usage_seconds_total"
+const runtimeCPUCores = "neutree_endpoint_replica_cpu_usage_cores"
+const runtimeMemoryWorkingSet = "neutree_endpoint_replica_memory_working_set_bytes"
+
 var physicalMetrics = []string{
 	"neutree_accelerator_memory_used_bytes", "neutree_accelerator_memory_total_bytes",
 	"neutree_accelerator_utilization_ratio", "neutree_accelerator_temperature_celsius",
@@ -37,7 +43,7 @@ var physicalMetrics = []string{
 	"neutree_node_accelerator_nvidia_info",
 }
 
-var replicaMetrics = []string{
+var replicaAcceleratorMetrics = []string{
 	"neutree_endpoint_replica_accelerator_memory_used_bytes",
 	"neutree_endpoint_replica_accelerator_utilization_ratio",
 }
@@ -76,7 +82,7 @@ func RegisterRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps 
 		permission := "cluster:read"
 
 		if resource == "endpoints" {
-			permission = "endpoint:read"
+			permission = endpointReadPermission
 
 			route.GET("/performance-trends", middleware.RequireWorkspacePermission(permission,
 				middleware.PermissionDependencies{Storage: deps.Storage}), performanceTrendsHandler(deps))
@@ -127,7 +133,7 @@ func handler(deps *Dependencies, resource string) gin.HandlerFunc {
 				cacheProvider, _ = deps.KVCacheProviders.Get(cache.Provider)
 			}
 
-			metrics = replicaMetrics
+			metrics = append([]string{runtimeCPUCounter, runtimeMemoryWorkingSet}, replicaAcceleratorMetrics...)
 
 			devices = endpointDevices(items[0].Status)
 		} else {
@@ -155,7 +161,7 @@ func handler(deps *Dependencies, resource string) gin.HandlerFunc {
 			cacheProvider, _ = deps.ClusterCacheProviders.Get(providerName)
 
 			// Cluster visibility alone must not reveal workload measurements.
-			allowed, err := middleware.CheckWorkspacePermission(deps.Storage, c.GetString("user_id"), workspace, "endpoint:read")
+			allowed, err := middleware.CheckWorkspacePermission(deps.Storage, c.GetString("user_id"), workspace, endpointReadPermission)
 
 			if err != nil {
 				c.JSON(500, gin.H{"error": "failed to check permissions"})
@@ -163,7 +169,7 @@ func handler(deps *Dependencies, resource string) gin.HandlerFunc {
 			}
 
 			if allowed {
-				metrics = append(metrics, replicaMetrics...)
+				metrics = append(metrics, replicaAcceleratorMetrics...)
 			}
 		}
 
@@ -315,6 +321,10 @@ func decodeSamples(body []byte, now time.Time, extraLabels ...string) ([]Sample,
 		return nil, fmt.Errorf("invalid monitoring response")
 	}
 
+	labelKeys := append(strings.Fields("node accelerator_uuid accelerator_index accelerator_type product endpoint replica instance_id vdevice_index "+
+		"memory_total_bytes architecture cuda_capability driver_version cuda_driver_version pcie_bus_id pcie_generation pcie_width numa_node nvlink nvswitch"),
+		extraLabels...)
+	hostKeys := strings.Fields("node endpoint replica instance_id container container_id workload_role")
 	result := []Sample{}
 
 	for _, series := range response.Data.Result {
@@ -324,30 +334,30 @@ func decodeSamples(body []byte, now time.Time, extraLabels ...string) ([]Sample,
 
 		name := series.Metric["__name__"]
 
-		if series.Metric["accelerator_uuid"] == "" {
+		keys := labelKeys
+
+		if name == runtimeCPUCounter || name == runtimeMemoryWorkingSet {
+			if series.Metric["workload_role"] != "backend" || series.Metric["node"] == "" ||
+				series.Metric["replica"] == "" || series.Metric["container"] == "" ||
+				(series.Metric["container_id"] == "" && series.Metric["instance_id"] == "") {
+				continue
+			}
+
+			keys = hostKeys
+		} else if series.Metric["accelerator_uuid"] == "" {
 			continue
 		}
 
-		last := series.Values[len(series.Values)-1]
-		var timestamp float64
-		var raw string
+		last := len(series.Values) - 1
 
-		if json.Unmarshal(last[0], &timestamp) != nil || json.Unmarshal(last[1], &raw) != nil {
-			continue
-		}
-
-		value, err := strconv.ParseFloat(raw, 64)
-
-		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 ||
-			timestamp < float64(now.Unix()-90) || timestamp > float64(now.Unix()+5) {
+		timestamp, value, valid := observationPoint(series.Values[last], now)
+		if !valid {
 			continue
 		}
 
 		labels := map[string]string{}
 
-		for _, key := range append(strings.Fields("node accelerator_uuid accelerator_index accelerator_type product endpoint replica instance_id vdevice_index "+
-			"memory_total_bytes architecture cuda_capability driver_version cuda_driver_version pcie_bus_id pcie_generation pcie_width numa_node nvlink nvswitch"),
-			extraLabels...) {
+		for _, key := range keys {
 			if value, ok := series.Metric[key]; ok {
 				labels[key] = value
 			}
@@ -358,9 +368,47 @@ func decodeSamples(body []byte, now time.Time, extraLabels ...string) ([]Sample,
 		}
 
 		result = append(result, Sample{Metric: name, Labels: labels, Value: value, ObservedAt: timestamp})
+
+		if name != runtimeCPUCounter {
+			continue
+		}
+
+		// Keep the first counter sample so a replacement can supersede an old rate.
+		for i := last - 1; i >= 0; i-- {
+			previousAt, previous, ok := observationPoint(series.Values[i], now)
+			if !ok || previousAt >= timestamp {
+				continue
+			}
+
+			if previous > value {
+				// After a counter reset only work since the reset is known.
+				previous = 0
+			}
+
+			result = append(result, Sample{Metric: runtimeCPUCores, Labels: labels,
+				Value: (value - previous) / (timestamp - previousAt), ObservedAt: timestamp})
+
+			break
+		}
 	}
 
 	return result, nil
+}
+
+// observationPoint keeps original scrape time and rejects unusable measurements.
+func observationPoint(point [2]json.RawMessage, now time.Time) (float64, float64, bool) {
+	var timestamp float64
+
+	var raw string
+	if json.Unmarshal(point[0], &timestamp) != nil || json.Unmarshal(point[1], &raw) != nil {
+		return 0, 0, false
+	}
+
+	value, err := strconv.ParseFloat(raw, 64)
+	valid := err == nil && !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 &&
+		timestamp >= float64(now.Unix()-90) && timestamp <= float64(now.Unix()+5)
+
+	return timestamp, value, valid
 }
 
 func endpointDevices(status *v1.EndpointStatus) [][2]string {

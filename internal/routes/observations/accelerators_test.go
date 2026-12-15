@@ -3,6 +3,7 @@ package observations
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -80,19 +81,21 @@ func TestEndpointQueriesOnlyItsWorkspaceClusterAndName(t *testing.T) {
 	s := mocks.NewMockStorage(t)
 	permission(t, s, true)
 	s.On("ListEndpoint", resourceFilter("tenant", "model")).Return([]v1.Endpoint{{Spec: &v1.EndpointSpec{Cluster: `cluster"x`}}}, nil)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		q := r.URL.Query().Get("query")
 		require.Contains(t, q, `workspace="tenant"`)
 		require.Contains(t, q, `neutree_cluster="cluster\"x"`)
 		require.Contains(t, q, `endpoint="model"`)
 		require.Contains(t, q, "[90s]")
+		require.Contains(t, q, runtimeCPUCounter)
+		require.Contains(t, q, runtimeMemoryWorkingSet)
+		require.NotContains(t, q, "accelerator_uuid")
 		require.NotContains(t, q, "neutree_accelerator_memory_used_bytes")
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[]}}`)
-	}))
-	defer upstream.Close()
+		return emptyMonitoringResponse(), nil
+	})}
 	w := httptest.NewRecorder()
-	router(&Dependencies{Storage: s, MetricsURL: upstream.URL}, true).ServeHTTP(w, httptest.NewRequest("GET", "/endpoints/tenant/model/accelerator-observations?query=malicious", nil))
+	router(&Dependencies{Storage: s, MetricsURL: "http://monitoring.invalid", Client: client}, true).
+		ServeHTTP(w, httptest.NewRequest("GET", "/endpoints/tenant/model/accelerator-observations?query=malicious", nil))
 	require.Equal(t, 200, w.Code, w.Body.String())
 	var response Snapshot
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
@@ -141,23 +144,48 @@ func TestClusterSnapshotWithMonitoringClockAhead(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, get().Code)
 }
 
-func TestClusterReadDoesNotImplyEndpointRead(t *testing.T) {
-	s := mocks.NewMockStorage(t)
-	s.On("CallDatabaseFunction", "has_permission", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
-		*args.Get(2).(*bool) = args.Get(1).(map[string]interface{})["required_permission"] == "cluster:read"
-	}).Return(nil)
-	s.On("ListCluster", resourceFilter("tenant", "cluster")).Return([]v1.Cluster{{}}, nil)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.NotContains(t, r.URL.Query().Get("query"), "neutree_endpoint_")
-		fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[]}}`)
-	}))
-	defer upstream.Close()
-	w := httptest.NewRecorder()
-	router(&Dependencies{Storage: s, MetricsURL: upstream.URL}, true).ServeHTTP(w, httptest.NewRequest("GET", "/clusters/tenant/cluster/accelerator-observations", nil))
-	require.Equal(t, 200, w.Code, w.Body.String())
+func emptyMonitoringResponse() *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))}
+}
+
+func TestClusterReplicaMetrics(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		endpointRead bool
+	}{
+		{name: "cluster read alone excludes workload metrics"},
+		{name: "endpoint read adds only accelerator metrics", endpointRead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := mocks.NewMockStorage(t)
+			s.On("CallDatabaseFunction", "has_permission", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+				permission := args.Get(1).(map[string]interface{})["required_permission"]
+				*args.Get(2).(*bool) = permission == "cluster:read" || (permission == "endpoint:read" && tc.endpointRead)
+			}).Return(nil)
+			s.On("ListCluster", resourceFilter("tenant", "cluster")).Return([]v1.Cluster{{}}, nil)
+			var query string
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				query = r.URL.Query().Get("query")
+				return emptyMonitoringResponse(), nil
+			})}
+			w := httptest.NewRecorder()
+			router(&Dependencies{Storage: s, MetricsURL: "http://monitoring.invalid", Client: client}, true).
+				ServeHTTP(w, httptest.NewRequest("GET", "/clusters/tenant/cluster/accelerator-observations", nil))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Contains(t, query, "neutree_accelerator_memory_used_bytes")
+			if tc.endpointRead {
+				require.Contains(t, query, "neutree_endpoint_replica_accelerator_memory_used_bytes")
+				require.NotContains(t, query, runtimeCPUCounter)
+				require.NotContains(t, query, runtimeMemoryWorkingSet)
+			} else {
+				require.NotContains(t, query, "neutree_endpoint_")
+			}
+		})
+	}
 }
 
 func TestEndpointOnlyReaderGetsAssignedHardware(t *testing.T) {
+	now := time.Unix(1700000000, 0)
 	s := mocks.NewMockStorage(t)
 	s.On("CallDatabaseFunction", "has_permission", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 		*args.Get(2).(*bool) = args.Get(1).(map[string]interface{})["required_permission"] == "endpoint:read"
@@ -167,7 +195,7 @@ func TestEndpointOnlyReaderGetsAssignedHardware(t *testing.T) {
 		{NodeID: "node-b", Devices: []v1.DeviceAllocation{{UUID: "gpu-2"}}},
 	}}}}}, nil)
 	queries := []string{}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		q := r.URL.Query().Get("query")
 		queries = append(queries, q)
 		require.Contains(t, q, `workspace="tenant"`)
@@ -176,6 +204,8 @@ func TestEndpointOnlyReaderGetsAssignedHardware(t *testing.T) {
 		require.NotContains(t, q, "[90s:]")
 		if len(queries) == 1 {
 			require.Contains(t, q, `endpoint="model"`)
+			require.Contains(t, q, runtimeCPUCounter)
+			require.Contains(t, q, runtimeMemoryWorkingSet)
 		} else {
 			require.NotContains(t, q, `endpoint=`)
 			require.NotContains(t, q, "neutree_accelerator_memory_used_bytes")
@@ -191,11 +221,15 @@ func TestEndpointOnlyReaderGetsAssignedHardware(t *testing.T) {
 				require.NotContains(t, q, "gpu.1")
 			}
 		}
-		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"neutree_node_accelerator_example_info","node":"node-a","accelerator_uuid":"gpu.1","driver_version":"24.1","example_capable":"1","private":"hidden"},"values":[[%d,"1"]]}]}}`, time.Now().Unix()-20)
-	}))
-	defer upstream.Close()
+		body := fmt.Sprintf(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"neutree_node_accelerator_example_info","node":"node-a","accelerator_uuid":"gpu.1","driver_version":"24.1","example_capable":"1","private":"hidden"},"values":[[%d,"1"]]}]}}`, now.Unix()-20)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
 	w := httptest.NewRecorder()
-	router(&Dependencies{Storage: s, MetricsURL: upstream.URL, ExtraAcceleratorMetrics: []string{"neutree_node_accelerator_example_info", "neutree_node_accelerator_other_info"}, ExtraAcceleratorLabels: []string{"example_capable"}}, true).ServeHTTP(w, httptest.NewRequest("GET", "/endpoints/tenant/model/accelerator-observations", nil))
+	router(&Dependencies{
+		Storage: s, MetricsURL: "http://monitoring.invalid", Client: client, Now: func() time.Time { return now },
+		ExtraAcceleratorMetrics: []string{"neutree_node_accelerator_example_info", "neutree_node_accelerator_other_info"},
+		ExtraAcceleratorLabels:  []string{"example_capable"},
+	}, true).ServeHTTP(w, httptest.NewRequest("GET", "/endpoints/tenant/model/accelerator-observations", nil))
 	require.Equal(t, 200, w.Code, w.Body.String())
 	require.Len(t, queries, 3)
 	require.Contains(t, w.Body.String(), `"example_capable":"1"`)
@@ -275,4 +309,58 @@ func (resourceObserver) ResourceQueries(scope cacheobservations.Scope) []cacheob
 	return []cacheobservations.Query{{Expression: fmt.Sprintf(`example_cache{workspace=%s,neutree_cluster=%s,node=~%s}`, strconv.Quote(scope.Workspace), strconv.Quote(scope.Cluster), strconv.Quote(strings.Join(nodes, "|"))), Decode: func(_ []byte, now time.Time) ([]cacheobservations.Sample, error) {
 		return []cacheobservations.Sample{{Metric: "example_cache", Value: 0, ObservedAt: float64(now.Unix())}}, nil
 	}}}
+}
+
+func TestRuntimeSamplesWithoutAcceleratorUUID(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	latestAt := now.Unix() - 15
+	for _, tc := range []struct {
+		name     string
+		previous string
+		latest   string
+		wantRate float64
+		hasRate  bool
+	}{
+		{name: "CPU cores from the last scrape interval", previous: "10", latest: "13", wantRate: 0.2, hasRate: true},
+		{name: "skip an unusable counter point", previous: "NaN", latest: "9", wantRate: 0.2, hasRate: true},
+		{name: "counter reset", previous: "10", latest: "3", wantRate: 0.2, hasRate: true},
+		{name: "zero CPU rate remains known", previous: "3", latest: "3", hasRate: true},
+		{name: "first scrape has no rate", latest: "3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			points := fmt.Sprintf(`[%d,%q]`, latestAt, tc.latest)
+			if tc.previous != "" {
+				points = fmt.Sprintf(`[%d,"0"],[%d,%q],`, latestAt-45, latestAt-15, tc.previous) + points
+			}
+			body := fmt.Sprintf(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"neutree_endpoint_replica_cpu_usage_seconds_total","node":"worker","endpoint":"model","replica":"replica-a","instance_id":"actor-a","container":"Backend","container_id":"container-a","workload_role":"backend","private":"hidden"},"values":[%s]}]}}`, points)
+			samples, err := decodeSamples([]byte(body), now)
+			require.NoError(t, err)
+			want := 1
+			if tc.hasRate {
+				want++
+			}
+			require.Len(t, samples, want)
+			require.Equal(t, "neutree_endpoint_replica_cpu_usage_seconds_total", samples[0].Metric)
+			require.Equal(t, "container-a", samples[0].Labels["container_id"])
+			require.NotContains(t, samples[0].Labels, "private")
+			if tc.hasRate {
+				require.Equal(t, "neutree_endpoint_replica_cpu_usage_cores", samples[1].Metric)
+				require.InDelta(t, tc.wantRate, samples[1].Value, 1e-12)
+				require.Equal(t, float64(latestAt), samples[1].ObservedAt)
+			}
+		})
+	}
+	body := fmt.Sprintf(`{"status":"success","data":{"resultType":"matrix","result":[
+		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-a","instance_id":"actor-a","container":"Backend","workload_role":"backend"},"values":[[%[2]d,"0"]]},
+		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-b","container":"Backend","workload_role":"backend"},"values":[[%[2]d,"42"]]},
+		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-c","instance_id":"actor-c","container":"Backend","workload_role":"backend"},"values":[[%[3]d,"42"]]},
+		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-d","instance_id":"actor-d","container":"Backend","workload_role":"backend"},"values":[[%[4]d,"42"]]}
+	]}}`, runtimeMemoryWorkingSet, latestAt, now.Unix()-91, now.Unix()+6)
+	samples, err := decodeSamples([]byte(body), now)
+	require.NoError(t, err)
+	require.Len(t, samples, 1)
+	require.Equal(t, runtimeMemoryWorkingSet, samples[0].Metric)
+	require.Equal(t, "actor-a", samples[0].Labels["instance_id"])
+	require.Equal(t, float64(now.Unix()-15), samples[0].ObservedAt)
+	require.Zero(t, samples[0].Value)
 }
