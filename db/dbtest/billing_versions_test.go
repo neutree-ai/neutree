@@ -2,6 +2,7 @@ package dbtest
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -246,6 +247,8 @@ func (f *endpointFixture) assertDisabledTomorrow(t *testing.T, db *sql.DB) {
 	assert.Equal(t, 2, rows[1].version, "numbered like any other version")
 	assert.Equal(t, dbToday(t, db, 1), rows[1].effectiveFrom, "from tomorrow, so today's usage stays priced")
 	assert.False(t, rows[1].createdBy.Valid, "created by the system")
+	assert.True(t, resolvedEnabled(t, db, f.priced, 0), "today keeps its price")
+	assert.False(t, resolvedEnabled(t, db, f.priced, 1), "tomorrow is unpriced")
 
 	assert.Len(t, versionRows(t, db, f.stopped), 2, "an already disabled target gets nothing more")
 	assert.Empty(t, versionRows(t, db, f.empty), "a target with no version gets none")
@@ -301,23 +304,69 @@ func TestBillingDisablesPriceOnEndpointDelete(t *testing.T) {
 		f.assertDisabledTomorrow(t, db)
 	})
 
-	t.Run("a later dated version keeps the disabled one last", func(t *testing.T) {
-		f := newEndpointFixture(t, db, "endpoint")
-		id := insertServedModelsEndpoint(t, db, "ep-a", f.ws, `{"served_models":["m-priced"]}`, false)
+	t.Run("versions dated after tomorrow are disabled on their own days", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			future []int // days from today of later prices
+		}{
+			{"one later date", []int{5}},
+			{"two later dates", []int{5, 9}},
+			{"a later price on tomorrow", []int{1, 5}},
+		}
 
-		future := dbToday(t, db, 10)
-		p := unified("3")
-		p.effectiveFrom = future
-		_, _, err := addPrice(t, db, f.manager, f.priced, p)
-		require.NoError(t, err)
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				f := newEndpointFixture(t, db, "endpoint")
+				id := insertServedModelsEndpoint(t, db, "ep-a", f.ws, `{"served_models":["m-priced"]}`, false)
 
-		_, err = db.Exec(`DELETE FROM api.endpoints WHERE id = $1`, id)
-		require.NoError(t, err)
+				for _, d := range c.future {
+					p := unified("3")
+					p.effectiveFrom = dbToday(t, db, d)
+					_, _, err := addPrice(t, db, f.manager, f.priced, p)
+					require.NoError(t, err)
+				}
+				// The stopped target gets a later price too, so it needs one disabled version.
+				p := unified("3")
+				p.effectiveFrom = dbToday(t, db, 7)
+				_, _, err := addPrice(t, db, f.manager, f.stopped, p)
+				require.NoError(t, err)
 
-		rows := versionRows(t, db, f.priced)
-		require.Len(t, rows, 3)
-		assert.False(t, rows[2].enabled)
-		assert.Equal(t, future, rows[2].effectiveFrom)
+				_, err = db.Exec(`UPDATE api.endpoints SET metadata.deletion_timestamp = now() WHERE id = $1`, id)
+				require.NoError(t, err)
+
+				wantDays := map[string]bool{dbToday(t, db, 1): true}
+				for _, d := range c.future {
+					wantDays[dbToday(t, db, d)] = true
+				}
+
+				rows := versionRows(t, db, f.priced)
+				appended := rows[1+len(c.future):]
+				require.Len(t, appended, len(wantDays), "one disabled version per day from tomorrow on")
+				for _, r := range appended {
+					assert.False(t, r.enabled)
+					assert.False(t, r.createdBy.Valid, "created by the system")
+					assert.True(t, wantDays[r.effectiveFrom], "unexpected day %s", r.effectiveFrom)
+					delete(wantDays, r.effectiveFrom)
+				}
+
+				stopped := versionRows(t, db, f.stopped)
+				require.Len(t, stopped, 4, "only the later price day of the stopped target is disabled")
+				assert.False(t, stopped[3].enabled)
+				assert.Equal(t, dbToday(t, db, 7), stopped[3].effectiveFrom)
+
+				assert.True(t, resolvedEnabled(t, db, f.priced, 0), "today keeps its price")
+				for d := 1; d <= 12; d++ {
+					assert.False(t, resolvedEnabled(t, db, f.priced, d), "day +%d is unpriced", d)
+					assert.False(t, resolvedEnabled(t, db, f.stopped, d), "stopped target day +%d is unpriced", d)
+				}
+
+				before := len(versionRows(t, db, f.priced))
+				_, err = db.Exec(`DELETE FROM api.endpoints WHERE id = $1`, id)
+				require.NoError(t, err)
+				assert.Len(t, versionRows(t, db, f.priced), before, "the hard delete appends nothing")
+				assert.Len(t, versionRows(t, db, f.stopped), 4, "the hard delete appends nothing")
+			})
+		}
 	})
 
 	t.Run("a recreated endpoint keeps today's price and is unpriced from tomorrow", func(t *testing.T) {
@@ -356,4 +405,26 @@ func TestBillingDisablesPriceOnEndpointDelete(t *testing.T) {
 		after := versionRows(t, db, f.priced)[0]
 		assert.Equal(t, before, after, "the price in force before the deletion is unchanged")
 	})
+}
+
+// resolvedEnabled applies the price resolution rule to the day offsetDays
+// from today: the latest effective_from on or before it, then the highest
+// version. No version counts as unpriced.
+func resolvedEnabled(t *testing.T, db *sql.DB, tg billingTarget, offsetDays int) bool {
+	t.Helper()
+
+	var enabled bool
+	err := db.QueryRow(`
+		SELECT enabled FROM api.billing_price_versions
+		WHERE workspace = $1 AND endpoint_type = $2 AND endpoint_name = $3 AND model = $4
+		  AND effective_from <= date_trunc('day', now())::date + $5::int
+		ORDER BY effective_from DESC, version DESC
+		LIMIT 1`, tg.ws, tg.typ, tg.name, tg.model, offsetDays).Scan(&enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false
+	}
+
+	require.NoError(t, err)
+
+	return enabled
 }
