@@ -38,8 +38,6 @@ class ConsistentHashReplicaScheduler(RequestRouter):
         self._hash_to_replica_id: Dict[int, ReplicaID] = {}  # Maps hash points to replica IDs
         self._sorted_hashes: List[int] = []  # Sorted list of hash points for binary search
 
-        self._load_probe_backoff_index = 0
-
     def initialize_state(
         self,
         virtual_nodes_per_replica: int = 100,
@@ -61,41 +59,28 @@ class ConsistentHashReplicaScheduler(RequestRouter):
     async def _create_load_snapshot(
         self, candidate_replicas: List[RunningReplica]
     ) -> Dict[ReplicaID, int]:
-        """Probe unknown loads before taking a snapshot of live candidates."""
+        """Probe unknown loads once and skip failed replicas for this round."""
+        cache = self.replica_queue_len_cache
         missing = [
-            replica for replica in candidate_replicas
+            replica
+            for replica in candidate_replicas
             if replica.replica_id in self._replicas
-            and self._replica_queue_len_cache.get(replica.replica_id) is None
+            and (
+                not self._use_replica_queue_len_cache
+                or cache.get(replica.replica_id) is None
+            )
         ]
-        probed = {}
-        if missing:
-            probed = {
-                replica.replica_id: load
-                for replica, load in await self._probe_queue_lens(
-                    missing, self._load_probe_backoff_index
-                )
-            }
-            if any(load is not None for load in probed.values()):
-                self._load_probe_backoff_index = 0
-            elif (
-                self.queue_len_response_deadline_s > 0
-                and self.queue_len_response_deadline_s * 2**self._load_probe_backoff_index
-                < self.max_queue_len_response_deadline_s
-            ):
-                self._load_probe_backoff_index += 1
+        results = await self._probe_queue_lens(missing, backoff_index=0) if missing else []
+        probed = {replica.replica_id: load for replica, load in results}
 
-        # Probing yields to replica updates, so neither the candidates nor the ring
-        # captured before the RPC can be assumed to still be current.
+        # A concurrent cache refresh cannot undo a failed probe in this round.
         ring_ids = set(self._hash_to_replica_id.values())
         snapshot = {}
         for replica in candidate_replicas:
             replica_id = replica.replica_id
             if replica_id not in self._replicas or replica_id not in ring_ids:
                 continue
-            load = self._replica_queue_len_cache.get(replica_id)
-            if load is None:
-                # A successful RPC is usable in this iteration even with cache TTL 0.
-                load = probed.get(replica_id)
+            load = probed[replica_id] if replica_id in probed else cache.get(replica_id)
             if load is not None:
                 snapshot[replica_id] = load
         return snapshot
@@ -113,14 +98,11 @@ class ConsistentHashReplicaScheduler(RequestRouter):
         if pending_request is None:
             return [candidate_replicas]
 
+        # CHWBL has no locality ranks to try before Ray's retry backoff.
+        pending_request.routing_context.should_backoff = True
         load_snapshot = await self._create_load_snapshot(candidate_replicas)
         if not load_snapshot:
-            # CHWBL has no locality ranks to try before Ray's retry backoff.
-            pending_request.routing_context.should_backoff = True
             return [[]]
-        candidate_map = {
-            replica_id: self._replicas[replica_id] for replica_id in load_snapshot
-        }
 
         # Extract the payload from the PendingRequest
         payload = pending_request.args
@@ -145,12 +127,15 @@ class ConsistentHashReplicaScheduler(RequestRouter):
         checked_replica_ids: Set[ReplicaID] = set()
         default_replica_id = None
         current_idx = replica_idx
-        while len(checked_replica_ids) < len(candidate_map):
+        while len(checked_replica_ids) < len(load_snapshot):
             current_hash = self._sorted_hashes[current_idx]
             current_replica_id = self._hash_to_replica_id[current_hash]
 
             # Skip duplicate replica IDs (from virtual nodes) and non-candidates
-            if current_replica_id in checked_replica_ids or current_replica_id not in candidate_map:
+            if (
+                current_replica_id in checked_replica_ids
+                or current_replica_id not in load_snapshot
+            ):
                 current_idx = (current_idx + 1) % len(self._sorted_hashes)
                 continue
 
@@ -166,7 +151,7 @@ class ConsistentHashReplicaScheduler(RequestRouter):
                     f"{len(checked_replica_ids)} replicas for payload hash {payload_hash}, "
                     f"snapshot_load={load_snapshot[current_replica_id]}"
                 )
-                return [[candidate_map[current_replica_id]]]
+                return [[self._replicas[current_replica_id]]]
 
             # Move to next replica
             current_idx = (current_idx + 1) % len(self._sorted_hashes)
@@ -178,7 +163,7 @@ class ConsistentHashReplicaScheduler(RequestRouter):
             f"as no replica met load factor for payload hash {payload_hash}, "
             f"snapshot_load={load_snapshot[fallback_id]}"
         )
-        return [[candidate_map[fallback_id]]]
+        return [[self._replicas[fallback_id]]]
 
     def _check_load_with_snapshot(
         self, replica_id: ReplicaID, load_snapshot: Dict[ReplicaID, int]

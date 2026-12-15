@@ -1,72 +1,8 @@
 import unittest
 
-# Mock logger
-import logging
-logger = logging.getLogger("test_logger")
+from ray.serve._private.common import DeploymentHandleSource, DeploymentID
 
-# Simplified version of the scheduler for testing just the _extract_cache_key method
-class TestConsistentHashReplicaScheduler:
-    """Simplified scheduler for testing _extract_cache_key method."""
-    
-    def __init__(self, max_user_messages_for_cache: int = 2):
-        self._max_user_messages_for_cache = max_user_messages_for_cache
-    
-    def _extract_cache_key(self, payload, request_id: str) -> str:
-        """Extract cache key from OpenAI-compatible chat completions payload.
-
-        For chat completions, we want to hash based on:
-        1. System prompt (if present)
-        2. First N user messages (configurable)
-
-        This ensures that similar conversation contexts are routed to the same replica.
-        """
-        if not payload:
-            logger.info(f"No payload found, using request_id: {request_id}")
-            return str(request_id)
-
-        try:
-            # Handle different payload formats (args could be tuple, list, or dict)
-            if isinstance(payload, (tuple, list)) and len(payload) > 0:
-                request_data = payload[0]
-            elif isinstance(payload, dict):
-                request_data = payload
-            else:
-                return str(payload)
-
-            cache_components = []
-            messages = request_data.get('messages', [])
-            system_prompt = None
-            user_messages = []
-
-            for msg in messages:
-                if isinstance(msg, dict):
-                    role = msg.get('role', '')
-                    content = msg.get('content', '')
-
-                    if role == 'system':
-                        system_prompt = content
-                    elif role == 'user':
-                        user_messages.append(content)
-                        if len(user_messages) >= self._max_user_messages_for_cache:
-                            break
-
-            if system_prompt:
-                cache_components.append(f"system:{system_prompt}")
-
-            for i, user_msg in enumerate(user_messages):
-                cache_components.append(f"user_{i}:{user_msg}")
-
-            if cache_components:
-                cache_key = "|".join(cache_components)
-                logger.debug(f"Extracted cache key: {cache_key[:100]}...")
-                return cache_key
-            else:
-                logger.info(f"No chat completions format detected, using payload string")
-                return str(payload)
-
-        except Exception as e:
-            logger.warning(f"Error extracting cache key from payload: {e}, using request_id")
-            return str(request_id)
+from chwbl_scheduler import ConsistentHashReplicaScheduler
 
 
 class TestCHWBLSchedulerCacheKey(unittest.TestCase):
@@ -74,8 +10,9 @@ class TestCHWBLSchedulerCacheKey(unittest.TestCase):
     
     def setUp(self):
         """Set up test fixtures."""
-        self.scheduler = TestConsistentHashReplicaScheduler(
-            max_user_messages_for_cache=2
+        self.scheduler = ConsistentHashReplicaScheduler(
+            deployment_id=DeploymentID("backend", "test"),
+            handle_source=DeploymentHandleSource.UNKNOWN,
         )
     
     def test_extract_cache_key_empty_payload(self):
@@ -145,7 +82,7 @@ class TestCHWBLSchedulerCacheKey(unittest.TestCase):
     def test_extract_cache_key_max_user_messages_config(self):
         """Test cache key extraction with different max_user_messages_for_cache setting."""
         # Create scheduler with only 1 user message for cache
-        scheduler = TestConsistentHashReplicaScheduler(max_user_messages_for_cache=1)
+        self.scheduler.initialize_state(max_user_messages_for_cache=1)
         
         payload = {
             "messages": [
@@ -156,7 +93,7 @@ class TestCHWBLSchedulerCacheKey(unittest.TestCase):
             ]
         }
         
-        result = scheduler._extract_cache_key(payload, "test_request_id")
+        result = self.scheduler._extract_cache_key(payload, "test_request_id")
         expected = "system:You are a helpful assistant.|user_0:What is Python?"
         self.assertEqual(result, expected)
     
@@ -284,7 +221,7 @@ class TestCHWBLSchedulerCacheKey(unittest.TestCase):
         Note: The implementation appends the user message before checking the limit,
         so with max=0, one user message is still collected.
         """
-        scheduler = TestConsistentHashReplicaScheduler(max_user_messages_for_cache=0)
+        self.scheduler.initialize_state(max_user_messages_for_cache=0)
 
         payload = {
             "messages": [
@@ -293,31 +230,14 @@ class TestCHWBLSchedulerCacheKey(unittest.TestCase):
             ]
         }
 
-        result = scheduler._extract_cache_key(payload, "test_request_id")
+        result = self.scheduler._extract_cache_key(payload, "test_request_id")
         # append happens before the >= check, so 1 user message is still collected
         expected = "system:You are a helpful assistant.|user_0:What is Python?"
         self.assertEqual(result, expected)
     
     def test_extract_cache_key_actual_exception(self):
         """Test cache key extraction with actual exception during processing."""
-        # Patch the method to inject an exception
-        original_method = self.scheduler._extract_cache_key
-        
-        def mock_extract_with_exception(payload, request_id):
-            if payload and 'trigger_exception' in str(payload):
-                try:
-                    # Simulate the try block where an exception might occur
-                    raise ValueError("Simulated processing error")
-                except Exception as e:
-                    logger.warning(f"Error extracting cache key from payload: {e}, using request_id")
-                    return str(request_id)
-            return original_method(payload, request_id)
-        
-        self.scheduler._extract_cache_key = mock_extract_with_exception
-        
-        payload = {"trigger_exception": True, "messages": [{"role": "user", "content": "test"}]}
-        
-        # Should fallback to request_id when exception occurs
+        payload = {"messages": None}
         result = self.scheduler._extract_cache_key(payload, "test_request_id")
         self.assertEqual(result, "test_request_id")
 

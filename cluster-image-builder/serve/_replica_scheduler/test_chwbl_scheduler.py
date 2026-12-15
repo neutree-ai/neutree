@@ -1,10 +1,8 @@
 import asyncio
 from dataclasses import dataclass, field
 from itertools import count
-from unittest.mock import AsyncMock, patch
 
 import pytest
-import pytest_asyncio
 from ray.exceptions import ActorDiedError, ActorUnavailableError
 from ray.serve._private.common import (
     DeploymentHandleSource,
@@ -54,10 +52,8 @@ def ring_owner(scheduler, pending_request):
     return scheduler._hash_to_replica_id[point]
 
 
-@pytest_asyncio.fixture
-async def routers():
-    created = []
-
+@pytest.fixture
+def routers():
     async def make(count=3, *, use_cache=True):
         clock = [0.0]
         scheduler = ConsistentHashReplicaScheduler(
@@ -68,21 +64,21 @@ async def routers():
         )
         scheduler.queue_len_response_deadline_s = 0.01
         scheduler.max_queue_len_response_deadline_s = 0.04
-        replicas = [Replica(ReplicaID(str(i), scheduler._deployment_id)) for i in range(count)]
-        before = asyncio.all_tasks()
+        replicas = [
+            Replica(ReplicaID(str(i), scheduler._deployment_id)) for i in range(count)
+        ]
         scheduler.update_replicas(replicas)
-        await asyncio.gather(*(asyncio.all_tasks() - before))
+        async with asyncio.timeout(1):
+            while any(
+                scheduler.replica_queue_len_cache.get(r.replica_id) is None
+                for r in replicas
+            ):
+                await asyncio.sleep(0)
         for replica in replicas:
             replica.deadlines.clear()
-        created.append(scheduler)
         return scheduler, replicas, clock
 
-    yield make
-    for scheduler in created:
-        tasks = list(scheduler._routing_tasks)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+    return make
 
 
 @pytest.mark.parametrize("expired", [False, True])
@@ -108,18 +104,21 @@ async def test_unknown_load_is_probed_before_hash_decision(routers, expired):
     assert all(not r.deadlines for r in replicas if r.replica_id != owner)
 
 
-async def test_valid_cache_needs_no_probe_and_preserves_affinity(routers):
-    scheduler, replicas, _ = await routers()
-    for replica in replicas:
-        scheduler._replica_queue_len_cache.update(replica.replica_id, 2)
+@pytest.mark.parametrize("use_cache", [True, False])
+async def test_affinity_respects_ray_cache_setting(routers, use_cache):
+    scheduler, replicas, _ = await routers(use_cache=use_cache)
     pending = request()
+    owner = ring_owner(scheduler, pending)
+    for replica in replicas:
+        scheduler.replica_queue_len_cache.update(replica.replica_id, 2)
+        replica.load = 8 if replica.replica_id == owner else 1
     selected = await scheduler.choose_replicas(replicas, pending)
-    assert selected[0][0].replica_id == ring_owner(scheduler, pending)
-    assert all(not replica.deadlines for replica in replicas)
+    assert (selected[0][0].replica_id == owner) == use_cache
+    assert all(bool(replica.deadlines) != use_cache for replica in replicas)
 
 
 @pytest.mark.parametrize("failure", ["timeout", "unavailable", "dead", "error"])
-async def test_failed_probe_is_excluded_from_load_and_fallback(routers, failure):
+async def test_failed_owner_is_excluded_from_fallback(routers, failure):
     scheduler, replicas, _ = await routers()
     pending = request()
     failed = next(r for r in replicas if r.replica_id == ring_owner(scheduler, pending))
@@ -132,31 +131,66 @@ async def test_failed_probe_is_excluded_from_load_and_fallback(routers, failure)
             "dead": ActorDiedError(),
             "error": RuntimeError("queue probe failed"),
         }[failure]
-    # With two known replicas, load 2 accepts the next request; counting the unknown
-    # third replica in the average would incorrectly force fallback.
-    for replica in replicas:
-        if replica is not failed:
-            scheduler._replica_queue_len_cache.update(replica.replica_id, 2)
-    with patch.object(scheduler, "_check_load_with_snapshot", wraps=scheduler._check_load_with_snapshot) as check:
-        selected = await scheduler.choose_replicas(replicas, pending)
+    # With two idle replicas the threshold is below one, forcing fallback.
+    selected = await scheduler.choose_replicas(replicas, pending)
     assert selected[0][0] is not failed
-    assert check.call_args.args[1] == {r.replica_id: 2 for r in replicas if r is not failed}
-    assert check.call_count == 1
+    assert (failed.replica_id in scheduler.curr_replicas) == (failure != "dead")
 
 
-async def test_all_unknown_retries_with_bounded_probe_deadline_and_recovers(routers):
+async def test_failed_replica_does_not_lower_the_load_threshold(routers):
+    scheduler, replicas, _ = await routers()
+    pending = request()
+    owner = ring_owner(scheduler, pending)
+    available, failed = [r for r in replicas if r.replica_id != owner]
+    cache = scheduler.replica_queue_len_cache
+    cache.update(owner, 3)
+    cache.update(available.replica_id, 2)
+    cache.invalidate_key(failed.replica_id)
+    failed.error = RuntimeError("unavailable")
+    # The correct threshold is 3.75. Counting the failed replica yields 2.5
+    # and would fall back to the owner instead of selecting the lighter replica.
+    assert await scheduler.choose_replicas(replicas, pending) == [[available]]
+
+
+async def test_failed_probe_skips_only_the_current_round(routers):
     scheduler, replicas, _ = await routers(count=1)
     replica = replicas[0]
     replica.error = RuntimeError("temporary failure")
     scheduler._replica_queue_len_cache.invalidate_key(replica.replica_id)
-    for _ in range(5):
-        assert await scheduler.choose_replicas(replicas, request()) == [[]]
-    assert replica.deadlines == [0.01, 0.02, 0.04, 0.04, 0.04]
+    pending = request()
+    assert await scheduler.choose_replicas(replicas, pending) == [[]]
+    assert pending.routing_context.should_backoff
+    assert replica.deadlines == [0.01]
     replica.error = None
-    assert await scheduler.choose_replicas(replicas, request()) == [[replica]]
+    assert await scheduler.choose_replicas(replicas, pending) == [[replica]]
+    assert replica.deadlines == [0.01, 0.01]
+
+
+async def test_failed_probe_excluded_even_if_another_request_refreshes_cache(routers):
+    scheduler, replicas, _ = await routers(count=1)
+    replica = replicas[0]
+    replica.gate = asyncio.Event()
+    replica.error = RuntimeError("probe failed")
     scheduler._replica_queue_len_cache.invalidate_key(replica.replica_id)
-    await scheduler.choose_replicas(replicas, request())
-    assert replica.deadlines[-1] == 0.01
+    choosing = asyncio.create_task(scheduler.choose_replicas(replicas, request()))
+    async with asyncio.timeout(1):
+        while not replica.deadlines:
+            await asyncio.sleep(0)
+    scheduler.replica_queue_len_cache.update(replica.replica_id, 1)
+    replica.gate.set()
+    assert await choosing == [[]]
+    assert await scheduler.choose_replicas(replicas, request()) == [replicas]
+
+
+async def test_full_candidate_allows_ray_to_back_off(routers):
+    scheduler, replicas, _ = await routers(count=1)
+    replica = replicas[0]
+    scheduler.replica_queue_len_cache.update(
+        replica.replica_id, replica.max_ongoing_requests
+    )
+    pending = request()
+    assert await scheduler.choose_replicas(replicas, pending) == [replicas]
+    assert pending.routing_context.should_backoff
 
 
 async def test_probe_removal_rechecks_ring_after_await(routers):
@@ -173,43 +207,21 @@ async def test_probe_removal_rechecks_ring_after_await(routers):
     assert await choosing == [[]]
 
 
-async def test_new_replica_probe_failure_does_not_route_as_zero(routers):
-    scheduler, replicas, _ = await routers(count=1)
-    replica = Replica(ReplicaID("new", scheduler._deployment_id), error=RuntimeError("starting"))
-    before = asyncio.all_tasks()
-    scheduler.update_replicas(replicas + [replica])
-    await asyncio.gather(*(asyncio.all_tasks() - before))
-    selected = await scheduler.choose_replicas(replicas + [replica], request())
-    assert selected == [replicas]
-
-
-async def test_no_candidates_returns_empty(routers):
+async def test_new_replica_is_not_idle_when_warmup_and_probe_fail(routers):
     scheduler, _, _ = await routers(count=0)
-    assert await scheduler.choose_replicas([], request()) == [[]]
+    replica = Replica(
+        ReplicaID("new", scheduler._deployment_id), error=RuntimeError("starting")
+    )
+    scheduler.update_replicas([replica])
+    assert await scheduler.choose_replicas([replica], request()) == [[]]
+    assert len(replica.deadlines) == 2
 
 
 async def test_zero_cache_ttl_uses_successful_probe_in_current_iteration(routers):
     scheduler, replicas, _ = await routers(count=1)
     cache = scheduler._replica_queue_len_cache
     cache._staleness_timeout_s = 0
-    cache._get_curr_time_s = lambda: next(ticks)
     ticks = count(100)
+    cache._get_curr_time_s = lambda: next(ticks)
     assert await scheduler.choose_replicas(replicas, request()) == [replicas]
     assert replicas[0].deadlines == [0.01]
-
-
-async def test_all_failed_probes_enable_ray_routing_backoff(routers):
-    scheduler, replicas, _ = await routers(count=1)
-    replicas[0].error = RuntimeError("unavailable")
-    scheduler._replica_queue_len_cache.invalidate_key(replicas[0].replica_id)
-
-    class BackoffObserved(Exception):
-        pass
-
-    retrying = scheduler._choose_replicas_with_backoff(request())
-    with patch("ray.serve._private.request_router.request_router.asyncio.sleep", AsyncMock(side_effect=BackoffObserved)) as sleep:
-        with pytest.raises(BackoffObserved):
-            async with asyncio.timeout(0.2):
-                async for candidates in retrying:
-                    assert not candidates
-    sleep.assert_awaited_once_with(scheduler.initial_backoff_s)
