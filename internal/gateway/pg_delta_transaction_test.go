@@ -24,7 +24,7 @@ func TestDeltaWriterSerializesThroughCommit(t *testing.T) {
 			require.NoError(t, err)
 			defer db.Close()
 			m.ExpectBegin()
-			lock := m.ExpectExec(`pg_advisory_xact_lock\(hashtext\('neutree_icp_delta'\)\)`)
+			lock := m.ExpectExec(`pg_advisory_xact_lock\(hashtext\(\$1\)\)`).WithArgs("neutree_icp_delta")
 			events := []event.Event{state.RouteDeleteEvent("a"), state.RouteDeleteEvent("b")}
 			if tc.fail {
 				lock.WillReturnError(context.Canceled)
