@@ -14,6 +14,7 @@ import (
 )
 
 type RequestContext struct {
+	APIKey                                          *state.APIKey
 	Request                                         *http.Request
 	Config                                          *state.ConfigSnapshot
 	Signals                                         router.RouteSignals
@@ -234,6 +235,18 @@ func (x *exchange) initHooks(plugins []Plugin) error {
 	}
 
 	return firstErr
+}
+
+func (x *exchange) runIngress() error {
+	for _, h := range x.hooks {
+		if hook, ok := h.(IngressHook); ok {
+			if err := hook.OnIngress(&x.RequestContext); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 func (x *exchange) complete(sink UsageSink) {

@@ -49,7 +49,7 @@ func (w *PGDeltaWriter) Append(ctx context.Context, events []event.Event) (int64
 	defer tx.Rollback() //nolint:errcheck
 
 	// Serialize revision allocation through commit with the policy RPCs in
-	// migration 157. Readers advance one cursor across both resources.
+	// migration 157. Readers advance one cursor across all resources.
 	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", delta.Channel); err != nil {
 		return 0, err
 	}

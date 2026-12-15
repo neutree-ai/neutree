@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/icp/event"
+	"github.com/neutree-ai/neutree/internal/icp/plugins/access"
 	"github.com/neutree-ai/neutree/internal/icp/plugins/callout"
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/source"
@@ -49,7 +50,12 @@ func run(args []string) error {
 
 	if opts.Mode == proxy.Front {
 		calloutPlugin = callout.New(calloutOpts)
-		app.Plugins = append(app.Plugins, calloutPlugin.Factory())
+		if opts.Direct() {
+			app.Plugins = append(app.Plugins, access.Factory(), calloutPlugin.Factory(), access.FinalModel())
+		} else {
+			app.Plugins = append(app.Plugins, calloutPlugin.Factory())
+		}
+
 		app.MetricsWriters = append(app.MetricsWriters, calloutPlugin.WriteMetrics)
 	}
 

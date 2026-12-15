@@ -180,3 +180,42 @@ func TestStaticConfigWithoutPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "http://static:8000", store.Config().Kong)
 }
+
+// Snapshot compaction must distinguish all three resources even with identical keys.
+func TestPostgresSnapshotMatchesLiveForSharedKey(t *testing.T) {
+	dsn, _ := deltaDatabase(t)
+	writer, err := gateway.NewPGDeltaWriter(dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, writer.Close()) })
+
+	src := source.PGDeltaSource{DSN: dsn}
+	stream, stop := startDeltaSource(t, src)
+	var live state.Store
+	require.NoError(t, live.Apply(receiveDelta(t, stream)))
+
+	const key = state.PolicyScopeGlobal
+	route := state.RouteUpsertEvent(key, state.Route{RoutingLogic: "kv_aware"})
+	changes := []event.Event{
+		route,
+		state.PolicyUpsertEvent(key, state.PolicyChain{Ingress: []state.PolicyItem{{ID: "check", URL: "https://policy.example"}}}),
+		state.APIKeyUpsertEvent(key, state.APIKey{ID: key, SecretHash: state.HashSecret("client")}),
+		state.APIKeyUpsertEvent(key, state.APIKey{ID: key, SecretHash: state.HashSecret("rotated")}),
+	}
+	_, err = writer.Append(context.Background(), changes)
+	require.NoError(t, err)
+	for range changes {
+		require.NoError(t, live.Apply(receiveDelta(t, stream)))
+	}
+	stop()
+
+	stream, _ = startDeltaSource(t, src)
+	var restarted state.Store
+	require.NoError(t, restarted.Apply(receiveDelta(t, stream)))
+	require.Equal(t, live.Config().Routes, restarted.Config().Routes)
+	require.Equal(t, "kv_aware", restarted.Config().Routes[key].RoutingLogic)
+	require.Equal(t, live.Config().Policies, restarted.Config().Policies)
+	require.Equal(t, "check", restarted.Config().Policies[key].Ingress[0].ID)
+	require.Nil(t, restarted.Config().LookupAPIKey("client"))
+	require.NotNil(t, restarted.Config().LookupAPIKey("rotated"))
+	require.Equal(t, live.Config().APIKeys, restarted.Config().APIKeys)
+}

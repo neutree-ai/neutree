@@ -11,6 +11,27 @@ import (
 
 const internal = "X-Neutree-Internal-"
 
+func directCredential(r *http.Request) string {
+	if key := r.Header.Get("X-Api-Key"); key != "" {
+		return key
+	}
+
+	parts := strings.Fields(r.Header.Get("Authorization"))
+	if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+		return parts[1]
+	}
+
+	if key := r.Header.Get("Kong_Apikey"); key != "" {
+		return key
+	}
+
+	if key := r.Header.Get("Kong-Apikey"); key != "" {
+		return key
+	}
+
+	return r.URL.Query().Get("kong_apikey")
+}
+
 func cleanInternal(h http.Header) {
 	for k := range h {
 		key := strings.ToLower(strings.ReplaceAll(k, "_", "-"))

@@ -15,6 +15,7 @@ const (
 	Channel        = "neutree_icp_delta"
 	routeResource  = "route"
 	policyResource = "policy"
+	apiKeyResource = "apikey"
 )
 
 type Record struct {
@@ -35,6 +36,13 @@ func FromEvent(e event.Event) (Record, error) {
 		_, valid = e.Value.(state.Route)
 	case state.RouteDelete:
 		r.Resource, r.Op = routeResource, opDelete
+		valid = e.Value == nil
+	case state.APIKeyUpsert:
+		r.Resource, r.Op = apiKeyResource, opUpsert
+		k, ok := e.Value.(state.APIKey)
+		valid = ok && k.ValidFor(e.Key)
+	case state.APIKeyDelete:
+		r.Resource, r.Op = apiKeyResource, opDelete
 		valid = e.Value == nil
 	case state.PolicyUpsert:
 		r.Resource, r.Op = policyResource, opUpsert
@@ -86,6 +94,15 @@ func (r Record) Event() (event.Event, error) {
 		e = state.RouteUpsertEvent(r.Key, *route)
 	case r.Resource == routeResource && r.Op == opDelete:
 		e = state.RouteDeleteEvent(r.Key)
+	case r.Resource == apiKeyResource && r.Op == opUpsert:
+		var key state.APIKey
+		if err := json.Unmarshal(r.Payload, &key); err != nil || !key.ValidFor(r.Key) {
+			return e, fmt.Errorf("invalid API key delta for %q", r.Key)
+		}
+
+		e = state.APIKeyUpsertEvent(r.Key, key)
+	case r.Resource == apiKeyResource && r.Op == opDelete:
+		e = state.APIKeyDeleteEvent(r.Key)
 	case r.Resource == policyResource && r.Op == opUpsert:
 		var policy *state.PolicyChain
 		if err := json.Unmarshal(r.Payload, &policy); err != nil {
