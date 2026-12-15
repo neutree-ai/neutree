@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -753,6 +754,10 @@ func checkHTTPHealth(ctx context.Context, url string, timeoutSec int) error {
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusBadRequest {
 		return fmt.Errorf("http health check %s returned %s", url, response.Status)
+	}
+
+	if _, err := io.Copy(io.Discard, response.Body); err != nil {
+		klog.Warningf("Failed to drain HTTP health check response from %s after %s: %v", url, response.Status, err)
 	}
 
 	return nil
