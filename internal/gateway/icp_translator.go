@@ -62,7 +62,7 @@ func (ExternalEndpointRouteTranslator) Translate(_ context.Context, ch ResourceC
 	}
 
 	key := getExternalEndpointRoutePath(input.endpoint)
-	route := state.Route{ModelProtocols: input.modelProtocols}
+	route := state.Route{ModelProtocols: input.modelProtocols, ModelDefaults: input.modelDefaults}
 
 	for model, ids := range input.modelProtocols {
 		if err := v1.ValidateSupportedProtocols(ids); err != nil {
