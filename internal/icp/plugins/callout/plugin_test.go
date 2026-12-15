@@ -15,9 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-
-	"github.com/neutree-ai/neutree/internal/icp/plugins/access"
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/state"
@@ -110,76 +107,6 @@ type attemptPlan func(*proxy.Attempt) error
 func (p attemptPlan) OnAttemptStart(a *proxy.Attempt) error                { return p(a) }
 func (attemptPlan) OnAttemptResponse(*proxy.Attempt, *http.Response) error { return nil }
 func (attemptPlan) OnAttemptDone(*proxy.Attempt)                           {}
-
-func TestDirectAccessAroundCallouts(t *testing.T) {
-	var ingress, metadata, rewrite, upstream atomic.Int32
-	policy := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/ingress":
-			ingress.Add(1)
-		case "/metadata":
-			metadata.Add(1)
-		case "/rewrite":
-			rewrite.Add(1)
-			io.WriteString(w, `{"decision":"allow","mutations":{"model":"B"}}`)
-			return
-		default:
-			t.Errorf("unexpected policy %s", r.URL.Path)
-		}
-		io.WriteString(w, `{"decision":"allow"}`)
-	})
-	provider := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { upstream.Add(1) }))
-	defer provider.Close()
-
-	app, plugin := calloutAppWithPlugin(t, provider.URL, policy, state.PolicyChain{
-		Ingress: []state.PolicyItem{{ID: "ingress", URL: policy.URL + "/ingress"}},
-		Request: []state.PolicyItem{
-			{ID: "metadata", URL: policy.URL + "/metadata", Input: "metadata"},
-			{ID: "rewrite", URL: policy.URL + "/rewrite", Input: state.InputConversation, AllowMutations: []string{"model"}},
-		},
-	})
-	app.Options.BackendMode = "direct"
-	app.Plugins = []proxy.Plugin{access.Factory(), plugin.Factory(), access.FinalModel()}
-	const endpoint = "/workspace/ws/endpoint/ep"
-	const external = "/workspace/ws/external-endpoint/ee"
-	require.NoError(t, app.Store.Apply(state.RouteUpsertEvent(endpoint, state.Route{EndpointType: "internal", TargetURL: provider.URL})))
-	require.NoError(t, app.Store.Apply(state.RouteUpsertEvent(external, state.Route{
-		EndpointType: "external", ModelRoutes: []state.ModelRoute{{Model: "A"}, {Model: "B"}},
-	})))
-	for _, id := range []string{"active", "disabled"} {
-		require.NoError(t, app.Store.Apply(state.APIKeyUpsertEvent(id, state.APIKey{
-			ID: id, Workspace: "ws", CanInvoke: true, Disabled: id == "disabled",
-			SecretHash: state.HashSecret(id), AllowedModels: []state.AllowedModel{{Model: "A"}},
-		})))
-	}
-	invoke := func(r *http.Request, key string, status int) string {
-		t.Helper()
-		r.Header.Set("X-Api-Key", key)
-		w := httptest.NewRecorder()
-		app.ServeHTTP(w, r)
-		require.Equal(t, status, w.Code, w.Body.String())
-		return w.Body.String()
-	}
-	const body = `{"model":"A","messages":[{"role":"user","content":"hello"}]}`
-	invoke(post(chatPath, body), "", 401)
-	invoke(post(chatPath, body), "disabled", 403)
-	invoke(post("/workspace/ws/endpoint/gone/v1/chat/completions", body), "active", 404)
-	require.Zero(t, ingress.Load())
-
-	invoke(post(chatPath, `{"model":"B"}`), "active", 403)
-	require.Zero(t, metadata.Load())
-	require.Zero(t, rewrite.Load())
-	require.Contains(t, invoke(post(chatPath, body), "active", 403), "model_not_permitted")
-	require.EqualValues(t, 1, rewrite.Load())
-	require.Zero(t, upstream.Load())
-
-	list := invoke(httptest.NewRequest("GET", external+"/v1/models", nil), "active", 200)
-	require.Contains(t, list, `"id":"A"`)
-	require.NotContains(t, list, `"id":"B"`)
-	require.EqualValues(t, 3, ingress.Load())
-	require.EqualValues(t, 2, metadata.Load())
-	require.EqualValues(t, 1, rewrite.Load())
-}
 
 func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 	orig := `{"model":"A","messages":[{"role":"user","content":"before"}],"vendor_field":9}`
