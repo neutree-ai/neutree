@@ -40,7 +40,6 @@ type PodTarget struct {
 type membership struct {
 	pods  []PodTarget
 	until time.Time
-	ring  *ringIndex
 }
 
 type RuntimeTable struct {
@@ -92,7 +91,6 @@ func (t *RuntimeTable) Apply(e event.Event) {
 		m := t.members[e.Key]
 		if !slices.Equal(old, pods) {
 			m.pods = pods
-			m.ring = &ringIndex{}
 		}
 
 		m.until = e.ExpiresAt
@@ -142,17 +140,7 @@ func (t *RuntimeTable) Expire(now time.Time) {
 	}
 }
 
-type RingPoint struct {
-	Hash uint64
-	Pod  int
-}
-type ringIndex struct {
-	once   sync.Once
-	points []RingPoint
-}
-
 type RuntimeView struct {
-	ring     *ringIndex
 	Pods     []PodTarget
 	Endpoint string
 	table    *RuntimeTable
@@ -167,22 +155,9 @@ func (t *RuntimeTable) View(endpoint string, now time.Time) RuntimeView {
 
 	if m.until.IsZero() || now.Before(m.until) {
 		v.Pods = m.pods
-		v.ring = m.ring
 	}
 
 	return v
-}
-
-// HashRing belongs to this immutable membership, so dropping an endpoint
-// also drops its index. Both hash pickers use the same builder.
-func (v RuntimeView) HashRing(build func([]PodTarget) []RingPoint) []RingPoint {
-	if v.ring == nil {
-		return build(v.Pods)
-	}
-
-	v.ring.once.Do(func() { v.ring.points = build(v.Pods) })
-
-	return v.ring.points
 }
 
 func (v RuntimeView) LookupKVHints(blocks []uint64) map[string]int {
