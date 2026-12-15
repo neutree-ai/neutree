@@ -11,6 +11,8 @@ const (
 	// rayNodeIPAddressVersionGate is the highest cluster version that keeps the
 	// legacy Ray startup arguments. Greater versions pass the node IP address.
 	rayNodeIPAddressVersionGate = "v1.2.0"
+
+	staticLogRotationVersionGate = "v1.3.0"
 )
 
 func SupportsEngineIsolation(version string) (bool, error) {
@@ -19,4 +21,8 @@ func SupportsEngineIsolation(version string) (bool, error) {
 
 func SupportsRayNodeIPAddress(version string) (bool, error) {
 	return semver.LessThan(rayNodeIPAddressVersionGate, version)
+}
+
+func SupportsStaticLogRotation(version string) (bool, error) {
+	return semver.LessThan(staticLogRotationVersionGate, version)
 }
