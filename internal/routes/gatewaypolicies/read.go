@@ -12,6 +12,7 @@ import (
 
 func (h handler) query(scope gatewaypolicy.Scope) ([]GatewayPolicy, error) {
 	var filters []storage.Filter
+
 	for column, value := range map[string]string{
 		"scope_type": scope.ScopeType, "workspace": scope.Workspace,
 		"target_kind": scope.TargetKind, "target_name": scope.TargetName,
@@ -75,6 +76,7 @@ func (h handler) effective(c *gin.Context) {
 		TargetKind: c.Query("kind"), TargetName: c.Query("name"),
 	}
 	permission := "endpoint:read"
+
 	if route.TargetKind == gatewaypolicy.ExternalEndpoint {
 		permission = "external_endpoint:read"
 	}

@@ -148,6 +148,7 @@ func (h handler) put(c *gin.Context) {
 		gatewaypolicy.Scope
 		Chain state.PolicyChain `json:"chain"`
 	}
+
 	if err := c.ShouldBindJSON(&input); err != nil {
 		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_INVALID_BODY", err.Error())
 		return
