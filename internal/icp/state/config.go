@@ -137,6 +137,7 @@ type ConfigSnapshot struct {
 
 type Store struct {
 	snapshot atomic.Pointer[ConfigSnapshot]
+	quota    atomic.Pointer[QuotaTable]
 }
 
 func (s *Store) Config() *ConfigSnapshot { return s.snapshot.Load() }

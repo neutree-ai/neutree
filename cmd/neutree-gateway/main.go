@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/event"
 	"github.com/neutree-ai/neutree/internal/icp/plugins/access"
 	"github.com/neutree-ai/neutree/internal/icp/plugins/callout"
+	"github.com/neutree-ai/neutree/internal/icp/plugins/quota"
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/source"
 	"github.com/neutree-ai/neutree/internal/icp/state"
@@ -38,6 +40,21 @@ func run(args []string) error {
 
 	defer signal.Stop(hup)
 
+	var quotaDB *sql.DB
+	var changed chan struct{}
+
+	if opts.Direct() && opts.PGDSN != "" {
+		quotaDB, err = sql.Open("postgres", opts.PGDSN)
+		if err != nil {
+			return err
+		}
+
+		defer quotaDB.Close()
+		quotaDB.SetMaxOpenConns(10)
+
+		changed = make(chan struct{}, 1)
+	}
+
 	background, cancel := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
 
@@ -46,17 +63,10 @@ func run(args []string) error {
 	store := &state.Store{}
 	rt := state.NewRuntime(opts.Connections)
 	app := proxy.NewServer(opts, store, rt)
-	var calloutPlugin *callout.Plugin
+	var onReject func()
 
 	if opts.Mode == proxy.Front {
-		calloutPlugin = callout.New(calloutOpts)
-		if opts.Direct() {
-			app.Plugins = append(app.Plugins, access.Factory(), calloutPlugin.Factory(), access.FinalModel())
-		} else {
-			app.Plugins = append(app.Plugins, calloutPlugin.Factory())
-		}
-
-		app.MetricsWriters = append(app.MetricsWriters, calloutPlugin.WriteMetrics)
+		onReject = configureFront(app, calloutOpts, quotaDB).RecordConfigRejected
 	}
 
 	initial := make(chan error, 1)
@@ -73,11 +83,6 @@ func run(args []string) error {
 				}
 			}
 		}()
-	}
-
-	var onReject func()
-	if calloutPlugin != nil {
-		onReject = calloutPlugin.RecordConfigRejected
 	}
 
 	start(configSource(opts, hup, onReject), func(ctx context.Context, e event.Event) error {
@@ -104,6 +109,14 @@ func run(args []string) error {
 			case initial <- nil:
 			case <-ctx.Done():
 				return ctx.Err()
+			}
+		} else if changed != nil {
+			switch e.Kind {
+			case state.ConfigReplace, state.APIKeyUpsert, state.APIKeyDelete:
+				select {
+				case changed <- struct{}{}:
+				default:
+				}
 			}
 		}
 
@@ -135,6 +148,19 @@ func run(args []string) error {
 		}
 	}
 
+	if quotaDB != nil {
+		src := source.PGQuotaSource{DB: quotaDB, Store: store, Changed: changed}
+
+		snapshot, err := src.Snapshot(ctx)
+		if err != nil {
+			slog.Warn("initial quota read failed, starting without balances", "error", err)
+		} else if err := store.ApplyQuota(snapshot); err != nil {
+			return err
+		}
+
+		start(src, func(_ context.Context, e event.Event) error { return store.ApplyQuota(e) })
+	}
+
 	listener, err := net.Listen("tcp", net.JoinHostPort(opts.Host, strconv.Itoa(opts.Port)))
 	if err != nil {
 		return err
@@ -145,6 +171,27 @@ func run(args []string) error {
 	}
 
 	return serve(ctx, listener, app)
+}
+
+func configureFront(app *proxy.Server, opts callout.Options, quotaDB *sql.DB) *callout.Plugin {
+	metrics := proxy.NewRouteMetrics(app)
+	calloutPlugin := callout.New(opts)
+	app.MetricsWriters = append(app.MetricsWriters, metrics.WriteMetrics, calloutPlugin.WriteMetrics)
+
+	if app.Options.Direct() {
+		var rateDB *sql.DB
+		if os.Getenv("NEUTREE_GLOBAL_RATE_LIMIT") == "on" {
+			rateDB = quotaDB
+		}
+
+		quotaPlugin := quota.New(app.Store, rateDB)
+		app.Plugins = append(app.Plugins, metrics.Factory(), access.Factory(), quotaPlugin.Admission(),
+			calloutPlugin.Factory(), access.FinalModel(), quotaPlugin.Tokens())
+	} else {
+		app.Plugins = append(app.Plugins, metrics.Factory(), calloutPlugin.Factory())
+	}
+
+	return calloutPlugin
 }
 
 func configSource(opts proxy.Options, hup <-chan os.Signal, onReject func()) event.Source {

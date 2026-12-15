@@ -42,7 +42,9 @@ func TestDirectFailover(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			app := appFor(t, Front, "http://unused.invalid", "--backend-mode=direct")
 			directTestKey(t, app)
-			app.Plugins = []Plugin{func(*RequestContext) any { return requestIdentity{} }}
+			metrics := NewRouteMetrics(app)
+			app.Plugins = []Plugin{metrics.Factory(), func(*RequestContext) any { return requestIdentity{} }}
+			app.MetricsWriters = append(app.MetricsWriters, metrics.WriteMetrics)
 			if tc.condition == "timeout" {
 				app.Options.First = 250 * time.Millisecond
 			}
@@ -180,6 +182,13 @@ func TestDirectFailover(t *testing.T) {
 				require.Contains(t, string(data), "busy")
 			}
 			require.NoError(t, app.Sink.Drain(context.Background()))
+			if tc.name == "three attempts" {
+				w := httptest.NewRecorder()
+				app.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+				text := w.Body.String()
+				require.Equal(t, 1, strings.Count(text, "neutree_route_completed_requests_total{"))
+				require.Regexp(t, `neutree_route_completed_requests_total\{[^\n]*upstream="p3"[^\n]*virtual_model="alias"\} 1\n`, text)
+			}
 			require.Len(t, records, 1)
 			rec := <-records
 			require.Equal(t, "test-key", rec.Consumer.ID)
