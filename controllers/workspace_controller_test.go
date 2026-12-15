@@ -62,6 +62,7 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 			name:  "Deleting (Phase=DELETED) -> Deleted (DB delete success)",
 			input: testWorkspaceWithDeletionTimestamp(workspaceID, v1.WorkspacePhaseDELETED),
 			mockSetup: func(s *storagemocks.MockStorage) {
+				expectPolicyRemoval(s, "workspace:test-workspace-1")
 				s.On("DeleteWorkspace", workspaceIDStr).Return(nil).Once()
 			},
 			wantErr: false,
@@ -70,6 +71,7 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 			name:  "Deleting (Phase=DELETED) -> Error (DB delete failed)",
 			input: testWorkspaceWithDeletionTimestamp(workspaceID, v1.WorkspacePhaseDELETED),
 			mockSetup: func(s *storagemocks.MockStorage) {
+				expectPolicyRemoval(s, "workspace:test-workspace-1")
 				s.On("DeleteWorkspace", workspaceIDStr).Return(assert.AnError).Once()
 			},
 			wantErr: true,
@@ -78,6 +80,7 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 			name:  "Deleting (Phase=DELETED) -> Already Deleted (DB delete returns NotFound)",
 			input: testWorkspaceWithDeletionTimestamp(workspaceID, v1.WorkspacePhaseDELETED),
 			mockSetup: func(s *storagemocks.MockStorage) {
+				expectPolicyRemoval(s, "workspace:test-workspace-1")
 				s.On("DeleteWorkspace", workspaceIDStr).Return(storage.ErrResourceNotFound).Once()
 			},
 			wantErr: false, // ErrResourceNotFound during delete is not an error for the controller

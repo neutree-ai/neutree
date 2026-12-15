@@ -856,7 +856,9 @@ func (s *postgrestStorage) ListEndpoint(option ListOption) ([]v1.Endpoint, error
 }
 
 func (s *postgrestStorage) CallDatabaseFunction(method string, params map[string]interface{}, result interface{}) error {
-	resultString, err := s.postgrestClient.RpcWithError(method, "", params)
+	// RpcWithError ignores HTTP status, silently treating failed void RPCs
+	// as success. Execute checks the status on the same PostgREST POST.
+	body, _, err := s.postgrestClient.From("rpc/"+method).Insert(params, false, "", "", "").Execute()
 	if err != nil {
 		return errors.Wrapf(err, "rpc %s failed", method)
 	}
@@ -865,8 +867,8 @@ func (s *postgrestStorage) CallDatabaseFunction(method string, params map[string
 		return nil
 	}
 
-	if err := json.Unmarshal([]byte(resultString), result); err != nil {
-		return errors.Wrapf(err, "failed to unmarshal response, raw: %s", resultString)
+	if err := json.Unmarshal(body, result); err != nil {
+		return errors.Wrapf(err, "failed to unmarshal response for rpc %s", method)
 	}
 
 	return nil
