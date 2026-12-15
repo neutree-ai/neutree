@@ -62,6 +62,25 @@ func epDel(id int, phase v1.EndpointPhase) *v1.Endpoint {
 
 /* ---------- Deletion ---------- */
 
+func expectPolicyRemoval(s *storagemocks.MockStorage, key string) {
+	s.On("CallDatabaseFunction", "delete_gateway_policy", mock.MatchedBy(func(params map[string]any) bool {
+		return params["p_scope_key"] == key
+	}), nil).Return(nil).Once()
+}
+
+func TestForceDeleteRetriesGatewayPolicyRemoval(t *testing.T) {
+	s := storagemocks.NewMockStorage(t)
+	c := &EndpointController{storage: s}
+	obj := epDel(1, v1.EndpointPhaseDELETED)
+	obj.Metadata.Annotations = v1.WithForceDeleteAnnotation(nil)
+	s.On("CallDatabaseFunction", "delete_gateway_policy", mock.Anything, nil).Return(assert.AnError).Once()
+	require.ErrorIs(t, c.sync(obj), assert.AnError)
+
+	expectPolicyRemoval(s, "route:/workspace/default/endpoint/test-endpoint-1")
+	s.On("DeleteEndpoint", "1").Return(nil).Once()
+	require.NoError(t, c.sync(obj))
+}
+
 func TestEndpointController_Sync_Deletion(t *testing.T) {
 	id := 1
 	tests := []struct {
@@ -91,6 +110,7 @@ func TestEndpointController_Sync_Deletion(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ms := &storagemocks.MockStorage{}
 			mo := &orchestratormocks.MockOrchestrator{}
+			expectPolicyRemoval(ms, "route:/workspace/default/endpoint/test-endpoint-1")
 			tt.setup(ms)
 			c := newTestEndpointController(ms, mo)
 			err := c.sync(tt.in)
