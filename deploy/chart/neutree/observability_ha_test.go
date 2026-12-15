@@ -129,7 +129,7 @@ func TestHAOverlayVictoriaMetrics(t *testing.T) {
 		kind, app string
 		args      []string
 	}{
-		{"Deployment", "vminsert", []string{"--replicationFactor=2"}},
+		{"Deployment", "vminsert", []string{"--replicationFactor=2", "--maxLabelsPerTimeseries=64"}},
 		{"Deployment", "vmselect", []string{"--replicationFactor=2", "--dedup.minScrapeInterval=5s"}},
 		{"StatefulSet", "vmstorage", []string{"--dedup.minScrapeInterval=5s"}},
 	} {
@@ -237,6 +237,7 @@ func TestGrafanaDatabaseExplicitPassword(t *testing.T) {
 func TestSingleModeObservabilityUnchanged(t *testing.T) {
 	resources := renderChart(t, nil)
 
+	require.Contains(t, containerArgs(t, resources, "Deployment", vmFullname+"-vminsert"), "--maxLabelsPerTimeseries=64")
 	require.False(t, hasObject(resources, "Secret", "neutree-grafana-db"))
 	require.NotContains(t, migrationEnv(t, resources), "GRAFANA_DATABASE")
 	require.True(t, hasObject(resources, "PersistentVolumeClaim", "neutree-grafana"))
