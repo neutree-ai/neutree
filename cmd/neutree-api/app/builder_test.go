@@ -1,11 +1,51 @@
 package app
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
+	"github.com/neutree-ai/neutree/internal/middleware"
 )
+
+func TestGrafanaProxyDoesNotRequireNeutreeAuthentication(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	router := gin.New()
+	_, err := NewBuilder().WithConfig(&config.APIConfig{
+		GinEngine:    router,
+		AuthConfig:   middleware.AuthConfig{JwtSecret: "test-secret"},
+		StaticConfig: &config.StaticConfig{Dir: t.TempDir()},
+		AuthEndpoint: "http://auth:9999",
+		GrafanaURL:   upstream.URL,
+	}).Build()
+	require.NoError(t, err)
+	// Avoid Gin's CloseNotify fallback when the proxy writes to a response recorder.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/api/v1/grafana/d/overview", http.StatusNoContent},
+		{"/api/v1/system/info", http.StatusUnauthorized},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil).WithContext(ctx)
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+			assert.Equal(t, tc.status, res.Code)
+		})
+	}
+}
 
 func TestNewBuilder(t *testing.T) {
 	builder := NewBuilder()
