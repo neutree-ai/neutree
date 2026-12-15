@@ -30,6 +30,8 @@ const maxResponseBytes = 8 << 20
 
 const monitoringSuccess = "success"
 
+const endpointReadPermission = "endpoint:read"
+
 const runtimeCPUCounter = "neutree_endpoint_replica_cpu_usage_seconds_total"
 const runtimeCPUCores = "neutree_endpoint_replica_cpu_usage_cores"
 const runtimeMemoryWorkingSet = "neutree_endpoint_replica_memory_working_set_bytes"
@@ -41,11 +43,9 @@ var physicalMetrics = []string{
 	"neutree_node_accelerator_nvidia_info",
 }
 
-var replicaMetrics = []string{
+var replicaAcceleratorMetrics = []string{
 	"neutree_endpoint_replica_accelerator_memory_used_bytes",
 	"neutree_endpoint_replica_accelerator_utilization_ratio",
-	runtimeCPUCounter,
-	runtimeMemoryWorkingSet,
 }
 
 type Dependencies struct {
@@ -82,7 +82,7 @@ func RegisterRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps 
 		permission := "cluster:read"
 
 		if resource == "endpoints" {
-			permission = "endpoint:read"
+			permission = endpointReadPermission
 
 			route.GET("/performance-trends", middleware.RequireWorkspacePermission(permission,
 				middleware.PermissionDependencies{Storage: deps.Storage}), performanceTrendsHandler(deps))
@@ -133,7 +133,7 @@ func handler(deps *Dependencies, resource string) gin.HandlerFunc {
 				cacheProvider, _ = deps.KVCacheProviders.Get(cache.Provider)
 			}
 
-			metrics = replicaMetrics
+			metrics = append([]string{runtimeCPUCounter, runtimeMemoryWorkingSet}, replicaAcceleratorMetrics...)
 
 			devices = endpointDevices(items[0].Status)
 		} else {
@@ -161,7 +161,7 @@ func handler(deps *Dependencies, resource string) gin.HandlerFunc {
 			cacheProvider, _ = deps.ClusterCacheProviders.Get(providerName)
 
 			// Cluster visibility alone must not reveal workload measurements.
-			allowed, err := middleware.CheckWorkspacePermission(deps.Storage, c.GetString("user_id"), workspace, "endpoint:read")
+			allowed, err := middleware.CheckWorkspacePermission(deps.Storage, c.GetString("user_id"), workspace, endpointReadPermission)
 
 			if err != nil {
 				c.JSON(500, gin.H{"error": "failed to check permissions"})
@@ -169,7 +169,7 @@ func handler(deps *Dependencies, resource string) gin.HandlerFunc {
 			}
 
 			if allowed {
-				metrics = append(metrics, replicaMetrics...)
+				metrics = append(metrics, replicaAcceleratorMetrics...)
 			}
 		}
 
