@@ -284,6 +284,7 @@ func (c *Client) credential(req *http.Request) error {
 	if !httpguts.ValidHeaderFieldName(name) {
 		return ErrUnavailable
 	}
+
 	req.Header.Set(name, value)
 
 	return nil
