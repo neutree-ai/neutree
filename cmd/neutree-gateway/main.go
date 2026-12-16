@@ -15,13 +15,16 @@ import (
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/icp/event"
+	"github.com/neutree-ai/neutree/internal/icp/plugins/callout"
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/source"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 func run(args []string) error {
-	opts, err := proxy.ParseOptions(args)
+	var calloutOpts callout.Options
+
+	opts, err := proxy.ParseOptions(args, &calloutOpts)
 	if err != nil {
 		return err
 	}
@@ -37,6 +40,14 @@ func run(args []string) error {
 	store := &state.Store{}
 	rt := state.NewRuntime(opts.Connections)
 	app := proxy.NewServer(opts, store, rt)
+	var calloutPlugin *callout.Plugin
+
+	if opts.Mode == proxy.Front {
+		calloutPlugin = callout.New(calloutOpts)
+		app.Plugins = append(app.Plugins, calloutPlugin.Factory())
+		app.MetricsWriters = append(app.MetricsWriters, calloutPlugin.WriteMetrics)
+	}
+
 	initial := make(chan error, 1)
 	start := func(src event.Source, emit event.Emit) {
 		workers.Add(1)
@@ -53,11 +64,23 @@ func run(args []string) error {
 		}()
 	}
 
-	start(configSource(opts), func(ctx context.Context, e event.Event) error {
+	var onReject func()
+	if calloutPlugin != nil {
+		onReject = calloutPlugin.RecordConfigRejected
+	}
+
+	start(configSource(opts, onReject), func(ctx context.Context, e event.Event) error {
 		first := store.Config() == nil
 		if err := store.Apply(e); err != nil {
 			if first {
 				return err
+			}
+
+			switch e.Kind {
+			case state.ConfigReplace, state.PolicyUpsert, state.PolicyDelete:
+				if onReject != nil {
+					onReject()
+				}
 			}
 
 			slog.Error("rejecting configuration", "rev", e.Rev, "kind", e.Kind, "key", e.Key, "error", err)
@@ -107,16 +130,16 @@ func run(args []string) error {
 	}
 
 	if opts.Mode == proxy.Front {
-		app.Sink = proxy.NewVectorSink(opts.Vector, 64)
+		app.Sink = proxy.NewVectorSink(opts.Vector, opts.VectorQueueSize)
 	}
 
 	return serve(ctx, listener, app)
 }
 
-func configSource(opts proxy.Options) event.Source {
+func configSource(opts proxy.Options, onReject func()) event.Source {
 	base := source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}}
 	if opts.PGDSN != "" {
-		return source.PGDeltaSource{DSN: opts.PGDSN, Base: base}
+		return source.PGDeltaSource{DSN: opts.PGDSN, Base: base, OnReject: onReject}
 	}
 
 	return base

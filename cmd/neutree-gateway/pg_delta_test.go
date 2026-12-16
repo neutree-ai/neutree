@@ -98,7 +98,7 @@ func TestPostgresDeltaSync(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, writer.Close()) })
 	opts, err := proxy.ParseOptions([]string{"--pg-dsn", dsn, "--kong-url", "http://fallback:8000"})
 	require.NoError(t, err)
-	src := configSource(opts).(source.PGDeltaSource)
+	src := configSource(opts, nil).(source.PGDeltaSource)
 	src.PollInterval = time.Hour // reconnect must wake the reader without a poll
 	events, stop := startDeltaSource(t, src)
 	snapshot := receiveDelta(t, events)
@@ -176,7 +176,7 @@ func TestStaticConfigWithoutPostgres(t *testing.T) {
 	opts, err := proxy.ParseOptions([]string{"--kong-url", "http://static:8000"})
 	require.NoError(t, err)
 	var store state.Store
-	err = configSource(opts).Run(context.Background(), func(_ context.Context, e event.Event) error { return store.Apply(e) })
+	err = configSource(opts, nil).Run(context.Background(), func(_ context.Context, e event.Event) error { return store.Apply(e) })
 	require.NoError(t, err)
 	require.Equal(t, "http://static:8000", store.Config().Kong)
 }

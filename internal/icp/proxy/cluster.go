@@ -46,6 +46,25 @@ func (s *Server) metrics(w http.ResponseWriter) {
 			fmt.Fprintf(w, "router:%s{%s} %g\n", name, s.labels, s.values[i])
 		}
 	}
+
+	if s.Options.Mode != Front {
+		return
+	}
+
+	if v, ok := s.Sink.(*VectorSink); ok {
+		fmt.Fprintf(
+			w,
+			"# TYPE neutree_vector_dropped_total counter\nneutree_vector_dropped_total %d\n"+
+				"# TYPE neutree_vector_failed_total counter\nneutree_vector_failed_total %d\n",
+			v.Dropped.Load(), v.Failed.Load(),
+		)
+	}
+
+	for _, writer := range s.MetricsWriters {
+		if writer != nil {
+			writer(w)
+		}
+	}
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request, ep string) int {

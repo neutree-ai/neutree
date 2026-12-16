@@ -24,18 +24,19 @@ import (
 )
 
 type Server struct {
-	Options    Options
-	Store      *state.Store
-	Runtime    *state.RuntimeTable
-	Pickers    router.Registry
-	Codecs     map[protocol.ID]protocol.Codec
-	Observers  map[protocol.ID]protocol.Observer
-	Sink       UsageSink
-	Plugins    []Plugin
-	PodsReady  func() bool
-	Draining   atomic.Bool
-	spillSlots chan struct{}
-	transport  *http.Transport
+	Options        Options
+	Store          *state.Store
+	Runtime        *state.RuntimeTable
+	Pickers        router.Registry
+	Codecs         map[protocol.ID]protocol.Codec
+	Observers      map[protocol.ID]protocol.Observer
+	Sink           UsageSink
+	Plugins        []Plugin
+	MetricsWriters []func(io.Writer)
+	PodsReady      func() bool
+	Draining       atomic.Bool
+	spillSlots     chan struct{}
+	transport      *http.Transport
 }
 
 func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
@@ -67,6 +68,7 @@ const errorType = "error"
 const jsonMediaType = "application/json"
 
 type HTTPError struct {
+	Terminal      bool
 	Status        int
 	Code, Message string
 	Header        http.Header
@@ -137,7 +139,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.Options.Mode == Cluster && r.URL.Path == "/metrics" {
+	if r.URL.Path == "/metrics" {
 		s.metrics(w)
 		return
 	}
@@ -151,6 +153,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer done()
 
 	x := exchange{RequestContext: RequestContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()}, started: time.Now(), downstream: r.Context()}
+	x.RequestContext.rewrite = x.RewriteRequest
 	w.Header().Set("X-Request-Id", x.ID)
 
 	if s.Options.Mode == Cluster {
@@ -164,6 +167,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	suffix, key, endpoint, pathErr := requestRoute(s.Options.Mode, path)
 	x.Wire = protocol.Detect(suffix)
 	x.Signals.Endpoint = endpoint
+	x.RouteKey = key
+	x.PathSuffix = suffix
+
+	if parts := strings.Split(key, "/"); len(parts) >= 5 {
+		x.Workspace, x.EndpointType, x.EndpointName = parts[2], parts[3], parts[4]
+	}
+
 	media, params, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
 
 	if s.Options.Mode == Front && out.Method == http.MethodPost && key != "" {
@@ -174,13 +184,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	defer x.complete(s.Sink)
 
-	if err := x.initHooks(s.Plugins); err != nil {
-		x.fail(w, err)
+	if pathErr != nil {
+		x.fail(w, pathErr)
 		return
 	}
 
-	if pathErr != nil {
-		x.fail(w, pathErr)
+	if err := x.initHooks(s.Plugins); err != nil {
+		x.fail(w, err)
 		return
 	}
 	var err error
@@ -227,6 +237,41 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.forward(w, out, &x, path, suffix, key, media, params["boundary"])
+}
+
+func ValidModel(s string) bool {
+	return s != "" && s == strings.TrimSpace(s) && strings.IndexFunc(s, func(r rune) bool { return r < 32 || r == 127 }) < 0
+}
+
+func (rc *RequestContext) RewriteRequest(fields map[string]json.RawMessage) error {
+	if rc.rewrite == nil {
+		return errors.New("request rewrite unavailable")
+	}
+
+	return rc.rewrite(fields)
+}
+
+func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+
+	env, err := protocol.Inspect(raw)
+	if err != nil {
+		return err
+	}
+
+	if !ValidModel(env.Model) {
+		return errors.New("invalid model field")
+	}
+
+	x.Envelope, x.Model = env, env.Model
+	x.Signals.HasPrefix, x.Signals.PrefixHash = env.HasPrefix, env.PrefixHash
+	x.replay, x.requestIR, x.encodedBody, x.encodedWire = raw, nil, nil, ""
+	x.Request.Header.Set(internal+"Model", x.Model)
+
+	return nil
 }
 
 func requestRoute(mode, path string) (suffix, key, endpoint string, err error) {
@@ -467,7 +512,7 @@ func (s *Server) prepareJSON(x *exchange, out *http.Request, fromFirstHop bool) 
 		x.Signals.Session = env.Session
 	}
 
-	if front && !validModel(x.Model) {
+	if front && !ValidModel(x.Model) {
 		return bad(errors.New("invalid model field"))
 	}
 

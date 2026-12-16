@@ -19,11 +19,16 @@ type Options struct {
 	MultipartModelTimeout                                                 time.Duration
 	PGDSN                                                                 string
 	Mode, Host, Namespace, Selector, SessionKey, ConfigFile, Kong, Vector string
-	Port, Connections                                                     int
+	Port, Connections, VectorQueueSize                                    int
 	Connect, Dial, First, Idle, Total, KeepAlive                          time.Duration
 }
 
-func ParseOptions(args []string) (Options, error) {
+type OptionBinder interface {
+	BindFlags(*flag.FlagSet)
+	Validate() error
+}
+
+func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	var o Options
 	var sd string
 	var connect, dial, read, total, keepAlive, multipartTimeout float64
@@ -50,6 +55,14 @@ func ParseOptions(args []string) (Options, error) {
 	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration")
 	f.StringVar(&o.ConfigFile, "config", "", "optional route config JSON")
 
+	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 1024, "maximum queued audit records")
+
+	for _, extra := range extras {
+		if extra != nil {
+			extra.BindFlags(f)
+		}
+	}
+
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
@@ -66,22 +79,8 @@ func ParseOptions(args []string) (Options, error) {
 		return o, fmt.Errorf("unexpected argument %q", f.Arg(0))
 	}
 
-	switch o.Mode {
-	case Front, Cluster:
-	default:
-		return o, fmt.Errorf("unknown mode %q", o.Mode)
-	}
-
-	if sd != "" && sd != "k8s" {
-		return o, fmt.Errorf("unknown discovery %q", sd)
-	}
-
-	if o.MultipartPrefixLimit <= 0 || o.MultipartSpillSlots <= 0 || multipartTimeout <= 0 {
-		return o, fmt.Errorf("multipart limits and timeout must be positive")
-	}
-
-	if o.Port < 0 || o.Port > 65535 || o.Connections < 0 || o.Connections > 65535 {
-		return o, fmt.Errorf("port and connection limit must be in [0, 65535]")
+	if err := o.validateCore(sd, multipartTimeout); err != nil {
+		return o, err
 	}
 
 	if o.Mode == Front {
@@ -116,5 +115,39 @@ func ParseOptions(args []string) (Options, error) {
 		o.First = 30 * time.Second
 	}
 
+	for _, extra := range extras {
+		if extra != nil {
+			if err := extra.Validate(); err != nil {
+				return o, err
+			}
+		}
+	}
+
 	return o, nil
+}
+
+func (o Options) validateCore(sd string, multipartTimeout float64) error {
+	switch o.Mode {
+	case Front, Cluster:
+	default:
+		return fmt.Errorf("unknown mode %q", o.Mode)
+	}
+
+	if sd != "" && sd != "k8s" {
+		return fmt.Errorf("unknown discovery %q", sd)
+	}
+
+	if o.MultipartPrefixLimit <= 0 || o.MultipartSpillSlots <= 0 || multipartTimeout <= 0 {
+		return fmt.Errorf("multipart limits and timeout must be positive")
+	}
+
+	if o.Port < 0 || o.Port > 65535 || o.Connections < 0 || o.Connections > 65535 {
+		return fmt.Errorf("port and connection limit must be in [0, 65535]")
+	}
+
+	if o.VectorQueueSize <= 0 {
+		return fmt.Errorf("audit queue limit must be positive")
+	}
+
+	return nil
 }

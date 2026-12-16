@@ -132,9 +132,17 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	stream := relaysSSE(s.Options.Mode, x, a.Target, resp.StatusCode, media)
 	if stream {
 		body.stopFirst = nil
+
+		if len(x.streamHooks) > 0 {
+			a.CanRetry = false
+		}
 	}
 
 	err = s.relayResponse(w, x, a, resp, body, first, stream, media)
+
+	if terminalError(err) {
+		return false, err
+	}
 
 	if cause := context.Cause(ctx); cause != nil && (err != nil || !x.terminal) {
 		err = cause
@@ -149,6 +157,11 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	retryable := errors.Is(err, errFirstEvent) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &network)
 
 	return a.CanRetry && !x.committed && retryable, err
+}
+
+func terminalError(err error) bool {
+	var h *HTTPError
+	return errors.As(err, &h) && h.Terminal
 }
 
 func (x *exchange) commit(w http.ResponseWriter, resp *http.Response, a *Attempt, stopFirst func()) error {
@@ -223,6 +236,24 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 
 		if x.managed {
 			x.streaming = true
+
+			if len(x.streamHooks) > 0 {
+				a.CanRetry = false
+			}
+
+			releases, err := x.openStreamHooks()
+			if err != nil {
+				return err
+			}
+
+			if len(releases) > 0 {
+				defer func() {
+					for i := len(releases) - 1; i >= 0; i-- {
+						releases[i]()
+					}
+				}()
+			}
+
 			return x.streamResponse(w, body, frames, stopFirst, a, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
 		}
 
@@ -242,6 +273,10 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 
 		return deliver(protocol.UpstreamErrorEnvelope(x.Wire, resp.StatusCode, b, x.clientCodec == nil), false)
 	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode == 200:
+		if len(x.responseHooks) > 0 {
+			a.CanRetry = false
+		}
+
 		decode, encode := x.responseCodecs(len(x.responseHooks) > 0, s.Codecs[x.Wire])
 		b, err := x.jsonResponse(body, decode, encode)
 
@@ -257,6 +292,41 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 	}
 
 	return copyBody(reader, commit, deliver)
+}
+
+// openStreamHooks gives stream plugins one chance to acquire request-scoped resources.
+func (x *exchange) openStreamHooks() ([]func(), error) {
+	var releases []func()
+	active := x.streamHooks[:0]
+
+	for _, hook := range x.streamHooks {
+		open, ok := hook.(StreamOpenHook)
+		if !ok {
+			active = append(active, hook)
+			continue
+		}
+
+		isActive, release, err := open.OnStreamOpen()
+		if err != nil {
+			for i := len(releases) - 1; i >= 0; i-- {
+				releases[i]()
+			}
+
+			return nil, err
+		}
+
+		if release != nil {
+			releases = append(releases, release)
+		}
+
+		if isActive {
+			active = append(active, hook)
+		}
+	}
+
+	x.streamHooks = active
+
+	return releases, nil
 }
 
 func copyBody(reader io.Reader, commit func() error, deliver func([]byte, bool) error) error {

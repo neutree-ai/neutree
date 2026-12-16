@@ -19,6 +19,7 @@ type PGDeltaSource struct {
 	DSN          string
 	Base         StaticConfigSource
 	PollInterval time.Duration
+	OnReject     func()
 }
 
 func (PGDeltaSource) Name() string { return "postgres" }
@@ -27,6 +28,10 @@ func (s PGDeltaSource) Run(ctx context.Context, emit event.Emit) error {
 	base, err := s.Base.load()
 	if err != nil {
 		return err
+	}
+
+	if len(base.Policies) > 0 {
+		return fmt.Errorf("static policies cannot be combined with pg-dsn")
 	}
 
 	db, err := sql.Open("postgres", s.DSN)
@@ -179,7 +184,7 @@ func (s PGDeltaSource) follow(ctx context.Context, db *sql.DB, rev int64, interv
 	defer ticker.Stop()
 
 	for {
-		if err := catchUp(ctx, db, &rev, emit); err != nil {
+		if err := s.catchUp(ctx, db, &rev, emit); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -208,7 +213,7 @@ func (s PGDeltaSource) follow(ctx context.Context, db *sql.DB, rev int64, interv
 
 const deltaPageSize = 128
 
-func catchUp(ctx context.Context, db *sql.DB, rev *int64, emit event.Emit) error {
+func (s PGDeltaSource) catchUp(ctx context.Context, db *sql.DB, rev *int64, emit event.Emit) error {
 	for {
 		rows, err := db.QueryContext(ctx, `SELECT rev, resource, op, key, payload FROM neutree_gateway.config_deltas
  WHERE rev>$1 ORDER BY rev ASC LIMIT $2`, *rev, deltaPageSize)
@@ -216,14 +221,14 @@ func catchUp(ctx context.Context, db *sql.DB, rev *int64, emit event.Emit) error
 			return err
 		}
 
-		n, err := emitPage(ctx, rows, rev, emit)
+		n, err := s.emitPage(ctx, rows, rev, emit)
 		if err != nil || n < deltaPageSize {
 			return err
 		}
 	}
 }
 
-func emitPage(ctx context.Context, rows *sql.Rows, rev *int64, emit event.Emit) (int, error) {
+func (s PGDeltaSource) emitPage(ctx context.Context, rows *sql.Rows, rev *int64, emit event.Emit) (int, error) {
 	defer rows.Close()
 	var n int
 
@@ -235,6 +240,10 @@ func emitPage(ctx context.Context, rows *sql.Rows, rev *int64, emit event.Emit) 
 
 		e, err := r.Event()
 		if err != nil {
+			if r.Resource == "policy" && s.OnReject != nil {
+				s.OnReject()
+			}
+
 			slog.Error("skipping invalid configuration delta", "rev", r.Rev, "resource", r.Resource, "op", r.Op, "key", r.Key, "error", err)
 		} else if err := emit(ctx, e); err != nil {
 			return n, err
