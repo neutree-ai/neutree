@@ -31,7 +31,11 @@ on:
         default: ""
         type: string
     secrets:
+      AUTH_TOKEN:
+        required: true
       ENGINE_PACKAGE_FILE_SERVER_URL:
+        required: true
+      ARTIFACT_URL:
         required: true
       SLACK_WEBHOOK_URL:
         required: false
@@ -51,6 +55,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
 
       - name: Resolve package metadata
         id: package
@@ -174,6 +181,31 @@ jobs:
           curl --fail -T "$archive" "$package_url"
           curl --fail -T "$checksum" "$package_url"
           curl --fail -T "$manifest" "$package_url"
+
+      - name: Checkout shared Quick Start implementation
+        uses: actions/checkout@v4
+        with:
+          repository: neutree-ai/bootstrap-shell
+          ref: main
+          token: ${{ secrets.AUTH_TOKEN }}
+          path: .bootstrap-shell
+          persist-credentials: false
+      - name: Register the completed Engine package
+        shell: bash
+        env:
+          ENGINE: ${{ inputs.engine }}
+          MANIFEST_VERSION: ${{ steps.package.outputs.manifest_version }}
+          PACKAGE_ARCH: ${{ steps.package.outputs.package_arch }}
+          ENGINE_PACKAGE_FILE_SERVER_URL: ${{ secrets.ENGINE_PACKAGE_FILE_SERVER_URL }}
+          ARTIFACT_URL: ${{ secrets.ARTIFACT_URL }}
+          PLATFORM_RELEASE_VERSION: v1.4.0
+        run: |
+          set -euo pipefail
+          python3 .bootstrap-shell/scripts/quick-start/package-metadata.py \
+            --kind engine --engine-name "$ENGINE" \
+            --source-version "$MANIFEST_VERSION" --release-version "$PLATFORM_RELEASE_VERSION" --arches "$PACKAGE_ARCH" \
+            --source-url "$ENGINE_PACKAGE_FILE_SERVER_URL" \
+            --server-url "$ARTIFACT_URL"
 
       - name: Notify Slack
         if: ${{ success() }}
