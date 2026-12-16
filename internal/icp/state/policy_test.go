@@ -39,8 +39,7 @@ func TestPolicyValidation(t *testing.T) {
 
 	for _, p := range []PolicyItem{
 		{ID: "p", URL: valid.URL, Credential: "   "},
-		{ID: "p", URL: valid.URL, Credential: "line
-feed"},
+		{ID: "p", URL: valid.URL, Credential: "line\nfeed"},
 		{ID: "p", URL: valid.URL, Credential: string(make([]byte, 8193))},
 		{ID: "p", URL: valid.URL, CredentialHeader: "bad name"},
 	} {
