@@ -137,7 +137,7 @@ k label pod -l fixture=direct endpoint=direct --overwrite
 k label service llm-demo neutree.ai/delegate=true
 client valid
 k get svc llm-demo -o json | jq '
-  {apiVersion:"v1",kind:"Service",metadata:{name:"conflict",labels:(.metadata.labels + {neutree.ai/delegate:"true"}),
+  {apiVersion:"v1",kind:"Service",metadata:{name:"conflict",labels:(.metadata.labels + {"neutree.ai/delegate":"true"}),
     annotations:{"neutree.ai/route-port":"http"}},
    spec:{ports:.spec.ports,selector:.spec.selector}}' | k apply -f -
 client invalid
