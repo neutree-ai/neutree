@@ -9,8 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -44,12 +42,11 @@ var ErrOpen = errors.New("policy circuit is open")
 var ErrUnavailable = errors.New("policy service unavailable")
 
 type Runtime struct {
-	mu        sync.Mutex
-	gates     map[string]*gate
-	http      *http.Client
-	secretDir string
-	total     chan struct{}
-	streams   chan struct{}
+	mu      sync.Mutex
+	gates   map[string]*gate
+	http    *http.Client
+	total   chan struct{}
+	streams chan struct{}
 }
 
 func NewRuntime(cfg NetworkOptions) *Runtime {
@@ -77,7 +74,6 @@ func (r *Runtime) SetMaxStreams(n int) {
 		r.streams = make(chan struct{}, n)
 	}
 }
-func (r *Runtime) SetSecretDir(dir string) { r.secretDir = dir }
 
 type Client struct {
 	runtime *Runtime
@@ -194,7 +190,7 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Neutree-Callout-Version", "v1")
 
-	if p.CredentialRef != "" {
+	if p.Credential != "" {
 		if err = c.credential(req); err != nil {
 			return out, ErrUnavailable
 		}
@@ -275,21 +271,8 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 	return out, nil
 }
 func (c *Client) credential(req *http.Request) error {
-	ref := c.item.CredentialRef
-	if c.runtime.secretDir == "" || !filepath.IsLocal(ref) || filepath.Base(ref) != ref || ref == "." {
-		return ErrUnavailable
-	}
-
-	f, err := os.Open(filepath.Join(c.runtime.secretDir, ref))
-	if err != nil {
-		return err
-	}
-
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 8193))
-	value := strings.TrimSpace(string(b))
-
-	if err != nil || len(b) > 8192 || value == "" || !httpguts.ValidHeaderFieldValue(value) {
+	value := c.item.Credential
+	if len(value) > 8192 || strings.TrimSpace(value) == "" || !httpguts.ValidHeaderFieldValue(value) {
 		return ErrUnavailable
 	}
 
@@ -297,13 +280,10 @@ func (c *Client) credential(req *http.Request) error {
 	if name == "" {
 		name = "Authorization"
 	}
-
 	if !httpguts.ValidHeaderFieldName(name) {
 		return ErrUnavailable
 	}
-
 	req.Header.Set(name, value)
-
 	return nil
 }
 

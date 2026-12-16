@@ -6,8 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -188,13 +186,9 @@ func TestHTTPWithCredential(t *testing.T) {
 		}
 		io.WriteString(w, `{"decision":"allow"}`)
 	})
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("Bearer test\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+
 	rt := NewRuntime(NetworkOptions{})
-	rt.SetSecretDir(dir)
-	c, err := rt.Client("scope/p", state.PolicyItem{URL: s.URL, CredentialRef: "token"})
+	c, err := rt.Client("scope/p", state.PolicyItem{URL: s.URL, Credential: "Bearer test"})
 	if err != nil {
 		t.Fatal(err)
 	}

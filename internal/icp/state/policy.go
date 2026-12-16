@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"path"
 	"slices"
 	"strings"
 	"unicode"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 const (
@@ -38,7 +39,7 @@ type PolicyChain struct {
 type PolicyItem struct {
 	ID                  string   `json:"id"`
 	URL                 string   `json:"url"`
-	CredentialRef       string   `json:"credential_ref,omitempty"`
+	Credential          string   `json:"credential,omitempty"`
 	CredentialHeader    string   `json:"credential_header,omitempty"`
 	RequiredRevision    string   `json:"required_revision,omitempty"`
 	RequiresPrincipal   bool     `json:"requires_principal,omitempty"`
@@ -208,8 +209,15 @@ func (p PolicyItem) Validate() error {
 		}
 	}
 
-	if p.CredentialRef != "" && (path.Base(p.CredentialRef) != p.CredentialRef || strings.ContainsAny(p.CredentialRef, "\\\r\n")) {
-		return errors.New("invalid policy credential_ref")
+	if p.Credential != "" {
+		if len(p.Credential) > 8192 || strings.TrimSpace(p.Credential) == "" ||
+			!httpguts.ValidHeaderFieldValue(p.Credential) {
+			return errors.New("invalid policy credential")
+		}
+	}
+
+	if p.CredentialHeader != "" && !httpguts.ValidHeaderFieldName(p.CredentialHeader) {
+		return errors.New("invalid policy credential_header")
 	}
 
 	return nil
