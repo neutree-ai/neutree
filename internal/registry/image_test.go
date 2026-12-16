@@ -39,6 +39,51 @@ func TestImageService_CheckPullPermissionUsesConfiguredScheme(t *testing.T) {
 	}
 }
 
+func TestImageService_CheckPullPermissionBearerLogin(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"token endpoint missing", http.StatusNotFound, `secret`, ErrCredentialCheck},
+		{"missing token", http.StatusOK, `{"message":"secret"}`, ErrCredentialCheck},
+		{"authenticated but pull forbidden", http.StatusOK, `{"access_token":"login"}`, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/v2/":
+					writer.Header().Set("WWW-Authenticate", `Bearer realm="https://`+request.Host+`/auth",service="registry"`)
+					writer.WriteHeader(http.StatusUnauthorized)
+				case "/auth":
+					if request.URL.Query().Get("scope") != "" {
+						_, _ = writer.Write([]byte(`{"token":"scoped"}`))
+						return
+					}
+
+					writer.WriteHeader(test.status)
+					_, _ = writer.Write([]byte(test.body))
+				case "/v2/team/model/manifests/latest":
+					writer.WriteHeader(http.StatusForbidden)
+				default:
+					t.Errorf("unexpected request %s", request.URL.Path)
+					writer.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			image := strings.TrimPrefix(server.URL, "https://") + "/team/model:latest"
+			allowed, err := NewImageService().CheckPullPermission(image, &authn.Basic{Username: "reader", Password: "valid"}, false)
+			require.False(t, allowed)
+			require.ErrorIs(t, err, test.want)
+			if err != nil {
+				require.NotContains(t, err.Error(), "secret")
+			}
+		})
+	}
+}
+
 func TestImageService_ListImageTagsUsesConfiguredScheme(t *testing.T) {
 	tests := []struct {
 		name      string
