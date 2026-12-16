@@ -13,9 +13,16 @@ import (
 )
 
 const (
+	ServiceRoute    event.Kind = "service.route"
 	EndpointTargets event.Kind = "pod.endpoint_targets"
 	BlockHint       event.Kind = "kv.block_hint"
 )
+
+// An invalid delegate blocks Pod fallback. The zero value withdraws the route.
+type Delegate struct {
+	URL     string
+	Invalid bool
+}
 
 type KVHint struct {
 	Endpoint, PodUID string
@@ -43,14 +50,15 @@ type membership struct {
 }
 
 type RuntimeTable struct {
-	mu       sync.RWMutex
-	members  map[string]membership
-	hints    map[KVHint]time.Time
-	capacity int
+	mu        sync.RWMutex
+	members   map[string]membership
+	delegates map[string]Delegate
+	hints     map[KVHint]time.Time
+	capacity  int
 }
 
 func NewRuntime(capacity int) *RuntimeTable {
-	return &RuntimeTable{capacity: capacity, members: make(map[string]membership), hints: make(map[KVHint]time.Time)}
+	return &RuntimeTable{capacity: capacity, members: make(map[string]membership), delegates: make(map[string]Delegate), hints: make(map[KVHint]time.Time)}
 }
 
 // EndpointTargets carries a full replacement, including an empty set on deletion.
@@ -60,6 +68,12 @@ func (t *RuntimeTable) Apply(e event.Event) {
 	defer t.mu.Unlock()
 
 	switch e.Kind {
+	case ServiceRoute:
+		if d, ok := e.Value.(Delegate); ok && d != (Delegate{}) {
+			t.delegates[e.Key] = d
+		} else {
+			delete(t.delegates, e.Key)
+		}
 	case EndpointTargets:
 		pods, ok := e.Value.([]PodTarget)
 		if !ok {
@@ -141,6 +155,7 @@ func (t *RuntimeTable) Expire(now time.Time) {
 }
 
 type RuntimeView struct {
+	Delegate Delegate
 	Pods     []PodTarget
 	Endpoint string
 	table    *RuntimeTable
@@ -151,6 +166,12 @@ func (t *RuntimeTable) View(endpoint string, now time.Time) RuntimeView {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	v := RuntimeView{table: t, now: now, Endpoint: endpoint}
+
+	if d, ok := t.delegates[endpoint]; ok {
+		v.Delegate = d
+		return v
+	}
+
 	m := t.members[endpoint]
 
 	if m.until.IsZero() || now.Before(m.until) {

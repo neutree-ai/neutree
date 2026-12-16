@@ -70,6 +70,11 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 		return false, err
 	}
 
+	if x.delegated {
+		cleanPoolHeaders(req.Header)
+		req.GetBody = nil
+	}
+
 	acquired := deadline(s.Options.Connect, cancel)
 	defer acquired()
 
@@ -117,6 +122,10 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 
 	cleanHop(resp.Header)
 	cleanInternal(resp.Header)
+
+	if x.delegated {
+		cleanPoolHeaders(resp.Header)
+	}
 
 	wait := s.Options.First
 	if t := written.Load(); wait > 0 && t != nil {
@@ -293,7 +302,7 @@ func coolOnDialFailure(load *state.BackendLoad, err error) {
 }
 
 func relaysSSE(mode string, x *exchange, target state.PodTarget, status int, media string) bool {
-	return status == 200 && media == "text/event-stream" && (x.managed || mode == Cluster && x.Wire != "" && !target.Passthrough)
+	return status == 200 && media == "text/event-stream" && (x.managed || mode == Cluster && x.Wire != "" && !target.Passthrough && !x.delegated)
 }
 
 func (x *exchange) acceptFrame(f protocol.Frame, canRetry bool, stopFirst func()) (bool, error) {

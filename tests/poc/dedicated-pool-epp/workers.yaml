@@ -1,0 +1,109 @@
+apiVersion: v1
+kind: Pod
+metadata: {name: client}
+spec:
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: client
+      image: python:3.12-alpine
+      command: ["sleep", "infinity"]
+      volumeMounts: [{name: scripts, mountPath: /poc}]
+  volumes:
+    - name: scripts
+      configMap: {name: scripts}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: chat}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {fixture: chat}
+  template:
+    metadata:
+      labels:
+        fixture: chat
+        app: pool-worker
+        workspace: demo
+        cluster: gpu-demo
+        endpoint: chat
+        neutree.ai/pool: llm-demo
+        neutree.ai/member: combined
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: worker
+          image: python:3.12-alpine
+          command: ["python", "-u", "/poc/worker.py"]
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 1
+            failureThreshold: 1
+          volumeMounts: [{name: scripts, mountPath: /poc}]
+      volumes:
+        - name: scripts
+          configMap: {name: scripts}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: direct}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {fixture: direct}
+  template:
+    metadata:
+      labels:
+        fixture: direct
+        app: inference
+        workspace: demo
+        cluster: gpu-demo
+        endpoint: direct
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: worker
+          image: python:3.12-alpine
+          command: ["python", "-u", "/poc/worker.py"]
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 1
+            failureThreshold: 1
+          volumeMounts: [{name: scripts, mountPath: /poc}]
+      volumes:
+        - name: scripts
+          configMap: {name: scripts}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: passthrough}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {fixture: passthrough}
+  template:
+    metadata:
+      labels:
+        fixture: passthrough
+        app: inference
+        workspace: demo
+        cluster: gpu-demo
+        endpoint: passthrough
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: worker
+          image: python:3.12-alpine
+          command: ["python", "-u", "/poc/worker.py"]
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 1
+            failureThreshold: 1
+          volumeMounts: [{name: scripts, mountPath: /poc}]
+      volumes:
+        - name: scripts
+          configMap: {name: scripts}

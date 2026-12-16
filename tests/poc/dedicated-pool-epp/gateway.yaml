@@ -1,0 +1,53 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: cluster-router}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: cluster-router}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: cluster-router}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cluster-router}
+subjects:
+  - {kind: ServiceAccount, name: cluster-router}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: gateway}
+spec:
+  selector: {app: cluster-router}
+  ports: [{port: 8000}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gateway
+  labels: {app: cluster-router}
+spec:
+  serviceAccountName: cluster-router
+  terminationGracePeriodSeconds: 5
+  containers:
+    - name: gateway
+      image: busybox:1.36
+      command: ["sh", "-ec", "until test -x /run/poc/gateway; do sleep 1; done; exec /run/poc/gateway \"$@\"", "gateway"]
+      args:
+        - --mode=cluster-router
+        - --k8s-namespace=$(NAMESPACE)
+        - --k8s-label-selector=app=inference,cluster=gpu-demo,workspace=demo,!neutree.ai/pool,!neutree.ai/member,!llm-d.ai/role
+        - --k8s-delegate-selector=neutree.ai/delegate=true,cluster=gpu-demo,workspace=demo
+      env:
+        - name: NAMESPACE
+          valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+      readinessProbe:
+        httpGet: {path: /health, port: 8000}
+        periodSeconds: 1
+      volumeMounts: [{name: binary, mountPath: /run/poc}]
+  volumes:
+    - name: binary
+      emptyDir: {}

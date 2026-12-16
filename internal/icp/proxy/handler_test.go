@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/neutree-ai/neutree/internal/icp/event"
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
 	"github.com/neutree-ai/neutree/internal/icp/router"
 	"github.com/neutree-ai/neutree/internal/icp/state"
@@ -667,5 +668,83 @@ func TestEarlyRejectionLifecycle(t *testing.T) {
 				t.Fatalf("HTTP %d, order %v", rec.Code, order)
 			}
 		})
+	}
+}
+
+type forceRetry struct{ recorderHook }
+
+func (forceRetry) OnAttemptStart(a *Attempt) error { a.CanRetry = true; return nil }
+
+func TestClusterRequestID(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, strings.Join(r.Header.Values("X-Request-Id"), ","))
+	}))
+	defer upstream.Close()
+	s := appFor(t, Cluster, "")
+	s.Runtime.Apply(state.EndpointTargetsEvent("ws/ep", []state.PodTarget{{UID: "a", URL: upstream.URL}}))
+	for _, ids := range [][]string{nil, {"one", "two"}, {"bad id"}} {
+		r := httptest.NewRequest("GET", "/ws/ep/echo", nil)
+		r.Header["X-Request-Id"] = ids
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, r)
+		if id := rec.Header().Get("X-Request-Id"); rec.Code != 200 || len(id) != 36 || rec.Body.String() != id {
+			t.Fatalf("input %v: response ID %q upstream %q", ids, id, rec.Body.String())
+		}
+	}
+}
+
+func TestDelegateRoute(t *testing.T) {
+	var hits atomic.Int32
+	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.Header.Get("X-Request-Id") != "test-1" || r.Header.Get("Authorization") != "Bearer service" || r.Header.Get("X-Gateway-Client") != "ok" {
+			t.Error("lost public headers")
+		}
+		if r.Header.Get("X_Envoy_Retry_On") != "" || r.Header.Get("X_Gateway_Model_Name_Rewrite") != "" {
+			t.Error("forwarded scheduling headers")
+		}
+		if r.Method == "POST" {
+			w.WriteHeader(503)
+		}
+		io.WriteString(w, r.URL.RequestURI())
+	}))
+	defer pool.Close()
+	s := appFor(t, Cluster, "", "--k8s-delegate-selector=delegate=true")
+	s.Runtime.Apply(state.EndpointTargetsEvent("ws/ep", []state.PodTarget{{UID: "a", URL: "unused"}}))
+	s.Plugins = []Plugin{func(*RequestContext) any { return forceRetry{recorderHook{order: &[]string{}}} }}
+	for _, tc := range []struct {
+		delegate     state.Delegate
+		method, path string
+		code         int
+		want         string
+	}{
+		{delegate: state.Delegate{Invalid: true}, method: "GET", path: "/ws/ep/health", code: 503},
+		{delegate: state.Delegate{URL: pool.URL}, method: "GET", path: "/ws/ep/health", code: 200, want: "/health"},
+		{delegate: state.Delegate{URL: pool.URL}, method: "GET", path: "/ws/ep/v1/models", code: 200, want: "/v1/models"},
+		{delegate: state.Delegate{URL: pool.URL}, method: "POST", path: "/ws/ep/v1/chat/completions", code: 503, want: "/v1/chat/completions"},
+		{delegate: state.Delegate{URL: pool.URL}, method: "GET", path: "/ws/ep/a%2Fb?k=1&kong_apikey=bad&k=2", code: 200, want: "/a%2Fb?k=1&k=2"},
+		{delegate: state.Delegate{URL: pool.URL}, method: "GET", path: "/ws%2Fbad/ep/test", code: 400},
+		{delegate: state.Delegate{URL: pool.URL}, method: "GET", path: "/ws/%2e%2e/test", code: 400},
+	} {
+		s.Runtime.Apply(event.Event{Kind: state.ServiceRoute, Key: "ws/ep", Value: tc.delegate})
+		r := httptest.NewRequest(tc.method, tc.path, nil)
+		if tc.method == "POST" {
+			r = post(tc.path, "opaque payload")
+		}
+		r.Header.Set("Authorization", "Bearer service")
+		r.Header.Set("X-Gateway-Client", "ok")
+		r.Header.Set("X-Request-ID", "test-1")
+		r.Header.Set("X_Envoy_Retry_On", "spoof")
+		r.Header.Set("X_Gateway_Model_Name_Rewrite", "spoof")
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, r)
+		wantHits := int32(0)
+		if tc.want != "" {
+			wantHits = 1
+		}
+		if rec.Code != tc.code || hits.Swap(0) != wantHits || tc.want != "" && rec.Body.String() != tc.want || rec.Header().Get("X-Request-ID") != "test-1" {
+			t.Fatalf("%s: %d %s", tc.path, rec.Code, rec.Body.String())
+		}
 	}
 }

@@ -5,7 +5,27 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/neutree-ai/neutree/internal/icp/event"
 )
+
+func TestServiceRouteSnapshot(t *testing.T) {
+	rt := NewRuntime(0)
+	rt.Apply(EndpointTargetsEvent("ep", []PodTarget{{UID: "a", Passthrough: true, RoutingLogic: "other"}}))
+	bind := func(d Delegate) RuntimeView {
+		rt.Apply(event.Event{Kind: ServiceRoute, Key: "ep", Value: d})
+		return rt.View("ep", time.Now())
+	}
+	if v := bind(Delegate{URL: "http://pool"}); len(v.Pods) != 0 || v.Delegate.URL != "http://pool" {
+		t.Fatal("delegate exposed ordinary pods")
+	}
+	if v := bind(Delegate{}); len(v.Pods) != 1 || v.Delegate.URL != "" {
+		t.Fatal("withdrawn delegate did not restore pod discovery")
+	}
+	if v := bind(Delegate{Invalid: true}); len(v.Pods) != 0 || !v.Delegate.Invalid {
+		t.Fatal("invalid delegate fell back to ordinary pods")
+	}
+}
 
 func TestSnapshotPublication(t *testing.T) {
 	var s Store
