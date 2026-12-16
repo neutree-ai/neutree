@@ -179,21 +179,27 @@ func TestNetworkRestrictions(t *testing.T) {
 }
 
 func TestHTTPWithCredential(t *testing.T) {
-	s := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer test" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		io.WriteString(w, `{"decision":"allow"}`)
-	})
+	for _, tc := range []struct{ header, want string }{
+		{"", "Authorization"}, {"X-API-Key", "X-API-Key"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			s := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get(tc.want) != "Bearer  test" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				io.WriteString(w, `{"decision":"allow"}`)
+			})
 
-	rt := NewRuntime(NetworkOptions{})
-	c, err := rt.Client("scope/p", state.PolicyItem{URL: s.URL, Credential: "Bearer test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Do(context.Background(), Request{}, nil); err != nil {
-		t.Fatal(err)
+			rt := NewRuntime(NetworkOptions{})
+			c, err := rt.Client("scope/p", state.PolicyItem{URL: s.URL, Credential: "Bearer  test", CredentialHeader: tc.header})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Do(context.Background(), Request{}, nil); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

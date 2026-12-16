@@ -1,6 +1,9 @@
 package state
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestPolicySnapshotCloneAndFold(t *testing.T) {
 	var store Store
@@ -40,14 +43,14 @@ func TestPolicyValidation(t *testing.T) {
 	for _, p := range []PolicyItem{
 		{ID: "p", URL: valid.URL, Credential: "   "},
 		{ID: "p", URL: valid.URL, Credential: "line\nfeed"},
-		{ID: "p", URL: valid.URL, Credential: string(make([]byte, 8193))},
+		{ID: "p", URL: valid.URL, Credential: strings.Repeat("a", 8193)},
 		{ID: "p", URL: valid.URL, CredentialHeader: "bad name"},
 	} {
 		if err := p.Validate(); err == nil {
-			t.Fatalf("accepted invalid credential policy: %+v", p)
+			t.Fatal("accepted invalid credential or header")
 		}
 	}
-	if err := (PolicyItem{ID: "p", URL: valid.URL, Credential: "Bearer  exact"}).Validate(); err != nil {
+	if err := (PolicyItem{ID: "p", URL: valid.URL, Credential: strings.Repeat("a", 8192)}).Validate(); err != nil {
 		t.Fatal(err)
 	}
 }
