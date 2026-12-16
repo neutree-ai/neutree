@@ -41,7 +41,7 @@ func (h handler) list(c *gin.Context) {
 		return
 	}
 
-	visible := make([]GatewayPolicy, 0, len(policies))
+	visible := make([]policyResponse, 0, len(policies))
 	grants := make(map[string]bool)
 
 	for _, p := range policies {
@@ -58,7 +58,7 @@ func (h handler) list(c *gin.Context) {
 		}
 
 		if allowed {
-			visible = append(visible, p)
+			visible = append(visible, redact(p))
 		}
 	}
 

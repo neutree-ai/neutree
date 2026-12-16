@@ -22,14 +22,6 @@ const (
 	table           = "gateway_policies"
 )
 
-type GatewayPolicy struct {
-	gatewaypolicy.Scope
-	ID        int64             `json:"id"`
-	Chain     state.PolicyChain `json:"chain"`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
-}
-
 type handler struct {
 	store      storage.Storage
 	storageURL string
@@ -146,7 +138,7 @@ func targetTable(kind string) string {
 func (h handler) put(c *gin.Context) {
 	var input struct {
 		gatewaypolicy.Scope
-		Chain state.PolicyChain `json:"chain"`
+		Chain apiChain[inputItem] `json:"chain"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -158,12 +150,29 @@ func (h handler) put(c *gin.Context) {
 		return
 	}
 
-	chain := input.Chain
-	if len(chain.Ingress)+len(chain.Request)+len(chain.Response)+len(chain.ResponseStream) == 0 {
+	if len(input.Chain.Ingress)+len(input.Chain.Request)+len(input.Chain.Response)+len(input.Chain.ResponseStream) == 0 {
 		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_EMPTY_CHAIN", "provide a non-empty chain or use DELETE")
 		return
 	}
 
+	if conflictingCredentials(input.Chain) {
+		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_INVALID_CHAIN", "credential and clear_credential cannot be set together")
+		return
+	}
+
+	existing, err := h.query(input.Scope)
+	if err != nil {
+		storageError(c, err)
+		return
+	}
+
+	var previous state.PolicyChain
+
+	if len(existing) > 0 {
+		previous = existing[0].Chain
+	}
+
+	chain := mergeCredentials(input.Chain, previous)
 	if err := state.ValidatePolicyScope(input.Key(), chain); err != nil {
 		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_INVALID_CHAIN", err.Error())
 		return
@@ -186,7 +195,7 @@ func (h handler) put(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, saved)
+	c.JSON(http.StatusOK, redact(saved))
 }
 
 func (h handler) remove(c *gin.Context) {
