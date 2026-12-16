@@ -328,6 +328,7 @@ func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange,
 	var picker router.EndpointPicker
 
 	canReplay := x.replay != nil || out.Body == nil || out.Body == http.NoBody
+
 	if len(view.Pods) > 0 {
 		picker = s.Pickers.Resolve(view.Pods[0].RoutingLogic)
 		canReplay = canReplay && !view.Pods[0].Passthrough

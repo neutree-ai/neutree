@@ -21,6 +21,8 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
+const trueLabel = "true"
+
 type K8sPodSource struct {
 	Pods     typed.PodInterface
 	Selector string
@@ -100,7 +102,7 @@ func target(p *core.Pod) (string, state.PodTarget, bool) {
 
 			return key, state.PodTarget{
 				UID: string(p.UID), Replica: p.Name, URL: "http://" + net.JoinHostPort(p.Status.PodIP, port),
-				RoutingLogic: logic, Passthrough: p.Labels["passthrough"] == "true",
+				RoutingLogic: logic, Passthrough: p.Labels["passthrough"] == trueLabel,
 			}, true
 		}
 	}

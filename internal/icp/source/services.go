@@ -110,11 +110,11 @@ func (s *K8sServiceSource) Run(ctx context.Context, emit event.Emit) error {
 			}
 		}
 
-		if svc != nil && svc.Labels["neutree.ai/delegate"] != "true" {
+		switch {
+		case svc == nil:
+		case svc.Labels["neutree.ai/delegate"] != "true", svc.DeletionTimestamp != nil:
 			publish(after)
-		} else if svc != nil && svc.DeletionTimestamp != nil {
-			publish(after)
-		} else if svc != nil {
+		default:
 			if owners[after] == nil {
 				owners[after] = make(map[types.UID]state.Delegate)
 			}
