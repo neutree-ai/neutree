@@ -280,10 +280,12 @@ func (c *Client) credential(req *http.Request) error {
 	if name == "" {
 		name = "Authorization"
 	}
+
 	if !httpguts.ValidHeaderFieldName(name) {
 		return ErrUnavailable
 	}
 	req.Header.Set(name, value)
+
 	return nil
 }
 
