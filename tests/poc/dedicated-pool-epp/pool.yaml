@@ -322,8 +322,7 @@ metadata:
     cluster: gpu-demo
     workspace: demo
     endpoint: chat
-    neutree.ai/route: "true"
-    neutree.ai/route-mode: delegate
+    neutree.ai/delegate: "true"
   annotations:
     neutree.ai/route-port: http
 spec:

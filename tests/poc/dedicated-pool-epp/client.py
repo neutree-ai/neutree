@@ -293,13 +293,17 @@ elif phase in ("single", "empty", "restored", "expanded"):
         log("P09", ms=ms, status=503, hits=0)
 elif phase in ("invalid", "deleted", "valid"):
     expected = {"invalid": 503, "deleted": 404, "valid": 200}[phase]
-    wait(lambda: request("/demo/direct/health", status=None)[0].status == expected)
+    wait(lambda: request("/demo/chat/health", status=None)[0].status == expected)
     log("P05" if phase == "deleted" else "P04", status=expected)
 elif phase == "outage":
     rid, _, _ = send(chat.replace("chat/", "outage/", 1), status=503)
     records(rid, 0)
     assert send(chat.replace("chat/", "direct/", 1))[1].startswith("direct-")
     log("P10", rid=rid, status=503, hits=0, direct=200)
+elif phase == "standard":
+    rid, target, _ = send()
+    assert target.startswith("direct-"), target
+    log("P06", transition="pd-to-standard", worker=target, rid=rid)
 elif phase == "ready":
     control(pool[0], ready=False)
     ms = wait(lambda: members() == pool[1:], 10)

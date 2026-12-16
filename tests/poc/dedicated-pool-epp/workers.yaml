@@ -77,23 +77,6 @@ spec:
         - name: scripts
           configMap: {name: scripts}
 ---
-apiVersion: v1
-kind: Service
-metadata:
-  name: direct
-  labels:
-    workspace: demo
-    cluster: gpu-demo
-    endpoint: direct
-    neutree.ai/route: "true"
-    neutree.ai/route-mode: direct
-  annotations:
-    neutree.ai/route-port: http
-    neutree.ai/routing-logic: rr
-spec:
-  selector: {fixture: direct}
-  ports: [{name: http, port: 8000}]
----
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: passthrough}
@@ -124,20 +107,3 @@ spec:
       volumes:
         - name: scripts
           configMap: {name: scripts}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: passthrough
-  labels:
-    workspace: demo
-    cluster: gpu-demo
-    endpoint: passthrough
-    neutree.ai/route: "true"
-    neutree.ai/route-mode: passthrough
-  annotations:
-    neutree.ai/route-port: http
-    neutree.ai/routing-logic: rr
-spec:
-  selector: {fixture: passthrough}
-  ports: [{name: http, port: 8000}]

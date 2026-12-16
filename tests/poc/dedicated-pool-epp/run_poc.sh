@@ -32,7 +32,7 @@ fi
 # Recreate fixture processes to clear counters, affinity, labels and open connections.
 k delete pod gateway client outage --ignore-not-found
 k delete deployment chat direct passthrough llm-demo --ignore-not-found --wait=true
-k delete service conflict outage direct --ignore-not-found
+k delete service conflict outage --ignore-not-found
 k create configmap scripts --from-file=worker.py --from-file=client.py --dry-run=client -o yaml | k apply -f -
 k apply -f pool.yaml
 k apply -f workers.yaml
@@ -130,28 +130,30 @@ client restored
 k label pod -l fixture=passthrough endpoint=direct neutree.ai/pool=reserved --overwrite
 client mixed
 k label pod -l fixture=passthrough endpoint=passthrough neutree.ai/pool- --overwrite
-k get svc direct -o json | jq '{
-  apiVersion:"v1",kind:"Service",metadata:{name:"conflict",labels:.metadata.labels,
-    annotations:{"neutree.ai/route-port":"http","neutree.ai/routing-logic":"rr"}},
-  spec:{ports:.spec.ports,selector:.spec.selector}
-}' | k apply -f -
+k label service llm-demo neutree.ai/delegate-
+k label pod -l fixture=direct endpoint=chat --overwrite
+client standard
+k label pod -l fixture=direct endpoint=direct --overwrite
+k label service llm-demo neutree.ai/delegate=true
+client valid
+k get svc llm-demo -o json | jq '
+  {apiVersion:"v1",kind:"Service",metadata:{name:"conflict",labels:(.metadata.labels + {neutree.ai/delegate:"true"}),
+    annotations:{"neutree.ai/route-port":"http"}},
+   spec:{ports:.spec.ports,selector:.spec.selector}}' | k apply -f -
 client invalid
 k delete service conflict
 client valid
-k label service direct neutree.ai/route-mode=unknown --overwrite
+k annotate service llm-demo neutree.ai/route-port=missing --overwrite
 client invalid
-k label service direct neutree.ai/route-mode=direct --overwrite
+k apply -f pool.yaml
 client valid
-for key in routing-logic route-port; do
-  k annotate service direct "neutree.ai/$key=unknown" --overwrite
-  client invalid
-  k apply -f workers.yaml
-  client valid
-done
-k label service direct neutree.ai/route-
+k label service llm-demo neutree.ai/delegate-
 client deleted
-k label service direct neutree.ai/route=true
+k label pod -l fixture=direct endpoint=chat --overwrite
+client standard
+k label service llm-demo neutree.ai/delegate=true
 client valid
+k label pod -l fixture=direct endpoint=direct --overwrite
 client outage
 measure load
 measure budget

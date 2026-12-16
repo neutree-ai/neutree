@@ -18,8 +18,8 @@ The default build is a static gateway copied into an emptyDir on BusyBox.
 Set `GATEWAY_IMAGE` to use an image with the gateway as its entrypoint.
 Allow extra time for builds and image pulls before the timed checks.
 
-The real cluster router uses Service declarations selected by
-`--k8s-route-selector`. Ordinary routes pick from Ready Pods with the same
+The real cluster router watches dedicated pool entrypoint Services selected by
+`--k8s-delegate-selector`. Ordinary routes pick from Ready Pods with the same
 workspace and endpoint under `--k8s-label-selector`. The delegate calls the
 Service's named TCP port over cluster DNS. Standalone Envoy uses llm-d EPP
 to select one worker. A separate Envoy without EPP exercises failure handling.
@@ -29,7 +29,7 @@ acknowledgement gate. This fixture does not run inference or transfer KV blocks.
 | Cases | Checks |
 | --- | --- |
 | P01–02 | API discovery, configuration, EPP revision, membership, readiness and namespace roles |
-| P03–06 | Three routes, conflict and recovery, route withdrawal, mixed labels |
+| P03–06 | Pod routes, delegate conflict and invalid binding, route withdrawal, mixed labels |
 | P07–10 | Readiness, label removal, scaling, queue and KV score reversals, empty pool and unavailable EPP |
 | P11–12 | 16 s to headers or first frame, 35 s silence, gated 400 ms frames |
 | P13–16 | Single worker call on 503, reset and truncation, cancellation before headers and after first frame, 30 concurrent streams |

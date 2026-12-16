@@ -693,16 +693,15 @@ func TestClusterRequestID(t *testing.T) {
 	}
 }
 
-func TestServiceRoutes(t *testing.T) {
+func TestDelegateRoute(t *testing.T) {
 	var hits atomic.Int32
 	pool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		_, _ = io.Copy(io.Discard, r.Body)
-		w.Header().Set("X-LLM-D-Stage", "private")
 		if r.Header.Get("X-Request-Id") != "test-1" || r.Header.Get("Authorization") != "Bearer service" || r.Header.Get("X-Gateway-Client") != "ok" {
 			t.Error("lost public headers")
 		}
-		if r.Header.Get("X_Gateway_Model_Name_Rewrite") != "" || r.Header.Get("X-Envoy-Retry-On") != "" {
+		if r.Header.Get("X_Envoy_Retry_On") != "" || r.Header.Get("X_Gateway_Model_Name_Rewrite") != "" {
 			t.Error("forwarded scheduling headers")
 		}
 		if r.Method == "POST" {
@@ -711,27 +710,24 @@ func TestServiceRoutes(t *testing.T) {
 		io.WriteString(w, r.URL.RequestURI())
 	}))
 	defer pool.Close()
-	s := appFor(t, Cluster, "", "--k8s-route-selector=route=true")
-	s.Runtime.EnableServiceRoutes()
+	s := appFor(t, Cluster, "", "--k8s-delegate-selector=delegate=true")
 	s.Runtime.Apply(state.EndpointTargetsEvent("ws/ep", []state.PodTarget{{UID: "a", URL: "unused"}}))
 	s.Plugins = []Plugin{func(*RequestContext) any { return forceRetry{recorderHook{order: &[]string{}}} }}
 	for _, tc := range []struct {
-		mode         state.RouteMode
+		delegate     state.Delegate
 		method, path string
 		code         int
 		want         string
 	}{
-		{"", "GET", "/ws/ep/health", 404, ""},
-		{state.Invalid, "GET", "/ws/ep/v1/models", 503, ""},
-		{state.Delegate, "GET", "/ws/ep/health", 200, "/health"},
-		{state.Delegate, "GET", "/ws/ep/v1/models", 200, "/v1/models"},
-		{state.Delegate, "POST", "/ws/ep/v1/chat/completions", 503, "/v1/chat/completions"},
-		{state.Delegate, "GET", "/ws/ep/a%2Fb?k=1&kong_apikey=bad&k=2", 200, "/a%2Fb?k=1&k=2"},
-		{state.Delegate, "GET", "/ws%2Fbad/ep/test", 400, ""},
-		{state.Delegate, "GET", "/ws/%2e%2e/test", 400, ""},
-		{"", "GET", "/ws/ep/health", 404, ""},
+		{delegate: state.Delegate{Invalid: true}, method: "GET", path: "/ws/ep/health", code: 503},
+		{delegate: state.Delegate{URL: pool.URL}, method: "GET", path: "/ws/ep/health", code: 200, want: "/health"},
+		{delegate: state.Delegate{URL: pool.URL}, method: "GET", path: "/ws/ep/v1/models", code: 200, want: "/v1/models"},
+		{delegate: state.Delegate{URL: pool.URL}, method: "POST", path: "/ws/ep/v1/chat/completions", code: 503, want: "/v1/chat/completions"},
+		{delegate: state.Delegate{URL: pool.URL}, method: "GET", path: "/ws/ep/a%2Fb?k=1&kong_apikey=bad&k=2", code: 200, want: "/a%2Fb?k=1&k=2"},
+		{delegate: state.Delegate{URL: pool.URL}, method: "GET", path: "/ws%2Fbad/ep/test", code: 400},
+		{delegate: state.Delegate{URL: pool.URL}, method: "GET", path: "/ws/%2e%2e/test", code: 400},
 	} {
-		s.Runtime.Apply(event.Event{Kind: state.ServiceRoute, Key: "ws/ep", Value: state.RouteBinding{Mode: tc.mode, DelegateURL: pool.URL}})
+		s.Runtime.Apply(event.Event{Kind: state.ServiceRoute, Key: "ws/ep", Value: tc.delegate})
 		r := httptest.NewRequest(tc.method, tc.path, nil)
 		if tc.method == "POST" {
 			r = post(tc.path, "opaque payload")
@@ -739,15 +735,15 @@ func TestServiceRoutes(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer service")
 		r.Header.Set("X-Gateway-Client", "ok")
 		r.Header.Set("X-Request-ID", "test-1")
+		r.Header.Set("X_Envoy_Retry_On", "spoof")
 		r.Header.Set("X_Gateway_Model_Name_Rewrite", "spoof")
-		r.Header.Set("X-Envoy-Retry-On", "5xx")
 		rec := httptest.NewRecorder()
 		s.ServeHTTP(rec, r)
 		wantHits := int32(0)
 		if tc.want != "" {
 			wantHits = 1
 		}
-		if rec.Code != tc.code || hits.Swap(0) != wantHits || tc.want != "" && rec.Body.String() != tc.want || rec.Header().Get("X-Request-ID") != "test-1" || rec.Header().Get("X-LLM-D-Stage") != "" {
+		if rec.Code != tc.code || hits.Swap(0) != wantHits || tc.want != "" && rec.Body.String() != tc.want || rec.Header().Get("X-Request-ID") != "test-1" {
 			t.Fatalf("%s: %d %s", tc.path, rec.Code, rec.Body.String())
 		}
 	}

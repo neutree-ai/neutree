@@ -60,6 +60,29 @@ func (idx *podIndex) put(key string, p state.PodTarget) {
 	idx.owner[p.UID] = key
 }
 
+func validTCP(protocol core.Protocol, port int32) bool {
+	return (protocol == "" || protocol == core.ProtocolTCP) && port > 0 && port <= 65535
+}
+
+func inferencePort(containers []core.Container) int32 {
+	for i := range containers {
+		for _, p := range containers[i].Ports {
+			if p.Name == "inference-http" && validTCP(p.Protocol, p.ContainerPort) {
+				return p.ContainerPort
+			}
+		}
+	}
+
+	if len(containers) > 0 && len(containers[0].Ports) > 0 {
+		p := containers[0].Ports[0]
+		if validTCP(p.Protocol, p.ContainerPort) {
+			return p.ContainerPort
+		}
+	}
+
+	return 8000
+}
+
 func target(p *core.Pod) (string, state.PodTarget, bool) {
 	key := p.Labels["workspace"] + "/" + p.Labels["endpoint"]
 	if p.Labels["workspace"] == "" || p.Labels["endpoint"] == "" || p.DeletionTimestamp != nil || p.Status.PodIP == "" {
@@ -73,14 +96,7 @@ func target(p *core.Pod) (string, state.PodTarget, bool) {
 				logic = "roundrobin"
 			}
 
-			port := "8000"
-
-			if len(p.Spec.Containers) > 0 {
-				ports := p.Spec.Containers[0].Ports
-				if len(ports) > 0 && ports[0].ContainerPort > 0 {
-					port = strconv.Itoa(int(ports[0].ContainerPort))
-				}
-			}
+			port := strconv.Itoa(int(inferencePort(p.Spec.Containers)))
 
 			return key, state.PodTarget{
 				UID: string(p.UID), Replica: p.Name, URL: "http://" + net.JoinHostPort(p.Status.PodIP, port),

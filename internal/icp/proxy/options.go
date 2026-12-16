@@ -14,7 +14,7 @@ const (
 )
 
 type Options struct {
-	RouteSelector                                                         string
+	DelegateSelector                                                      string
 	MultipartPrefixLimit                                                  int64
 	MultipartSpillSlots                                                   int
 	MultipartModelTimeout                                                 time.Duration
@@ -36,7 +36,7 @@ func ParseOptions(args []string) (Options, error) {
 	f.StringVar(&sd, "service-discovery", "", "service discovery")
 	f.StringVar(&o.Namespace, "k8s-namespace", "default", "Pod namespace")
 	f.StringVar(&o.Selector, "k8s-label-selector", "app=inference", "Pod selector")
-	f.StringVar(&o.RouteSelector, "k8s-route-selector", "", "Service selector for authoritative endpoint routes")
+	f.StringVar(&o.DelegateSelector, "k8s-delegate-selector", "", "Service selector for dedicated pool entrypoints")
 	f.StringVar(&o.SessionKey, "session-key", "session_id", "affinity field")
 	f.IntVar(&o.Connections, "max-connections-per-backend", 100, "backend connection slots")
 	f.Float64Var(&connect, "connect-timeout-seconds", 60, "pool and connection acquisition")
@@ -60,7 +60,7 @@ func ParseOptions(args []string) (Options, error) {
 
 	f.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
 
-	if !set["mode"] && (sd == "k8s" || set["k8s-namespace"] || o.RouteSelector != "") {
+	if !set["mode"] && (sd == "k8s" || set["k8s-namespace"] || o.DelegateSelector != "") {
 		o.Mode = Cluster
 	}
 

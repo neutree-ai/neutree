@@ -89,10 +89,8 @@ func run(args []string) error {
 		}
 		app.DiscoveryReady = pods.Ready.Load
 
-		if opts.RouteSelector != "" {
-			rt.EnableServiceRoutes()
-
-			services := &source.K8sServiceSource{Services: client.Services(opts.Namespace), Selector: opts.RouteSelector, Pickers: app.Pickers}
+		if opts.DelegateSelector != "" {
+			services := &source.K8sServiceSource{Services: client.Services(opts.Namespace), Selector: opts.DelegateSelector}
 			app.DiscoveryReady = func() bool { return pods.Ready.Load() && services.Ready.Load() }
 
 			start(services, apply)

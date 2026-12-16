@@ -40,7 +40,7 @@ spec:
         - --mode=cluster-router
         - --k8s-namespace=$(NAMESPACE)
         - --k8s-label-selector=app=inference,cluster=gpu-demo,workspace=demo,!neutree.ai/pool,!neutree.ai/member,!llm-d.ai/role
-        - --k8s-route-selector=neutree.ai/route=true,cluster=gpu-demo,workspace=demo
+        - --k8s-delegate-selector=neutree.ai/delegate=true,cluster=gpu-demo,workspace=demo
       env:
         - name: NAMESPACE
           valueFrom: {fieldRef: {fieldPath: metadata.namespace}}

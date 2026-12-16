@@ -143,7 +143,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.Store.Config() == nil || s.Options.RouteSelector != "" && !synced {
+	if s.Store.Config() == nil || s.Options.DelegateSelector != "" && !synced {
 		http.Error(w, "not ready", 503)
 		return
 	}
@@ -265,8 +265,8 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 			return
 		}
 
-		x.routeMode = view.Binding.Mode
-		passthrough = x.routeMode != state.Direct
+		x.delegated = view.Delegate.URL != ""
+		passthrough = x.delegated || view.Pods[0].Passthrough
 		path = suffix
 	}
 
@@ -318,8 +318,8 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 }
 
 func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route, view state.RuntimeView) error {
-	if x.routeMode == state.Delegate {
-		a := Attempt{Request: &x.RequestContext, Number: 1, Target: state.PodTarget{URL: view.Binding.DelegateURL}, UpstreamProtocol: x.Wire}
+	if x.delegated {
+		a := Attempt{Request: &x.RequestContext, Number: 1, Target: state.PodTarget{URL: view.Delegate.URL}, UpstreamProtocol: x.Wire}
 		_, err := s.attempt(w, out, x, &a, path, suffix, route, false)
 
 		return err
@@ -327,11 +327,11 @@ func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange,
 
 	var picker router.EndpointPicker
 
-	if len(view.Pods) > 0 {
-		picker = s.Pickers.Resolve(view.Binding.RoutingLogic)
-	}
-
 	canReplay := x.replay != nil || out.Body == nil || out.Body == http.NoBody
+	if len(view.Pods) > 0 {
+		picker = s.Pickers.Resolve(view.Pods[0].RoutingLogic)
+		canReplay = canReplay && !view.Pods[0].Passthrough
+	}
 
 	consumer := x.Consumer
 

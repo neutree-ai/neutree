@@ -18,18 +18,10 @@ const (
 	BlockHint       event.Kind = "kv.block_hint"
 )
 
-type RouteMode string
-
-const (
-	Direct      RouteMode = "direct"
-	Passthrough RouteMode = "passthrough"
-	Delegate    RouteMode = "delegate"
-	Invalid     RouteMode = "invalid"
-)
-
-type RouteBinding struct {
-	Mode                      RouteMode
-	RoutingLogic, DelegateURL string
+// An invalid delegate blocks Pod fallback. The zero value withdraws the route.
+type Delegate struct {
+	URL     string
+	Invalid bool
 }
 
 type KVHint struct {
@@ -58,20 +50,15 @@ type membership struct {
 }
 
 type RuntimeTable struct {
-	mu       sync.RWMutex
-	members  map[string]membership
-	bindings map[string]RouteBinding
-	hints    map[KVHint]time.Time
-	capacity int
+	mu        sync.RWMutex
+	members   map[string]membership
+	delegates map[string]Delegate
+	hints     map[KVHint]time.Time
+	capacity  int
 }
 
 func NewRuntime(capacity int) *RuntimeTable {
-	return &RuntimeTable{capacity: capacity, members: make(map[string]membership), hints: make(map[KVHint]time.Time)}
-}
-
-// EnableServiceRoutes selects authoritative discovery before watchers start.
-func (t *RuntimeTable) EnableServiceRoutes() {
-	t.bindings = make(map[string]RouteBinding)
+	return &RuntimeTable{capacity: capacity, members: make(map[string]membership), delegates: make(map[string]Delegate), hints: make(map[KVHint]time.Time)}
 }
 
 // EndpointTargets carries a full replacement, including an empty set on deletion.
@@ -82,10 +69,10 @@ func (t *RuntimeTable) Apply(e event.Event) {
 
 	switch e.Kind {
 	case ServiceRoute:
-		if binding, ok := e.Value.(RouteBinding); ok && binding.Mode != "" {
-			t.bindings[e.Key] = binding
+		if d, ok := e.Value.(Delegate); ok && d != (Delegate{}) {
+			t.delegates[e.Key] = d
 		} else {
-			delete(t.bindings, e.Key)
+			delete(t.delegates, e.Key)
 		}
 	case EndpointTargets:
 		pods, ok := e.Value.([]PodTarget)
@@ -168,7 +155,7 @@ func (t *RuntimeTable) Expire(now time.Time) {
 }
 
 type RuntimeView struct {
-	Binding  RouteBinding
+	Delegate Delegate
 	Pods     []PodTarget
 	Endpoint string
 	table    *RuntimeTable
@@ -180,24 +167,15 @@ func (t *RuntimeTable) View(endpoint string, now time.Time) RuntimeView {
 	defer t.mu.RUnlock()
 	v := RuntimeView{table: t, now: now, Endpoint: endpoint}
 
-	if t.bindings != nil {
-		v.Binding = t.bindings[endpoint]
-		if v.Binding.Mode != Direct && v.Binding.Mode != Passthrough {
-			return v
-		}
+	if d, ok := t.delegates[endpoint]; ok {
+		v.Delegate = d
+		return v
 	}
 
 	m := t.members[endpoint]
 
 	if m.until.IsZero() || now.Before(m.until) {
 		v.Pods = m.pods
-	}
-
-	if t.bindings == nil && len(v.Pods) > 0 {
-		v.Binding = RouteBinding{Mode: Direct, RoutingLogic: v.Pods[0].RoutingLogic}
-		if v.Pods[0].Passthrough {
-			v.Binding.Mode = Passthrough
-		}
 	}
 
 	return v

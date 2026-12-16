@@ -70,7 +70,7 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 		return false, err
 	}
 
-	if x.routeMode == state.Delegate {
+	if x.delegated {
 		cleanPoolHeaders(req.Header)
 		req.GetBody = nil
 	}
@@ -123,7 +123,7 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	cleanHop(resp.Header)
 	cleanInternal(resp.Header)
 
-	if x.routeMode == state.Delegate {
+	if x.delegated {
 		cleanPoolHeaders(resp.Header)
 	}
 
@@ -138,7 +138,7 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	body := &idleReader{Reader: resp.Body, idle: s.Options.Idle, cancel: cancel, stopFirst: first}
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 
-	stream := relaysSSE(x, resp.StatusCode, media)
+	stream := relaysSSE(s.Options.Mode, x, a.Target, resp.StatusCode, media)
 	if stream {
 		body.stopFirst = nil
 	}
@@ -301,8 +301,8 @@ func coolOnDialFailure(load *state.BackendLoad, err error) {
 	}
 }
 
-func relaysSSE(x *exchange, status int, media string) bool {
-	return status == 200 && media == "text/event-stream" && (x.managed || x.routeMode == state.Direct && x.Wire != "")
+func relaysSSE(mode string, x *exchange, target state.PodTarget, status int, media string) bool {
+	return status == 200 && media == "text/event-stream" && (x.managed || mode == Cluster && x.Wire != "" && !target.Passthrough && !x.delegated)
 }
 
 func (x *exchange) acceptFrame(f protocol.Frame, canRetry bool, stopFirst func()) (bool, error) {

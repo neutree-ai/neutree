@@ -14,48 +14,32 @@ import (
 	"k8s.io/client-go/tools/cache"
 
 	"github.com/neutree-ai/neutree/internal/icp/event"
-	"github.com/neutree-ai/neutree/internal/icp/router"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 type K8sServiceSource struct {
 	Services typed.ServiceInterface
 	Selector string
-	Pickers  router.Registry
 	Ready    atomic.Bool
 }
 
 func (*K8sServiceSource) Name() string { return "k8s-services" }
 
-func (s *K8sServiceSource) binding(svc *core.Service) state.RouteBinding {
-	invalid := state.RouteBinding{Mode: state.Invalid}
-	if svc.DeletionTimestamp != nil || svc.Spec.Type == core.ServiceTypeExternalName ||
+func delegate(svc *core.Service) state.Delegate {
+	invalid := state.Delegate{Invalid: true}
+	if svc.Spec.Type == core.ServiceTypeExternalName ||
 		svc.Spec.ClusterIP == "" || svc.Spec.ClusterIP == core.ClusterIPNone {
-		return invalid
-	}
-
-	route := state.RouteBinding{
-		Mode:         state.RouteMode(svc.Labels["neutree.ai/route-mode"]),
-		RoutingLogic: svc.Annotations["neutree.ai/routing-logic"],
-	}
-	if route.RoutingLogic != "" && s.Pickers[route.RoutingLogic] == nil {
-		return invalid
-	}
-
-	switch route.Mode {
-	case state.Direct, state.Passthrough, state.Delegate:
-	default:
 		return invalid
 	}
 
 	name := svc.Annotations["neutree.ai/route-port"]
 	for _, p := range svc.Spec.Ports {
-		if name != "" && p.Name == name && (p.Protocol == "" || p.Protocol == core.ProtocolTCP) && p.Port > 0 && p.Port <= 65535 {
-			if route.Mode == state.Delegate {
-				route.DelegateURL = fmt.Sprintf("http://%s.%s.svc:%d", svc.Name, svc.Namespace, p.Port)
-			}
+		if name == "" && len(svc.Spec.Ports) != 1 || name != "" && p.Name != name {
+			continue
+		}
 
-			return route
+		if validTCP(p.Protocol, p.Port) {
+			return state.Delegate{URL: fmt.Sprintf("http://%s.%s.svc:%d", svc.Name, svc.Namespace, p.Port)}
 		}
 	}
 
@@ -94,9 +78,9 @@ func (s *K8sServiceSource) Run(ctx context.Context, emit event.Emit) error {
 
 	// One serial listener owns the candidates. A same-name replacement may
 	// arrive as an update with a new UID.
-	owners := make(map[string]map[types.UID]state.RouteBinding)
+	owners := make(map[string]map[types.UID]state.Delegate)
 	publish := func(key string) {
-		var binding state.RouteBinding
+		var binding state.Delegate
 
 		switch len(owners[key]) {
 		case 0:
@@ -106,7 +90,7 @@ func (s *K8sServiceSource) Run(ctx context.Context, emit event.Emit) error {
 				binding = route
 			}
 		default:
-			binding.Mode = state.Invalid
+			binding.Invalid = true
 		}
 
 		if err := emit(ctx, event.Event{Kind: state.ServiceRoute, Key: key, Value: binding}); err != nil {
@@ -121,17 +105,21 @@ func (s *K8sServiceSource) Run(ctx context.Context, emit event.Emit) error {
 		if previous != nil {
 			delete(owners[before], previous.UID)
 
-			if before != after {
+			if svc == nil || before != after {
 				publish(before)
 			}
 		}
 
-		if svc != nil {
+		if svc != nil && svc.Labels["neutree.ai/delegate"] != "true" {
+			publish(after)
+		} else if svc != nil && svc.DeletionTimestamp != nil {
+			publish(after)
+		} else if svc != nil {
 			if owners[after] == nil {
-				owners[after] = make(map[types.UID]state.RouteBinding)
+				owners[after] = make(map[types.UID]state.Delegate)
 			}
 
-			owners[after][svc.UID] = s.binding(svc)
+			owners[after][svc.UID] = delegate(svc)
 
 			publish(after)
 		}

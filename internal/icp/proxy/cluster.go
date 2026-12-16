@@ -15,17 +15,16 @@ import (
 )
 
 func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request, x *exchange, suffix string, view state.RuntimeView) bool {
-	managed := s.Options.RouteSelector != ""
 	health := suffix == "/health"
 
 	switch {
-	case view.Binding.Mode == state.Delegate:
+	case view.Delegate.Invalid:
+		x.fail(w, router.ErrNoBackend)
+	case view.Delegate.URL != "":
 		return false
-	case managed && view.Binding.Mode == "", !managed && health && len(view.Pods) == 0:
+	case health && len(view.Pods) == 0:
 		x.Status = http.StatusNotFound
 		http.NotFound(w, r)
-	case managed && len(view.Pods) == 0:
-		x.fail(w, router.ErrNoBackend)
 	case health:
 		x.Status = http.StatusOK
 		if _, err := io.WriteString(w, `{"status":"healthy"}`); err != nil {
@@ -33,7 +32,7 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request, x *exchan
 
 			panic(http.ErrAbortHandler)
 		}
-	case r.Method == http.MethodGet && strings.TrimSuffix(suffix, "/") == "/v1/models" && (!managed || view.Binding.Mode == state.Direct):
+	case r.Method == http.MethodGet && strings.TrimSuffix(suffix, "/") == "/v1/models":
 		x.Status = s.models(w, r, view.Pods)
 	case len(view.Pods) == 0:
 		x.fail(w, router.ErrNoBackend)
