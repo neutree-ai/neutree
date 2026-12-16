@@ -64,35 +64,35 @@ func TestServiceWatchConflictAndRelabel(t *testing.T) {
 		events <- e.Key
 		return nil
 	})
-	check := func(key string, invalid, present bool) {
+	check := func(key string, invalid, present bool, url string) {
 		t.Helper()
 		select {
 		case got := <-events:
 			route := table.View(key, time.Now()).Delegate
-			if got != key || route.Invalid != invalid || present && route.URL != "http://pool.ns.svc:8081" {
-				t.Fatalf("expected %s invalid=%t, got %s %+v", key, invalid, got, route)
+			if got != key || route.Invalid != invalid || present && route.URL != url {
+				t.Fatalf("expected %s invalid=%t url=%s, got %s %+v", key, invalid, url, got, route)
 			}
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
 	}
-	check("ws/ep", false, true)
+	check("ws/ep", false, true, "http://pool.ns.svc:8081")
 	replacement := routeService()
 	replacement.UID = "replacement"
 	stream.Modify(replacement)
-	check("ws/ep", false, true)
+	check("ws/ep", false, true, "http://pool.ns.svc:8081")
 	other := routeService()
 	other.Name, other.UID = "other", "second"
 	stream.Add(other)
-	check("ws/ep", true, false)
+	check("ws/ep", true, false, "")
 	moved := other.DeepCopy()
 	moved.Labels["endpoint"] = "new"
 	stream.Modify(moved)
-	check("ws/ep", false, true)
-	check("ws/new", false, true)
+	check("ws/ep", false, true, "http://pool.ns.svc:8081")
+	check("ws/new", false, true, "http://other.ns.svc:8081")
 	stream.Delete(moved)
-	check("ws/new", false, false)
+	check("ws/new", false, false, "")
 	moved.Labels["neutree.ai/delegate"] = "false"
 	stream.Modify(moved)
-	check("ws/new", false, false)
+	check("ws/new", false, false, "")
 }
