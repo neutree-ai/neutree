@@ -426,7 +426,7 @@ func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 		}
 	}
 
-	body, err := renderMessages(wire, msgs)
+	body, err := renderMessages(wire, msgs, true)
 	if err != nil {
 		return nil, err
 	}
