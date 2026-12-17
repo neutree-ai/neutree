@@ -8,10 +8,8 @@ import (
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
-	"github.com/stretchr/testify/require"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
-	"github.com/neutree-ai/neutree/internal/registry"
 	registrymocks "github.com/neutree-ai/neutree/internal/registry/mocks"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
@@ -373,30 +371,6 @@ func TestImageRegistryController_Sync_Failed(t *testing.T) {
 			Status: &v1.ImageRegistryStatus{Phase: v1.ImageRegistryPhaseFAILED},
 		}
 	}
-
-	t.Run("only failed credential checks suppress repository probes", func(t *testing.T) {
-		obj := testImageRegistry()
-		obj.Spec.Repository = "team"
-		store := storagemocks.NewMockStorage(t)
-		images := registrymocks.NewMockImageService(t)
-		repositories := registrymocks.NewMockRepositoryService(t)
-		controller := newTestImageRegistryController(store, images)
-		controller.repositoryService = repositories
-		store.On("UpdateImageRegistry", "1", mock.Anything).Run(func(args mock.Arguments) {
-			obj.Status = args.Get(1).(*v1.ImageRegistry).Status
-		}).Return(nil).Twice()
-
-		images.On("CheckPullPermission", mock.Anything, mock.Anything, true).Return(false, assert.AnError).Once()
-		repositories.On("DetectListRepositoriesCapability", mock.Anything).Return(v1.ListRepositoriesHarborProjects, nil).Once()
-		require.ErrorIs(t, controller.sync(obj), assert.AnError)
-		require.Equal(t, v1.ListRepositoriesHarborProjects, obj.GetListRepositoriesCapability())
-
-		images.On("CheckPullPermission", mock.Anything, mock.Anything, true).Return(false, registry.ErrAuthenticationFailed).Once()
-		require.ErrorIs(t, controller.sync(obj), registry.ErrAuthenticationFailed)
-		require.Equal(t, v1.ImageRegistryPhaseFAILED, obj.Status.Phase)
-		require.Contains(t, obj.Status.ErrorMessage, "authentication failed")
-		require.Equal(t, v1.ListRepositoriesHarborProjects, obj.GetListRepositoriesCapability())
-	})
 
 	tests := []struct {
 		name      string

@@ -15,8 +15,8 @@ import (
 	"github.com/pkg/errors"
 )
 
-var ErrAuthenticationFailed = errors.New("registry authentication failed: check the credentials or temporary account lock")
-var ErrCredentialCheck = errors.New("could not verify registry credentials")
+var errAuthenticationFailed = errors.New("registry authentication failed: check the credentials or temporary account lock")
+var errCredentialCheck = errors.New("could not verify registry credentials")
 
 type ImageService interface {
 	CheckImageExists(image string, auth authn.Authenticator) (bool, error)
@@ -116,20 +116,20 @@ func verifyRegistryCredentials(reg name.Registry, auth authn.Authenticator, rt h
 	var responseErr *transport.Error
 	if errors.As(err, &responseErr) {
 		if responseErr.StatusCode == http.StatusUnauthorized {
-			return ErrAuthenticationFailed
+			return errAuthenticationFailed
 		}
 
 		return fmt.Errorf("%w: token service returned HTTP %d %s",
-			ErrCredentialCheck, responseErr.StatusCode, http.StatusText(responseErr.StatusCode))
+			errCredentialCheck, responseErr.StatusCode, http.StatusText(responseErr.StatusCode))
 	}
 
 	var requestErr *url.Error
 	if errors.As(err, &requestErr) {
-		return fmt.Errorf("%w: %w", ErrCredentialCheck, err)
+		return fmt.Errorf("%w: %w", errCredentialCheck, err)
 	}
 
 	// The exchange error can contain the entire token response.
-	return errors.Wrap(ErrCredentialCheck, "invalid registry authentication response")
+	return errors.Wrap(errCredentialCheck, "invalid registry authentication response")
 }
 
 func (svc *imageService) GetImageLabels(image string, auth authn.Authenticator, useHTTP bool) (map[string]string, error) {

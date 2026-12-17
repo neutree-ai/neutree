@@ -53,9 +53,9 @@ func TestImageService_CheckPullPermissionBearerLogin(t *testing.T) {
 		want   error
 	}{
 		{"public anonymous pull", authn.Anonymous, http.StatusUnauthorized, "", http.StatusNotFound, true, nil},
-		{"rejected login on public project", credentials, http.StatusUnauthorized, `secret`, http.StatusNotFound, false, ErrAuthenticationFailed},
-		{"token endpoint missing", credentials, http.StatusNotFound, `secret`, http.StatusNotFound, false, ErrCredentialCheck},
-		{"missing token", credentials, http.StatusOK, `{"message":"secret"}`, http.StatusNotFound, false, ErrCredentialCheck},
+		{"rejected login on public project", credentials, http.StatusUnauthorized, `secret`, http.StatusNotFound, false, errAuthenticationFailed},
+		{"token endpoint missing", credentials, http.StatusNotFound, `secret`, http.StatusNotFound, false, errCredentialCheck},
+		{"missing token", credentials, http.StatusOK, `{"message":"secret"}`, http.StatusNotFound, false, errCredentialCheck},
 		{"authenticated but pull forbidden", credentials, http.StatusOK, `{"access_token":"login"}`, http.StatusForbidden, false, nil},
 		{"encoded credentials and missing image", encoded, http.StatusOK, `{"token":"login"}`, http.StatusNotFound, true, nil},
 	} {

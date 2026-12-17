@@ -83,15 +83,10 @@ func (c *ImageRegistryController) sync(obj *v1.ImageRegistry) error {
 		return nil
 	}
 
-	err = c.connectImageRegistry(obj)
-
 	// What this registry turned out to be able to do. Established here rather
 	// than when a user is waiting on a listing, and re-established every
 	// reconcile because credentials get rotated and permissions get changed.
-	capabilities := obj.Status.GetCapabilities()
-	if !errors.Is(err, registry.ErrAuthenticationFailed) && !errors.Is(err, registry.ErrCredentialCheck) {
-		capabilities = c.detectCapabilities(obj)
-	}
+	capabilities := c.detectCapabilities(obj)
 
 	// Defer block to handle status updates for non-deletion paths
 	defer func() {
@@ -103,7 +98,7 @@ func (c *ImageRegistryController) sync(obj *v1.ImageRegistry) error {
 
 		// Skip update if already in correct phase and no error change
 		if obj.Status != nil && obj.Status.Phase == phase &&
-			obj.Status.ErrorMessage == FormatErrorForStatus(err) &&
+			(err != nil) == (obj.Status.ErrorMessage != "") &&
 			sameCapabilities(obj.Status.Capabilities, capabilities) {
 			return
 		}
@@ -115,6 +110,7 @@ func (c *ImageRegistryController) sync(obj *v1.ImageRegistry) error {
 		}
 	}()
 
+	err = c.connectImageRegistry(obj)
 	if err != nil {
 		return errors.Wrapf(err, "failed to connect image registry %s/%s",
 			obj.Metadata.Workspace, obj.Metadata.Name)
