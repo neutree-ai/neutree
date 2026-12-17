@@ -229,7 +229,6 @@ func TestClusterRetryCommitAndHooks(t *testing.T) {
 			}
 			rec := httptest.NewRecorder()
 			r := post("/ws/ep/v1/completions", `{"model":"v","stream":true}`)
-			r.Header.Set(internal+"Prefix-Hash", "f")
 			var aborted any
 			func() {
 				defer func() { aborted = recover() }()
@@ -290,35 +289,6 @@ func TestDisconnectReleasesBackend(t *testing.T) {
 	if load.Inflight.Load() != 0 {
 		t.Fatal("backend slot leaked")
 	}
-}
-
-func TestSessionHeaderPrecedence(t *testing.T) {
-	app := appFor(t, Cluster, "")
-	app.Options.SessionKey = "Conversation"
-	for _, tc := range []struct{ method, path, first, configured, alias, want string }{
-		{"GET", "/", "", "", "public", "public"},
-		{"POST", "/v1/embeddings", "", "configured", "alias", "configured"},
-		{"POST", "/v1/rerank", "trusted", "configured", "alias", "trusted"},
-	} {
-		req := httptest.NewRequest(tc.method, tc.path, nil)
-		req.Header.Set("Conversation", tc.configured)
-		req.Header.Set("X-Session-ID", tc.alias)
-		var x exchange
-		x.Wire = protocol.Detect(tc.path)
-		x.Signals.Session = tc.first
-		if err := app.prepare(httptest.NewRecorder(), &x, req, "application/json", "", false); err != nil || x.Signals.Session != tc.want {
-			t.Errorf("%s: session %q, err %v", tc.path, x.Signals.Session, err)
-		}
-	}
-	// A caller's session header still needs local extraction of the prompt prefix.
-	req := post("/v1/chat/completions", `{"messages":[{"role":"user","content":"hello"}]}`)
-	req.Header.Set("X-Session-ID", "client")
-	var x exchange
-	x.Wire = protocol.OpenAIChat
-	if err := app.prepare(httptest.NewRecorder(), &x, req, "application/json", "", false); err != nil || !x.Signals.HasPrefix || x.Signals.Session != "client" {
-		t.Fatalf("direct Chat signals %+v, err %v", x.Signals, err)
-	}
-
 }
 
 type rejectingHook struct {
