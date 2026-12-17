@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"maps"
 	"strings"
@@ -56,11 +55,11 @@ func Detect(path string) ID {
 }
 
 type Envelope struct {
-	Raw                            []byte
-	Fields                         map[string]json.RawMessage
-	Model, Session                 string
-	Stream, ClientUsage, HasPrefix bool
-	PrefixHash                     uint64
+	Raw         []byte
+	Fields      map[string]json.RawMessage
+	Model       string
+	Stream      bool
+	ClientUsage bool
 }
 
 func isNull(raw json.RawMessage) bool {
@@ -111,7 +110,7 @@ func Inspect(raw []byte) (Envelope, error) {
 		return e, errors.New("unexpected trailing input")
 	}
 
-	for _, key := range []string{"model", "stream", "stream_options", "session_id", "prompt_cache_key"} {
+	for _, key := range []string{"model", "stream", "stream_options"} {
 		val := e.Fields[key]
 		if isNull(val) {
 			continue
@@ -128,10 +127,6 @@ func Inspect(raw []byte) (Envelope, error) {
 			}
 			err = json.Unmarshal(val, &opts)
 			e.ClientUsage = opts.Include
-		default:
-			if e.Session == "" {
-				err = json.Unmarshal(val, &e.Session)
-			}
 		}
 
 		if err != nil {
@@ -139,90 +134,7 @@ func Inspect(raw []byte) (Envelope, error) {
 		}
 	}
 
-	err = e.inspectPrefix()
-
-	return e, err
-}
-
-type prefixMessage struct {
-	Role    string
-	Content json.RawMessage
-}
-
-func (e *Envelope) inspectPrefix() error {
-	var msgs []prefixMessage
-	// Embedding inputs may be token IDs. Only Responses message items carry roles.
-	if raw := e.Fields["messages"]; raw != nil {
-		if err := json.Unmarshal(raw, &msgs); err != nil {
-			return err
-		}
-	} else if raw := e.Fields["input"]; len(raw) > 0 {
-		switch raw[0] {
-		case '"':
-			msgs = []prefixMessage{{Role: roleUser, Content: raw}}
-		case '[':
-			items := bytes.TrimSpace(raw[1:])
-			if len(items) > 0 && items[0] == '{' {
-				if err := json.Unmarshal(raw, &msgs); err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	system := e.Fields["system"]
-	if isNull(system) {
-		system = e.Fields["instructions"]
-	}
-
-	if !isNull(system) {
-		msgs = append([]prefixMessage{{roleSystem, system}}, msgs...)
-	}
-
-	if len(msgs) == 0 {
-		return nil
-	}
-
-	h := fnv.New64a()
-	var users int
-
-	for _, m := range msgs {
-		if m.Role == "developer" {
-			m.Role = roleSystem
-		}
-
-		if m.Role != roleSystem && m.Role != roleUser {
-			continue
-		}
-
-		if m.Role == roleUser {
-			users++
-			if users > 2 {
-				continue
-			}
-		}
-		var compact bytes.Buffer
-
-		if len(m.Content) == 0 {
-			continue
-		}
-
-		if err := json.Compact(&compact, m.Content); err != nil {
-			return err
-		}
-
-		for _, part := range [][]byte{[]byte(m.Role), {0}, compact.Bytes(), {0}} {
-			h.Write(part)
-		}
-
-		e.HasPrefix = true
-	}
-
-	if e.HasPrefix {
-		e.PrefixHash = h.Sum64()
-	}
-
-	return nil
+	return e, nil
 }
 
 func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, reasoning Reasoning, format OutputFormat) (bool, error) {

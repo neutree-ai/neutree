@@ -18,8 +18,8 @@ func TestInspectAndRewrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := RewriteSame(OpenAIChat, e, map[string]json.RawMessage{"max_tokens": []byte("256"), "temperature": []byte("0.8"), "extra": []byte("true")})
-	if err != nil || &out[0] != &raw[0] || !e.HasPrefix {
-		t.Fatal("lost original bytes or affinity", err)
+	if err != nil || &out[0] != &raw[0] {
+		t.Fatal("lost original bytes", err)
 	}
 	e, err = Inspect([]byte(`{"model":"v","stream":true,"stream_options":{"other":4}}`))
 	if err != nil {
@@ -47,26 +47,6 @@ func TestInspectAndRewrite(t *testing.T) {
 		if err != nil || string(out) != tc.want {
 			t.Fatalf("%s → %s, want %s: %v", tc.body, out, tc.want, err)
 		}
-	}
-}
-
-func TestSystemAndInputAffinity(t *testing.T) {
-	// Equivalent roles across the three APIs should select the same prefix.
-	var want Envelope
-	for _, body := range []string{
-		`{"messages":[{"role":"developer","content":"system"},{"role":"user","content":"question"}]}`,
-		`{"system":"system","messages":[{"role":"user","content":"question"}]}`,
-		`{"system":null,"instructions":"system","input":"question"}`,
-		`{"instructions":null,"input":[{"type":"message","role":"system","content":"system"},{"role":"user","content":"question"}]}`,
-	} {
-		got, err := Inspect([]byte(body))
-		if err != nil || !got.HasPrefix {
-			t.Fatal(body, err)
-		}
-		if want.HasPrefix && got.PrefixHash != want.PrefixHash {
-			t.Fatal(body, got.PrefixHash, want.PrefixHash)
-		}
-		want = got
 	}
 }
 
