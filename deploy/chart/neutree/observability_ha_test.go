@@ -1,9 +1,13 @@
 package neutree
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/chartutil"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -119,6 +123,131 @@ func TestVectorBufferHeartbeat(t *testing.T) {
 			require.Equal(t, "disk", s["buffer"].(map[string]interface{})["type"], "%s: %s", name, sink)
 			require.Equal(t, inputs, s["inputs"], "%s: %s", name, sink)
 		}
+	}
+}
+
+func TestMetricsQueryURLs(t *testing.T) {
+	const customService = "helm-release-001-victoria-metrics-cluster-vmselect"
+
+	cases := []struct {
+		name, release, api, service string
+		values                      map[string]interface{}
+		externalAPI                 string
+		disabled                    bool
+	}{
+		{name: "default release", release: "neutree", api: "neutree-api", service: vmFullname + "-vmselect"},
+		{name: "custom release", release: "helm-release-001", api: "helm-release-001-neutree-api", service: customService},
+		{name: "custom release HA", release: "helm-release-001", api: "helm-release-001-neutree-api", service: customService, values: haValues(nil)},
+		{
+			name: "independent names and query port", release: "neutree", api: "custom-parent-api", service: "custom-select",
+			values: map[string]interface{}{
+				"fullnameOverride": "custom-parent",
+				"victoria-metrics-cluster": map[string]interface{}{
+					"vmselect": map[string]interface{}{
+						"fullnameOverride": "custom-select",
+						"service":          map[string]interface{}{"servicePort": 9481},
+					},
+				},
+			},
+		},
+		{
+			name: "external API only", release: "helm-release-001", api: "helm-release-001-neutree-api", service: customService,
+			values:      map[string]interface{}{"metrics": map[string]interface{}{"queryUrl": "https://example.org/prom/"}},
+			externalAPI: "https://example.org/prom",
+		},
+		{
+			name: "disabled dependency", release: "neutree", api: "neutree-api", service: vmFullname + "-vmselect",
+			values:   map[string]interface{}{"victoria-metrics-cluster": map[string]interface{}{"enabled": false}},
+			disabled: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resources, err := renderChartForRelease(tc.values, chartutil.ReleaseOptions{
+				Name: tc.release, Namespace: "default", Revision: 1, IsInstall: true,
+			})
+			require.NoError(t, err)
+			port := int32(8481)
+			if tc.disabled {
+				require.False(t, hasObject(resources, "Service", tc.service))
+			} else {
+				var service corev1.Service
+				renderedObject(t, resources, "Service", tc.service, &service)
+				require.NotEmpty(t, service.Spec.Ports)
+				port = service.Spec.Ports[0].Port
+			}
+
+			var config corev1.ConfigMap
+			renderedObject(t, resources, "ConfigMap", "grafana-datasources", &config)
+
+			var provisioning struct {
+				Datasources []struct{ URL string }
+			}
+			require.NoError(t, yaml.Unmarshal([]byte(config.Data["datasources.yaml"]), &provisioning))
+			require.Len(t, provisioning.Datasources, 1)
+			queryURL := fmt.Sprintf("http://%s:%d/select/0/prometheus", tc.service, port)
+			assert.Equal(t, queryURL, provisioning.Datasources[0].URL)
+
+			args := containerArgs(t, resources, "Deployment", tc.api)
+			if tc.disabled {
+				require.NotContains(t, strings.Join(args, " "), "--metrics-url=")
+				return
+			}
+			if tc.externalAPI != "" {
+				queryURL = tc.externalAPI
+			}
+			require.Contains(t, args, "--metrics-url="+queryURL)
+		})
+	}
+}
+
+func TestMonitoringSubchartURLs(t *testing.T) {
+	cases := []struct {
+		name, writeURL, grafanaURL string
+		vminsert, grafana          map[string]interface{}
+	}{
+		{
+			name: "service names and ports",
+			vminsert: map[string]interface{}{
+				"fullnameOverride": `writer-{{ .appKey | default "metrics" }}`,
+				"service":          map[string]interface{}{"servicePort": 9480},
+			},
+			grafana: map[string]interface{}{
+				"nameOverride": "dash",
+				"service":      map[string]interface{}{"port": 8090},
+			},
+			writeURL:   "http://writer-vminsert:9480/insert/0/prometheus/",
+			grafanaURL: "http://neutree-dash:8090",
+		},
+		{
+			name: "ingress and root URL templates",
+			vminsert: map[string]interface{}{
+				"ingress": map[string]interface{}{
+					"enabled": true,
+					"hosts": []interface{}{
+						map[string]interface{}{"name": "{{ .Chart.Name }}.example.org", "path": "/insert"},
+					},
+				},
+			},
+			grafana: map[string]interface{}{
+				"grafana.ini": map[string]interface{}{
+					"server": map[string]interface{}{"root_url": "https://{{ .Chart.Name }}.example.org"},
+				},
+			},
+			writeURL:   "http://victoria-metrics-cluster.example.org/insert/0/prometheus/",
+			grafanaURL: "https://grafana.example.org",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resources := renderChart(t, map[string]interface{}{
+				"victoria-metrics-cluster": map[string]interface{}{"vminsert": tc.vminsert},
+				"grafana":                  tc.grafana,
+			})
+			assert.Contains(t, containerArgs(t, resources, "Deployment", "neutree-core"), "--metrics-remote-write-url="+tc.writeURL)
+			assert.Contains(t, containerArgs(t, resources, "Deployment", "neutree-vmagent"), "--remoteWrite.url="+tc.writeURL)
+			assert.Contains(t, containerArgs(t, resources, "Deployment", "neutree-api"), "--grafana-url="+tc.grafanaURL)
+		})
 	}
 }
 
