@@ -434,7 +434,7 @@ func TestGroupTokenPool_Reads(t *testing.T) {
 			t.Fatalf("rows %s: %v", raw, err)
 		}
 
-		if r := rows[0]; r.TokenLimit != 1000 || r.Used != 123 || r.Remaining != 877 || r.Period != "monthly" || r.ResetsAt == "" {
+		if r := rows[0]; r.TokenLimit != 1000 || r.Used != 123 || r.Remaining != 877 || r.Period != "monthly" || !strings.Contains(r.ResetsAt, "T00:00:00") {
 			t.Errorf("pool: %+v", r)
 		}
 

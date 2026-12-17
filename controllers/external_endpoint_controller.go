@@ -69,7 +69,12 @@ func (c *ExternalEndpointController) sync(obj *v1.ExternalEndpoint) error {
 
 		deleteErr := c.gw.DeleteExternalEndpoint(obj)
 
-		updateErr := c.updateStatus(obj, v1.ExternalEndpointPhaseDELETED, deleteErr, nil)
+		phase := v1.ExternalEndpointPhaseDELETED
+		if deleteErr != nil && !isForceDelete {
+			phase = v1.ExternalEndpointPhaseFAILED
+		}
+
+		updateErr := c.updateStatus(obj, phase, deleteErr, nil)
 		if updateErr != nil {
 			klog.Errorf("failed to update external_endpoint %s/%s status: %v",
 				obj.Metadata.Workspace, obj.Metadata.Name, updateErr)
