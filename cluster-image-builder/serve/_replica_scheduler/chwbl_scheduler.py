@@ -70,6 +70,8 @@ class ConsistentHashReplicaScheduler(RequestRouter):
                 or cache.get(replica.replica_id) is None
             )
         ]
+        # Ray handles RPC deadlines and replica failures, returning None for
+        # each failed probe. It also maintains the cache on request completion.
         results = await self._probe_queue_lens(missing, backoff_index=0) if missing else []
         probed = {replica.replica_id: load for replica, load in results}
 
@@ -98,7 +100,8 @@ class ConsistentHashReplicaScheduler(RequestRouter):
         if pending_request is None:
             return [candidate_replicas]
 
-        # CHWBL has no locality ranks to try before Ray's retry backoff.
+        # CHWBL has no further locality ranks. Ray handles retries and
+        # cancellation when the chosen replica is full or the round is empty.
         pending_request.routing_context.should_backoff = True
         load_snapshot = await self._create_load_snapshot(candidate_replicas)
         if not load_snapshot:
