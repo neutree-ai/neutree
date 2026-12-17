@@ -141,11 +141,11 @@ type applyPolicy func(map[string]json.RawMessage) error
 func (p *policyHook) decide(data Request, apply applyPolicy) error {
 	rc := p.rc
 	rc.AuditRequired = true
-	data["api_version"], data["stage"], data["request_id"], data["policy_id"] = "v1", p.stage, rc.ID, p.id
-	data["timestamp"], data["principal"] = time.Now().UTC(), nil
-	data["route"] = proxy.Record{
-		"key": rc.RouteKey, "workspace": rc.Workspace, "endpoint_type": rc.EndpointType,
-		"endpoint_name": rc.EndpointName, "wire_protocol": rc.Wire, "stream": rc.Envelope.Stream,
+	data.APIVersion, data.Stage, data.RequestID, data.PolicyID = "v1", p.stage, rc.ID, p.id
+	data.Timestamp, data.Principal = time.Now().UTC(), nil
+	data.Route = RouteInfo{
+		Key: rc.RouteKey, Workspace: rc.Workspace, EndpointType: rc.EndpointType,
+		EndpointName: rc.EndpointName, WireProtocol: rc.Wire, Stream: rc.Envelope.Stream,
 	}
 	headers := make(http.Header)
 
@@ -157,7 +157,7 @@ func (p *policyHook) decide(data Request, apply applyPolicy) error {
 		}
 	}
 
-	data["headers"] = headers
+	data.Headers = headers
 
 	p.metrics.Requests.Add(1)
 
@@ -282,16 +282,16 @@ type ingressCallout struct{ *policyHook }
 func (p ingressCallout) OnIngress(rc *proxy.RequestContext) error {
 	suffix := rc.PathSuffix
 
-	return p.decide(Request{
-		"method": rc.Request.Method, "path_suffix": suffix,
-		"content_type": rc.Request.Header.Get("Content-Type"), "content_length": rc.Request.ContentLength,
-	}, nil)
+	return p.decide(Request{IngressPayload: &IngressPayload{
+		Method: rc.Request.Method, PathSuffix: suffix,
+		ContentType: rc.Request.Header.Get("Content-Type"), ContentLength: rc.Request.ContentLength,
+	}}, nil)
 }
 
 type requestCallout struct{ *policyHook }
 
 func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
-	data := Request{"model": rc.Model}
+	data := Request{Model: rc.Model}
 	var view *conversationView
 
 	if p.item.Input == state.InputConversation {
@@ -305,7 +305,7 @@ func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
 			return err
 		}
 
-		data["messages"], data["media_parts"], data["truncated"] = view.messages, view.media, view.truncated
+		data.RequestPayload = &RequestPayload{Messages: view.messages, MediaParts: view.media, Truncated: view.truncated}
 	}
 
 	return p.decide(data, func(mut map[string]json.RawMessage) error {
@@ -362,24 +362,26 @@ type replacement struct {
 }
 
 func (p responseCallout) OnCanonicalResponse(r *protocol.Response) error {
-	blocks := []proxy.Record{}
+	blocks := []Block{}
 
 	for i, b := range r.Blocks {
 		if p.inspects(b.Kind) {
-			block := proxy.Record{"id": i, "type": b.Kind}
+			block := Block{ID: i, Type: b.Kind}
 
 			switch b.Kind {
 			case blockText, "thinking", blockRefusal:
-				block[blockText] = b.Text
+				block.Text = b.Text
 			case blockToolUse:
-				block["name"], block["arguments"] = b.Name, string(b.Data)
+				block.Name, block.Arguments = b.Name, string(b.Data)
 			}
 
 			blocks = append(blocks, block)
 		}
 	}
 
-	data := Request{"model": p.rc.Model, "response_model": r.Model, "finish_reason": r.FinishReason, "blocks": blocks}
+	data := Request{Model: p.rc.Model, ResponsePayload: &ResponsePayload{
+		ResponseModel: r.Model, FinishReason: r.FinishReason, Blocks: blocks,
+	}}
 
 	return p.decide(data, func(mut map[string]json.RawMessage) error {
 		raw := mut[blockText]

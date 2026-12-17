@@ -17,13 +17,102 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"github.com/neutree-ai/neutree/internal/icp/protocol"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 const DecisionDeny = "deny"
 
-// Request is a flat v1 envelope. The adapter only constructs known stage fields.
-type Request map[string]any
+// Request is the flattened v1 HTTP JSON envelope sent to an external policy.
+type Request struct {
+	// Common fields (all stages).
+	APIVersion string      `json:"api_version"`
+	Stage      string      `json:"stage"`
+	RequestID  string      `json:"request_id"`
+	PolicyID   string      `json:"policy_id"`
+	Timestamp  time.Time   `json:"timestamp"`
+	Principal  any         `json:"principal"`
+	Route      RouteInfo   `json:"route"`
+	Headers    http.Header `json:"headers"`
+
+	// Post-ingress stages (request, response, response_stream).
+	Model string `json:"model,omitempty"`
+
+	*IngressPayload
+	*RequestPayload
+	*ResponsePayload
+	*StreamPayload
+}
+
+type RouteInfo struct {
+	Key          string      `json:"key"`
+	Workspace    string      `json:"workspace"`
+	EndpointType string      `json:"endpoint_type"`
+	EndpointName string      `json:"endpoint_name"`
+	WireProtocol protocol.ID `json:"wire_protocol"`
+	Stream       bool        `json:"stream"`
+}
+
+type IngressPayload struct {
+	Method        string `json:"method"`
+	PathSuffix    string `json:"path_suffix"`
+	ContentType   string `json:"content_type"`
+	ContentLength int64  `json:"content_length"`
+}
+
+type RequestPayload struct {
+	Messages   []Message   `json:"messages"`
+	MediaParts []MediaPart `json:"media_parts"`
+	Truncated  bool        `json:"truncated"`
+}
+
+type ResponsePayload struct {
+	ResponseModel string  `json:"response_model"`
+	FinishReason  string  `json:"finish_reason"`
+	Blocks        []Block `json:"blocks"`
+}
+
+type StreamPayload struct {
+	Window *StreamWindow `json:"window"`
+}
+
+type Message struct {
+	Role  string        `json:"role"`
+	Parts []MessagePart `json:"parts"`
+}
+
+type MessagePart struct {
+	ID   int    `json:"id"`
+	Text string `json:"text"`
+}
+
+type MediaPart struct {
+	MessageIndex int    `json:"message_index"`
+	PartIndex    int    `json:"part_index"`
+	Type         string `json:"type"`
+	MIME         string `json:"mime,omitempty"`
+	Bytes        int    `json:"bytes,omitempty"`
+}
+
+type Block struct {
+	ID        int    `json:"id"`
+	Type      string `json:"type"`
+	Text      string `json:"text,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Arguments string `json:"arguments,omitempty"`
+}
+
+type StreamWindow struct {
+	BlockType   string `json:"block_type"`
+	BlockIndex  int    `json:"block_index"`
+	WindowIndex int    `json:"window_index"`
+	IsFinal     bool   `json:"is_final"`
+	ContextTail string `json:"context_tail"`
+	Text        string `json:"text"`
+	Lookahead   string `json:"lookahead"`
+	Name        string `json:"name,omitempty"`
+	Arguments   string `json:"arguments,omitempty"`
+}
 type Deny struct {
 	HTTPStatus int    `json:"http_status"`
 	Code       string `json:"code"`
@@ -174,7 +263,7 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 	timeout := p.TimeoutMS
 	if timeout == 0 {
 		timeout = 500
-		if payload["stage"] == state.StageResponseStream {
+		if payload.Stage == state.StageResponseStream {
 			timeout = 300
 		}
 	}

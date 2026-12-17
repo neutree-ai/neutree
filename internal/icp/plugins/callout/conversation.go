@@ -12,8 +12,8 @@ import (
 
 type conversationView struct {
 	roots     map[string]any
-	messages  []proxy.Record
-	media     []proxy.Record
+	messages  []Message
+	media     []MediaPart
 	replace   []func(string)
 	truncated bool
 }
@@ -21,7 +21,7 @@ type conversationView struct {
 // Work on native message fields so an edit preserves extensions, media and
 // number precision in a same-wire request.
 func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.PolicyItem) (*conversationView, error) {
-	v := &conversationView{roots: map[string]any{}, messages: []proxy.Record{}, media: []proxy.Record{}}
+	v := &conversationView{roots: map[string]any{}, messages: []Message{}, media: []MediaPart{}}
 
 	limit := policy.MaxRequestBytes
 	if limit == 0 {
@@ -29,7 +29,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 	}
 
 	add := func(role string, content any, set func(string)) {
-		parts := []proxy.Record{}
+		parts := []MessagePart{}
 
 		leaf := func(text string, write func(string)) {
 			if len(text) > limit {
@@ -40,7 +40,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 				limit -= len(text)
 			}
 
-			parts = append(parts, proxy.Record{"id": len(v.replace), blockText: text})
+			parts = append(parts, MessagePart{ID: len(v.replace), Text: text})
 			v.replace = append(v.replace, write)
 		}
 		switch value := content.(type) {
@@ -57,15 +57,15 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 						leaf(text, func(s string) { part[blockText] = s })
 					}
 				case "image", "image_url", "input_image", "input_audio", "input_file", "document":
-					media := proxy.Record{"message_index": len(v.messages), "part_index": i, "type": typ}
+					media := MediaPart{MessageIndex: len(v.messages), PartIndex: i, Type: typ}
 
 					if source, ok := part["source"].(map[string]any); ok {
 						if mime, ok := source["media_type"].(string); ok && len(mime) < 128 {
-							media["mime"] = mime
+							media.MIME = mime
 						}
 
 						if data, ok := source["data"].(string); ok {
-							media["bytes"] = len(strings.TrimRight(data, "=")) * 6 / 8
+							media.Bytes = len(strings.TrimRight(data, "=")) * 6 / 8
 						}
 					}
 
@@ -74,7 +74,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 			}
 		}
 
-		v.messages = append(v.messages, proxy.Record{"role": role, "parts": parts})
+		v.messages = append(v.messages, Message{Role: role, Parts: parts})
 	}
 
 	keys := []string{"system", "messages"}

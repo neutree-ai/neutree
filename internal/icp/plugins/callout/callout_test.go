@@ -47,7 +47,7 @@ func TestBreakerProbeAndRecovery(t *testing.T) {
 	defer s.Close()
 	c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
 	c.item.MaxInflight = 4
-	invoke := func() error { _, err := c.Do(context.Background(), Request{"stage": "request"}, nil); return err }
+	invoke := func() error { _, err := c.Do(context.Background(), Request{Stage: "request"}, nil); return err }
 	for i := 0; i < 5; i++ {
 		if err := invoke(); !errors.Is(err, ErrUnavailable) {
 			t.Fatal(err)

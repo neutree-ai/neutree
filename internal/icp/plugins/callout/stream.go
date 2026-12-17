@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
-	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
@@ -293,18 +292,18 @@ func (s *streamCallout) release(index int, b *streamBlock, final, timed bool) er
 		last := final && n == len(pending)
 		ahead := Prefix(pending[n:], s.item.HoldbackBytes)
 
-		window := proxy.Record{
-			"block_type": b.kind, "block_index": index, "window_index": b.index,
-			"is_final": last, "context_tail": b.tail, blockText: text, "lookahead": ahead,
+		window := &StreamWindow{
+			BlockType: b.kind, BlockIndex: index, WindowIndex: b.index,
+			IsFinal: last, ContextTail: b.tail, Text: text, Lookahead: ahead,
 		}
 		if b.kind == blockToolUse {
-			window["name"] = b.name
-			window["arguments"] = text
+			window.Name = b.name
+			window.Arguments = text
 		}
 
 		replacement := text
 
-		err := s.decide(Request{"model": s.rc.Model, "window": window}, func(m map[string]json.RawMessage) error {
+		err := s.decide(Request{Model: s.rc.Model, StreamPayload: &StreamPayload{Window: window}}, func(m map[string]json.RawMessage) error {
 			if raw := m[blockText]; raw != nil {
 				var value *string
 				if b.kind != blockText && b.kind != blockRefusal || json.Unmarshal(raw, &value) != nil || value == nil || n == 0 && *value != "" {
