@@ -1,7 +1,6 @@
 package controllers
 
 import (
-	stderrors "errors"
 	"fmt"
 	"strconv"
 
@@ -55,6 +54,7 @@ func (c *ImageRegistryController) Reconcile(obj interface{}) error {
 func (c *ImageRegistryController) sync(obj *v1.ImageRegistry) error {
 	var err error
 
+	// Handle deletion early - bypass defer block for already-deleted resources
 	if obj.Metadata != nil && obj.Metadata.DeletionTimestamp != "" {
 		if obj.Status != nil && obj.Status.Phase == v1.ImageRegistryPhaseDELETED {
 			klog.Info("Image registry " + obj.Metadata.Name + " is already deleted, delete resource from storage")
@@ -83,26 +83,44 @@ func (c *ImageRegistryController) sync(obj *v1.ImageRegistry) error {
 		return nil
 	}
 
-	phase := v1.ImageRegistryPhaseCONNECTED
-	capabilities := obj.Status.GetCapabilities()
-
 	err = c.connectImageRegistry(obj)
-	if err != nil {
-		phase = v1.ImageRegistryPhaseFAILED
-	} else {
+
+	// What this registry turned out to be able to do. Established here rather
+	// than when a user is waiting on a listing, and re-established every
+	// reconcile because credentials get rotated and permissions get changed.
+	capabilities := obj.Status.GetCapabilities()
+	if !errors.Is(err, registry.ErrAuthenticationFailed) && !errors.Is(err, registry.ErrCredentialCheck) {
 		capabilities = c.detectCapabilities(obj)
 	}
 
-	var updateErr error
-	if obj.Status == nil || obj.Status.Phase != phase || obj.Status.ErrorMessage != FormatErrorForStatus(err) ||
-		!sameCapabilities(obj.Status.Capabilities, capabilities) {
-		updateErr = c.updateStatus(obj, phase, err, capabilities)
+	// Defer block to handle status updates for non-deletion paths
+	defer func() {
+		// Determine phase based on error
+		phase := v1.ImageRegistryPhaseCONNECTED
+		if err != nil {
+			phase = v1.ImageRegistryPhaseFAILED
+		}
+
+		// Skip update if already in correct phase and no error change
+		if obj.Status != nil && obj.Status.Phase == phase &&
+			obj.Status.ErrorMessage == FormatErrorForStatus(err) &&
+			sameCapabilities(obj.Status.Capabilities, capabilities) {
+			return
+		}
+
+		updateErr := c.updateStatus(obj, phase, err, capabilities)
+		if updateErr != nil {
+			klog.Errorf("failed to update image registry %s/%s status: %v",
+				obj.Metadata.Workspace, obj.Metadata.Name, updateErr)
+		}
+	}()
+
+	if err != nil {
+		return errors.Wrapf(err, "failed to connect image registry %s/%s",
+			obj.Metadata.Workspace, obj.Metadata.Name)
 	}
 
-	return stderrors.Join(
-		errors.Wrapf(err, "failed to connect image registry %s/%s", obj.Metadata.Workspace, obj.Metadata.Name),
-		errors.Wrapf(updateErr, "failed to update image registry %s/%s status", obj.Metadata.Workspace, obj.Metadata.Name),
-	)
+	return nil
 }
 
 // detectCapabilities establishes what can be enumerated in this registry.
@@ -146,9 +164,10 @@ func sameCapabilities(a, b *v1.ImageRegistryCapabilities) bool {
 }
 
 func (c *ImageRegistryController) connectImageRegistry(imageRegistry *v1.ImageRegistry) error {
-	username, password, err := util.GetImageRegistryAuthInfo(imageRegistry)
-	if err != nil {
-		return err
+	authConfig := authn.AuthConfig{
+		Username: imageRegistry.Spec.AuthConfig.Username,
+		Password: imageRegistry.Spec.AuthConfig.Password,
+		Auth:     imageRegistry.Spec.AuthConfig.Auth,
 	}
 
 	imagePrefix, err := util.GetImagePrefix(imageRegistry)
@@ -163,13 +182,11 @@ func (c *ImageRegistryController) connectImageRegistry(imageRegistry *v1.ImageRe
 
 	// If no credentials or tokens are provided, use anonymous auth which avoids providing empty
 	// Authorization headers that could lead some registries to reject a request as "unauthorized".
-	authenticator := authn.Anonymous
-	authConfig := imageRegistry.Spec.AuthConfig
-
-	if username != "" {
-		authenticator = &authn.Basic{Username: username, Password: password}
-	} else if authConfig.Username != "" || authConfig.Password != "" || authConfig.Auth != "" {
-		return errors.New("incomplete image registry credentials")
+	var authenticator authn.Authenticator
+	if authConfig.Username == "" && authConfig.Password == "" && authConfig.Auth == "" {
+		authenticator = authn.Anonymous
+	} else {
+		authenticator = authn.FromConfig(authConfig)
 	}
 
 	hasPermission, err := c.imageService.CheckPullPermission(

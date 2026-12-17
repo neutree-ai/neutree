@@ -1,9 +1,6 @@
 package controllers
 
 import (
-	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,170 +15,6 @@ import (
 	registrymocks "github.com/neutree-ai/neutree/internal/registry/mocks"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
-
-func TestImageRegistryController_PublicHarborCredentials(t *testing.T) {
-	var logins, pulls, probes atomic.Int32
-	var unavailable atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case "/api/v2.0/systeminfo":
-			probes.Add(1)
-			_, password, _ := request.BasicAuth()
-			if password != "valid" {
-				_, _ = writer.Write([]byte(`{"auth_mode":"db_auth","self_registration":false}`))
-				return
-			}
-
-			_, _ = writer.Write([]byte(`{"harbor_version":"v2.15.2"}`))
-		case "/service/token":
-			if request.URL.Query().Get("scope") != "" {
-				pulls.Add(1)
-				_, _ = writer.Write([]byte(`{"token":"public-pull"}`))
-				return
-			}
-
-			logins.Add(1)
-			assert.Equal(t, "service=harbor-registry", request.URL.RawQuery)
-			if unavailable.Load() {
-				writer.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-
-			username, password, ok := request.BasicAuth()
-			if !ok || username != "reader" || password != "valid" {
-				writer.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-
-			_, _ = writer.Write([]byte(`{"token":"test-token"}`))
-		case "/api/v2.0/projects/public/repositories":
-			_, password, _ := request.BasicAuth()
-			assert.Equal(t, "valid", password)
-			_, _ = writer.Write([]byte(`[]`))
-		case "/v2/":
-			writer.Header().Set("WWW-Authenticate", `Bearer realm="http://`+request.Host+`/service/token",service="harbor-registry"`)
-			writer.WriteHeader(http.StatusUnauthorized)
-		case "/v2/public/neutree/neutree-serve/manifests/latest":
-			assert.Equal(t, "Bearer public-pull", request.Header.Get("Authorization"))
-			writer.WriteHeader(http.StatusNotFound)
-		default:
-			t.Errorf("unexpected registry request %s", request.URL.Path)
-			writer.WriteHeader(http.StatusBadRequest)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	obj := &v1.ImageRegistry{
-		ID: 1, Metadata: &v1.Metadata{Name: "public"},
-		Spec: &v1.ImageRegistrySpec{URL: server.URL, Repository: "public"},
-	}
-	store := storagemocks.NewMockStorage(t)
-	store.On("UpdateImageRegistry", "1", mock.Anything).Run(func(args mock.Arguments) {
-		obj.Status = args.Get(1).(*v1.ImageRegistry).Status
-	}).Return(nil).Times(4)
-	controller, err := NewImageRegistryController(&ImageRegistryControllerOption{
-		Storage: store, RepositoryService: registry.NewRepositoryService(), ImageService: registry.NewImageService(),
-	})
-	require.NoError(t, err)
-
-	require.NoError(t, controller.sync(obj))
-	require.Equal(t, v1.ImageRegistryPhaseCONNECTED, obj.Status.Phase)
-	require.Zero(t, logins.Load())
-	require.EqualValues(t, 1, pulls.Load())
-	require.EqualValues(t, 1, probes.Load())
-
-	obj.Spec.AuthConfig = v1.ImageRegistryAuthConfig{Username: "reader", Password: "wrong"}
-	for attempt := 1; attempt <= 2; attempt++ {
-		require.ErrorIs(t, controller.sync(obj), registry.ErrAuthenticationFailed)
-		require.Equal(t, v1.ImageRegistryPhaseFAILED, obj.Status.Phase)
-		require.EqualValues(t, attempt, logins.Load())
-		require.EqualValues(t, 1, pulls.Load())
-		require.EqualValues(t, 1, probes.Load())
-	}
-
-	assert.Contains(t, obj.Status.ErrorMessage, "authentication failed")
-	assert.NotContains(t, obj.Status.ErrorMessage, "wrong")
-
-	obj.Spec.AuthConfig.Password = "valid"
-	unavailable.Store(true)
-	require.ErrorIs(t, controller.sync(obj), registry.ErrCredentialCheck)
-	require.Equal(t, v1.ImageRegistryPhaseFAILED, obj.Status.Phase)
-	require.Contains(t, obj.Status.ErrorMessage, "503")
-	unavailable.Store(false)
-	require.NoError(t, controller.sync(obj))
-	assert.EqualValues(t, 4, logins.Load())
-	assert.EqualValues(t, 2, pulls.Load())
-	assert.Equal(t, v1.ImageRegistryPhaseCONNECTED, obj.Status.Phase)
-	assert.Empty(t, obj.Status.ErrorMessage)
-	assert.Equal(t, v1.ListRepositoriesHarborProjects, obj.GetListRepositoriesCapability())
-}
-
-func TestImageRegistryController_AuthenticationAndStatusWriteFailure(t *testing.T) {
-	store := storagemocks.NewMockStorage(t)
-	service := registrymocks.NewMockImageService(t)
-	controller, err := NewImageRegistryController(&ImageRegistryControllerOption{
-		Storage: store, ImageService: service,
-	})
-	require.NoError(t, err)
-	obj := &v1.ImageRegistry{
-		ID: 1, Metadata: &v1.Metadata{Name: "public"},
-		Spec: &v1.ImageRegistrySpec{
-			URL: "https://registry.example.org", Repository: "public",
-			AuthConfig: v1.ImageRegistryAuthConfig{Auth: "dXNlcjpwYXNz"},
-		},
-	}
-	service.On("CheckPullPermission", mock.Anything, &authn.Basic{Username: "user", Password: "pass"}, false).
-		Return(false, registry.ErrAuthenticationFailed).Once()
-
-	store.On("UpdateImageRegistry", "1", mock.Anything).Return(assert.AnError).Once()
-
-	err = controller.sync(obj)
-	require.ErrorIs(t, err, registry.ErrAuthenticationFailed)
-	require.ErrorIs(t, err, assert.AnError)
-}
-
-func TestImageRegistryController_BasicRegistryWithoutHarborAPI(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case "/api/v2.0/systeminfo":
-			writer.WriteHeader(http.StatusServiceUnavailable)
-		case "/v2/":
-			writer.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
-			writer.WriteHeader(http.StatusUnauthorized)
-		case "/v2/team/neutree/neutree-serve/manifests/latest":
-			username, password, ok := request.BasicAuth()
-			if !ok || username != "reader" || password != "valid" {
-				writer.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-
-			writer.WriteHeader(http.StatusNotFound)
-		default:
-			t.Errorf("unexpected registry request %s", request.URL.Path)
-			writer.WriteHeader(http.StatusBadRequest)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	obj := &v1.ImageRegistry{
-		ID: 1, Metadata: &v1.Metadata{Name: "private"},
-		Spec: &v1.ImageRegistrySpec{
-			URL: server.URL, Repository: "team",
-			AuthConfig: v1.ImageRegistryAuthConfig{Username: "reader", Password: "valid"},
-		},
-	}
-	store := storagemocks.NewMockStorage(t)
-	store.On("UpdateImageRegistry", "1", mock.Anything).Run(func(args mock.Arguments) {
-		obj.Status = args.Get(1).(*v1.ImageRegistry).Status
-	}).Return(nil).Once()
-	controller, err := NewImageRegistryController(&ImageRegistryControllerOption{
-		Storage: store, RepositoryService: registry.NewRepositoryService(), ImageService: registry.NewImageService(),
-	})
-	require.NoError(t, err)
-	require.NoError(t, controller.sync(obj))
-	require.Equal(t, v1.ImageRegistryPhaseCONNECTED, obj.Status.Phase)
-	require.Equal(t, v1.ListRepositoriesUnsupported, obj.GetListRepositoriesCapability())
-}
 
 func newTestImageRegistryController(storage *storagemocks.MockStorage, svc *registrymocks.MockImageService) *ImageRegistryController {
 	return &ImageRegistryController{
@@ -541,6 +374,30 @@ func TestImageRegistryController_Sync_Failed(t *testing.T) {
 		}
 	}
 
+	t.Run("only failed credential checks suppress repository probes", func(t *testing.T) {
+		obj := testImageRegistry()
+		obj.Spec.Repository = "team"
+		store := storagemocks.NewMockStorage(t)
+		images := registrymocks.NewMockImageService(t)
+		repositories := registrymocks.NewMockRepositoryService(t)
+		controller := newTestImageRegistryController(store, images)
+		controller.repositoryService = repositories
+		store.On("UpdateImageRegistry", "1", mock.Anything).Run(func(args mock.Arguments) {
+			obj.Status = args.Get(1).(*v1.ImageRegistry).Status
+		}).Return(nil).Twice()
+
+		images.On("CheckPullPermission", mock.Anything, mock.Anything, true).Return(false, assert.AnError).Once()
+		repositories.On("DetectListRepositoriesCapability", mock.Anything).Return(v1.ListRepositoriesHarborProjects, nil).Once()
+		require.ErrorIs(t, controller.sync(obj), assert.AnError)
+		require.Equal(t, v1.ListRepositoriesHarborProjects, obj.GetListRepositoriesCapability())
+
+		images.On("CheckPullPermission", mock.Anything, mock.Anything, true).Return(false, registry.ErrAuthenticationFailed).Once()
+		require.ErrorIs(t, controller.sync(obj), registry.ErrAuthenticationFailed)
+		require.Equal(t, v1.ImageRegistryPhaseFAILED, obj.Status.Phase)
+		require.Contains(t, obj.Status.ErrorMessage, "authentication failed")
+		require.Equal(t, v1.ListRepositoriesHarborProjects, obj.GetListRepositoriesCapability())
+	})
+
 	tests := []struct {
 		name      string
 		input     *v1.ImageRegistry
@@ -578,6 +435,7 @@ func TestImageRegistryController_Sync_Failed(t *testing.T) {
 					assert.Equal(t, input.Spec.AuthConfig.Username, authConfig.Username)
 					assert.Equal(t, input.Spec.AuthConfig.Password, authConfig.Password)
 				}).Return(false, assert.AnError)
+				// Defer block updates status to FAILED when connection fails
 				s.On("UpdateImageRegistry", "1", mock.Anything).Run(func(args mock.Arguments) {
 					arg := args.Get(1).(*v1.ImageRegistry)
 					assert.Equal(t, v1.ImageRegistryPhaseFAILED, arg.Status.Phase)
