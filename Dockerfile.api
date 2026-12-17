@@ -35,7 +35,7 @@ COPY . .
 RUN yarn build
 
 # Build the api binary
-FROM golang:1.23 as go-builder
+FROM golang:1.26.12 as go-builder
 WORKDIR /workspace
 
 # Copy the Go Modules manifests
@@ -55,7 +55,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${ARCH} \
     go build "${GO_BUILD_ARGS}" \
     -o neutree-api cmd/neutree-api/neutree-api.go
 
-FROM --platform=linux/${ARCH} ubuntu:22.04
+FROM --platform=linux/${ARCH} ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
 ENV NODE_ENV production
 
 ARG DEFAULT_CLUSTER_VERSION
@@ -63,7 +63,10 @@ ENV VITE_DEFAULT_CLUSTER_VERSION=${DEFAULT_CLUSTER_VERSION}
 
 # Copy requirements file and install dependencies
 COPY requirements.txt .
-RUN apt-get update && apt-get install tini util-linux python3 python3-dev nfs-common python3-pip build-essential libssl-dev libffi-dev -y && \
+RUN apt-get update && apt-get install -y libc6 libc-bin libexpat1 tini util-linux python3 python3-dev \
+    nfs-common python3-pip build-essential libssl-dev libffi-dev && \
+    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge 2.35-0ubuntu3.19 && \
+    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libexpat1)" ge 2.4.7-1ubuntu0.13 && \
     pip install -U --no-cache-dir -r requirements.txt && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 

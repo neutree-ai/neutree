@@ -27,7 +27,7 @@ COPY --from=ray_fetch ${COMMON_WORKDIR}/ray /ray
 RUN /ray/python/build-wheel-manylinux2014.sh
 
 # --- Final image ---
-FROM ubuntu:22.04
+FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
 
 # Disable OTEL metrics backend due to metrics loss issue, fall back to OpenCensus
 ENV RAY_enable_open_telemetry=false
@@ -37,15 +37,16 @@ ENV HOME=/home/ray
 ARG PYTHON_VERSION
 
 # System packages + Python 3.12 (via deadsnakes PPA)
-RUN apt-get update -y \
+RUN --mount=type=bind,source=install-container-tools.sh,target=/install-container-tools.sh \
+    apt-get update -y \
     && apt-get install -y --no-install-recommends \
-    curl ca-certificates software-properties-common gnupg \
+    libc6 libc-bin libexpat1 libdbus-1-3 curl ca-certificates software-properties-common gnupg \
     sudo tzdata git wget \
     rsync openssh-client netbase \
     tmux screen \
     libjemalloc-dev \
     util-linux nfs-common \
-    docker.io podman \
+    && bash /install-container-tools.sh \
     && for i in 1 2 3; do \
         add-apt-repository -y ppa:deadsnakes/ppa && break || \
         { echo "Attempt $i failed, retrying in 5s..."; sleep 5; }; \
@@ -53,6 +54,9 @@ RUN apt-get update -y \
     && apt-get update -y \
     && apt-get install -y --no-install-recommends \
     python${PYTHON_VERSION} python${PYTHON_VERSION}-dev python${PYTHON_VERSION}-venv \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge 2.35-0ubuntu3.19 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libexpat1)" ge 2.4.7-1ubuntu0.13 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libdbus-1-3)" ge 1.12.20-2ubuntu4.3 \
     && rm -rf /var/lib/apt/lists/* \
     && update-alternatives --install /usr/bin/python3 python3 /usr/bin/python${PYTHON_VERSION} 1 \
     && update-alternatives --set python3 /usr/bin/python${PYTHON_VERSION} \
