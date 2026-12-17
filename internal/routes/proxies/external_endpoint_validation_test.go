@@ -577,3 +577,48 @@ func TestValidateExternalEndpointProtocols(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateExternalEndpointModelRouteDefaultParameters(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		method    string
+		body      string
+		valid     bool
+		wantError string
+	}{
+		{
+			name:   "valid default parameters on patch without upstreams",
+			method: http.MethodPatch,
+			body:   `{"spec":{"model_routes":[{"model":"gpt-4","targets":[{"upstream":"p1","upstream_model":"gpt-4"}],"default_parameters":{"temperature":0.7,"reasoning_effort":"medium"}}]}}`,
+			valid:  true,
+		},
+		{
+			name:   "empty object clears defaults",
+			method: http.MethodPost,
+			body:   `{"metadata":{"name":"ee"},"spec":{"model_routes":[{"model":"gpt-4","targets":[{"upstream":"p1","upstream_model":"gpt-4"}],"default_parameters":{}}]}}`,
+			valid:  true,
+		},
+		{
+			name:      "reserved key rejected",
+			method:    http.MethodPost,
+			body:      `{"metadata":{"name":"ee"},"spec":{"model_routes":[{"model":"gpt-4","targets":[{"upstream":"p1","upstream_model":"gpt-4"}],"default_parameters":{"stream":true}}]}}`,
+			valid:     false,
+			wantError: "spec.model_routes[0].default_parameters",
+		},
+		{
+			name:      "non-object default_parameters rejected",
+			method:    http.MethodPatch,
+			body:      `{"spec":{"model_routes":[{"model":"gpt-4","targets":[{"upstream":"p1","upstream_model":"gpt-4"}],"default_parameters":[1,2]}]}}`,
+			valid:     false,
+			wantError: "default_parameters",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, reached, _ := runExternalEndpointValidation(t, tc.method, tc.body)
+			require.Equal(t, tc.valid, reached, res.Body.String())
+			if !tc.valid {
+				require.Contains(t, res.Body.String(), tc.wantError)
+			}
+		})
+	}
+}

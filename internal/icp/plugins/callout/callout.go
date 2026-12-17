@@ -97,9 +97,9 @@ type MediaPart struct {
 type Block struct {
 	ID        int    `json:"id"`
 	Type      string `json:"type"`
-	Text      string `json:"text,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Arguments string `json:"arguments,omitempty"`
+	Text      string `json:"text"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
 }
 
 type StreamWindow struct {
@@ -110,8 +110,8 @@ type StreamWindow struct {
 	ContextTail string `json:"context_tail"`
 	Text        string `json:"text"`
 	Lookahead   string `json:"lookahead"`
-	Name        string `json:"name,omitempty"`
-	Arguments   string `json:"arguments,omitempty"`
+	Name        string `json:"name"`
+	Arguments   string `json:"arguments"`
 }
 type Deny struct {
 	HTTPStatus int    `json:"http_status"`
