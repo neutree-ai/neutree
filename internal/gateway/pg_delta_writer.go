@@ -17,8 +17,7 @@ func NewPGDeltaWriter(dsn string) (*PGDeltaWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	// One leader, one writer connection: concurrent controller workers commit
-	// in revision order, which lets readers advance a single high-water mark.
+	// Queue controller workers locally while waiting for the shared writer lock.
 	db.SetMaxOpenConns(1)
 
 	return &PGDeltaWriter{db}, nil
@@ -37,28 +36,24 @@ const appendDelta = `WITH latest AS (
 )
 SELECT rev, pg_notify('` + delta.Channel + `', rev::text) FROM ins`
 
-type deltaQueryer interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
 func (w *PGDeltaWriter) Append(ctx context.Context, events []event.Event) (int64, error) {
 	if len(events) == 0 {
 		return 0, nil
 	}
-	var q deltaQueryer = w.db
-	var tx *sql.Tx
 
-	if len(events) > 1 {
-		var err error
-
-		tx, err = w.db.BeginTx(ctx, nil)
-		if err != nil {
-			return 0, err
-		}
-
-		defer tx.Rollback() //nolint:errcheck
-		q = tx
+	tx, err := w.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
 	}
+
+	defer tx.Rollback() //nolint:errcheck
+
+	// Serialize revision allocation through commit with the policy RPCs in
+	// migration 157. Readers advance one cursor across both resources.
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", delta.Channel); err != nil {
+		return 0, err
+	}
+
 	var last int64
 
 	for _, e := range events {
@@ -74,7 +69,7 @@ func (w *PGDeltaWriter) Append(ctx context.Context, events []event.Event) (int64
 			payload = string(r.Payload)
 		}
 
-		err = q.QueryRowContext(ctx, appendDelta, r.Resource, r.Key, r.Op, payload).Scan(&rev, &notice)
+		err = tx.QueryRowContext(ctx, appendDelta, r.Resource, r.Key, r.Op, payload).Scan(&rev, &notice)
 		if err == sql.ErrNoRows {
 			continue
 		}
@@ -86,10 +81,8 @@ func (w *PGDeltaWriter) Append(ctx context.Context, events []event.Event) (int64
 		last = rev
 	}
 
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
-			return 0, err
-		}
+	if err := tx.Commit(); err != nil {
+		return 0, err
 	}
 
 	return last, nil
