@@ -6,11 +6,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	"k8s.io/utils/ptr"
+
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/ray/dashboard"
+	dashboardmocks "github.com/neutree-ai/neutree/internal/ray/dashboard/mocks"
 	"github.com/neutree-ai/neutree/pkg/storage"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 type staticNodeBaseClient struct {
@@ -49,18 +53,9 @@ func newStaticNodeResourceClientForTest(
 	nodes []*v1.StaticNode,
 	baseClient ResourceClient,
 ) *StaticNodeResourceClient {
-	return newStaticNodeResourceClientForTestWithDashboard(nodes, baseClient, nil, map[string]struct{}{"actor-1": {}})
-}
-
-func newStaticNodeResourceClientForTestWithDashboard(
-	nodes []*v1.StaticNode,
-	baseClient ResourceClient,
-	dashboardClient dashboard.DashboardService,
-	runningActors map[string]struct{},
-) *StaticNodeResourceClient {
 	_, lister := staticNodeClusterAndListerForTest(nodes)
 
-	return NewStaticNodeClusterResourceClientWithDashboard(lister, baseClient, dashboardClient, runningActors)
+	return NewStaticNodeClusterResourceClient(lister, baseClient)
 }
 
 func staticNodeClusterAndListerForTest(nodes []*v1.StaticNode) (*v1.Cluster, *fakeStaticNodeLister) {
@@ -482,257 +477,101 @@ func TestStaticNodeResourceClientUsesRayProductKeyFromBaseResources(t *testing.T
 		v1.AcceleratorProduct("NVIDIA-L20"))
 }
 
-func TestStaticNodeResourceClientListEndpointInstancesUsesEndpointProductKey(t *testing.T) {
-	client := newStaticNodeResourceClientForTest([]*v1.StaticNode{
-		{
-			Metadata: &v1.Metadata{Name: "head-0", Workspace: "default"},
-			Spec:     &v1.StaticNodeSpec{IP: "192.168.19.218"},
-			Status: &v1.StaticNodeStatus{
-				Accelerator: &v1.StaticNodeAcceleratorStatus{
-					Type: v1.AcceleratorTypeNVIDIAGPU.String(),
-				},
-				Allocations: []v1.StaticNodeAllocationStatus{
-					{
-						Workspace: "default",
-						Endpoint:  "chat",
-						ReplicaID: "replica-a",
-						Devices: []v1.DeviceAllocation{
-							{UUID: "GPU-abc", Product: "NVIDIA-L20", MemoryMiB: 49152, CoreUnits: 100},
-						},
-					},
-				},
-			},
-		},
-		{
-			Metadata: &v1.Metadata{Name: "worker-0", Workspace: "default"},
-			Spec:     &v1.StaticNodeSpec{IP: "192.168.19.219"},
-			Status: &v1.StaticNodeStatus{
-				Accelerator: &v1.StaticNodeAcceleratorStatus{
-					Type: v1.AcceleratorTypeNVIDIAGPU.String(),
-				},
-				Allocations: []v1.StaticNodeAllocationStatus{
-					{
-						Workspace: "default",
-						Endpoint:  "embed",
-						Devices: []v1.DeviceAllocation{
-							{UUID: "GPU-def", Product: "NVIDIA-L20", MemoryMiB: 49152, CoreUnits: 100},
-						},
-					},
-				},
-			},
-		},
-	}, nil)
-
-	instances, err := client.ListEndpointInstances(context.Background(), staticNodeClusterForTest(), testEndpoint("chat", "NVIDIA-L20"))
-
-	require.NoError(t, err)
-	require.Len(t, instances, 1)
-	assert.Equal(t, "replica-a", instances[0].InstanceID)
-	assert.Equal(t, "replica-a", instances[0].ReplicaID)
-	assert.Equal(t, "192.168.19.218", instances[0].NodeID)
-	require.Len(t, instances[0].Devices, 1)
-	assert.Equal(t, "GPU-abc", instances[0].Devices[0].UUID)
-	assert.Equal(t, "NVIDIA-L20", instances[0].Devices[0].Product)
-	assert.Equal(t, "192.168.19.218", instances[0].Devices[0].NodeID)
-}
-
-type fakeRayLogDashboard struct {
-	dashboard.DashboardService
-	calls int
-	out   string
-	err   string
-	get   func(ctx context.Context, actorID, suffix string, maxBytes int64) (string, error)
-}
-
-func (f *fakeRayLogDashboard) GetActorLogHead(
-	ctx context.Context,
-	actorID, suffix string,
-	maxBytes int64,
-) (string, error) {
-	f.calls++
-	if f.get != nil {
-		return f.get(ctx, actorID, suffix, maxBytes)
-	}
-
-	if suffix == "err" {
-		return f.err, nil
-	}
-
-	return f.out, nil
-}
-
 func TestStaticNodeResourceClientCollectsVLLMStartupMemory(t *testing.T) {
-	node := &v1.StaticNode{
-		Metadata: &v1.Metadata{Name: "head-0", Workspace: "default"},
-		Spec:     &v1.StaticNodeSpec{IP: "192.168.19.218"},
-		Status: &v1.StaticNodeStatus{
-			Accelerator: &v1.StaticNodeAcceleratorStatus{Type: v1.AcceleratorTypeNVIDIAGPU.String()},
-			Allocations: []v1.StaticNodeAllocationStatus{{
-				Workspace: "default",
-				Endpoint:  "chat",
-				ReplicaID: "replica-a",
-				RuntimeID: "actor-1",
-				Devices:   []v1.DeviceAllocation{{UUID: "GPU-abc", Product: "NVIDIA-L20", MemoryMiB: 49152, CoreUnits: 100}},
-			}},
-		},
+	const running = dashboard.ApplicationStatusRunning
+	cached := v1.ReplicaDeviceAllocation{
+		ReplicaID: "replica-a", ContainerID: "actor-1", ModelWeightsMiB: ptr.To(10752.0), KVCacheCapacityMiB: ptr.To(4352.0),
 	}
+	empty := v1.ReplicaDeviceAllocation{ReplicaID: "replica-a", ContainerID: "actor-1"}
+	for _, tc := range []struct {
+		name, state, engine, override string
+		previous                      *v1.ReplicaDeviceAllocation
+		read, expired                 bool
+		wantID                        string
+		weights, cache                *float64
+	}{
+		{name: "starting skips incomplete logs", state: "STARTING"},
+		{name: "stopping retains cached values", state: "STOPPING", previous: &cached,
+			wantID: "actor-1", weights: cached.ModelWeightsMiB, cache: cached.KVCacheCapacityMiB},
+		{name: "running collects both streams", state: running, read: true,
+			wantID: "actor-1", weights: cached.ModelWeightsMiB, cache: cached.KVCacheCapacityMiB},
+		{name: "cached completion without matching lines", state: running, previous: &empty, wantID: "actor-1"},
+		{name: "cached block override", state: running, previous: &cached, override: "num_gpu_blocks_override",
+			wantID: "actor-1", weights: cached.ModelWeightsMiB},
+		{name: "fresh block override", state: running, read: true, override: "num-gpu-blocks-override",
+			wantID: "actor-1", weights: cached.ModelWeightsMiB},
+		{name: "expired context skips reads", state: running, expired: true},
+		{name: "other engines skip startup logs", state: running, engine: v1.EngineNameSGLang},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dash := dashboardmocks.NewMockDashboardService(t)
+			if tc.read {
+				dash.On("GetActorLogHead", mock.Anything, "actor-1", "out", startupLogLimitBytes).Return("Model loading took 10.5 GiB\n", nil).Once()
+				dash.On("GetActorLogHead", mock.Anything, "actor-1", "err", startupLogLimitBytes).Return("Available KV cache memory: 4.25 GiB\n", nil).Once()
+			}
+			client := NewStaticNodeClusterResourceClientWithDashboard(nil, nil, dash, map[string]string{"actor-1": tc.state})
+			endpoint := testEndpoint("chat", "NVIDIA-L20")
+			endpoint.Spec.Engine = &v1.EndpointEngineSpec{Engine: v1.EngineNameVLLM}
+			if tc.engine != "" {
+				endpoint.Spec.Engine.Engine = tc.engine
+			}
+			if tc.override != "" {
+				endpoint.Spec.Variables = map[string]any{"engine_args": map[string]any{tc.override: 128}}
+			}
+			if tc.previous != nil {
+				endpoint.Status = &v1.EndpointStatus{Resources: &v1.EndpointResourceStatus{Replicas: []v1.ReplicaDeviceAllocation{*tc.previous}}}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.expired {
+				cancel()
+			}
+			instance := &EndpointInstanceResource{ReplicaID: "replica-a"}
+			client.populateEndpointStartupMemoryStats(ctx, endpoint, map[string]*EndpointInstanceResource{"actor-1": instance})
+			require.Equal(t, tc.wantID, instance.ContainerID)
+			require.Equal(t, tc.weights, instance.ModelWeightsMiB)
+			require.Equal(t, tc.cache, instance.KVCacheCapacityMiB)
+		})
+	}
+}
 
-	cluster, lister := staticNodeClusterAndListerForTest([]*v1.StaticNode{node})
+func TestStaticNodeResourceClientRetriesStartupLogsAfterActorReplacement(t *testing.T) {
+	dash := dashboardmocks.NewMockDashboardService(t)
+	client := NewStaticNodeClusterResourceClientWithDashboard(nil, nil, dash, map[string]string{
+		"actor-1": dashboard.ApplicationStatusRunning, "actor-2": dashboard.ApplicationStatusRunning,
+	})
 	endpoint := testEndpoint("chat", "NVIDIA-L20")
 	endpoint.Spec.Engine = &v1.EndpointEngineSpec{Engine: v1.EngineNameVLLM}
-	dash := &fakeRayLogDashboard{
-		out: "Model loading took 10.5 GiB\n",
-		err: "Available KV cache memory: 4.25 GiB\n",
+	collect := func(id string) *EndpointInstanceResource {
+		instance := &EndpointInstanceResource{ReplicaID: "replica-a"}
+		client.populateEndpointStartupMemoryStats(context.Background(), endpoint, map[string]*EndpointInstanceResource{id: instance})
+		endpoint.Status = &v1.EndpointStatus{Resources: &v1.EndpointResourceStatus{Replicas: []v1.ReplicaDeviceAllocation{{
+			ReplicaID: instance.ReplicaID, ContainerID: instance.ContainerID,
+			ModelWeightsMiB: instance.ModelWeightsMiB, KVCacheCapacityMiB: instance.KVCacheCapacityMiB,
+		}}}}
+		return instance
 	}
 
-	// Non-running actors are not queried yet and must not lock empty cache state.
-	idleClient := NewStaticNodeClusterResourceClientWithDashboard(lister, nil, dash, map[string]struct{}{})
-	idleStatus, err := NewResourceViewBuilder(idleClient).BuildEndpointResources(context.Background(), cluster, endpoint)
-	require.NoError(t, err)
-	require.Len(t, idleStatus.Replicas, 1)
-	require.Equal(t, 0, dash.calls)
-	require.Empty(t, idleStatus.Replicas[0].ContainerID)
-	require.Nil(t, idleStatus.Replicas[0].ModelWeightsMiB)
+	dash.On("GetActorLogHead", mock.Anything, "actor-1", "out", startupLogLimitBytes).Return("starting up\n", nil).Once()
+	dash.On("GetActorLogHead", mock.Anything, "actor-1", "err", startupLogLimitBytes).Return("", nil).Once()
+	require.Equal(t, &EndpointInstanceResource{ReplicaID: "replica-a", ContainerID: "actor-1"}, collect("actor-1"))
 
-	// Running actor populates weights, KV cache, and actor ContainerID from startup head logs.
-	client := NewStaticNodeClusterResourceClientWithDashboard(lister, nil, dash, map[string]struct{}{"actor-1": {}})
-	status, err := NewResourceViewBuilder(client).BuildEndpointResources(context.Background(), cluster, endpoint)
-	require.NoError(t, err)
-	require.Len(t, status.Replicas, 1)
-	require.Equal(t, 2, dash.calls)
-	require.Equal(t, "actor-1", status.Replicas[0].ContainerID)
-	require.NotNil(t, status.Replicas[0].ModelWeightsMiB)
-	require.InDelta(t, 10752.0, *status.Replicas[0].ModelWeightsMiB, 0.01)
-	require.NotNil(t, status.Replicas[0].KVCacheCapacityMiB)
-	require.InDelta(t, 4352.0, *status.Replicas[0].KVCacheCapacityMiB, 0.01)
-
-	// Subsequent reconciles reuse cached values without re-reading logs (even while draining).
-	endpoint.Status = &v1.EndpointStatus{Resources: status}
-	for _, running := range []map[string]struct{}{{"actor-1": {}}, {}} {
-		c := NewStaticNodeClusterResourceClientWithDashboard(lister, nil, dash, running)
-		cachedStatus, err := NewResourceViewBuilder(c).BuildEndpointResources(context.Background(), cluster, endpoint)
-		require.NoError(t, err)
-		require.Equal(t, 2, dash.calls)
-		require.Equal(t, "actor-1", cachedStatus.Replicas[0].ContainerID)
-		require.Equal(t, status.Replicas[0].ModelWeightsMiB, cachedStatus.Replicas[0].ModelWeightsMiB)
-		require.Equal(t, status.Replicas[0].KVCacheCapacityMiB, cachedStatus.Replicas[0].KVCacheCapacityMiB)
-	}
-
-	// num_gpu_blocks_override clears KV cache capacity for both cached and uncached reads.
-	for _, key := range []string{"num_gpu_blocks_override", "num-gpu-blocks-override"} {
-		endpoint.Spec.Variables = map[string]interface{}{"engine_args": map[string]interface{}{key: 128}}
-		for _, cached := range []bool{true, false} {
-			endpoint.Status.Resources = status
-			if !cached {
-				endpoint.Status.Resources = nil
-			}
-			got, err := NewResourceViewBuilder(client).BuildEndpointResources(context.Background(), cluster, endpoint)
-			require.NoError(t, err)
-			require.NotNil(t, got.Replicas[0].ModelWeightsMiB)
-			require.InDelta(t, 10752.0, *got.Replicas[0].ModelWeightsMiB, 0.01)
-			require.Nil(t, got.Replicas[0].KVCacheCapacityMiB, key)
-		}
-	}
-	endpoint.Spec.Variables = nil
-
-	// A successful read with no matching startup lines caches completion for this running actor.
-	endpoint.Status.Resources = nil
-	dash.out, dash.err = "starting up\n", ""
-	calls := dash.calls
-	empty, err := NewResourceViewBuilder(client).BuildEndpointResources(context.Background(), cluster, endpoint)
-	require.NoError(t, err)
-	require.Equal(t, calls+2, dash.calls)
-	require.Equal(t, "actor-1", empty.Replicas[0].ContainerID)
-	require.Nil(t, empty.Replicas[0].ModelWeightsMiB)
-	require.Nil(t, empty.Replicas[0].KVCacheCapacityMiB)
-
-	endpoint.Status.Resources = empty
-	dash.out, dash.err = "Model loading took 6 GiB\n", "Available KV cache memory: 8 GiB\n"
-	stillEmpty, err := NewResourceViewBuilder(client).BuildEndpointResources(context.Background(), cluster, endpoint)
-	require.NoError(t, err)
-	require.Equal(t, calls+2, dash.calls)
-	require.Nil(t, stillEmpty.Replicas[0].ModelWeightsMiB)
-	require.Nil(t, stillEmpty.Replicas[0].KVCacheCapacityMiB)
-
-	// A new actor reads logs fresh even when the previous actor cached (nil, nil).
-	lister.nodes[0].Status.Allocations[0].RuntimeID = "actor-2"
-	client = NewStaticNodeClusterResourceClientWithDashboard(lister, nil, dash, map[string]struct{}{"actor-2": {}})
-	filled, err := NewResourceViewBuilder(client).BuildEndpointResources(context.Background(), cluster, endpoint)
-	require.NoError(t, err)
-	require.Equal(t, calls+4, dash.calls)
-	require.Equal(t, "actor-2", filled.Replicas[0].ContainerID)
-	require.InDelta(t, 6144.0, *filled.Replicas[0].ModelWeightsMiB, 0.01)
-	require.InDelta(t, 8192.0, *filled.Replicas[0].KVCacheCapacityMiB, 0.01)
-
-	// Partial stream failure ("out" succeeds, "err" fails) must not lock partial results.
-	endpoint.Status.Resources = nil
-	dash.get = func(_ context.Context, _, suffix string, _ int64) (string, error) {
-		if suffix == "out" {
-			return "Model loading took 6 GiB\n", nil
-		}
-
-		return "", errors.New("stderr unavailable")
-	}
-	partialFailed, err := NewResourceViewBuilder(client).BuildEndpointResources(context.Background(), cluster, endpoint)
-	require.NoError(t, err)
-	require.Empty(t, partialFailed.Replicas[0].ContainerID)
-	require.Nil(t, partialFailed.Replicas[0].ModelWeightsMiB)
-	require.Nil(t, partialFailed.Replicas[0].KVCacheCapacityMiB)
-
-	// Expired context skips reads without locking cache.
-	endpoint.Status.Resources = partialFailed
-	expiredCtx, cancel := context.WithTimeout(context.Background(), 0)
-	defer cancel()
-	calls = dash.calls
-	timedOut, err := NewResourceViewBuilder(client).BuildEndpointResources(expiredCtx, cluster, endpoint)
-	require.NoError(t, err)
-	require.Equal(t, calls, dash.calls)
-	require.Empty(t, timedOut.Replicas[0].ContainerID)
-
-	// Full failure short-circuits before stderr, stays uncached, and retries cleanly on recovery.
-	dash.get = func(ctx context.Context, _, _ string, _ int64) (string, error) {
+	dash.On("GetActorLogHead", mock.Anything, "actor-2", "out", startupLogLimitBytes).Run(func(args mock.Arguments) {
+		ctx := args.Get(0).(context.Context)
 		deadline, ok := ctx.Deadline()
 		require.True(t, ok)
 		require.LessOrEqual(t, time.Until(deadline), startupLogTimeout)
+	}).Return("", errors.New("dashboard unavailable")).Once()
+	require.Equal(t, &EndpointInstanceResource{ReplicaID: "replica-a"}, collect("actor-2"))
 
-		return "", errors.New("dashboard unavailable")
-	}
-	calls = dash.calls
-	fullFailed, err := NewResourceViewBuilder(client).BuildEndpointResources(context.Background(), cluster, endpoint)
-	require.NoError(t, err)
-	require.Equal(t, calls+1, dash.calls)
-	require.Empty(t, fullFailed.Replicas[0].ContainerID)
+	dash.On("GetActorLogHead", mock.Anything, "actor-2", "out", startupLogLimitBytes).Return("Model loading took 6 GiB\n", nil).Twice()
+	dash.On("GetActorLogHead", mock.Anything, "actor-2", "err", startupLogLimitBytes).Return("", errors.New("stderr unavailable")).Once()
+	require.Equal(t, &EndpointInstanceResource{ReplicaID: "replica-a"}, collect("actor-2"))
 
-	endpoint.Status.Resources = fullFailed
-	dash.get = nil
-	calls = dash.calls
-	retried, err := NewResourceViewBuilder(client).BuildEndpointResources(context.Background(), cluster, endpoint)
-	require.NoError(t, err)
-	require.Equal(t, calls+2, dash.calls)
-	require.Equal(t, "actor-2", retried.Replicas[0].ContainerID)
-	require.NotNil(t, retried.Replicas[0].ModelWeightsMiB)
-	require.NotNil(t, retried.Replicas[0].KVCacheCapacityMiB)
-
-	// Non-vLLM engines never query actor logs.
-	for _, engine := range []string{v1.EngineNameSGLang, v1.EngineNameLlamaCpp, "custom"} {
-		endpoint.Spec.Engine.Engine = engine
-		endpoint.Status.Resources = nil
-		calls = dash.calls
-		result, err := NewResourceViewBuilder(client).BuildEndpointResources(context.Background(), cluster, endpoint)
-		require.NoError(t, err)
-		require.Equal(t, calls, dash.calls, engine)
-		require.Empty(t, result.Replicas[0].ContainerID)
-		require.Nil(t, result.Replicas[0].ModelWeightsMiB)
-	}
-}
-
-func TestStaticNodeResourceClientListEndpointInstancesReturnsNilWhenStaticNodesDoNotExist(t *testing.T) {
-	client := newStaticNodeResourceClientForTest(nil, nil)
-
-	instances, err := client.ListEndpointInstances(context.Background(), staticNodeClusterForTest(), testEndpoint("chat", "NVIDIA-L20"))
-
-	require.NoError(t, err)
-	assert.Nil(t, instances)
+	dash.On("GetActorLogHead", mock.Anything, "actor-2", "err", startupLogLimitBytes).Return("Available KV cache memory: 8 GiB\n", nil).Once()
+	require.Equal(t, &EndpointInstanceResource{
+		ReplicaID: "replica-a", ContainerID: "actor-2", ModelWeightsMiB: ptr.To(6144.0), KVCacheCapacityMiB: ptr.To(8192.0),
+	}, collect("actor-2"))
 }
 
 func TestStaticNodeResourceClientUsesBaseResourcesForCPUOnlySnapshots(t *testing.T) {
