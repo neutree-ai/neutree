@@ -14,12 +14,12 @@ const (
 )
 
 type Options struct {
-	MultipartPrefixLimit                                                  int64
-	MultipartSpillSlots                                                   int
-	MultipartModelTimeout                                                 time.Duration
-	Mode, Host, Namespace, Selector, SessionKey, ConfigFile, Kong, Vector string
-	Port, Connections                                                     int
-	Connect, Dial, First, Idle, Total, KeepAlive                          time.Duration
+	MultipartPrefixLimit                                      int64
+	MultipartSpillSlots                                       int
+	MultipartModelTimeout                                     time.Duration
+	Mode, Host, Namespace, Selector, ConfigFile, Kong, Vector string
+	Port, Connections                                         int
+	Connect, Dial, First, Idle, Total, KeepAlive              time.Duration
 }
 
 func ParseOptions(args []string) (Options, error) {
@@ -34,7 +34,6 @@ func ParseOptions(args []string) (Options, error) {
 	f.StringVar(&sd, "service-discovery", "", "service discovery")
 	f.StringVar(&o.Namespace, "k8s-namespace", "default", "Pod namespace")
 	f.StringVar(&o.Selector, "k8s-label-selector", "app=inference", "Pod selector")
-	f.StringVar(&o.SessionKey, "session-key", "session_id", "affinity field")
 	f.IntVar(&o.Connections, "max-connections-per-backend", 100, "backend connection slots")
 	f.Float64Var(&connect, "connect-timeout-seconds", 60, "pool and connection acquisition")
 	f.Float64Var(&dial, "sock-connect-timeout-seconds", 10, "socket dial")

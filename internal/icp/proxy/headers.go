@@ -3,10 +3,7 @@ package proxy
 import (
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
-
-	"github.com/neutree-ai/neutree/internal/icp/router"
 )
 
 const internal = "X-Neutree-Internal-"
@@ -60,24 +57,6 @@ func scrubQuery(raw string) (string, error) {
 	}
 
 	return strings.Join(out, "&"), nil
-}
-
-func readAffinity(h http.Header, s *router.RouteSignals) {
-	s.Session = h.Get(internal + "Session")
-	if n, err := strconv.ParseUint(h.Get(internal+"Prefix-Hash"), 16, 64); err == nil {
-		s.HasPrefix = true
-		s.PrefixHash = n
-	}
-}
-
-func writeAffinity(h http.Header, s router.RouteSignals) {
-	if s.Session != "" {
-		h.Set(internal+"Session", s.Session)
-	}
-
-	if s.HasPrefix {
-		h.Set(internal+"Prefix-Hash", strconv.FormatUint(s.PrefixHash, 16))
-	}
 }
 
 // Trace keeps the original client path and query, omitting credential values.

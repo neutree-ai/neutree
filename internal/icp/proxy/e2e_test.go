@@ -149,14 +149,6 @@ func TestGatewayChain(t *testing.T) {
 	setPolicy("roundrobin")
 	router := open(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Empty(t, r.Header.Get(internal+"Spoof"))
-		if which := r.URL.Query().Get("sticky"); which != "" {
-			if which == "prefix" {
-				assert.Empty(t, r.Header.Get(internal+"Session"))
-			} else {
-				assert.Equal(t, "affinity", r.Header.Get(internal+"Session"))
-			}
-			assert.NotEmpty(t, r.Header.Get(internal+"Prefix-Hash"))
-		}
 		cluster.ServeHTTP(w, r)
 	}))
 	var kongCalls atomic.Int32
@@ -199,16 +191,7 @@ func TestGatewayChain(t *testing.T) {
 		}
 		p := httputil.NewSingleHostReverseProxy(u)
 		r.URL.Path = path
-		affinity := []string{"Prefix-Hash", "Session"}
-		headers := r.Header.Clone()
 		cleanInternal(r.Header)
-		if !external {
-			for _, key := range affinity {
-				if v := headers.Get(internal + key); v != "" {
-					r.Header.Set(internal+key, v)
-				}
-			}
-		}
 		p.ModifyResponse = func(resp *http.Response) error {
 			cleanInternal(resp.Header)
 			resp.Header.Set(internal+"Consumer-Id", "key")
@@ -243,9 +226,6 @@ func TestGatewayChain(t *testing.T) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.URL+path, body)
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", media)
-		if req.URL.Query().Get("sticky") != "prefix" {
-			req.Header.Set("X-Session-ID", "affinity")
-		}
 		req.Header.Set(internal+"Spoof", "client supplied")
 		before := kongCalls.Load()
 		resp, err := client.Client().Do(req)
