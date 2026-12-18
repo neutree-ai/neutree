@@ -67,6 +67,7 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			endpoint := &v1.Endpoint{Metadata: &v1.Metadata{Workspace: "team/a", Name: "model?name"}, Spec: &v1.EndpointSpec{Cluster: "cluster"}, Status: &v1.EndpointStatus{Phase: v1.EndpointPhaseRUNNING}}
+			endpoint.Spec.Model = &v1.ModelSpec{Task: v1.TextGenerationModelTask}
 			cluster := v1.Cluster{Spec: &v1.ClusterSpec{Type: tc.kind}, Status: &v1.ClusterStatus{DashboardURL: tc.dashboard}}
 			store := &storagemocks.MockStorage{}
 			store.On("ListCluster", mock.Anything).Return([]v1.Cluster{cluster}, nil)
@@ -90,19 +91,24 @@ func TestEndpointDirectAddressesAgree(t *testing.T) {
 			require.NoError(t, err)
 			k := &Kong{storage: store, kongClient: client}
 
-			_, err = k.syncEndpointService(endpoint)
+			target, err := k.resolveEndpointTarget(endpoint)
+			require.NoError(t, err)
+			_, err = k.syncEndpointService(endpoint, target.address)
 			require.NoError(t, err)
 			assert.Equal(t, "http", *pushed.Protocol)
 			assert.Equal(t, tc.host, *pushed.Host)
 			assert.Equal(t, tc.port, *pushed.Port)
 			assert.Equal(t, "/team%2Fa/model%3Fname", *pushed.Path)
 
-			scheme, host, port, path, err := k.resolveEndpointRef("team/a", "model?name")
+			ref, err := k.resolveEndpointRef("team/a", "model?name")
 			require.NoError(t, err)
-			assert.Equal(t, "http", scheme)
-			assert.Equal(t, tc.host, host)
-			assert.Equal(t, tc.port, port)
-			assert.Equal(t, "/team%2Fa/model%3Fname", path)
+			want := []string{v1.ProtocolOpenAIChat}
+			require.Equal(t, want, target.protocols)
+			require.Equal(t, want, ref.protocols)
+			assert.Equal(t, "http", ref.address.Scheme)
+			assert.Equal(t, tc.host, ref.address.Host)
+			assert.Equal(t, tc.port, ref.address.Port)
+			assert.Equal(t, "/team%2Fa/model%3Fname", ref.address.Path)
 			serveURL, err := utils.FormatServiceURL(&cluster, endpoint)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantURL, serveURL)
