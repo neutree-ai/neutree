@@ -90,10 +90,6 @@ type UploadManifest struct {
 	Force     bool         `json:"force"`
 	Files     []UploadFile `json:"files"`
 	CreatedAt time.Time    `json:"created_at"`
-	// Precreated says the session's files, markers and completion record were
-	// created with it. Sessions created before that have none of them, and a
-	// file not created yet is missing from tree/.
-	Precreated bool `json:"precreated,omitempty"`
 }
 
 type UploadSession struct {
@@ -202,7 +198,6 @@ func CreateUploadSession(homePath string, m UploadManifest) (*UploadSession, err
 	m.ID = strings.TrimPrefix(filepath.Base(dir), uploadPrefix)
 	m.Name, m.Version = name, version
 	m.CreatedAt = time.Now().UTC()
-	m.Precreated = true
 
 	s := &UploadSession{Manifest: m, dir: dir, home: homePath}
 	if err := s.layout(); err != nil {
@@ -356,36 +351,20 @@ func (s *UploadSession) CreateFile(index int) error {
 		return err
 	}
 
-	if s.Manifest.Precreated {
-		// The file is already there, empty; removing the marker is what creates
-		// it, and of two requests only one removes it.
-		err := os.Remove(s.pendingPath(index))
-		if err == nil || !os.IsNotExist(err) {
-			return err
-		}
-
-		if ok, err := openable(filepath.Join(s.dir, uploadManifestName)); err != nil {
-			return err
-		} else if !ok {
-			return errors.Wrapf(ErrUploadNotFound, "%s", s.Manifest.ID)
-		}
-
-		return errors.Wrapf(ErrUploadFileExists, "%s", f.Path)
-	}
-
-	out, err := os.OpenFile(s.dataPath(f.Path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		switch {
-		case os.IsExist(err):
-			return errors.Wrapf(ErrUploadFileExists, "%s", f.Path)
-		case os.IsNotExist(err):
-			return errors.Wrapf(ErrUploadNotFound, "%s", s.Manifest.ID)
-		}
-
+	// The file is already there, empty; removing the marker is what creates
+	// it, and of two requests only one removes it.
+	err = os.Remove(s.pendingPath(index))
+	if err == nil || !os.IsNotExist(err) {
 		return err
 	}
 
-	return out.Close()
+	if ok, err := openable(filepath.Join(s.dir, uploadManifestName)); err != nil {
+		return err
+	} else if !ok {
+		return errors.Wrapf(ErrUploadNotFound, "%s", s.Manifest.ID)
+	}
+
+	return errors.Wrapf(ErrUploadFileExists, "%s", f.Path)
 }
 
 // FileOffset opens the file and reads its size from the open handle. On NFS
@@ -413,7 +392,7 @@ func (s *UploadSession) FileOffset(index int) (int64, bool, error) {
 	}
 
 	// Data is only written to a created file.
-	if !s.Manifest.Precreated || info.Size() > 0 {
+	if info.Size() > 0 {
 		return info.Size(), true, nil
 	}
 
