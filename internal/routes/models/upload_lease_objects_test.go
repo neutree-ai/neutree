@@ -33,23 +33,6 @@ func leaseObjects(t *testing.T, cs *fake.Clientset) []string {
 	return names
 }
 
-// assertFreeNow checks that another replica takes every lock of the session at
-// once, without waiting for a TTL.
-func assertFreeNow(t *testing.T, leases *lease.Client, id string, files int) {
-	t.Helper()
-
-	keys := []string{uploadLeasePrefix + id}
-	for i := range files {
-		keys = append(keys, uploadLeasePrefix+tusUploadID(id, i))
-	}
-
-	for _, key := range keys {
-		state, err := leases.Acquire(context.Background(), key, "replica-b/x", time.Minute)
-		require.NoError(t, err)
-		assert.True(t, state.Acquired, "%s is free at once", key)
-	}
-}
-
 // On Kubernetes every lock is a Lease object; uploading, reading, completing
 // and deleting a session leave none behind, so no other replica waits a TTL.
 func TestUpload_LeaseObjectsAreDeleted(t *testing.T) {
@@ -75,7 +58,7 @@ func TestUpload_LeaseObjectsAreDeleted(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, resp.StatusCode)
 
 		assert.Empty(t, leaseObjects(t, cs), "delete deletes the session's and files' leases")
-		assertFreeNow(t, leases, id, len(f.paths))
+		assertSessionFree(t, leases, id, len(f.paths))
 	})
 
 	t.Run("publish", func(t *testing.T) {
@@ -125,6 +108,6 @@ func TestUpload_LeaseObjectsAreDeleted(t *testing.T) {
 
 		require.Eventually(t, func() bool { return len(leaseObjects(t, cs)) == 0 },
 			time.Second, 10*time.Millisecond, "the interrupted PATCH deletes its lease")
-		assertFreeNow(t, leases, id, len(f.paths))
+		assertSessionFree(t, leases, id, len(f.paths))
 	})
 }
