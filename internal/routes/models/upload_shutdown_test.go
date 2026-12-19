@@ -151,11 +151,7 @@ func TestUpload_ShutdownInterruptsComplete(t *testing.T) {
 	defer cancel()
 	require.NoError(t, stopper.Wait(waitCtx))
 
-	assertFree(t, leases, id)
-
-	for i := range f.paths {
-		assertFree(t, leases, tusUploadID(id, i))
-	}
+	assertSessionFree(t, leases, id, len(f.paths))
 
 	assert.NoDirExists(t, bentoml.ModelDir(store.home, "m", "v1"), "an interrupted complete does not publish")
 

@@ -255,6 +255,18 @@ func openTestSession(t *testing.T, store *uploadStore, id string) *bentoml.Uploa
 	return session
 }
 
+// assertSessionFree checks that nobody holds the session's lock or any of its
+// files' locks.
+func assertSessionFree(t *testing.T, client *lease.Client, id string, files int) {
+	t.Helper()
+
+	assertFree(t, client, id)
+
+	for i := range files {
+		assertFree(t, client, tusUploadID(id, i))
+	}
+}
+
 // assertFree checks that nobody holds the upload lock id.
 func assertFree(t *testing.T, client *lease.Client, id string) {
 	t.Helper()
