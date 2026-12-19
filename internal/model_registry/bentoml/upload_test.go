@@ -145,7 +145,7 @@ func TestUploadSession_CompletePublishes(t *testing.T) {
 	// The session stays as a record of the result until cleanup.
 	done, err := OpenUploadSession(home, s.Manifest.ID)
 	require.NoError(t, err)
-	assert.True(t, done.Published())
+	assert.True(t, done.treeGone())
 	assert.NoDirExists(t, filepath.Join(done.dir, uploadStateDir))
 
 	rec, err := done.Completion()
@@ -238,7 +238,7 @@ func TestUploadSession_ResumeKeepsStreamingHash(t *testing.T) {
 	_, err = s.WriteAt(0, offset, bytes.NewReader(data[offset:]))
 	require.NoError(t, err)
 
-	sum, rehashed, err := s.fileSum(context.Background(), 0, int64(len(data)), nil)
+	sum, rehashed, err := s.fileSum(context.Background(), 0, s.usableSavedHash(0), nil)
 	require.NoError(t, err)
 	assert.False(t, rehashed, "the saved state covers the whole file")
 	assert.Equal(t, sha(data), sum)
@@ -290,7 +290,7 @@ func TestUploadSession_WriteAtOverwritesRange(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "abCDEF", string(got))
 
-	sum, rehashed, err := s.fileSum(context.Background(), 0, 6, nil)
+	sum, rehashed, err := s.fileSum(context.Background(), 0, s.usableSavedHash(0), nil)
 	require.NoError(t, err)
 	assert.True(t, rehashed)
 	assert.Equal(t, sha([]byte("abCDEF")), sum)

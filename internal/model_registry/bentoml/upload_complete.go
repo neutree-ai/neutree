@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -112,9 +113,19 @@ func (s *UploadSession) Completion() (*UploadCompletion, error) {
 	return &rec, nil
 }
 
-// Published reports whether the session's tree has left for models/. A
-// complete that died with its record at the publishing step is done if so.
-func (s *UploadSession) Published() bool {
+// IsPublished reports whether rec, the session's completion record, shows the
+// session published. A complete that died with its record at the publishing
+// step is done if the tree has left for models/.
+func (s *UploadSession) IsPublished(rec *UploadCompletion) bool {
+	if rec == nil {
+		return false
+	}
+
+	return rec.Phase == UploadPhaseCompleted ||
+		rec.Phase == UploadPhaseCompleting && rec.Step == CompleteStepPublishing && s.treeGone()
+}
+
+func (s *UploadSession) treeGone() bool {
 	_, err := os.Lstat(filepath.Join(s.dir, uploadTreeDir))
 
 	return os.IsNotExist(err)
@@ -124,22 +135,16 @@ func (s *UploadSession) Published() bool {
 // CompleteHeartbeat with the progress so far.
 type Completion struct {
 	s      *UploadSession
-	force  bool
 	mu     sync.Mutex
 	rec    UploadCompletion
 	hashed atomic.Int64
-
-	started  atomic.Bool
-	stopOnce sync.Once
-	stop     chan struct{}
-	stopped  chan struct{}
 }
 
 // BeginComplete checks what can be checked at once, that every file is in full
 // and the version is free unless forced, and records the complete as started,
-// so the session reports it before Run gets going.
+// so the session reports it before Run gets going. force is final: the caller
+// includes the manifest's.
 func (s *UploadSession) BeginComplete(owner string, force bool) (*Completion, error) {
-	force = force || s.Manifest.Force
 	if !force && exists(ModelDir(s.home, s.Manifest.Name, s.Manifest.Version)) {
 		return nil, errors.Wrapf(ErrModelExists, "model %s:%s", s.Manifest.Name, s.Manifest.Version)
 	}
@@ -150,14 +155,11 @@ func (s *UploadSession) BeginComplete(owner string, force bool) (*Completion, er
 
 	now := time.Now().UTC()
 	c := &Completion{
-		s:     s,
-		force: force,
+		s: s,
 		rec: UploadCompletion{
 			Phase: UploadPhaseCompleting, Step: CompleteStepChecking, Force: force,
 			Owner: owner, StartedAt: now, UpdatedAt: now,
 		},
-		stop:    make(chan struct{}),
-		stopped: make(chan struct{}),
 	}
 
 	if err := c.save(); err != nil {
@@ -165,6 +167,11 @@ func (s *UploadSession) BeginComplete(owner string, force bool) (*Completion, er
 	}
 
 	return c, nil
+}
+
+// Force reports whether the complete replaces an existing version.
+func (c *Completion) Force() bool {
+	return c.rec.Force
 }
 
 func (c *Completion) save() error {
@@ -190,18 +197,21 @@ func (c *Completion) update(f func(*UploadCompletion)) error {
 	return c.save()
 }
 
-func (c *Completion) startHeartbeat() {
-	c.started.Store(true)
+// startHeartbeat rewrites the record every CompleteHeartbeat. stop waits for
+// the last heartbeat, so the final record is never overwritten by a late one.
+func (c *Completion) startHeartbeat() (stop func()) {
+	quit := make(chan struct{})
+	stopped := make(chan struct{})
 
 	go func() {
-		defer close(c.stopped)
+		defer close(stopped)
 
 		ticker := time.NewTicker(CompleteHeartbeat)
 		defer ticker.Stop()
 
 		for {
 			select {
-			case <-c.stop:
+			case <-quit:
 				return
 			case <-ticker.C:
 				if err := c.save(); err != nil {
@@ -210,24 +220,16 @@ func (c *Completion) startHeartbeat() {
 			}
 		}
 	}()
-}
 
-// stopHeartbeat waits for the last heartbeat, so the final record is never
-// overwritten by a late one.
-func (c *Completion) stopHeartbeat() {
-	c.stopOnce.Do(func() {
-		close(c.stop)
-
-		if !c.started.Load() {
-			return
-		}
+	return func() {
+		close(quit)
 
 		select {
-		case <-c.stopped:
+		case <-stopped:
 		case <-time.After(heartbeatStopTimeout):
 			klog.Warningf("upload %s: a progress write is still hanging", c.s.Manifest.ID)
 		}
-	})
+	}
 }
 
 // Run checks the tree as an inbox import does, fills in lost hashes, writes
@@ -236,12 +238,7 @@ func (c *Completion) stopHeartbeat() {
 // session is kept and the caller records why with Fail. beforePublish, if set,
 // is a last chance to refuse, e.g. when the version became in use meanwhile.
 func (c *Completion) Run(ctx context.Context, beforePublish func() error) (*UploadResult, error) {
-	c.startHeartbeat()
-
 	result, err := c.run(ctx, beforePublish)
-
-	c.stopHeartbeat()
-
 	if err != nil {
 		return nil, err
 	}
@@ -257,6 +254,9 @@ func (c *Completion) Run(ctx context.Context, beforePublish func() error) (*Uplo
 }
 
 func (c *Completion) run(ctx context.Context, beforePublish func() error) (*UploadResult, error) {
+	stop := c.startHeartbeat()
+	defer stop()
+
 	s := c.s
 	tree := filepath.Join(s.dir, uploadTreeDir)
 
@@ -271,23 +271,26 @@ func (c *Completion) run(ctx context.Context, beforePublish func() error) (*Uplo
 
 	result := &UploadResult{Warnings: report.Warnings()}
 
+	saved, err := s.savedHashes(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	if err := c.update(func(r *UploadCompletion) {
-		r.Step, r.Warnings, r.HashBytes = CompleteStepHashing, result.Warnings, s.bytesToRehash()
+		r.Step, r.Warnings, r.HashBytes = CompleteStepHashing, result.Warnings, s.bytesToRehash(saved)
 	}); err != nil {
 		return nil, errors.Wrap(err, "record the complete")
 	}
 
-	sums, rehashed, err := s.fileSums(ctx, &c.hashed)
+	sums, rehashed, err := s.fileSums(ctx, saved, &c.hashed)
 	if err != nil {
 		return nil, err
 	}
 
 	result.Rehashed = rehashed
 
-	for i, f := range s.Manifest.Files {
-		if err := writeChecksumRecord(tree, f.Path, sums[i]); err != nil {
-			return nil, err
-		}
+	if err := writeChecksumRecords(tree, s.Manifest.Files, sums); err != nil {
+		return nil, err
 	}
 
 	if beforePublish != nil {
@@ -312,7 +315,7 @@ func (c *Completion) run(ctx context.Context, beforePublish func() error) (*Uplo
 
 	m := s.Manifest
 
-	meta, err := publishModel(s.home, tree, m.Name, m.Version, report.SizeBytes, c.force)
+	meta, err := publishModel(s.home, tree, m.Name, m.Version, report.SizeBytes, c.rec.Force)
 	if err != nil {
 		return nil, err
 	}
@@ -330,8 +333,6 @@ func (c *Completion) run(ctx context.Context, beforePublish func() error) (*Uplo
 
 // Fail records why the complete failed. The session can be completed again.
 func (c *Completion) Fail(f UploadFailure) {
-	c.stopHeartbeat()
-
 	if err := c.update(func(r *UploadCompletion) {
 		finished := time.Now().UTC()
 		r.Phase, r.FinishedAt, r.Failure = UploadPhaseFailed, &finished, &f
@@ -341,15 +342,15 @@ func (c *Completion) Fail(f UploadFailure) {
 }
 
 func (s *UploadSession) checkComplete() error {
+	status, err := s.Status()
+	if err != nil {
+		return err
+	}
+
 	var missing []string
 
-	for i, f := range s.Manifest.Files {
-		offset, created, err := s.FileOffset(i)
-		if err != nil {
-			return err
-		}
-
-		if !created || offset != f.Size {
+	for _, f := range status {
+		if !f.Complete {
 			missing = append(missing, f.Path)
 		}
 	}
@@ -362,16 +363,50 @@ func (s *UploadSession) checkComplete() error {
 	return nil
 }
 
-func (s *UploadSession) bytesToRehash() int64 {
+// savedHash is the hash of the first at bytes of a file.
+type savedHash struct {
+	h  hash.Hash
+	at int64
+}
+
+// usableSavedHash returns the saved hash of file index, or a new hash at 0
+// when there is none or it runs past the file's size.
+func (s *UploadSession) usableSavedHash(index int) savedHash {
+	h, at := s.savedHash(index)
+	if h == nil || at > s.Manifest.Files[index].Size {
+		return savedHash{h: sha256.New()}
+	}
+
+	return savedHash{h: h, at: at}
+}
+
+// savedHashes loads the usable saved hash of every file.
+func (s *UploadSession) savedHashes(ctx context.Context) ([]savedHash, error) {
+	saved := make([]savedHash, len(s.Manifest.Files))
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(layoutConcurrency)
+
+	for i := range s.Manifest.Files {
+		g.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+
+			saved[i] = s.usableSavedHash(i)
+
+			return nil
+		})
+	}
+
+	return saved, g.Wait()
+}
+
+func (s *UploadSession) bytesToRehash(saved []savedHash) int64 {
 	var n int64
 
 	for i, f := range s.Manifest.Files {
-		_, at := s.savedHash(i)
-		if at > f.Size {
-			at = 0
-		}
-
-		n += f.Size - at
+		n += f.Size - saved[i].at
 	}
 
 	return n
@@ -379,7 +414,7 @@ func (s *UploadSession) bytesToRehash() int64 {
 
 // fileSums hashes up to CompleteConcurrency files at once; done counts the
 // bytes read back.
-func (s *UploadSession) fileSums(ctx context.Context, done *atomic.Int64) ([]string, []string, error) {
+func (s *UploadSession) fileSums(ctx context.Context, saved []savedHash, done *atomic.Int64) ([]string, []string, error) {
 	files := s.Manifest.Files
 	sums := make([]string, len(files))
 	reread := make([]bool, len(files))
@@ -389,7 +424,7 @@ func (s *UploadSession) fileSums(ctx context.Context, done *atomic.Int64) ([]str
 
 	for i, f := range files {
 		g.Go(func() error {
-			sum, rehashed, err := s.fileSum(gctx, i, f.Size, done)
+			sum, rehashed, err := s.fileSum(gctx, i, saved[i], done)
 			if err != nil {
 				return errors.Wrapf(err, "hash %s", f.Path)
 			}
@@ -415,14 +450,11 @@ func (s *UploadSession) fileSums(ctx context.Context, done *atomic.Int64) ([]str
 	return sums, rehashed, nil
 }
 
-// fileSum returns the sha256 of a complete file from its saved hash, reading
-// back only what the hash does not cover. A sum that needed reading is saved,
-// so a retried complete does not read it again.
-func (s *UploadSession) fileSum(ctx context.Context, index int, size int64, done *atomic.Int64) (string, bool, error) {
-	h, at := s.savedHash(index)
-	if h == nil || at > size {
-		h, at = sha256.New(), 0
-	}
+// fileSum returns the sha256 of a complete file from saved, reading back only
+// what it does not cover. A sum that needed reading is saved, so a retried
+// complete does not read it again.
+func (s *UploadSession) fileSum(ctx context.Context, index int, saved savedHash, done *atomic.Int64) (string, bool, error) {
+	h, at, size := saved.h, saved.at, s.Manifest.Files[index].Size
 
 	if at == size {
 		return hex.EncodeToString(h.Sum(nil)), false, nil

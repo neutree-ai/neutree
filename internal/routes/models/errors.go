@@ -11,6 +11,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/model_registry"
+	"github.com/neutree-ai/neutree/internal/model_registry/bentoml"
 )
 
 // Why a registry could not answer. Clients branch on these, so the distinctions
@@ -60,49 +61,66 @@ func registryAcceptsWrites(registry *v1.ModelRegistry) bool {
 // 404 when the thing is not there, 429 passed through as itself, and 503 when
 // the registry's storage went away and the request is worth repeating.
 func respondRegistryError(c *gin.Context, context string, err error) bool {
-	status, body, ok := registryError(context, err)
+	e, ok := registryError(context, err)
 	if ok {
-		c.JSON(status, body)
+		e.write(c)
 	}
 
 	return ok
 }
 
+// apiError is an error response: its status and its JSON body.
+type apiError struct {
+	Status   int               `json:"-"`
+	Message  string            `json:"message"`
+	Problems []bentoml.Problem `json:"problems,omitempty"`
+	Reason   string            `json:"reason,omitempty"`
+}
+
+func (e apiError) write(c *gin.Context) {
+	c.JSON(e.Status, e)
+}
+
 // registryError is respondRegistryError's answer without a request to write it to.
-func registryError(context string, err error) (int, gin.H, bool) {
+func registryError(context string, err error) (apiError, bool) {
 	switch {
 	case stderrors.Is(err, model_registry.ErrNotFound):
-		return http.StatusNotFound, gin.H{
-			"message": fmt.Sprintf("%s: not found", context),
-			"reason":  reasonNotFound,
+		return apiError{
+			Status:  http.StatusNotFound,
+			Message: fmt.Sprintf("%s: not found", context),
+			Reason:  reasonNotFound,
 		}, true
 	case stderrors.Is(err, model_registry.ErrNotSupported):
-		return http.StatusBadRequest, gin.H{
-			"message": fmt.Sprintf("%s: this model registry cannot do that: %v", context, err),
-			"reason":  reasonNotSupported,
+		return apiError{
+			Status:  http.StatusBadRequest,
+			Message: fmt.Sprintf("%s: this model registry cannot do that: %v", context, err),
+			Reason:  reasonNotSupported,
 		}, true
 	case stderrors.Is(err, model_registry.ErrUnauthorized):
-		return http.StatusBadRequest, gin.H{
-			"message": fmt.Sprintf("%s: %v", context, err),
-			"reason":  reasonUnauthorized,
+		return apiError{
+			Status:  http.StatusBadRequest,
+			Message: fmt.Sprintf("%s: %v", context, err),
+			Reason:  reasonUnauthorized,
 		}, true
 	case stderrors.Is(err, model_registry.ErrStorageUnavailable):
 		// 503, not 500: the registry's storage dropped out from under the read, the
 		// request was not wrong, and coming back later is the answer.
 		klog.Warningf("%s: %v", context, err)
 
-		return http.StatusServiceUnavailable, gin.H{
-			"message": fmt.Sprintf("%s: %v", context, err),
-			"reason":  reasonUnavailable,
+		return apiError{
+			Status:  http.StatusServiceUnavailable,
+			Message: fmt.Sprintf("%s: %v", context, err),
+			Reason:  reasonUnavailable,
 		}, true
 	case stderrors.Is(err, model_registry.ErrRateLimited):
 		klog.Warningf("%s: %v", context, err)
 
-		return http.StatusTooManyRequests, gin.H{
-			"message": fmt.Sprintf("%s: %v", context, err),
-			"reason":  reasonRateLimited,
+		return apiError{
+			Status:  http.StatusTooManyRequests,
+			Message: fmt.Sprintf("%s: %v", context, err),
+			Reason:  reasonRateLimited,
 		}, true
 	default:
-		return 0, nil, false
+		return apiError{}, false
 	}
 }

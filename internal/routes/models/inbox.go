@@ -37,38 +37,76 @@ type importInboxResponse struct {
 // openInbox answers the request itself and returns nil when the registry has
 // no usable inbox.
 func openInbox(c *gin.Context, deps *Dependencies) (*registryHandle, model_registry.InboxRegistry) {
+	handle, inbox, ok := openRegistryAs[model_registry.InboxRegistry](c, deps, "inbox", inboxOnlyNFSBentoMLText)
+	if !ok {
+		return nil, nil
+	}
+
+	return handle, inbox
+}
+
+// openRegistryAs connects the request's registry as a T. It answers the
+// request itself and returns ok false when that fails or the registry is not a
+// T, which is asserted before Connect so such registries are never mounted.
+// The caller disconnects the handle.
+func openRegistryAs[T any](c *gin.Context, deps *Dependencies, purpose, unsupported string) (*registryHandle, T, bool) {
+	var none T
+
 	registry, err := findModelRegistry(c, deps)
 	if err != nil {
 		klog.Errorf("Failed to get model registry: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"message": err.Error()})
 
-		return nil, nil
+		return nil, none, false
 	}
 
 	client, err := model_registry.NewModelRegistry(registry)
 	if err != nil {
-		klog.Warningf("Failed to create model registry client for inbox: %v", err)
+		klog.Warningf("Failed to create model registry client for %s: %v", purpose, err)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"message": err.Error(), "reason": reasonUnavailable})
 
-		return nil, nil
+		return nil, none, false
 	}
 
-	// Asserted before Connect so registries without an inbox are never mounted.
-	inbox, ok := client.(model_registry.InboxRegistry)
+	store, ok := client.(T)
 	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"message": inboxOnlyNFSBentoMLText, "reason": reasonNotSupported})
+		c.JSON(http.StatusBadRequest, gin.H{"message": unsupported, "reason": reasonNotSupported})
 
-		return nil, nil
+		return nil, none, false
 	}
 
 	if err := client.Connect(); err != nil {
-		klog.Warningf("Failed to connect model registry for inbox: %v", err)
+		klog.Warningf("Failed to connect model registry for %s: %v", purpose, err)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"message": err.Error(), "reason": reasonUnavailable})
 
-		return nil, nil
+		return nil, none, false
 	}
 
-	return &registryHandle{registry: registry, client: client}, inbox
+	return &registryHandle{registry: registry, client: client}, store, true
+}
+
+// resolveNameVersion generates a version when none is given and validates
+// both. It answers the request itself and returns ok false when that fails.
+func resolveNameVersion(c *gin.Context, name, version string) (string, string, bool) {
+	if version == "" {
+		generated, err := bentoml.GenerateVersion()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"message": fmt.Sprintf("Failed to generate version: %v", err)})
+
+			return "", "", false
+		}
+
+		version = *generated
+	}
+
+	name, version, err := bentoml.ValidateNameVersion(name, version)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error(), "reason": reasonInvalid})
+
+		return "", "", false
+	}
+
+	return name, version, true
 }
 
 func listInbox(deps *Dependencies) gin.HandlerFunc {
@@ -106,21 +144,8 @@ func importInbox(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
-		if req.Version == "" {
-			generated, err := bentoml.GenerateVersion()
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"message": fmt.Sprintf("Failed to generate version: %v", err)})
-
-				return
-			}
-
-			req.Version = *generated
-		}
-
-		name, version, err := bentoml.ValidateNameVersion(req.Name, req.Version)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"message": err.Error(), "reason": reasonInvalid})
-
+		name, version, ok := resolveNameVersion(c, req.Name, req.Version)
+		if !ok {
 			return
 		}
 
@@ -173,26 +198,26 @@ func respondInboxError(c *gin.Context, context string, err error) {
 // respondStoreError answers a failed write into a file-based store. ownersHint
 // names the directories whose owner a permission failure points at.
 func respondStoreError(c *gin.Context, context string, err error, table storeErrorStatus, ownersHint string) {
-	status, body := storeError(context, err, table, ownersHint)
-	c.JSON(status, body)
+	storeError(context, err, table, ownersHint).write(c)
 }
 
 // storeError is respondStoreError's answer without a request to write it to.
-func storeError(context string, err error, table storeErrorStatus, ownersHint string) (int, gin.H) {
+func storeError(context string, err error, table storeErrorStatus, ownersHint string) apiError {
 	message := fmt.Sprintf("%s: %v", context, err)
 
 	var checkErr *bentoml.CheckFailedError
 	if stderrors.As(err, &checkErr) {
-		return http.StatusUnprocessableEntity, gin.H{
-			"message":  message,
-			"reason":   reasonCheckFailed,
-			"problems": checkErr.Problems,
+		return apiError{
+			Status:   http.StatusUnprocessableEntity,
+			Message:  message,
+			Reason:   reasonCheckFailed,
+			Problems: checkErr.Problems,
 		}
 	}
 
 	for _, e := range table {
 		if stderrors.Is(err, e.target) {
-			return e.status, gin.H{"message": message, "reason": e.reason}
+			return apiError{Status: e.status, Message: message, Reason: e.reason}
 		}
 	}
 
@@ -200,18 +225,19 @@ func storeError(context string, err error, table storeErrorStatus, ownersHint st
 		// Usually root_squash on the export: the API server writes as nobody.
 		klog.Warning(message)
 
-		return http.StatusInternalServerError, gin.H{
-			"message": fmt.Sprintf("%s: permission denied on the registry's NFS storage; check the NFS export "+
+		return apiError{
+			Status: http.StatusInternalServerError,
+			Message: fmt.Sprintf("%s: permission denied on the registry's NFS storage; check the NFS export "+
 				"options (root_squash / all_squash, anonuid) and %s: %v", context, ownersHint, err),
-			"reason": reasonPermissionDenied,
+			Reason: reasonPermissionDenied,
 		}
 	}
 
-	if status, body, ok := registryError(context, err); ok {
-		return status, body
+	if e, ok := registryError(context, err); ok {
+		return e
 	}
 
 	klog.Error(message)
 
-	return http.StatusInternalServerError, gin.H{"message": message}
+	return apiError{Status: http.StatusInternalServerError, Message: message}
 }

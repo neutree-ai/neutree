@@ -1,6 +1,7 @@
 package bentoml
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -8,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
 )
 
@@ -17,10 +17,9 @@ import (
 const UploadIdleTimeout = 24 * time.Hour
 
 // CleanupUploadSessions removes upload sessions idle for idleAfter (zero means
-// UploadIdleTimeout). A session's activity is its v7 id's time or the newest
-// mtime inside it, whichever is later: a PATCH moves its file's mtime and a
-// running complete rewrites its record, so a long upload or complete is never
-// taken for an abandoned one, however old the session is.
+// UploadIdleTimeout). Activity is the newest of the v7 id's time and every
+// mtime inside the session, so a long upload or complete is never taken for
+// an abandoned one.
 func CleanupUploadSessions(homePath string, now time.Time, idleAfter time.Duration) error {
 	if idleAfter <= 0 {
 		idleAfter = UploadIdleTimeout
@@ -37,7 +36,7 @@ func CleanupUploadSessions(homePath string, now time.Time, idleAfter time.Durati
 		return err
 	}
 
-	var errs []string
+	var errs []error
 
 	for _, d := range entries {
 		id, err := uuid.Parse(strings.TrimPrefix(d.Name(), uploadPrefix))
@@ -55,13 +54,8 @@ func CleanupUploadSessions(homePath string, now time.Time, idleAfter time.Durati
 			continue
 		}
 
-		trash, err := moveToTrash(homePath, dir)
-		if err == nil && trash != "" {
-			err = os.RemoveAll(trash)
-		}
-
-		if err != nil {
-			errs = append(errs, err.Error())
+		if _, err := discard(homePath, dir); err != nil {
+			errs = append(errs, err)
 
 			continue
 		}
@@ -69,11 +63,7 @@ func CleanupUploadSessions(homePath string, now time.Time, idleAfter time.Durati
 		klog.Infof("removed upload session %s, idle for more than %s", id, idleAfter)
 	}
 
-	if len(errs) > 0 {
-		return errors.New(strings.Join(errs, "; "))
-	}
-
-	return nil
+	return errors.Join(errs...)
 }
 
 // activeSince reports whether anything in dir was modified after since. An

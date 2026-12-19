@@ -39,7 +39,7 @@ func TestUploadSession_BeginRecordsCompleting(t *testing.T) {
 	assert.Equal(t, CompleteStepChecking, rec.Step)
 	assert.Equal(t, "host/a", rec.Owner)
 	assert.True(t, rec.Force)
-	assert.False(t, s.Published())
+	assert.False(t, s.treeGone())
 }
 
 // Files whose streaming hash was lost are read back, several at once; each sum
@@ -176,7 +176,7 @@ func TestUploadSession_HashCheckpoints(t *testing.T) {
 	require.NoError(t, pw.Close())
 	require.NoError(t, <-done)
 
-	sum, rehashed, err := s.fileSum(context.Background(), 0, int64(len(data)), nil)
+	sum, rehashed, err := s.fileSum(context.Background(), 0, s.usableSavedHash(0), nil)
 	require.NoError(t, err)
 	assert.False(t, rehashed)
 	assert.Equal(t, sha(data), sum)
@@ -225,7 +225,7 @@ func TestUploadSession_HashCatchesUp(t *testing.T) {
 
 			var done atomic.Int64
 
-			sum, rehashed, err := s.fileSum(context.Background(), 0, int64(len(data)), &done)
+			sum, rehashed, err := s.fileSum(context.Background(), 0, s.usableSavedHash(0), &done)
 			require.NoError(t, err)
 			assert.Equal(t, sha(data), sum)
 			assert.Equal(t, tc.rehashed, rehashed)
@@ -302,7 +302,7 @@ func TestUploadSession_CheckpointDoesNotBlockWrite(t *testing.T) {
 
 	assert.LessOrEqual(t, started.Load(), int64(2), "checkpoints offered during the sync were merged")
 
-	sum, rehashed, err := s.fileSum(context.Background(), 0, int64(len(data)), nil)
+	sum, rehashed, err := s.fileSum(context.Background(), 0, s.usableSavedHash(0), nil)
 	require.NoError(t, err)
 	assert.False(t, rehashed)
 	assert.Equal(t, sha(data), sum)
@@ -349,7 +349,7 @@ func TestUploadSession_BackgroundCheckpointResumes(t *testing.T) {
 	_, err = s.WriteAt(0, size, bytes.NewReader(data[size:]))
 	require.NoError(t, err)
 
-	sum, rehashed, err := s.fileSum(context.Background(), 0, int64(len(data)), nil)
+	sum, rehashed, err := s.fileSum(context.Background(), 0, s.usableSavedHash(0), nil)
 	require.NoError(t, err)
 	assert.False(t, rehashed, "the resumed write caught the hash up")
 	assert.Equal(t, sha(data), sum)
