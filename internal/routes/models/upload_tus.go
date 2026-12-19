@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"io"
@@ -26,10 +27,11 @@ type uploadSessionKey struct{}
 
 // newTusHandler serves the tus protocol for files of the session the request
 // context carries. The handler is shared by every registry; requests reach it
-// only through serveTus, after authentication and the session lookup.
-func newTusHandler(locker *leaseLocker) http.Handler {
+// only through serveTus, after authentication and the session lookup. admit
+// refuses access to a file once its lock is held; see tusStore.GetUpload.
+func newTusHandler(locker *leaseLocker, admit func(*bentoml.UploadSession) error) http.Handler {
 	composer := handler.NewStoreComposer()
-	composer.UseCore(tusStore{})
+	composer.UseCore(tusStore{admit: admit})
 	locker.UseIn(composer)
 
 	tus, err := handler.NewUnroutedHandler(handler.Config{
@@ -91,24 +93,15 @@ func (u *uploads) serveTus(c *gin.Context) {
 	defer handle.client.Disconnect() //nolint:errcheck
 
 	if u.stopping() {
-		respondUploadError(c, "Failed to upload the file", errServerStopping)
+		respondUploadError(c, tusFailure, errServerStopping)
 
 		return
 	}
 
-	// A running complete holds the files' locks, and tusd would wait them out.
-	rec, err := u.completion(session)
-	if err == nil && rec != nil {
-		switch rec.Phase {
-		case bentoml.UploadPhaseCompleting:
-			err = errUploadBusy
-		case bentoml.UploadPhaseCompleted:
-			err = errUploadCompleted
-		}
-	}
-
-	if err != nil {
-		respondUploadError(c, "Failed to upload the file", err)
+	// Refused before tusd waits for the file's lock, which a complete or delete
+	// may hold; GetUpload checks again once the lock is taken.
+	if err := u.admitFile(session); err != nil {
+		respondUploadError(c, tusFailure, err)
 
 		return
 	}
@@ -132,6 +125,45 @@ func (u *uploads) serveTus(c *gin.Context) {
 
 	r.URL = &target
 	u.tus.ServeHTTP(w, r)
+}
+
+const tusFailure = "Failed to upload the file"
+
+// admitFile refuses access to the session's files while a complete runs and
+// after it has published.
+func (u *uploads) admitFile(session *bentoml.UploadSession) error {
+	rec, err := u.completion(session)
+	if err != nil || rec == nil {
+		return err
+	}
+
+	switch rec.Phase {
+	case bentoml.UploadPhaseCompleting:
+		return errUploadBusy
+	case bentoml.UploadPhaseCompleted:
+		return errUploadCompleted
+	}
+
+	return nil
+}
+
+// tusAPIError is e as a tusd error, with the JSON body the other upload
+// requests answer with.
+func tusAPIError(e apiError) handler.Error {
+	body, err := json.Marshal(e)
+	if err != nil {
+		body = []byte(e.Message)
+	}
+
+	return handler.Error{
+		ErrorCode: e.Reason,
+		Message:   e.Message,
+		HTTPResponse: handler.HTTPResponse{
+			StatusCode: e.Status,
+			Body:       string(body),
+			Header:     handler.HTTPHeader{"Content-Type": "application/json; charset=utf-8"},
+		},
+	}
 }
 
 // locationWriter points Location at .../files/<index> under the path the
@@ -204,7 +236,9 @@ func preUploadCreate(hook handler.HookEvent) (handler.HTTPResponse, handler.File
 // tusStore is the tus DataStore over upload sessions. It keeps nothing itself:
 // sizes come from the open file and the hash state from the session directory,
 // so a resume works after a restart.
-type tusStore struct{}
+type tusStore struct {
+	admit func(*bentoml.UploadSession) error
+}
 
 func (tusStore) locate(ctx context.Context, id string) (*bentoml.UploadSession, int, error) {
 	session, err := sessionFromContext(ctx)
@@ -247,11 +281,19 @@ func (s tusStore) NewUpload(ctx context.Context, info handler.FileInfo) (handler
 }
 
 // GetUpload runs after tusd has taken the upload's lock, so the size it reads
-// is not moving.
+// is not moving. A complete records that it runs before it lets go of the
+// files' locks, so a HEAD or PATCH that passed serveTus's check and then
+// waited for the lock is refused here.
 func (s tusStore) GetUpload(ctx context.Context, id string) (handler.Upload, error) {
 	session, index, err := s.locate(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+
+	if s.admit != nil {
+		if err := s.admit(session); err != nil {
+			return nil, tusAPIError(storeError(tusFailure, err, uploadErrorStatus, uploadPermissionHint))
+		}
 	}
 
 	offset, created, err := session.FileOffset(index)

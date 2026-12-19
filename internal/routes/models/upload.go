@@ -133,7 +133,7 @@ func newUploads(deps *Dependencies) *uploads {
 	}
 	u.readStatus = u.sessionView
 
-	u.tus = newTusHandler(u.locker)
+	u.tus = newTusHandler(u.locker, u.admitFile)
 
 	return u
 }
@@ -660,7 +660,7 @@ func (u *uploads) complete(c *gin.Context) {
 
 	u.respondSession(c, http.StatusAccepted, handle, session)
 
-	// The background run keeps the session's locks and, on NFS, the mount
+	// The background run keeps the session's lock and, on NFS, the mount
 	// lease this request took, until it is done.
 	handedOff = true
 
@@ -705,6 +705,12 @@ func (u *uploads) runComplete(handle *registryHandle, session *bentoml.UploadSes
 	defer handle.client.Disconnect() //nolint:errcheck
 	defer lock.Unlock()
 	defer u.running.Delete(m.ID)
+
+	// The record now says completing, and every file write checks that after
+	// taking its file's lock, so the session's lease alone keeps the files
+	// still; holding a lease per file for the whole run would cost a lease
+	// write every few seconds per file.
+	lock.releaseFiles()
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -760,7 +766,8 @@ func (u *uploads) runComplete(handle *registryHandle, session *bentoml.UploadSes
 	klog.Infof("Published upload %s as %s:%s in %s", m.ID, m.Name, m.Version, time.Since(started).Round(time.Millisecond))
 }
 
-// sessionLock holds a session's lease and its files' leases.
+// sessionLock holds a session's lease and its files' leases, the session's
+// first.
 type sessionLock struct {
 	id     string
 	held   []*leaseLock
@@ -769,7 +776,8 @@ type sessionLock struct {
 	cancel context.CancelCauseFunc
 }
 
-// Context is cancelled, with the cause, when any of the leases is lost.
+// Context is cancelled, with the cause, when any of the leases still held is
+// lost.
 func (l *sessionLock) Context() context.Context {
 	return l.ctx
 }
@@ -786,16 +794,34 @@ func (l *sessionLock) add(lock *leaseLock) {
 }
 
 func (l *sessionLock) Unlock() {
-	for _, stop := range l.stops {
+	l.release(0)
+	l.cancel(lease.ErrReleased)
+}
+
+// releaseFiles lets go of the files' leases and keeps the session's.
+func (l *sessionLock) releaseFiles() {
+	l.release(1)
+}
+
+// release lets go of the leases from index from on.
+func (l *sessionLock) release(from int) {
+	if from >= len(l.held) {
+		return
+	}
+
+	for _, stop := range l.stops[from:] {
 		stop()
 	}
+
+	held := l.held[from:]
+	l.held, l.stops = l.held[:from], l.stops[:from]
 
 	g := new(errgroup.Group)
 	g.SetLimit(lockSessionConcurrency)
 
-	for _, held := range l.held {
+	for _, h := range held {
 		g.Go(func() error {
-			if err := held.Unlock(); err != nil {
+			if err := h.Unlock(); err != nil {
 				klog.Warningf("upload %s: failed to release a lock: %v", l.id, err)
 			}
 
@@ -804,8 +830,6 @@ func (l *sessionLock) Unlock() {
 	}
 
 	_ = g.Wait()
-
-	l.cancel(lease.ErrReleased)
 }
 
 // lockSessionConcurrency bounds the locks one session takes or releases at
