@@ -1,11 +1,14 @@
 package models
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -198,9 +201,9 @@ func TestUpload_CompleteAfterCrashInOneCall(t *testing.T) {
 }
 
 // Two replicas share the leases but not the set of completes each runs. A
-// complete on A shows as running on B; once A's leases are lost, B reports it
-// interrupted, A's run stops before publishing, and B completes the session in
-// one call, taking over A's leases one TTL after it first sees them.
+// complete on A shows as running on B; once A's session lease is lost, B
+// reports it interrupted, A's run stops before publishing, and B completes the
+// session in one call, taking over A's lease one TTL after it first sees it.
 func TestUpload_CompleteAcrossReplicas(t *testing.T) {
 	backend := newKillableBackend()
 	backend.takeoverAfter = testLeaseOptions.TTL
@@ -239,11 +242,16 @@ func TestUpload_CompleteAcrossReplicas(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, string(bentoml.UploadPhaseCompleting), out["phase"])
 
+	// The running complete keeps only the session's lease.
+	for i := range f.paths {
+		assertFree(t, leases, tusUploadID(id, i))
+	}
+
 	resp, out = doJSON(t, http.MethodDelete, srvB.URL+uploadsPath+"/"+id, "")
 	assert.Equal(t, http.StatusConflict, resp.StatusCode)
 	assert.Equal(t, reasonUploadBusy, out["reason"])
 
-	// A stops renewing: the session lease and one lease per file.
+	// A stops renewing the session lease.
 	backend.kill(uA.owner)
 
 	require.Eventually(t, func() bool {
@@ -255,8 +263,8 @@ func TestUpload_CompleteAcrossReplicas(t *testing.T) {
 	failure, _ := out["error"].(map[string]any)
 	assert.Equal(t, reasonCompleteInterrupted, failure["reason"])
 
-	require.Eventually(t, func() bool { return backend.refused.Load() >= int64(1+len(f.paths)) },
-		5*time.Second, 10*time.Millisecond, "A notices every lease is lost")
+	require.Eventually(t, func() bool { return backend.refused.Load() >= 1 },
+		5*time.Second, 10*time.Millisecond, "A notices its lease is lost")
 	close(proceed)
 
 	out = waitComplete(t, srvA, id)
@@ -266,13 +274,106 @@ func TestUpload_CompleteAcrossReplicas(t *testing.T) {
 	assert.Equal(t, reasonCompleteInterrupted, failure["reason"], out)
 	assert.NoDirExists(t, bentoml.ModelDir(store.home, "m", "v1"), "a lost complete does not publish")
 
-	// A's file leases are still held by the dead owner; B sees them first now
-	// and takes them over together, not one TTL after another.
 	start := time.Now()
 	resp, out = doJSON(t, http.MethodPost, srvB.URL+uploadsPath+"/"+id+"/complete", "")
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, "one call is enough: %v", out)
-	assert.Less(t, time.Since(start), 2*testLeaseOptions.TTL, "the file leases were taken over together")
+	assert.Less(t, time.Since(start), 2*testLeaseOptions.TTL, "the dead owner's lease was taken over in one TTL")
 
 	out = waitComplete(t, srvB, id)
 	assert.Equal(t, string(bentoml.UploadPhaseCompleted), out["phase"], out)
+}
+
+// A PATCH can pass serveTus's check before a complete records that it runs and
+// then wait for its file's lock. Once the complete has recorded it and let go
+// of the files' locks, keeping only the session's, the PATCH takes the lock and
+// is refused without writing.
+func TestUpload_PatchWaitingForReleasedFileLockIsRefused(t *testing.T) {
+	leases := lease.NewClient(lease.NewInMemory())
+	store := newUploadStore(t, v1.BentoMLModelRegistryType)
+	srv, _ := store.serve(t, leases)
+
+	f := newFixture()
+	id := createSession(t, srv, f.createBody("m", "v1", false))
+
+	data := f.data[f.paths[0]]
+	half := len(data) / 2
+
+	resp := tusCreate(t, srv, id, f.paths[0], len(data))
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+
+	location := srv.URL + resp.Header.Get("Location")
+	require.Equal(t, http.StatusNoContent, tusPatch(t, location, 0, data[:half]).StatusCode)
+
+	// Stands in for a complete on another replica that holds the session's and
+	// the file's locks and has not written its record yet.
+	session, err := leases.Hold(context.Background(), uploadLeasePrefix+id, "complete-host/1/s", testLeaseOptions)
+	require.NoError(t, err)
+
+	defer session.Release() //nolint:errcheck
+
+	file, err := leases.Hold(context.Background(), uploadLeasePrefix+tusUploadID(id, 0), "complete-host/1/f", testLeaseOptions)
+	require.NoError(t, err)
+
+	patched := make(chan *http.Response, 1)
+
+	go func() {
+		req, err := http.NewRequest(http.MethodPatch, location, bytes.NewReader(data[half:]))
+		if err != nil {
+			patched <- nil
+
+			return
+		}
+
+		req.Header.Set("Tus-Resumable", "1.0.0")
+		req.Header.Set("Upload-Offset", strconv.Itoa(half))
+		req.Header.Set("Content-Type", "application/offset+octet-stream")
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			patched <- nil
+
+			return
+		}
+
+		patched <- resp
+	}()
+
+	select {
+	case <-file.ReleaseRequested():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the PATCH did not wait for the file's lock")
+	}
+
+	now := time.Now().UTC()
+	writeCompletion(t, store.home, id, bentoml.UploadCompletion{
+		Phase: bentoml.UploadPhaseCompleting, Step: bentoml.CompleteStepHashing,
+		Owner: "complete-host/1", StartedAt: now, UpdatedAt: now,
+	})
+	require.NoError(t, file.Release())
+
+	var patch *http.Response
+
+	select {
+	case patch = <-patched:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the PATCH did not end once the file's lock was free")
+	}
+
+	require.NotNil(t, patch)
+	defer patch.Body.Close()
+
+	raw, err := io.ReadAll(patch.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusConflict, patch.StatusCode, string(raw))
+
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(raw, &body))
+	assert.Equal(t, reasonUploadBusy, body["reason"])
+
+	offset, created, err := openTestSession(t, store, id).FileOffset(0)
+	require.NoError(t, err)
+	assert.True(t, created)
+	assert.Equal(t, int64(half), offset, "the refused PATCH wrote nothing")
+
+	assertFree(t, leases, tusUploadID(id, 0))
 }

@@ -76,7 +76,7 @@ func (s *uploadStore) serve(t *testing.T, leases *lease.Client) (*httptest.Serve
 
 	u := newUploads(&Dependencies{Storage: s.storage, Leases: leases})
 	u.locker.opts = testLeaseOptions
-	u.tus = newTusHandler(u.locker)
+	u.tus = newTusHandler(u.locker, u.admitFile)
 
 	engine := gin.New()
 	u.register(engine.Group("/api/v1/workspaces/:workspace/model_registries/:registry/uploads"))
