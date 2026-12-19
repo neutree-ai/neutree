@@ -26,7 +26,7 @@ type fakeInboxRegistry struct {
 
 func (f *fakeInboxRegistry) UploadRoot() (string, error) { return "", nil }
 
-func (f *fakeInboxRegistry) CleanupUploads(time.Time, time.Duration) error {
+func (f *fakeInboxRegistry) CleanupUploads(time.Time) error {
 	f.uploadCleanups++
 
 	return nil
@@ -190,13 +190,13 @@ func TestModelRegistryController_InboxHangIsBounded(t *testing.T) {
 // fakeUploadRegistry is a local store: uploads, no inbox.
 type fakeUploadRegistry struct {
 	*modelregistrymocks.MockModelRegistry
-	idle []time.Duration
+	cleanedAt []time.Time
 }
 
 func (f *fakeUploadRegistry) UploadRoot() (string, error) { return "", nil }
 
-func (f *fakeUploadRegistry) CleanupUploads(_ time.Time, idleAfter time.Duration) error {
-	f.idle = append(f.idle, idleAfter)
+func (f *fakeUploadRegistry) CleanupUploads(now time.Time) error {
+	f.cleanedAt = append(f.cleanedAt, now)
 
 	return nil
 }
@@ -224,9 +224,12 @@ func TestModelRegistryController_CleansLocalUploads(t *testing.T) {
 	storage := &storagemocks.MockStorage{}
 	storage.On("UpdateModelRegistry", "1", mock.Anything).Return(nil).Maybe()
 
-	c, err := NewModelRegistryController(&ModelRegistryControllerOption{Storage: storage, UploadIdleTimeout: time.Hour})
+	c, err := NewModelRegistryController(&ModelRegistryControllerOption{Storage: storage})
 	assert.NoError(t, err)
 
+	later := time.Now().Add(48 * time.Hour)
+	c.now = func() time.Time { return later }
+
 	assert.NoError(t, c.sync(obj))
-	assert.Equal(t, []time.Duration{time.Hour}, registry.idle)
+	assert.Equal(t, []time.Time{later}, registry.cleanedAt)
 }
