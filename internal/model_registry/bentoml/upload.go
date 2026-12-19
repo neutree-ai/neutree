@@ -48,7 +48,8 @@ const (
 	uploadStateDir     = "state"
 	hashStateSuffix    = ".sha256"
 
-	// layoutConcurrency bounds the files created at once for a new session.
+	// layoutConcurrency bounds the small file operations run at once on a
+	// session, such as creating its files or reading their progress.
 	layoutConcurrency = 16
 
 	// MaxUploadFiles bounds one manifest; a model directory has tens of files.
@@ -203,7 +204,7 @@ func CreateUploadSession(homePath string, m UploadManifest) (*UploadSession, err
 	if err := s.layout(); err != nil {
 		_ = os.RemoveAll(dir)
 
-		return nil, err
+		return nil, errors.Wrap(err, "create upload session")
 	}
 
 	return s, nil
@@ -212,16 +213,13 @@ func CreateUploadSession(homePath string, m UploadManifest) (*UploadSession, err
 // layout creates every directory and file the session's reads open, so
 // creating a file never recreates directories of a session deleted meanwhile.
 func (s *UploadSession) layout() error {
-	for _, d := range []string{uploadStateDir, uploadPendingDir} {
-		if err := os.MkdirAll(filepath.Join(s.dir, d), 0o755); err != nil {
-			return errors.Wrap(err, "create upload session")
-		}
+	dirs := []string{filepath.Join(s.dir, uploadStateDir), filepath.Join(s.dir, uploadPendingDir)}
+	for _, f := range s.Manifest.Files {
+		dirs = append(dirs, filepath.Dir(s.dataPath(f.Path)))
 	}
 
-	for _, f := range s.Manifest.Files {
-		if err := os.MkdirAll(filepath.Dir(s.dataPath(f.Path)), 0o755); err != nil {
-			return errors.Wrap(err, "create upload session")
-		}
+	if err := mkdirAllOnce(dirs); err != nil {
+		return err
 	}
 
 	g := new(errgroup.Group)
@@ -229,13 +227,11 @@ func (s *UploadSession) layout() error {
 
 	for i, f := range s.Manifest.Files {
 		g.Go(func() error {
-			for _, p := range []string{s.dataPath(f.Path), s.pendingPath(i)} {
-				if err := createEmpty(p); err != nil {
-					return errors.Wrap(err, "create upload session")
-				}
+			if err := createEmpty(s.dataPath(f.Path)); err != nil {
+				return err
 			}
 
-			return nil
+			return createEmpty(s.pendingPath(i))
 		})
 	}
 
@@ -250,7 +246,7 @@ func (s *UploadSession) layout() error {
 	}
 
 	if err := writeFileAtomic(s.completionPath(), placeholder); err != nil {
-		return errors.Wrap(err, "create upload session")
+		return err
 	}
 
 	data, err := json.Marshal(s.Manifest)
@@ -260,6 +256,25 @@ func (s *UploadSession) layout() error {
 
 	// The manifest is written last: a directory without one is not a session.
 	return writeFileAtomic(filepath.Join(s.dir, uploadManifestName), data)
+}
+
+// mkdirAllOnce creates each distinct directory of dirs.
+func mkdirAllOnce(dirs []string) error {
+	seen := make(map[string]bool, len(dirs))
+
+	for _, d := range dirs {
+		if seen[d] {
+			continue
+		}
+
+		seen[d] = true
+
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // OpenUploadSession reads the session id names. Only a UUID is accepted, so the
@@ -403,18 +418,29 @@ func (s *UploadSession) FileOffset(index int) (int64, bool, error) {
 
 // Status reports every file's progress, for a client resuming after a reload.
 func (s *UploadSession) Status() ([]UploadFileStatus, error) {
-	out := make([]UploadFileStatus, 0, len(s.Manifest.Files))
+	out := make([]UploadFileStatus, len(s.Manifest.Files))
+
+	g := new(errgroup.Group)
+	g.SetLimit(layoutConcurrency)
 
 	for i, f := range s.Manifest.Files {
-		offset, created, err := s.FileOffset(i)
-		if err != nil {
-			return nil, err
-		}
+		g.Go(func() error {
+			offset, created, err := s.FileOffset(i)
+			if err != nil {
+				return err
+			}
 
-		out = append(out, UploadFileStatus{
-			Index: i, Path: f.Path, Size: f.Size, Created: created, Offset: offset,
-			Complete: created && offset == f.Size,
+			out[i] = UploadFileStatus{
+				Index: i, Path: f.Path, Size: f.Size, Created: created, Offset: offset,
+				Complete: created && offset == f.Size,
+			}
+
+			return nil
 		})
+	}
+
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 
 	return out, nil
@@ -422,11 +448,7 @@ func (s *UploadSession) Status() ([]UploadFileStatus, error) {
 
 // WriteAt writes src into file index at offset, which the caller has checked
 // against FileOffset. It writes by offset rather than appending, so a size read
-// short can never duplicate data. The file is hashed while it is written and
-// the hash is saved every hashCheckpointBytes, behind the write, so a write cut
-// off by a restart loses little of it: the next write reads the gap back and
-// goes on. A store slower to sync than the upload widens the gap.
-// A write starting before the saved hash drops it for Complete to recompute.
+// short can never duplicate data.
 func (s *UploadSession) WriteAt(index int, offset int64, src io.Reader) (int64, error) {
 	f, err := s.file(index)
 	if err != nil {
@@ -642,11 +664,8 @@ func (s *UploadSession) hashRange(ctx context.Context, index int, from, to int64
 // syncData flushes a data file to the store; tests replace it to make it slow.
 var syncData = (*os.File).Sync
 
-// hashSaver saves hash checkpoints behind a running write. A checkpoint is a
-// sync of the data file and then the save of a state taken at a point the sync
-// covers, so the saved hash never runs ahead of durable data. Only the latest
-// checkpoint waits: one offered while a save runs replaces any older one, so a
-// slow store skips checkpoints instead of holding up the write.
+// hashSaver saves hash checkpoints behind a running write. Each save follows a
+// sync of the data file, so the saved hash never runs ahead of durable data.
 type hashSaver struct {
 	sync  func() error
 	save  func(hashState) error
@@ -745,32 +764,51 @@ func (s *UploadSession) dropHashState(index int) {
 	}
 }
 
-func writeChecksumRecord(tree, rel, sum string) error {
-	data, err := json.Marshal(checksumRecord{Algorithm: "sha256", Hash: sum})
-	if err != nil {
-		return err
+// writeChecksumRecords writes the checksum record of every file into tree.
+func writeChecksumRecords(tree string, files []UploadFile, sums []string) error {
+	paths := make([]string, len(files))
+	dirs := make([]string, len(files))
+
+	for i, f := range files {
+		paths[i] = filepath.Join(tree, checksumRelPath(filepath.FromSlash(f.Path)))
+		dirs[i] = filepath.Dir(paths[i])
 	}
 
-	p := filepath.Join(tree, checksumRelPath(filepath.FromSlash(rel)))
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := mkdirAllOnce(dirs); err != nil {
 		return errors.Wrap(err, "write checksum")
 	}
 
-	return errors.Wrap(writeFileAtomic(p, data), "write checksum")
+	g := new(errgroup.Group)
+	g.SetLimit(layoutConcurrency)
+
+	for i := range files {
+		g.Go(func() error {
+			return writeFileAtomic(paths[i], checksumRecordOf(sums[i]))
+		})
+	}
+
+	return errors.Wrap(g.Wait(), "write checksum")
 }
 
 // Delete removes the session. It is first renamed to a disposable staging
 // entry, so concurrent requests stop finding it at once even when deleting a
 // large tree takes a while.
 func (s *UploadSession) Delete() error {
-	trash, err := moveToTrash(s.home, s.dir)
-	if err != nil {
-		return err
-	}
-
-	if trash == "" {
+	found, err := discard(s.home, s.dir)
+	if err == nil && !found {
 		return errors.Wrapf(ErrUploadNotFound, "%s", s.Manifest.ID)
 	}
 
-	return os.RemoveAll(trash)
+	return err
+}
+
+// discard moves dir to the trash and removes it there; found is false when
+// dir did not exist.
+func discard(homePath, dir string) (found bool, err error) {
+	trash, err := moveToTrash(homePath, dir)
+	if err != nil || trash == "" {
+		return false, err
+	}
+
+	return true, os.RemoveAll(trash)
 }

@@ -7,16 +7,15 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tus/tusd/v2/pkg/handler"
+	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/internal/lease"
 )
 
 const uploadLeasePrefix = "model-upload/"
 
-// A resumed PATCH may land on another replica and must get the file's lock
-// within lockTimeout. A live holder lets go at its next renew after a release
-// request, so within RenewInterval. A dead holder is taken over one TTL after
-// the waiter first sees its lease, so TTL bounds the wait after a crash.
+// TTL bounds how long a resumed PATCH waits for the lock of a replica that
+// crashed; a live holder lets go within RenewInterval of being asked.
 var uploadLeaseOptions = lease.HoldOptions{
 	TTL:           15 * time.Second,
 	RenewInterval: 3 * time.Second,
@@ -58,6 +57,37 @@ func (l *leaseLocker) newLock(id string) *leaseLock {
 // uniqueOwner names one hold; two holds by this process never share an owner.
 func (l *leaseLocker) uniqueOwner() string {
 	return l.owner + "/" + uuid.NewString()
+}
+
+// held reports whether someone holds the lock id, by taking it and letting it
+// go at once.
+func (l *leaseLocker) held(id string) bool {
+	key := uploadLeasePrefix + id
+	owner := l.uniqueOwner()
+
+	ctx, cancel := context.WithTimeout(context.Background(), l.opts.TTL)
+	defer cancel()
+
+	state, err := l.client.Acquire(ctx, key, owner, l.opts.TTL)
+	if err != nil {
+		// Reporting a free lock as held only delays a retry; the reverse would
+		// let a second complete or a delete race the first.
+		klog.Warningf("upload %s: failed to check whether its lock is held: %v", id, err)
+
+		return true
+	}
+
+	// Not acquired also when the lease vanished meanwhile; its holder then
+	// just let go.
+	if !state.Acquired {
+		return true
+	}
+
+	if _, err := l.client.Release(ctx, key, owner); err != nil {
+		klog.Warningf("upload %s: failed to release a lease taken to check it: %v", id, err)
+	}
+
+	return false
 }
 
 type leaseLock struct {

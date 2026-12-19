@@ -212,46 +212,20 @@ type completeUploadRequest struct {
 // registry cannot take uploads. The caller disconnects the handle, which on NFS
 // releases the mount lease held for this request.
 func openUploadStore(c *gin.Context, deps *Dependencies) (*registryHandle, string) {
-	registry, err := findModelRegistry(c, deps)
-	if err != nil {
-		klog.Errorf("Failed to get model registry: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"message": err.Error()})
-
-		return nil, ""
-	}
-
-	client, err := model_registry.NewModelRegistry(registry)
-	if err != nil {
-		klog.Warningf("Failed to create model registry client for upload: %v", err)
-		c.JSON(http.StatusServiceUnavailable, gin.H{"message": err.Error(), "reason": reasonUnavailable})
-
-		return nil, ""
-	}
-
-	// Asserted before Connect so registries that cannot take uploads are never mounted.
-	store, ok := client.(model_registry.UploadRegistry)
+	handle, store, ok := openRegistryAs[model_registry.UploadRegistry](c, deps, "upload", uploadOnlyFileText)
 	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"message": uploadOnlyFileText, "reason": reasonNotSupported})
-
-		return nil, ""
-	}
-
-	if err := client.Connect(); err != nil {
-		klog.Warningf("Failed to connect model registry for upload: %v", err)
-		c.JSON(http.StatusServiceUnavailable, gin.H{"message": err.Error(), "reason": reasonUnavailable})
-
 		return nil, ""
 	}
 
 	root, err := store.UploadRoot()
 	if err != nil {
-		client.Disconnect() //nolint:errcheck
+		handle.client.Disconnect() //nolint:errcheck
 		respondUploadError(c, "Model registry storage is not available", err)
 
 		return nil, ""
 	}
 
-	return &registryHandle{registry: registry, client: client}, root
+	return handle, root
 }
 
 // openUploadSession also refuses a session created through another registry or
@@ -290,23 +264,12 @@ func (u *uploads) create(c *gin.Context) {
 		return
 	}
 
-	if req.Version == "" {
-		generated, err := bentoml.GenerateVersion()
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"message": fmt.Sprintf("Failed to generate version: %v", err)})
-
-			return
-		}
-
-		req.Version = *generated
+	name, version, ok := resolveNameVersion(c, req.Name, req.Version)
+	if !ok {
+		return
 	}
 
-	name, version, err := bentoml.ValidateNameVersion(req.Name, req.Version)
-	if err == nil {
-		err = bentoml.ValidateUploadFiles(req.Files)
-	}
-
-	if err != nil {
+	if err := bentoml.ValidateUploadFiles(req.Files); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error(), "reason": reasonInvalid})
 
 		return
@@ -339,7 +302,11 @@ func (u *uploads) create(c *gin.Context) {
 	}
 
 	klog.Infof("Started upload %s of %s:%s (%d files)", session.Manifest.ID, name, version, len(req.Files))
-	u.respondSession(c, http.StatusCreated, handle, session)
+
+	// A new session has no complete and no file created yet.
+	resp := newSessionResponse(session.Manifest)
+	resp.Files = fileStatuses(session.Manifest, false)
+	c.JSON(http.StatusCreated, resp)
 }
 
 // completion reads the session's last complete as it stands: a record left
@@ -355,7 +322,7 @@ func (u *uploads) completion(session *bentoml.UploadSession) (*bentoml.UploadCom
 		return rec, err
 	}
 
-	if rec.Step == bentoml.CompleteStepPublishing && session.Published() {
+	if session.IsPublished(rec) {
 		rec.Phase = bentoml.UploadPhaseCompleted
 
 		return rec, nil
@@ -377,32 +344,7 @@ func (u *uploads) completeAlive(id string) bool {
 		return true
 	}
 
-	key := uploadLeasePrefix + id
-	owner := u.locker.uniqueOwner()
-
-	ctx, cancel := context.WithTimeout(context.Background(), u.locker.opts.TTL)
-	defer cancel()
-
-	state, err := u.deps.Leases.Acquire(ctx, key, owner, u.locker.opts.TTL)
-	if err != nil {
-		// Reporting a dead complete as running only delays a retry; the reverse
-		// would let a second complete or a delete race the first.
-		klog.Warningf("upload %s: failed to check whether its complete is running: %v", id, err)
-
-		return true
-	}
-
-	// Not acquired also when the lease vanished meanwhile; the complete then
-	// just ended and the next read sees its record.
-	if !state.Acquired {
-		return true
-	}
-
-	if _, err := u.deps.Leases.Release(ctx, key, owner); err != nil {
-		klog.Warningf("upload %s: failed to release a lease taken to check its complete: %v", id, err)
-	}
-
-	return false
+	return u.locker.held(id)
 }
 
 func (u *uploads) respondSession(c *gin.Context, status int, handle *registryHandle, session *bentoml.UploadSession) {
@@ -423,10 +365,7 @@ func (u *uploads) sessionView(handle *registryHandle, session *bentoml.UploadSes
 	}
 
 	m := session.Manifest
-	resp := uploadSessionResponse{
-		ID: m.ID, Name: m.Name, Version: m.Version, Force: m.Force, CreatedAt: m.CreatedAt,
-		Phase: bentoml.UploadPhaseUploading,
-	}
+	resp := newSessionResponse(m)
 
 	if rec != nil {
 		resp.Phase, resp.Error = rec.Phase, rec.Failure
@@ -436,18 +375,16 @@ func (u *uploads) sessionView(handle *registryHandle, session *bentoml.UploadSes
 		}
 	}
 
-	if resp.Phase == bentoml.UploadPhaseCompleted {
-		// The files have moved into the model; they all arrived in full.
-		for i, f := range m.Files {
-			resp.Files = append(resp.Files, bentoml.UploadFileStatus{
-				Index: i, Path: f.Path, Size: f.Size, Created: true, Offset: f.Size, Complete: true,
-			})
+	switch resp.Phase {
+	case bentoml.UploadPhaseCompleting, bentoml.UploadPhaseCompleted:
+		// A complete only starts once every file is in full.
+		resp.Files, resp.Complete = fileStatuses(m, true), true
+
+		if resp.Phase == bentoml.UploadPhaseCompleted {
+			resp.Result = publishedModel(handle, m, rec.Warnings)
 		}
 
-		resp.Complete = true
-		resp.Result = publishedModel(handle, m, rec.Warnings)
-
-		return &resp, nil
+		return resp, nil
 	}
 
 	if resp.Files, err = session.Status(); err != nil {
@@ -459,7 +396,28 @@ func (u *uploads) sessionView(handle *registryHandle, session *bentoml.UploadSes
 		resp.Complete = resp.Complete && f.Complete
 	}
 
-	return &resp, nil
+	return resp, nil
+}
+
+func newSessionResponse(m bentoml.UploadManifest) *uploadSessionResponse {
+	return &uploadSessionResponse{
+		ID: m.ID, Name: m.Name, Version: m.Version, Force: m.Force, CreatedAt: m.CreatedAt,
+		Phase: bentoml.UploadPhaseUploading,
+	}
+}
+
+// fileStatuses reports every file of m as uploaded in full, or as not created.
+func fileStatuses(m bentoml.UploadManifest, full bool) []bentoml.UploadFileStatus {
+	out := make([]bentoml.UploadFileStatus, len(m.Files))
+
+	for i, f := range m.Files {
+		out[i] = bentoml.UploadFileStatus{Index: i, Path: f.Path, Size: f.Size}
+		if full {
+			out[i].Created, out[i].Offset, out[i].Complete = true, f.Size, true
+		}
+	}
+
+	return out
 }
 
 func publishedModel(handle *registryHandle, m bentoml.UploadManifest, warnings []bentoml.Problem) *importInboxResponse {
@@ -486,49 +444,64 @@ type statusRead struct {
 	err  error
 }
 
+// startRead runs read unless a read of key is already running, which it
+// returns instead. The read owns handle, so the mount stays held until it
+// returns.
+func (u *uploads) startRead(key string, handle *registryHandle,
+	read func() (string, *uploadSessionResponse, error)) *statusRead {
+	u.readsMu.Lock()
+	defer u.readsMu.Unlock()
+
+	if running := u.reads[key]; running != nil {
+		handle.client.Disconnect() //nolint:errcheck
+
+		return running
+	}
+
+	r := &statusRead{done: make(chan struct{})}
+	u.reads[key] = r
+
+	go func() {
+		defer handle.client.Disconnect() //nolint:errcheck
+
+		r.what, r.resp, r.err = read()
+
+		u.readsMu.Lock()
+		delete(u.reads, key)
+		u.readsMu.Unlock()
+		close(r.done)
+	}()
+
+	return r
+}
+
 // status answers within statusTimeout. After a replica dies mid-complete, NFS
 // can hold reads of the session until the server's lease time runs out; such a
 // read cannot be cancelled, so it runs on and later polls join it.
 func (u *uploads) status(c *gin.Context) {
-	handle, root := openUploadStore(c, u.deps)
-	if handle == nil {
-		return
-	}
-
 	workspace, registry, id := c.Param("workspace"), c.Param("registry"), c.Param("upload")
 	key := workspace + "/" + registry + "/" + id
 
 	u.readsMu.Lock()
-	read, joined := u.reads[key]
-
-	if !joined {
-		read = &statusRead{done: make(chan struct{})}
-		u.reads[key] = read
-
-		// The read owns this request's handle, so the mount stays held until it returns.
-		go func() {
-			defer handle.client.Disconnect() //nolint:errcheck
-
-			read.what = "Failed to open upload session"
-
-			session, err := findUploadSession(root, workspace, registry, id)
-			if err == nil {
-				read.what = "Failed to read upload session"
-				read.resp, err = u.readStatus(handle, session)
-			}
-
-			read.err = err
-
-			u.readsMu.Lock()
-			delete(u.reads, key)
-			u.readsMu.Unlock()
-			close(read.done)
-		}()
-	}
+	read := u.reads[key]
 	u.readsMu.Unlock()
 
-	if joined {
-		handle.client.Disconnect() //nolint:errcheck
+	if read == nil {
+		handle, root := openUploadStore(c, u.deps)
+		if handle == nil {
+			return
+		}
+
+		read = u.startRead(key, handle, func() (string, *uploadSessionResponse, error) {
+			session, err := findUploadSession(root, workspace, registry, id)
+			if err != nil {
+				return "Failed to open upload session", nil, err
+			}
+
+			resp, err := u.readStatus(handle, session)
+
+			return "Failed to read upload session", resp, err
+		})
 	}
 
 	timer := time.NewTimer(u.statusTimeout)
@@ -592,10 +565,8 @@ func (u *uploads) delete(c *gin.Context) {
 	c.Writer.WriteHeaderNow()
 }
 
-// complete checks what it can at once and answers 202; the rest (reading back
-// lost hashes, the structure check, checksums, publishing) can take many
-// minutes for a large model and runs in the background, reported by status.
-// Asking again while it runs, or after it published, answers with the status.
+// complete answers 202 after the quick checks; the rest can take many minutes
+// for a large model, so it runs in the background and status reports it.
 func (u *uploads) complete(c *gin.Context) {
 	var req completeUploadRequest
 	if c.Request.ContentLength != 0 {
@@ -666,8 +637,7 @@ func (u *uploads) complete(c *gin.Context) {
 	}
 
 	// The complete waited for may have published before it went away.
-	if rec, err := session.Completion(); err == nil && rec != nil && (rec.Phase == bentoml.UploadPhaseCompleted ||
-		rec.Phase == bentoml.UploadPhaseCompleting && rec.Step == bentoml.CompleteStepPublishing && session.Published()) {
+	if rec, err := session.Completion(); err == nil && session.IsPublished(rec) {
 		// Released first, so the status does not take this hold for a running complete.
 		lock.Unlock()
 		u.respondSession(c, http.StatusOK, handle, session)
@@ -694,7 +664,7 @@ func (u *uploads) complete(c *gin.Context) {
 	// lease this request took, until it is done.
 	handedOff = true
 
-	go u.runComplete(handle, session, completion, lock, done, force, c.Param("workspace"), c.Param("registry"))
+	go u.runComplete(handle, session, completion, lock, done)
 }
 
 // answerIfStarted answers a complete of a session that is already published
@@ -726,7 +696,7 @@ func (u *uploads) answerIfStarted(c *gin.Context, handle *registryHandle, sessio
 }
 
 func (u *uploads) runComplete(handle *registryHandle, session *bentoml.UploadSession, completion *bentoml.Completion,
-	lock *sessionLock, done func(), force bool, workspace, registry string) {
+	lock *sessionLock, done func()) {
 	m := session.Manifest
 	what := fmt.Sprintf("Failed to publish upload %s as %s:%s", m.ID, m.Name, m.Version)
 
@@ -745,28 +715,17 @@ func (u *uploads) runComplete(handle *registryHandle, session *bentoml.UploadSes
 
 	// The version may have been deployed while the files were being hashed.
 	beforePublish := func() error {
-		if !force {
+		if !completion.Force() {
 			return nil
 		}
 
-		references, err := endpointReferences(u.deps, workspace, registry, m.Name, m.Version)
-		if err != nil {
-			return fmt.Errorf("check model references: %w", err)
-		}
-
-		if len(references) > 0 {
-			return fmt.Errorf("%w: %s", errModelInUse, referenceHint(references))
-		}
-
-		return nil
+		return checkNotInUse(u.deps, m.Workspace, m.Registry, m.Name, m.Version)
 	}
 
 	started := time.Now()
 
-	// Release requests are ignored: PATCHes are refused while completing, and a
-	// second complete or delete gives up. A lost lease stops the run, since
-	// another replica may then take the session, and so does a shutdown, which
-	// records the complete as interrupted for the client to retry.
+	// A lost lease stops the run, since another replica may then take the
+	// session; release requests are ignored.
 	ctx, cancel := u.stoppable(lock.Context(), errServerStopping)
 	defer cancel()
 
@@ -780,8 +739,14 @@ func (u *uploads) runComplete(handle *registryHandle, session *bentoml.UploadSes
 			}
 		}
 
-		_, body := storeError(what, err, uploadErrorStatus, uploadPermissionHint)
-		completion.Fail(failureOf(body))
+		e := storeError(what, err, uploadErrorStatus, uploadPermissionHint)
+
+		failure := bentoml.UploadFailure{Reason: e.Reason, Message: e.Message, Problems: e.Problems}
+		if failure.Reason == "" {
+			failure.Reason = reasonCompleteFailed
+		}
+
+		completion.Fail(failure)
 		klog.Warningf("%s: %v", what, err)
 
 		return
@@ -793,25 +758,6 @@ func (u *uploads) runComplete(handle *registryHandle, session *bentoml.UploadSes
 	}
 
 	klog.Infof("Published upload %s as %s:%s in %s", m.ID, m.Name, m.Version, time.Since(started).Round(time.Millisecond))
-}
-
-// failureOf turns an error response body into the failure a status reports.
-func failureOf(body gin.H) bentoml.UploadFailure {
-	f := bentoml.UploadFailure{Reason: reasonCompleteFailed}
-
-	if message, ok := body["message"].(string); ok {
-		f.Message = message
-	}
-
-	if reason, ok := body["reason"].(string); ok {
-		f.Reason = reason
-	}
-
-	if problems, ok := body["problems"].([]bentoml.Problem); ok {
-		f.Problems = problems
-	}
-
-	return f
 }
 
 // sessionLock holds a session's lease and its files' leases.
@@ -844,19 +790,26 @@ func (l *sessionLock) Unlock() {
 		stop()
 	}
 
-	for i := len(l.held) - 1; i >= 0; i-- {
-		if err := l.held[i].Unlock(); err != nil {
-			klog.Warningf("upload %s: failed to release a lock: %v", l.id, err)
-		}
+	g := new(errgroup.Group)
+	g.SetLimit(lockSessionConcurrency)
+
+	for _, held := range l.held {
+		g.Go(func() error {
+			if err := held.Unlock(); err != nil {
+				klog.Warningf("upload %s: failed to release a lock: %v", l.id, err)
+			}
+
+			return nil
+		})
 	}
+
+	_ = g.Wait()
 
 	l.cancel(lease.ErrReleased)
 }
 
-// lockSessionConcurrency bounds how many locks one lockSession waits for at
-// once. Each waiter polls the lease backend every PollInterval, and on
-// Kubernetes all of them share one rate-limited client with the renews of
-// every lease this process holds.
+// lockSessionConcurrency bounds the locks one session takes or releases at
+// once: on Kubernetes they share one rate-limited client.
 const lockSessionConcurrency = 16
 
 // lockBusyError says which lock a wait gave up on. It is errUploadBusy to the
@@ -873,13 +826,9 @@ func (e *lockBusyError) Error() string {
 
 func (e *lockBusyError) Unwrap() []error { return []error{errUploadBusy, e.err} }
 
-// lockSession keeps uploads, complete and delete of one session apart. Taking
-// each file's lock interrupts a PATCH still writing it; complete has already
-// found every file in full by then, and delete wants it stopped.
-//
-// The locks are taken together under one deadline, so the leases of a dead
-// complete are taken over in one TTL rather than one TTL after another. Locks
-// past lockSessionConcurrency extend the deadline by one wait per batch.
+// lockSession keeps uploads, complete and delete of one session apart. The
+// locks share one deadline, so a dead complete's leases are taken over in one
+// TTL rather than one after another.
 func (u *uploads) lockSession(ctx context.Context, session *bentoml.UploadSession) (*sessionLock, error) {
 	m := session.Manifest
 	ids := make([]string, 0, 1+len(m.Files))
