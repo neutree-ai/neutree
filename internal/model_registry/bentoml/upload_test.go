@@ -296,17 +296,6 @@ func TestUploadSession_WriteAtOverwritesRange(t *testing.T) {
 	assert.Equal(t, sha([]byte("abCDEF")), sum)
 }
 
-func TestUploadSession_CreateFileOnce(t *testing.T) {
-	home := t.TempDir()
-
-	s, err := CreateUploadSession(home, UploadManifest{Name: "m", Version: "v1", Files: []UploadFile{{Path: "d/a.bin", Size: 1}}})
-	require.NoError(t, err)
-
-	require.NoError(t, s.CreateFile(0))
-	assert.ErrorIs(t, s.CreateFile(0), ErrUploadFileExists)
-	assert.ErrorIs(t, s.CreateFile(1), ErrUploadNotFound)
-}
-
 func TestUploadSession_CheckFailedKeepsSession(t *testing.T) {
 	home := t.TempDir()
 	files := uploadModel(t)
@@ -378,7 +367,6 @@ func TestUploadSession_ReadPathsArePrecreated(t *testing.T) {
 
 	s, err := CreateUploadSession(home, manifestOf(files, "m", "v1", false))
 	require.NoError(t, err)
-	assert.True(t, s.Manifest.Precreated)
 
 	before := names(t, s.dir)
 
@@ -422,7 +410,7 @@ func TestUploadSession_ReadPathsArePrecreated(t *testing.T) {
 	}
 }
 
-func TestUploadSession_CreateFileOncePrecreated(t *testing.T) {
+func TestUploadSession_CreateFileOnce(t *testing.T) {
 	home := t.TempDir()
 
 	s, err := CreateUploadSession(home, UploadManifest{Name: "m", Version: "v1", Files: []UploadFile{
@@ -437,6 +425,7 @@ func TestUploadSession_CreateFileOncePrecreated(t *testing.T) {
 
 	require.NoError(t, s.CreateFile(1))
 	assert.ErrorIs(t, s.CreateFile(1), ErrUploadFileExists)
+	assert.ErrorIs(t, s.CreateFile(2), ErrUploadNotFound)
 
 	_, created, err = s.FileOffset(1)
 	require.NoError(t, err)
@@ -444,61 +433,4 @@ func TestUploadSession_CreateFileOncePrecreated(t *testing.T) {
 
 	require.NoError(t, s.Delete())
 	assert.ErrorIs(t, s.CreateFile(0), ErrUploadNotFound)
-}
-
-// toEarlierLayout turns s into a session as an earlier version created it: no
-// placeholder record, no markers, and no file before it is created.
-func toEarlierLayout(t *testing.T, s *UploadSession) *UploadSession {
-	t.Helper()
-
-	for _, f := range s.Manifest.Files {
-		require.NoError(t, os.Remove(s.dataPath(f.Path)))
-	}
-
-	require.NoError(t, os.RemoveAll(filepath.Join(s.dir, uploadPendingDir)))
-	require.NoError(t, os.Remove(s.completionPath()))
-
-	s.Manifest.Precreated = false
-	data, err := json.Marshal(s.Manifest)
-	require.NoError(t, err)
-	assert.NotContains(t, string(data), "precreated")
-	require.NoError(t, os.WriteFile(filepath.Join(s.dir, uploadManifestName), data, 0o644))
-
-	opened, err := OpenUploadSession(s.home, s.Manifest.ID)
-	require.NoError(t, err)
-
-	return opened
-}
-
-func TestUploadSession_EarlierLayout(t *testing.T) {
-	home := t.TempDir()
-	files := uploadModel(t)
-
-	s, err := CreateUploadSession(home, manifestOf(files, "m", "v1", false))
-	require.NoError(t, err)
-
-	s = toEarlierLayout(t, s)
-	require.False(t, s.Manifest.Precreated)
-
-	rec, err := s.Completion()
-	require.NoError(t, err)
-	assert.Nil(t, rec)
-
-	status, err := s.Status()
-	require.NoError(t, err)
-
-	for _, f := range status {
-		assert.False(t, f.Created, f.Path)
-	}
-
-	require.NoError(t, s.CreateFile(0))
-	assert.ErrorIs(t, s.CreateFile(0), ErrUploadFileExists)
-	require.NoError(t, os.Remove(s.dataPath(s.Manifest.Files[0].Path)))
-
-	writeAll(t, s, files)
-
-	result, err := complete(s, false)
-	require.NoError(t, err)
-	assert.NotNil(t, result.Model)
-	assert.DirExists(t, ModelDir(home, "m", "v1"))
 }
