@@ -303,10 +303,10 @@ func (f *localFile) UploadRoot() (string, error) {
 
 // CleanupUploads also settles publish residue: uploads publish into a local
 // store too, and it has no inbox pass to do that.
-func (f *localFile) CleanupUploads(now time.Time, idleAfter time.Duration) error {
+func (f *localFile) CleanupUploads(now time.Time) error {
 	residueErr := bentoml.CleanupResidue(f.path, now)
 
-	return stderrors.Join(residueErr, bentoml.CleanupUploadSessions(f.path, now, idleAfter))
+	return stderrors.Join(residueErr, bentoml.CleanupUploadSessions(f.path, now, 0))
 }
 
 func (f *localFile) GetNFSVersion() (string, error) {
@@ -514,12 +514,12 @@ func (n *nfsFile) UploadRoot() (string, error) {
 
 // CleanupUploads leaves publish residue to CleanupInbox, which runs on the
 // same pass.
-func (n *nfsFile) CleanupUploads(now time.Time, idleAfter time.Duration) error {
+func (n *nfsFile) CleanupUploads(now time.Time) error {
 	if err := n.checkMount(); err != nil {
 		return err
 	}
 
-	return bentoml.CleanupUploadSessions(n.path, now, idleAfter)
+	return bentoml.CleanupUploadSessions(n.path, now, 0)
 }
 
 func (n *nfsFile) GetNFSVersion() (string, error) {

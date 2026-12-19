@@ -24,9 +24,6 @@ type ModelRegistryController struct {
 	now func() time.Time
 	// inboxTimeout overrides model_registry.NFSHealthCheckTimeout in tests.
 	inboxTimeout time.Duration
-	// uploadIdleTimeout is how long an upload session may sit idle; zero uses
-	// bentoml.UploadIdleTimeout.
-	uploadIdleTimeout time.Duration
 
 	inboxMu    sync.Mutex
 	inboxTasks map[int]*inboxTask
@@ -42,9 +39,6 @@ type ModelRegistryControllerOption struct {
 	// CheckedAtWriteInterval overrides how often an unchanged reachability result
 	// is persisted purely to advance its timestamp. Zero uses the package default.
 	CheckedAtWriteInterval time.Duration
-	// UploadIdleTimeout overrides how long an upload session may go without
-	// activity before it is removed. Zero uses the package default.
-	UploadIdleTimeout time.Duration
 }
 
 func NewModelRegistryController(option *ModelRegistryControllerOption) (*ModelRegistryController, error) {
@@ -52,7 +46,6 @@ func NewModelRegistryController(option *ModelRegistryControllerOption) (*ModelRe
 		storage:                option.Storage,
 		stats:                  model_registry.StatsAggregator{StaleAfter: option.StatsStaleAfter},
 		checkedAtWriteInterval: option.CheckedAtWriteInterval,
-		uploadIdleTimeout:      option.UploadIdleTimeout,
 	}
 
 	c.syncHandler = c.sync
@@ -290,7 +283,7 @@ func (c *ModelRegistryController) runInboxTask(name string, registry model_regis
 }
 
 func (c *ModelRegistryController) cleanupUploads(name string, registry model_registry.UploadRegistry) {
-	if err := registry.CleanupUploads(c.clock(), c.uploadIdleTimeout); err != nil {
+	if err := registry.CleanupUploads(c.clock()); err != nil {
 		klog.V(4).Infof("upload cleanup of model registry %s: %v", name, err)
 	}
 }

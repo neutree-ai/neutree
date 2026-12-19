@@ -146,9 +146,9 @@ type InboxRegistry interface {
 type UploadRegistry interface {
 	// UploadRoot returns the store's root once it is known to be reachable.
 	UploadRoot() (string, error)
-	// CleanupUploads removes upload sessions idle for idleAfter (zero for the
-	// default) and what a crashed publish left in .staging/.
-	CleanupUploads(now time.Time, idleAfter time.Duration) error
+	// CleanupUploads removes idle upload sessions and what a crashed publish
+	// left in .staging/.
+	CleanupUploads(now time.Time) error
 }
 
 type NewModelRegistryFunc func(registry *v1.ModelRegistry) (ModelRegistry, error)
