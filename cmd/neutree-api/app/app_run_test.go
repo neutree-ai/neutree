@@ -5,12 +5,14 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
+	"github.com/neutree-ai/neutree/internal/lifecycle"
 )
 
 const (
@@ -248,4 +250,52 @@ func TestAppRunPreCancelledContextReleasesListener(t *testing.T) {
 
 	waitRunReturned(t, done, testShutdownTimeout)
 	waitPortRebindable(t, addr, 5*time.Second)
+}
+
+// The stopper is stopped before the server drains, so a request that ends on
+// it does not hold up the shutdown, and Run waits for work registered with it.
+func TestAppRunStopsAndWaitsForStopperWork(t *testing.T) {
+	port := freePort(t)
+	addr := net.JoinHostPort(testHost, strconv.Itoa(port))
+	app := newTestAPIApp(t, port)
+	stopper := lifecycle.NewStopper()
+	app.config.Stopper = stopper
+
+	started := make(chan struct{})
+	app.config.GinEngine.GET("/upload", func(c *gin.Context) {
+		close(started)
+		<-stopper.Context().Done()
+		c.String(http.StatusServiceUnavailable, "stopping")
+	})
+
+	done, ok := stopper.Add()
+	if !ok {
+		t.Fatal("stopper refused work before stopping")
+	}
+
+	var finished atomic.Bool
+
+	go func() {
+		<-stopper.Context().Done()
+		time.Sleep(200 * time.Millisecond)
+		finished.Store(true)
+		done()
+	}()
+
+	cancel, runDone := startTestApp(t, app, addr)
+
+	go func() {
+		if resp, err := http.Get("http://" + addr + "/upload"); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+
+	<-started
+	cancel()
+
+	waitRunReturned(t, runDone, serverShutdownTimeout)
+
+	if !finished.Load() {
+		t.Fatal("App.Run() returned before the stopper's work ended")
+	}
 }

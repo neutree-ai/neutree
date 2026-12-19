@@ -169,6 +169,10 @@ func (c *ModelRegistryController) sync(obj *v1.ModelRegistry) (err error) {
 		if next := c.syncInbox(obj, inboxRegistry); next != nil && (inbox == nil || *inbox != *next) {
 			inbox, inboxChanged = next, true
 		}
+	} else if uploads, ok := modelRegistry.(model_registry.UploadRegistry); ok {
+		// A local store cannot hang the way a hard NFS mount can, so it is
+		// cleaned in line; NFS stores are cleaned on the inbox pass.
+		c.cleanupUploads(obj.Metadata.Workspace+"/"+obj.Metadata.Name, uploads)
 	}
 
 	if err = modelRegistry.HealthyCheck(); err != nil {
@@ -261,6 +265,10 @@ func (c *ModelRegistryController) forgetInboxTask(id int, task *inboxTask) {
 func (c *ModelRegistryController) runInboxTask(name string, registry model_registry.InboxRegistry, task *inboxTask) {
 	defer close(task.done)
 
+	if uploads, ok := registry.(model_registry.UploadRegistry); ok {
+		defer c.cleanupUploads(name, uploads)
+	}
+
 	task.status = &v1.ModelRegistryInboxStatus{Ready: true}
 
 	if err := registry.EnsureInbox(); err != nil {
@@ -271,6 +279,12 @@ func (c *ModelRegistryController) runInboxTask(name string, registry model_regis
 
 	if err := registry.CleanupInbox(c.clock()); err != nil {
 		klog.V(4).Infof("inbox cleanup of model registry %s: %v", name, err)
+	}
+}
+
+func (c *ModelRegistryController) cleanupUploads(name string, registry model_registry.UploadRegistry) {
+	if err := registry.CleanupUploads(c.clock()); err != nil {
+		klog.V(4).Infof("upload cleanup of model registry %s: %v", name, err)
 	}
 }
 

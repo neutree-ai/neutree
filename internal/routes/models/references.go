@@ -1,6 +1,7 @@
 package models
 
 import (
+	stderrors "errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -235,27 +236,59 @@ const (
 	reasonInUse         = "in_use"
 )
 
-// refuseIfInUse answers 409 in_use when an endpoint references the version a
-// forced write would replace. Node caches keep same-named files, so replacing
-// a version in use would mix old and new files without any error.
-func refuseIfInUse(c *gin.Context, deps *Dependencies, name, version string) bool {
-	references, err := endpointReferences(deps, c.Param("workspace"), c.Param("registry"), name, version)
+// inUseError says endpoints reference the version a forced write would
+// replace. Node caches keep same-named files, so replacing a version in use
+// would mix old and new files without any error.
+type inUseError struct {
+	name, version string
+	references    []ModelReference
+}
+
+func (e *inUseError) message() string {
+	return fmt.Sprintf("model %s:%s is used by an endpoint and cannot be replaced", e.name, e.version)
+}
+
+func (e *inUseError) Error() string {
+	return e.message() + ": " + referenceHint(e.references)
+}
+
+func (e *inUseError) Unwrap() error { return errModelInUse }
+
+// checkNotInUse returns an *inUseError when an endpoint references the version.
+func checkNotInUse(deps *Dependencies, workspace, registry, name, version string) error {
+	references, err := endpointReferences(deps, workspace, registry, name, version)
 	if err != nil {
+		return fmt.Errorf("check model references: %w", err)
+	}
+
+	if len(references) > 0 {
+		return &inUseError{name: name, version: version, references: references}
+	}
+
+	return nil
+}
+
+// refuseIfInUse answers 409 in_use when an endpoint references the version a
+// forced write would replace.
+func refuseIfInUse(c *gin.Context, deps *Dependencies, name, version string) bool {
+	err := checkNotInUse(deps, c.Param("workspace"), c.Param("registry"), name, version)
+	if err == nil {
+		return false
+	}
+
+	var inUse *inUseError
+	if !stderrors.As(err, &inUse) {
 		klog.Errorf("Failed to check references of model %s:%s: %v", name, version, err)
-		c.JSON(http.StatusInternalServerError, gin.H{"message": fmt.Sprintf("Failed to check model references: %v", err)})
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Failed to " + err.Error()})
 
 		return true
 	}
 
-	if len(references) == 0 {
-		return false
-	}
-
 	c.JSON(http.StatusConflict, gin.H{
-		"message":    fmt.Sprintf("model %s:%s is used by an endpoint and cannot be replaced", name, version),
+		"message":    inUse.message(),
 		"reason":     reasonInUse,
-		"hint":       referenceHint(references),
-		"references": references,
+		"hint":       referenceHint(inUse.references),
+		"references": inUse.references,
 	})
 
 	return true
