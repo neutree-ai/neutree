@@ -110,9 +110,13 @@ BEGIN
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
-    IF hook ? 'secret' AND jsonb_typeof(hook->'secret') NOT IN ('string', 'null') THEN
+    -- Standard Webhooks secret format; empty means unsigned.
+    IF hook ? 'secret' AND jsonb_typeof(hook->'secret') <> 'null'
+       AND (jsonb_typeof(hook->'secret') <> 'string'
+            OR (hook->>'secret' <> ''
+                AND hook->>'secret' !~ '^whsec_([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$')) THEN
         RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10343","message": "spec.webhook.secret must be a string"}',
+            USING message = '{"code": "10343","message": "spec.webhook.secret must be whsec_ followed by a base64-encoded key","hint": "Leave it empty to send unsigned requests"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 

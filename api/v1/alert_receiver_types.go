@@ -21,6 +21,10 @@ const (
 
 	// AlertReceiverDefaultTimeoutSeconds is used when spec.webhook.timeout_seconds is unset.
 	AlertReceiverDefaultTimeoutSeconds = 10
+
+	// AlertReceiverSecretPrefix starts a webhook secret; the base64-encoded
+	// signing key follows, as in Standard Webhooks.
+	AlertReceiverSecretPrefix = "whsec_"
 )
 
 // AlertReceiver is where alerts are sent. It is global (no workspace), like
@@ -54,7 +58,8 @@ func (in *AlertReceiverSpec) IsEnabled() bool {
 
 type AlertReceiverWebhookSpec struct {
 	URL string `json:"url"`
-	// Secret signs each request (X-Neutree-Signature); empty sends unsigned requests.
+	// Secret signs each request (webhook-signature): "whsec_" + base64 key.
+	// Empty sends unsigned requests.
 	Secret         string `json:"secret,omitempty" api:"-"`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
 }

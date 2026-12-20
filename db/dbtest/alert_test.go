@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -125,6 +126,9 @@ func notificationEvents(t *testing.T, alertname string) []string {
 
 // createReceiver stores an alert receiver as postgres and removes it, and the
 // alerts named alertname, when the test ends.
+// testWebhookSecret is a Standard Webhooks secret: whsec_ + base64 key.
+const testWebhookSecret = "whsec_dGVzdC1zZWNyZXQta2V5LTAxMjM0NTY3ODk="
+
 func createReceiver(t *testing.T, url string, matchLabels map[string]string, cleanupAlertname string) int {
 	t.Helper()
 
@@ -137,7 +141,7 @@ func createReceiver(t *testing.T, url string, matchLabels map[string]string, cle
 			ROW($1, NULL, NULL, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '{}'::json, '{}'::json)::api.metadata,
 			ROW('webhook', TRUE, $2::jsonb, $3::jsonb)::api.alert_receiver_spec)
 		RETURNING id`,
-		newAlertName("recv"), mustJSON(map[string]any{"url": url, "secret": "s3cret"}),
+		newAlertName("recv"), mustJSON(map[string]any{"url": url, "secret": testWebhookSecret}),
 		mustJSON(matchLabels)).Scan(&id); err != nil {
 		t.Fatalf("create receiver: %v", err)
 	}
@@ -426,8 +430,9 @@ func TestAlertOutbox_DeliveryThroughService(t *testing.T) {
 		defer mu.Unlock()
 
 		received = append(received, map[string]string{
-			"event":     r.Header.Get(alert.HeaderEvent),
-			"signature": r.Header.Get(alert.HeaderSignature),
+			"id":        r.Header.Get(alert.HeaderWebhookID),
+			"timestamp": r.Header.Get(alert.HeaderWebhookTimestamp),
+			"signature": r.Header.Get(alert.HeaderWebhookSignature),
 			"body":      string(body),
 		})
 
@@ -507,8 +512,17 @@ func TestAlertOutbox_DeliveryThroughService(t *testing.T) {
 	}
 
 	last := received[1]
-	if last["event"] != alert.EventFiring || !strings.HasPrefix(last["signature"], "t=") {
-		t.Errorf("headers = %v, want a signed firing event", last)
+	if last["id"] == "" || last["id"] != received[0]["id"] {
+		t.Errorf("webhook-id = %q then %q, want the same id on a retry", received[0]["id"], last["id"])
+	}
+
+	ts, err := strconv.ParseInt(last["timestamp"], 10, 64)
+	if err != nil {
+		t.Fatalf("webhook-timestamp %q: %v", last["timestamp"], err)
+	}
+
+	if want, err := alert.Sign(testWebhookSecret, last["id"], ts, []byte(last["body"])); err != nil || last["signature"] != want {
+		t.Errorf("webhook-signature = %q, want %q (%v)", last["signature"], want, err)
 	}
 
 	var msg alert.WebhookMessage
@@ -613,6 +627,8 @@ func TestAlertReceiver_Validation(t *testing.T) {
 		{"bad url", map[string]any{"type": "webhook", "webhook": map[string]any{"url": "ftp://x"}}, "10341"},
 		{"timeout too long", map[string]any{"type": "webhook", "webhook": webhook(map[string]any{"timeout_seconds": 61})}, "10342"},
 		{"secret not a string", map[string]any{"type": "webhook", "webhook": webhook(map[string]any{"secret": 1})}, "10343"},
+		{"secret without whsec_", map[string]any{"type": "webhook", "webhook": webhook(map[string]any{"secret": "s3cret"})}, "10343"},
+		{"secret not base64", map[string]any{"type": "webhook", "webhook": webhook(map[string]any{"secret": "whsec_a*b"})}, "10343"},
 		{"match_labels not strings", map[string]any{"type": "webhook", "webhook": webhook(nil),
 			"match_labels": map[string]any{"a": 1}}, "10344"},
 	} {

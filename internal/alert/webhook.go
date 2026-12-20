@@ -5,12 +5,13 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -25,13 +26,16 @@ const (
 	EventStale    = "stale"
 	EventResolved = "resolved"
 
-	HeaderEvent     = "X-Neutree-Event"
-	HeaderDelivery  = "X-Neutree-Delivery"
-	HeaderSignature = "X-Neutree-Signature"
+	// Standard Webhooks (https://www.standardwebhooks.com/) headers.
+	HeaderWebhookID        = "webhook-id"
+	HeaderWebhookTimestamp = "webhook-timestamp"
+	HeaderWebhookSignature = "webhook-signature"
 
 	// StaleAnnotation explains a stale notification to receivers that only
 	// render annotations (most Alertmanager webhook adapters).
-	StaleAnnotation = "neutree_stale"
+	StaleAnnotation = "stale_message"
+
+	webhookUserAgent = "alert-webhook"
 )
 
 // Notification is a claimed outbox row with what is needed to deliver it.
@@ -139,17 +143,25 @@ func BuildMessage(n *Notification) *WebhookMessage {
 	}
 }
 
-// Sign returns the X-Neutree-Signature value: t=<unix seconds>,v1=<hex
-// HMAC-SHA256(secret, "<t>.<body>")>. The timestamp lets a receiver refuse
-// replays.
-func Sign(secret string, timestamp int64, body []byte) string {
-	t := strconv.FormatInt(timestamp, 10)
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(t))
-	mac.Write([]byte("."))
+// Sign returns the Standard Webhooks signature header value,
+// v1,<base64 HMAC-SHA256(key, "<id>.<timestamp>.<body>")>, where secret is
+// "whsec_" followed by the base64-encoded key.
+func Sign(secret, id string, timestamp int64, body []byte) (string, error) {
+	encoded, ok := strings.CutPrefix(secret, v1.AlertReceiverSecretPrefix)
+	if !ok {
+		return "", errors.Errorf("the webhook secret must start with %s", v1.AlertReceiverSecretPrefix)
+	}
+
+	key, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(key) == 0 {
+		return "", errors.New("the webhook secret must be a base64-encoded key after " + v1.AlertReceiverSecretPrefix)
+	}
+
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(id + "." + strconv.FormatInt(timestamp, 10) + "."))
 	mac.Write(body)
 
-	return "t=" + t + ",v1=" + hex.EncodeToString(mac.Sum(nil))
+	return "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
 // Outcome is what to do with a notification after a delivery attempt.
@@ -206,13 +218,20 @@ func Deliver(ctx context.Context, client *http.Client, n *Notification, now time
 		return Dead, errors.Wrap(err, "failed to build the webhook request")
 	}
 
+	id := strconv.FormatInt(n.ID, 10)
+
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "neutree-alert")
-	req.Header.Set(HeaderEvent, n.Event)
-	req.Header.Set(HeaderDelivery, strconv.FormatInt(n.ID, 10))
+	req.Header.Set("User-Agent", webhookUserAgent)
+	req.Header.Set(HeaderWebhookID, id)
+	req.Header.Set(HeaderWebhookTimestamp, strconv.FormatInt(now.Unix(), 10))
 
 	if n.Webhook.Secret != "" {
-		req.Header.Set(HeaderSignature, Sign(n.Webhook.Secret, now.Unix(), body))
+		signature, err := Sign(n.Webhook.Secret, id, now.Unix(), body)
+		if err != nil {
+			return Dead, err
+		}
+
+		req.Header.Set(HeaderWebhookSignature, signature)
 	}
 
 	resp, err := client.Do(req)

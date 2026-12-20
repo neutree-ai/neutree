@@ -19,12 +19,19 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
+const testSecret = "whsec_dGVzdC1zZWNyZXQta2V5LTAxMjM0NTY3ODk="
+
 func TestSign(t *testing.T) {
-	// Expected value computed independently:
-	// python3 -c "import hmac,hashlib;print(hmac.new(b'topsecret',b'1700000000.{\"a\":1}',hashlib.sha256).hexdigest())"
-	assert.Equal(t,
-		"t=1700000000,v1=6a939b0c71853d606167625a15168ee9188c6a511c773ef4f42d307f3849e50f",
-		Sign("topsecret", 1700000000, []byte(`{"a":1}`)))
+	// The test vector of the Standard Webhooks reference libraries.
+	got, err := Sign("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw", "msg_p5jXN8AQM9LWM0D4loKWxJek", 1614265330,
+		[]byte(`{"test": 2432232314}`))
+	require.NoError(t, err)
+	assert.Equal(t, "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=", got)
+
+	for _, bad := range []string{"topsecret", "whsec_", "whsec_not base64!"} {
+		_, err := Sign(bad, "1", 1, nil)
+		assert.Error(t, err, bad)
+	}
 }
 
 func TestClassify(t *testing.T) {
@@ -128,16 +135,24 @@ func TestDeliver(t *testing.T) {
 
 	now := time.Unix(1700000000, 0)
 	n := testNotification(t, EventStale)
-	n.Webhook = &v1.AlertReceiverWebhookSpec{URL: srv.URL, Secret: "topsecret"}
+	n.Webhook = &v1.AlertReceiverWebhookSpec{URL: srv.URL, Secret: testSecret}
 
 	outcome, err := Deliver(context.Background(), NewWebhookClient(), n, now)
 	require.NoError(t, err)
 	assert.Equal(t, Delivered, outcome)
 
 	assert.Equal(t, "application/json", got.header.Get("Content-Type"))
-	assert.Equal(t, "stale", got.header.Get(HeaderEvent))
-	assert.Equal(t, "42", got.header.Get(HeaderDelivery))
-	assert.Equal(t, Sign("topsecret", now.Unix(), got.body), got.header.Get(HeaderSignature))
+	assert.Equal(t, "alert-webhook", got.header.Get("User-Agent"))
+	assert.Equal(t, "42", got.header.Get(HeaderWebhookID))
+	assert.Equal(t, "1700000000", got.header.Get(HeaderWebhookTimestamp))
+
+	want, err := Sign(testSecret, "42", now.Unix(), got.body)
+	require.NoError(t, err)
+	assert.Equal(t, want, got.header.Get(HeaderWebhookSignature))
+
+	for name := range got.header {
+		assert.NotContains(t, strings.ToLower(name), "neutree", "header %s", name)
+	}
 
 	var msg WebhookMessage
 	require.NoError(t, json.Unmarshal(got.body, &msg))
@@ -147,7 +162,14 @@ func TestDeliver(t *testing.T) {
 	n.Webhook.Secret = ""
 	_, err = Deliver(context.Background(), NewWebhookClient(), n, now)
 	require.NoError(t, err)
-	assert.Empty(t, got.header.Get(HeaderSignature))
+	assert.Empty(t, got.header.Get(HeaderWebhookSignature))
+	assert.Equal(t, "42", got.header.Get(HeaderWebhookID))
+
+	// A malformed secret cannot sign, and retrying will not fix it.
+	n.Webhook.Secret = "topsecret"
+	outcome, err = Deliver(context.Background(), NewWebhookClient(), n, now)
+	assert.Equal(t, Dead, outcome)
+	assert.Error(t, err)
 }
 
 func TestDeliverFailures(t *testing.T) {

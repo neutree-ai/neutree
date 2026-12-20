@@ -278,7 +278,7 @@ func (r *EndpointUnavailable) probe(ctx context.Context, t *probeTarget) error {
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+r.probeKey)
-	req.Header.Set("User-Agent", "neutree-alert-probe")
+	req.Header.Set("User-Agent", "alert-probe")
 
 	resp, err := r.client.Do(req)
 	if err != nil {
