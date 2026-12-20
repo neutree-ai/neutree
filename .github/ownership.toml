@@ -97,6 +97,7 @@ paths = [
   "pkg/storage/",
   "internal/utils/request/",
   "pkg/callerlookup/",
+  "internal/lifecycle/",
 ]
 
 [[unit]]

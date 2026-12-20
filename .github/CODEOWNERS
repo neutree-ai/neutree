@@ -426,6 +426,7 @@
 /pkg/storage/ @Levi080513 @Yuyz0112
 /internal/utils/request/ @Levi080513 @Yuyz0112
 /pkg/callerlookup/ @Levi080513 @Yuyz0112
+/internal/lifecycle/ @Levi080513 @Yuyz0112
 
 # fw-controller: Controller skeleton: core startup, base controller, scheduling, scheme
 /cmd/neutree-core/ @Levi080513
