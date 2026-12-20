@@ -13,9 +13,10 @@ SELECT api.update_admin_permissions();
 -- ----------------------
 -- Resource: AlertReceiver (v1)
 -- ----------------------
--- Type-specific settings live in a JSONB field named after the type, as in
--- LogSink. A receiver without a workspace is global: it receives the alerts
--- of every workspace and the global ones.
+-- Global, like LogSink: metadata.workspace is always NULL, and access is by
+-- the alert_receiver:* permissions with a NULL workspace. A receiver limits
+-- itself to a workspace with spec.match_labels.workspace. Type-specific
+-- settings live in a JSONB field named after the type.
 
 CREATE TYPE api.alert_receiver_spec AS (
     type TEXT,
@@ -54,13 +55,11 @@ CREATE TRIGGER validate_name_on_alert_receivers
     FOR EACH ROW
     EXECUTE FUNCTION api.validate_metadata_name();
 
--- COALESCE: global receivers (NULL workspace) must have unique names too.
-CREATE UNIQUE INDEX alert_receivers_name_workspace_unique_idx
-    ON api.alert_receivers ((COALESCE((metadata).workspace, '')), ((metadata).name));
+CREATE UNIQUE INDEX alert_receivers_name_unique_idx ON api.alert_receivers (((metadata).name));
 
 -- Runs on UPDATE as well: the API backfills the masked secret before a PATCH
--- reaches the database. Normalizes an empty workspace to NULL (global) and an
--- unset enabled to true.
+-- reaches the database. Normalizes the row: no workspace, enabled defaults to
+-- true.
 CREATE OR REPLACE FUNCTION api.validate_alert_receiver_spec()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -70,7 +69,14 @@ DECLARE
     spec api.alert_receiver_spec;
 BEGIN
     meta := NEW.metadata;
-    meta.workspace := NULLIF(meta.workspace, '');
+
+    IF COALESCE(meta.workspace, '') <> '' THEN
+        RAISE sqlstate 'PGRST'
+            USING message = '{"code": "10360","message": "An alert receiver is global and has no workspace","hint": "Remove metadata.workspace; set spec.match_labels.workspace to receive the alerts of one workspace"}',
+            detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
+    END IF;
+
+    meta.workspace := NULL;
     NEW.metadata := meta;
 
     IF (NEW.spec).type IS DISTINCT FROM 'webhook' THEN
@@ -136,17 +142,17 @@ CREATE TRIGGER validate_alert_receiver_spec_on_alert_receivers
 
 ALTER TABLE api.alert_receivers ENABLE ROW LEVEL SECURITY;
 
--- A NULL workspace asks for a global grant, so only admins manage global receivers.
+-- Global resource, so the workspace argument is NULL.
 CREATE POLICY "alert_receiver read policy" ON api.alert_receivers
     FOR SELECT
     USING (
-        api.has_permission(auth.uid(), 'alert_receiver:read', (metadata).workspace)
+        api.has_permission(auth.uid(), 'alert_receiver:read', NULL)
     );
 
 CREATE POLICY "alert_receiver create policy" ON api.alert_receivers
     FOR INSERT
     WITH CHECK (
-        api.has_permission(auth.uid(), 'alert_receiver:create', (metadata).workspace)
+        api.has_permission(auth.uid(), 'alert_receiver:create', NULL)
     );
 
 CREATE POLICY "alert_receiver update policy" ON api.alert_receivers
@@ -154,12 +160,12 @@ CREATE POLICY "alert_receiver update policy" ON api.alert_receivers
     USING (true)
     WITH CHECK (
         (
-            api.has_permission(auth.uid(), 'alert_receiver:update', (metadata).workspace)
+            api.has_permission(auth.uid(), 'alert_receiver:update', NULL)
             AND (metadata).deletion_timestamp IS NULL
         )
         OR
         (
-            api.has_permission(auth.uid(), 'alert_receiver:delete', (metadata).workspace)
+            api.has_permission(auth.uid(), 'alert_receiver:delete', NULL)
             AND (metadata).deletion_timestamp IS NOT NULL
         )
     );
@@ -167,7 +173,7 @@ CREATE POLICY "alert_receiver update policy" ON api.alert_receivers
 CREATE POLICY "alert_receiver delete policy" ON api.alert_receivers
     FOR DELETE
     USING (
-        api.has_permission(auth.uid(), 'alert_receiver:delete', (metadata).workspace)
+        api.has_permission(auth.uid(), 'alert_receiver:delete', NULL)
     );
 
 CREATE TRIGGER enforce_soft_delete_integrity_alert_receivers
@@ -258,8 +264,8 @@ REVOKE ALL ON api.alert_notifications FROM api_user, anonymous;
 -- RPCs
 -- ----------------------
 
--- Adds one notification of p_event for every enabled receiver that matches the
--- alert: same workspace or global, and every match_labels pair present.
+-- Adds one notification of p_event for every enabled receiver whose
+-- match_labels are all present in the alert's labels.
 CREATE OR REPLACE FUNCTION api.enqueue_alert_notifications(p_alert api.alerts, p_event TEXT)
 RETURNS INTEGER
 LANGUAGE sql
@@ -281,7 +287,6 @@ AS $$
         FROM api.alert_receivers r
         WHERE (r.metadata).deletion_timestamp IS NULL
           AND (r.spec).enabled IS TRUE
-          AND ((r.metadata).workspace IS NULL OR (r.metadata).workspace = p_alert.workspace)
           AND p_alert.labels @> COALESCE((r.spec).match_labels, '{}'::jsonb)
         RETURNING 1
     )
@@ -468,7 +473,6 @@ RETURNS TABLE (
     attempts INTEGER,
     receiver_id INTEGER,
     receiver_name TEXT,
-    receiver_workspace TEXT,
     webhook JSONB
 )
 LANGUAGE plpgsql
@@ -504,7 +508,7 @@ BEGIN
         RETURNING n.id, n.alert_id, n.event, n.payload, n.attempts, n.receiver_id
     )
     SELECT c.id, c.alert_id, c.event, c.payload, c.attempts, c.receiver_id,
-           (r.metadata).name, (r.metadata).workspace, (r.spec).webhook
+           (r.metadata).name, (r.spec).webhook
     FROM claimed c
     JOIN api.alert_receivers r ON r.id = c.receiver_id
     ORDER BY c.id;

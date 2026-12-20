@@ -15,7 +15,7 @@ import (
 func testAlertReceiver(url string, enabled bool, status *v1.AlertReceiverStatus) *v1.AlertReceiver {
 	return &v1.AlertReceiver{
 		ID:       7,
-		Metadata: &v1.Metadata{Name: "ops", Workspace: "default"},
+		Metadata: &v1.Metadata{Name: "ops"},
 		Spec: &v1.AlertReceiverSpec{
 			Type:    v1.AlertReceiverTypeWebhook,
 			Enabled: &enabled,

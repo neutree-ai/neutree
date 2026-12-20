@@ -36,15 +36,14 @@ const (
 
 // Notification is a claimed outbox row with what is needed to deliver it.
 type Notification struct {
-	ID                int64                        `json:"id"`
-	AlertID           int64                        `json:"alert_id"`
-	Event             string                       `json:"event"`
-	Payload           NotificationAlert            `json:"payload"`
-	Attempts          int                          `json:"attempts"`
-	ReceiverID        int                          `json:"receiver_id"`
-	ReceiverName      string                       `json:"receiver_name"`
-	ReceiverWorkspace *string                      `json:"receiver_workspace"`
-	Webhook           *v1.AlertReceiverWebhookSpec `json:"webhook"`
+	ID           int64                        `json:"id"`
+	AlertID      int64                        `json:"alert_id"`
+	Event        string                       `json:"event"`
+	Payload      NotificationAlert            `json:"payload"`
+	Attempts     int                          `json:"attempts"`
+	ReceiverID   int                          `json:"receiver_id"`
+	ReceiverName string                       `json:"receiver_name"`
+	Webhook      *v1.AlertReceiverWebhookSpec `json:"webhook"`
 }
 
 // NotificationAlert is the alert as it was when the event happened.

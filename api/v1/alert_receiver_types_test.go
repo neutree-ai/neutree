@@ -29,12 +29,12 @@ func TestAlertReceiverJSONRoundTrip(t *testing.T) {
 	raw := `{
 		"api_version": "v1",
 		"kind": "AlertReceiver",
-		"metadata": {"name": "ops", "workspace": "default"},
+		"metadata": {"name": "ops"},
 		"spec": {
 			"type": "webhook",
 			"enabled": false,
 			"webhook": {"url": "https://hooks.example.com/a", "secret": "s", "timeout_seconds": 5},
-			"match_labels": {"severity": "critical"}
+			"match_labels": {"workspace": "default", "severity": "critical"}
 		},
 		"status": {"phase": "Ready"}
 	}`
@@ -43,12 +43,12 @@ func TestAlertReceiverJSONRoundTrip(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(raw), &r))
 
 	assert.Equal(t, "ops", r.GetName())
-	assert.Equal(t, "default", r.GetWorkspace())
+	assert.Empty(t, r.GetWorkspace())
 	assert.Equal(t, AlertReceiverTypeWebhook, r.Spec.Type)
 	assert.False(t, r.Spec.IsEnabled())
 	assert.Equal(t, "s", r.Spec.Webhook.Secret)
 	assert.Equal(t, 5, r.Spec.Webhook.GetTimeoutSeconds())
-	assert.Equal(t, map[string]string{"severity": "critical"}, r.Spec.MatchLabels)
+	assert.Equal(t, map[string]string{"workspace": "default", "severity": "critical"}, r.Spec.MatchLabels)
 	assert.Equal(t, AlertReceiverPhaseREADY, r.Status.Phase)
 
 	out, err := json.Marshal(&r)

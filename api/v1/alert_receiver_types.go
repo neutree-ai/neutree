@@ -23,9 +23,8 @@ const (
 	AlertReceiverDefaultTimeoutSeconds = 10
 )
 
-// AlertReceiver is where alerts are sent. A receiver in a workspace gets the
-// alerts of that workspace; one without a workspace (global, admins only)
-// gets every alert.
+// AlertReceiver is where alerts are sent. It is global (no workspace), like
+// LogSink; spec.match_labels.workspace limits it to one workspace's alerts.
 type AlertReceiver struct {
 	APIVersion string               `json:"api_version,omitempty"`
 	ID         int                  `json:"id,omitempty"`
@@ -40,7 +39,7 @@ type AlertReceiverSpec struct {
 	Enabled *bool                     `json:"enabled,omitempty"`
 	Webhook *AlertReceiverWebhookSpec `json:"webhook,omitempty"`
 	// MatchLabels limits the receiver to alerts carrying every one of these
-	// labels with the same value. Empty means every alert in scope.
+	// labels with the same value. Empty means every alert.
 	MatchLabels map[string]string `json:"match_labels,omitempty"`
 }
 

@@ -42,10 +42,9 @@ func (c *AlertReceiverController) sync(obj *v1.AlertReceiver) error {
 
 	if obj.GetDeletionTimestamp() != "" {
 		if obj.Status != nil && obj.Status.Phase == v1.AlertReceiverPhaseDELETED {
-			klog.Infof("Alert receiver %s/%s already marked as deleted, removing from DB", obj.GetWorkspace(), obj.GetName())
+			klog.Infof("Alert receiver %s already marked as deleted, removing from DB", obj.GetName())
 
-			return errors.Wrapf(c.storage.DeleteAlertReceiver(id), "failed to delete alert receiver %s/%s",
-				obj.GetWorkspace(), obj.GetName())
+			return errors.Wrapf(c.storage.DeleteAlertReceiver(id), "failed to delete alert receiver %s", obj.GetName())
 		}
 
 		return c.updateStatus(obj, v1.AlertReceiverPhaseDELETED, nil)
@@ -94,5 +93,5 @@ func (c *AlertReceiverController) updateStatus(obj *v1.AlertReceiver, phase v1.A
 	}
 
 	return errors.Wrapf(c.storage.UpdateAlertReceiver(strconv.Itoa(obj.ID), &v1.AlertReceiver{Status: status}),
-		"failed to update alert receiver %s/%s status", obj.GetWorkspace(), obj.GetName())
+		"failed to update alert receiver %s status", obj.GetName())
 }

@@ -125,7 +125,7 @@ func notificationEvents(t *testing.T, alertname string) []string {
 
 // createReceiver stores an alert receiver as postgres and removes it, and the
 // alerts named alertname, when the test ends.
-func createReceiver(t *testing.T, workspace, url string, matchLabels map[string]string, cleanupAlertname string) int {
+func createReceiver(t *testing.T, url string, matchLabels map[string]string, cleanupAlertname string) int {
 	t.Helper()
 
 	db := GetTestDB(t)
@@ -134,10 +134,10 @@ func createReceiver(t *testing.T, workspace, url string, matchLabels map[string]
 	if err := db.QueryRow(`
 		INSERT INTO api.alert_receivers (api_version, kind, metadata, spec)
 		VALUES ('v1', 'AlertReceiver',
-			ROW($1, NULL, $2, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '{}'::json, '{}'::json)::api.metadata,
-			ROW('webhook', TRUE, $3::jsonb, $4::jsonb)::api.alert_receiver_spec)
+			ROW($1, NULL, NULL, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '{}'::json, '{}'::json)::api.metadata,
+			ROW('webhook', TRUE, $2::jsonb, $3::jsonb)::api.alert_receiver_spec)
 		RETURNING id`,
-		newAlertName("recv"), nullIfEmpty(workspace), mustJSON(map[string]any{"url": url, "secret": "s3cret"}),
+		newAlertName("recv"), mustJSON(map[string]any{"url": url, "secret": "s3cret"}),
 		mustJSON(matchLabels)).Scan(&id); err != nil {
 		t.Fatalf("create receiver: %v", err)
 	}
@@ -169,7 +169,7 @@ func markStale(t *testing.T, fingerprint string) int {
 
 func TestAlertIngest_Lifecycle(t *testing.T) {
 	name := newAlertName("lifecycle")
-	createReceiver(t, "", "http://127.0.0.1:1/hook", map[string]string{"alertname": name}, name)
+	createReceiver(t, "http://127.0.0.1:1/hook", map[string]string{"alertname": name}, name)
 
 	labels := map[string]string{"alertname": name, "workspace": "default", "endpoint": "qwen"}
 	fp := newFingerprint(t)
@@ -238,16 +238,17 @@ func TestAlertIngest_Lifecycle(t *testing.T) {
 	}
 }
 
-// Receivers get the alerts of their workspace, global receivers all of them,
-// and match_labels narrows both.
+// A receiver matches when its match_labels are a subset of the alert's
+// labels; workspace is an ordinary label, so a global alert (no workspace)
+// reaches only receivers that do not name one.
 func TestAlertIngest_ReceiverMatching(t *testing.T) {
 	name := newAlertName("matching")
 	db := GetTestDB(t)
 
-	global := createReceiver(t, "", "http://127.0.0.1:1/g", map[string]string{"alertname": name}, name)
-	inWs := createReceiver(t, "default", "http://127.0.0.1:1/w", map[string]string{"alertname": name}, name)
-	otherWs := createReceiver(t, "other-ws", "http://127.0.0.1:1/o", map[string]string{"alertname": name}, name)
-	critical := createReceiver(t, "", "http://127.0.0.1:1/c",
+	all := createReceiver(t, "http://127.0.0.1:1/g", map[string]string{"alertname": name}, name)
+	inWs := createReceiver(t, "http://127.0.0.1:1/w", map[string]string{"alertname": name, "workspace": "default"}, name)
+	otherWs := createReceiver(t, "http://127.0.0.1:1/o", map[string]string{"alertname": name, "workspace": "other-ws"}, name)
+	critical := createReceiver(t, "http://127.0.0.1:1/c",
 		map[string]string{"alertname": name, "severity": "critical"}, name)
 
 	ingestAsService(t,
@@ -272,7 +273,7 @@ func TestAlertIngest_ReceiverMatching(t *testing.T) {
 		got[id] = n
 	}
 
-	want := map[int]int{global: 2, inWs: 1, critical: 1}
+	want := map[int]int{all: 2, inWs: 1, critical: 1}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("notifications per receiver = %v, want %v (other workspace %d gets none)", got, want, otherWs)
 	}
@@ -437,8 +438,8 @@ func TestAlertOutbox_DeliveryThroughService(t *testing.T) {
 	}))
 	defer hook.Close()
 
-	ok := createReceiver(t, "default", hook.URL, map[string]string{"alertname": name}, name)
-	disabled := createReceiver(t, "", hook.URL, map[string]string{"alertname": name}, name)
+	ok := createReceiver(t, hook.URL, map[string]string{"alertname": name, "workspace": "default"}, name)
+	disabled := createReceiver(t, hook.URL, map[string]string{"alertname": name}, name)
 
 	res, err := alert.Ingest(svc, []alert.PostableAlert{{
 		Labels:      map[string]string{"alertname": name, "workspace": "default", "endpoint": "qwen"},
@@ -580,9 +581,17 @@ func TestAlertCleanup_KeepsActiveAlerts(t *testing.T) {
 func TestAlertReceiver_Validation(t *testing.T) {
 	token := adminToken(t)
 
+	receiverIn := func(workspace, name string, spec map[string]any) string {
+		meta := map[string]any{"name": name}
+		if workspace != "" {
+			meta["workspace"] = workspace
+		}
+
+		return mustJSON(map[string]any{"api_version": "v1", "kind": "AlertReceiver", "metadata": meta, "spec": spec})
+	}
+
 	receiver := func(name string, spec map[string]any) string {
-		return mustJSON(map[string]any{"api_version": "v1", "kind": "AlertReceiver",
-			"metadata": map[string]any{"name": name}, "spec": spec})
+		return receiverIn("", name, spec)
 	}
 
 	webhook := func(extra map[string]any) map[string]any {
@@ -625,6 +634,22 @@ func TestAlertReceiver_Validation(t *testing.T) {
 
 	if code != http.StatusCreated || !strings.Contains(raw, `"enabled":true`) {
 		t.Fatalf("valid receiver = HTTP %d %s, want 201 enabled by default", code, raw)
+	}
+
+	if code, raw := postgrestAs(t, token, http.MethodPost, "/alert_receivers",
+		receiverIn("default", newAlertName("ws"), map[string]any{"type": "webhook", "webhook": webhook(nil)})); code != http.StatusBadRequest ||
+		!strings.Contains(raw, `"code":"10360"`) {
+		t.Errorf("receiver with a workspace = HTTP %d %s, want 400 with code 10360", code, raw)
+	}
+
+	if code, raw := postgrestAs(t, token, http.MethodPost, "/alert_receivers",
+		receiver(name, map[string]any{"type": "webhook", "webhook": webhook(nil)})); code != http.StatusConflict {
+		t.Errorf("duplicate name = HTTP %d %s, want 409", code, raw)
+	}
+
+	if code, raw := postgrestAs(t, userTokenWithPermissions(t, "alert-recv-reader", []string{"alert_receiver:read"}),
+		http.MethodGet, "/alert_receivers?metadata->>name=eq."+name, ""); code != http.StatusOK || !strings.Contains(raw, name) {
+		t.Errorf("a global alert_receiver:read holder = HTTP %d %s, want the receiver", code, raw)
 	}
 
 	if code, raw := postgrestAs(t, userTokenWithPermissions(t, "alert-recv-none", []string{"alert:read"}),
