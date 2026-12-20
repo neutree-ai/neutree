@@ -35,7 +35,7 @@ func TestCleanupHistoryKeepsStaleAlerts(t *testing.T) {
 	}
 
 	assert.Equal(t, map[string]interface{}{
-		"cleanup_resolved_alerts":     "30 days",
+		"cleanup_resolved_alerts":     "365 days",
 		"cleanup_alert_notifications": "7 days",
 	}, got)
 }

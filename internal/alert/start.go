@@ -22,7 +22,7 @@ var cleanupJobs = []struct {
 	rpc       string
 	olderThan string
 }{
-	{rpc: "cleanup_resolved_alerts", olderThan: "30 days"},
+	{rpc: "cleanup_resolved_alerts", olderThan: "365 days"},
 	{rpc: "cleanup_alert_notifications", olderThan: "7 days"},
 }
 

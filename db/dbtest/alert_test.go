@@ -388,7 +388,7 @@ func TestAlertServiceRPCs_DeniedToUsers(t *testing.T) {
 		"mark_stale_alerts":           {"p_limit": 1},
 		"claim_alert_notifications":   {"p_limit": 1},
 		"complete_alert_notification": {"p_id": 0, "p_status": "delivered"},
-		"cleanup_resolved_alerts":     {"p_older_than": "30 days"},
+		"cleanup_resolved_alerts":     {"p_older_than": "365 days"},
 		"cleanup_alert_notifications": {"p_older_than": "7 days"},
 		"enqueue_alert_notifications": {"p_alert": map[string]any{}, "p_event": "firing"},
 	} {
@@ -537,22 +537,22 @@ func TestAlertCleanup_KeepsActiveAlerts(t *testing.T) {
 			INSERT INTO api.alerts (fingerprint, alertname, labels, state, starts_at, ends_at, last_received_at,
 				stale_at, resolved_at, source)
 			VALUES ($1, $2, jsonb_build_object('alertname', $2::text), $3,
-				now() - interval '90 days', now() - interval '60 days', now() - interval '60 days',
-				CASE WHEN $3 = 'stale' THEN now() - interval '60 days' END,
+				now() - interval '500 days', now() - interval '400 days', now() - interval '400 days',
+				CASE WHEN $3 = 'stale' THEN now() - interval '400 days' END,
 				CASE WHEN $3 = 'resolved' THEN now() - $4::interval END, 'core:test')`,
 			newFingerprint(t), name, state, resolvedAgo); err != nil {
 			t.Fatalf("seed %s alert: %v", state, err)
 		}
 	}
 
-	insert("resolved", "31 days")
-	insert("resolved", "1 day")
+	insert("resolved", "366 days")
+	insert("resolved", "364 days")
 	insert("stale", "0")
 	insert("firing", "0")
 
 	var deleted int
 	if err := NewTestStorage(t).CallDatabaseFunction("cleanup_resolved_alerts",
-		map[string]any{"p_older_than": "30 days", "p_batch_size": 1000}, &deleted); err != nil {
+		map[string]any{"p_older_than": "365 days", "p_batch_size": 1000}, &deleted); err != nil {
 		t.Fatalf("cleanup_resolved_alerts: %v", err)
 	}
 
