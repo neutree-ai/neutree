@@ -119,6 +119,31 @@ func TestBuildMessage(t *testing.T) {
 	assert.Contains(t, string(body), `"truncatedAlerts":0`)
 }
 
+func TestBuildMessageRendersReasonText(t *testing.T) {
+	n := testNotification(t, EventFiring)
+	n.Payload.Labels = map[string]string{"alertname": "EndpointUnavailable", "workspace": "default", "endpoint": "qwen"}
+	n.Payload.Annotations = map[string]string{"reason": ReasonProbeFailed, "failures": "3", "last_error": "HTTP 503: busy"}
+
+	msg := BuildMessage(n)
+	assert.Equal(t, "Endpoint default/qwen is unavailable", msg.Alerts[0].Annotations["summary"])
+	assert.Equal(t, "3 consecutive inference requests through the gateway failed. Last error: HTTP 503: busy",
+		msg.Alerts[0].Annotations["description"])
+	assert.Equal(t, ReasonProbeFailed, msg.Alerts[0].Annotations["reason"], "structured fields are kept")
+	assert.NotContains(t, n.Payload.Annotations, "summary", "the text is not written back")
+
+	n = testNotification(t, EventResolved)
+	n.Payload.Labels = map[string]string{"alertname": "GatewayUnreachable"}
+	n.Payload.Annotations = map[string]string{"reason": ReasonGatewayUnreachable}
+
+	msg = BuildMessage(n)
+	assert.Equal(t, "The inference gateway is unreachable", msg.Alerts[0].Annotations["summary"])
+	assert.NotContains(t, msg.Alerts[0].Annotations, "description", "a resolved alert has no failures to describe")
+
+	n = testNotification(t, EventFiring)
+	n.Payload.Annotations = map[string]string{"reason": "unknown"}
+	assert.Equal(t, map[string]string{"reason": "unknown"}, BuildMessage(n).Alerts[0].Annotations)
+}
+
 type receivedRequest struct {
 	header http.Header
 	body   []byte

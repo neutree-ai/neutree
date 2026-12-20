@@ -448,7 +448,7 @@ func TestAlertOutbox_DeliveryThroughService(t *testing.T) {
 
 	res, err := alert.Ingest(svc, []alert.PostableAlert{{
 		Labels:      map[string]string{"alertname": name, "workspace": "default", "endpoint": "qwen"},
-		Annotations: map[string]string{"summary": "down"},
+		Annotations: map[string]string{"reason": alert.ReasonProbeFailed, "failures": "3", "last_error": "HTTP 503"},
 	}}, "core:test")
 	if err != nil || res.Created != 1 {
 		t.Fatalf("Ingest = %+v, %v; want created 1", res, err)
@@ -531,8 +531,17 @@ func TestAlertOutbox_DeliveryThroughService(t *testing.T) {
 	}
 
 	if msg.Status != "firing" || len(msg.Alerts) != 1 || msg.Alerts[0].Labels["endpoint"] != "qwen" ||
-		msg.Alerts[0].Annotations["summary"] != "down" || msg.Alerts[0].StartsAt.IsZero() {
+		msg.Alerts[0].Annotations["summary"] != "Endpoint default/qwen is unavailable" || msg.Alerts[0].StartsAt.IsZero() {
 		t.Errorf("webhook message = %+v", msg)
+	}
+
+	var stored string
+	if err := db.QueryRow(`SELECT annotations::text FROM api.alerts WHERE alertname = $1`, name).Scan(&stored); err != nil {
+		t.Fatalf("read annotations: %v", err)
+	}
+
+	if strings.Contains(stored, "summary") {
+		t.Errorf("stored annotations = %s, want no rendered text", stored)
 	}
 }
 

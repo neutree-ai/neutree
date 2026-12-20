@@ -14,6 +14,16 @@ const (
 	LabelAlertName = "alertname"
 	// LabelWorkspace scopes an alert to a workspace; without it the alert is global.
 	LabelWorkspace = "workspace"
+	LabelEndpoint  = "endpoint"
+
+	// Built-in rules store no display text: their annotations hold only these
+	// structured fields, and the UI and the webhook render text from reason.
+	AnnotationReason    = "reason"
+	AnnotationFailures  = "failures"
+	AnnotationLastError = "last_error"
+
+	ReasonProbeFailed        = "probe_failed"
+	ReasonGatewayUnreachable = "gateway_unreachable"
 
 	ingestRPC = "ingest_alerts"
 )

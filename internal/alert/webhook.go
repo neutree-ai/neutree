@@ -99,10 +99,17 @@ func BuildMessage(n *Notification) *WebhookMessage {
 	// Alertmanager sends a zero endsAt for an open alert.
 	var endsAt time.Time
 
-	annotations := make(map[string]string, len(a.Annotations)+1)
+	labels := a.Labels
+	if labels == nil {
+		labels = map[string]string{}
+	}
+
+	annotations := make(map[string]string, len(a.Annotations)+3)
 	for k, v := range a.Annotations {
 		annotations[k] = v
 	}
+
+	addReasonText(annotations, labels)
 
 	switch n.Event {
 	case EventResolved:
@@ -112,11 +119,6 @@ func BuildMessage(n *Notification) *WebhookMessage {
 		annotations[StaleAnnotation] = fmt.Sprintf(
 			"No update was received before %s. The source may have stopped reporting, so the current state is unknown.",
 			a.EndsAt.UTC().Format(time.RFC3339))
-	}
-
-	labels := a.Labels
-	if labels == nil {
-		labels = map[string]string{}
 	}
 
 	wa := WebhookAlert{
@@ -140,6 +142,47 @@ func BuildMessage(n *Notification) *WebhookMessage {
 		CommonLabels:      wa.Labels,
 		CommonAnnotations: wa.Annotations,
 		Alerts:            []WebhookAlert{wa},
+	}
+}
+
+// reasonText renders English summary and description annotations from the
+// structured fields of a built-in rule's alert. The text exists only in the
+// outgoing message, for receivers that display annotations as they are.
+var reasonText = map[string]func(labels, annotations map[string]string) (summary, description string){
+	ReasonProbeFailed: func(l, a map[string]string) (string, string) {
+		return fmt.Sprintf("Endpoint %s/%s is unavailable", l[LabelWorkspace], l[LabelEndpoint]),
+			failureText(a, "consecutive inference requests through the gateway failed.")
+	},
+	ReasonGatewayUnreachable: func(_, a map[string]string) (string, string) {
+		return "The inference gateway is unreachable",
+			failureText(a, "consecutive gateway checks failed. Endpoint probes are paused until the gateway answers again.")
+	},
+}
+
+func failureText(a map[string]string, what string) string {
+	if a[AnnotationFailures] == "" {
+		return ""
+	}
+
+	return fmt.Sprintf("%s %s Last error: %s", a[AnnotationFailures], what, a[AnnotationLastError])
+}
+
+// addReasonText fills summary and description from reason unless the alert
+// already has them.
+func addReasonText(annotations, labels map[string]string) {
+	render, ok := reasonText[annotations[AnnotationReason]]
+	if !ok {
+		return
+	}
+
+	summary, description := render(labels, annotations)
+
+	if _, ok := annotations["summary"]; !ok {
+		annotations["summary"] = summary
+	}
+
+	if _, ok := annotations["description"]; !ok && description != "" {
+		annotations["description"] = description
 	}
 }
 

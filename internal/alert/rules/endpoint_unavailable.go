@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +26,7 @@ const (
 	AlertEndpointUnavailable = "EndpointUnavailable"
 	AlertGatewayUnreachable  = "GatewayUnreachable"
 
-	LabelEndpoint = "endpoint"
+	LabelEndpoint = alert.LabelEndpoint
 	LabelSeverity = "severity"
 
 	severityCritical = "critical"
@@ -77,10 +77,10 @@ func NewEndpointUnavailable(store EndpointProbeStorage, gatewayURL, probeKey str
 		probeTimeout: probeTimeout,
 		concurrency:  probeConcurrency,
 		tracker: newProbeTracker(probeFailureThreshold, func(s *probeState) alert.PostableAlert {
-			return endpointUnavailableAlert(s.workspace, s.name, s.lastErr)
+			return endpointUnavailableAlert(s.workspace, s.name, s)
 		}),
 		gateway: newProbeTracker(probeFailureThreshold, func(s *probeState) alert.PostableAlert {
-			return gatewayUnreachableAlert(s.lastErr)
+			return gatewayUnreachableAlert(s)
 		}),
 	}
 }
@@ -340,47 +340,47 @@ func (r *EndpointUnavailable) orphanAlerts(targets map[string]*probeTarget, now 
 			continue
 		}
 
-		alerts = append(alerts, alert.PostableAlert{Labels: labels, EndsAt: now})
+		alerts = append(alerts, alert.PostableAlert{
+			Labels:      labels,
+			Annotations: map[string]string{alert.AnnotationReason: alert.ReasonProbeFailed},
+			EndsAt:      now,
+		})
 	}
 
 	return alerts, nil
 }
 
-func endpointUnavailableAlert(workspace, name, errMsg string) alert.PostableAlert {
-	a := alert.PostableAlert{
+func endpointUnavailableAlert(workspace, name string, s *probeState) alert.PostableAlert {
+	return alert.PostableAlert{
 		Labels: map[string]string{
 			alert.LabelAlertName: AlertEndpointUnavailable,
 			alert.LabelWorkspace: workspace,
 			LabelEndpoint:        name,
 			LabelSeverity:        severityCritical,
 		},
-		Annotations: map[string]string{
-			"summary": fmt.Sprintf("Endpoint %s/%s is unavailable", workspace, name),
-		},
+		Annotations: probeAnnotations(alert.ReasonProbeFailed, s),
 	}
-
-	if errMsg != "" {
-		a.Annotations["description"] = fmt.Sprintf(
-			"%d consecutive inference requests through the gateway failed. Last error: %s", probeFailureThreshold, errMsg)
-	}
-
-	return a
 }
 
-func gatewayUnreachableAlert(errMsg string) alert.PostableAlert {
-	a := alert.PostableAlert{
+func gatewayUnreachableAlert(s *probeState) alert.PostableAlert {
+	return alert.PostableAlert{
 		Labels: map[string]string{
 			alert.LabelAlertName: AlertGatewayUnreachable,
 			LabelSeverity:        severityCritical,
 		},
-		Annotations: map[string]string{
-			"summary": "The inference gateway is unreachable",
-		},
+		Annotations: probeAnnotations(alert.ReasonGatewayUnreachable, s),
+	}
+}
+
+// probeAnnotations are the structured fields of a probe alert; a resolved
+// state (no failures) carries the reason only.
+func probeAnnotations(reason string, s *probeState) map[string]string {
+	annotations := map[string]string{alert.AnnotationReason: reason}
+
+	if s.failures > 0 {
+		annotations[alert.AnnotationFailures] = strconv.Itoa(s.failures)
+		annotations[alert.AnnotationLastError] = s.lastErr
 	}
 
-	if errMsg != "" {
-		a.Annotations["description"] = "Endpoint probes are paused until the gateway answers again. Last error: " + errMsg
-	}
-
-	return a
+	return annotations
 }

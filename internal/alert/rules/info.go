@@ -1,8 +1,6 @@
 package rules
 
 import (
-	"fmt"
-
 	"github.com/neutree-ai/neutree/internal/alert"
 )
 
@@ -14,27 +12,22 @@ func Builtin() []alert.RuleInfo {
 
 func endpointUnavailableInfo() alert.RuleInfo {
 	return alert.RuleInfo{
-		Name:   EndpointUnavailableRule,
-		Source: alert.SourcePrefix + EndpointUnavailableRule,
-		Description: "Sends a minimal inference request to every running endpoint through the gateway, " +
-			"the path users take. Runs only when neutree-core has a gateway to probe through.",
+		Name:            EndpointUnavailableRule,
 		IntervalSeconds: int64(probeInterval.Seconds()),
+		Params: map[string]int64{
+			"failure_threshold": probeFailureThreshold,
+			"timeout_seconds":   int64(probeTimeout.Seconds()),
+		},
 		Alerts: []alert.RuleAlertInfo{
 			{
 				AlertName: AlertEndpointUnavailable,
 				Severity:  severityCritical,
 				Labels:    []string{alert.LabelWorkspace, LabelEndpoint},
-				FireCondition: fmt.Sprintf("%d consecutive probes fail or take longer than %s.",
-					probeFailureThreshold, probeTimeout),
-				ResolveCondition: "One probe succeeds, or the endpoint is paused, scaled to zero or deleted.",
 			},
 			{
 				AlertName: AlertGatewayUnreachable,
 				Severity:  severityCritical,
 				Labels:    []string{},
-				FireCondition: fmt.Sprintf("%d consecutive gateway checks fail. Endpoint probes pause meanwhile.",
-					probeFailureThreshold),
-				ResolveCondition: "One gateway check succeeds.",
 			},
 		},
 	}

@@ -44,14 +44,15 @@ func RunRule(ctx context.Context, rpc RPCCaller, rule Rule) {
 	}, rule.Interval())
 }
 
-// RuleInfo describes a built-in rule for people reading the rule list.
+// RuleInfo identifies a built-in rule and its parameters. It carries no
+// display text; the UI renders it from i18n keys named after Name and AlertName.
 type RuleInfo struct {
-	Name        string `json:"name"`
-	Source      string `json:"source"`
-	Description string `json:"description"`
+	Name string `json:"name"`
 	// IntervalSeconds is how often the rule is evaluated.
-	IntervalSeconds int64           `json:"interval_seconds"`
-	Alerts          []RuleAlertInfo `json:"alerts"`
+	IntervalSeconds int64 `json:"interval_seconds"`
+	// Params are the values the UI's sentences use, e.g. failure_threshold.
+	Params map[string]int64 `json:"params"`
+	Alerts []RuleAlertInfo  `json:"alerts"`
 }
 
 // RuleAlertInfo describes one alertname a rule emits.
@@ -60,7 +61,5 @@ type RuleAlertInfo struct {
 	Severity  string `json:"severity"`
 	// Labels are the labels that tell one alert of this name from another;
 	// empty means there is at most one.
-	Labels           []string `json:"labels"`
-	FireCondition    string   `json:"fire_condition"`
-	ResolveCondition string   `json:"resolve_condition"`
+	Labels []string `json:"labels"`
 }

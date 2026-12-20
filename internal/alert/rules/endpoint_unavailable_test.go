@@ -278,7 +278,9 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 	assert.Equal(t, map[string]string{
 		"alertname": AlertEndpointUnavailable, "workspace": "default", "endpoint": "bad", "severity": "critical",
 	}, fired.Labels)
-	assert.Contains(t, fired.Annotations["description"], "HTTP 503: no healthy replica")
+	assert.Equal(t, map[string]string{
+		"reason": "probe_failed", "failures": "3", "last_error": "HTTP 503: no healthy replica",
+	}, fired.Annotations, "structured fields only, no display text")
 
 	// The gateway goes away: endpoint counts stop, the firing alert stays
 	// refreshed, and GatewayUnreachable fires after three rounds.
@@ -294,6 +296,10 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{AlertEndpointUnavailable + ":bad", AlertGatewayUnreachable + ":"}, keys(byName(alerts)))
 	assert.NotContains(t, byName(alerts)[AlertGatewayUnreachable+":"].Labels, alert.LabelWorkspace, "a global alert")
+	gwAnnotations := byName(alerts)[AlertGatewayUnreachable+":"].Annotations
+	assert.Equal(t, "gateway_unreachable", gwAnnotations["reason"])
+	assert.Equal(t, "3", gwAnnotations["failures"])
+	assert.NotEmpty(t, gwAnnotations["last_error"])
 
 	// Back: the gateway alert and the recovered endpoint resolve.
 	gw.setDown(false)
@@ -308,6 +314,8 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 	assert.Equal(t, now, got[AlertGatewayUnreachable+":"].EndsAt)
 	assert.Equal(t, now, got[AlertEndpointUnavailable+":bad"].EndsAt)
 	assert.Equal(t, fired.Labels, got[AlertEndpointUnavailable+":bad"].Labels, "same labels, same fingerprint")
+	assert.Equal(t, map[string]string{"reason": "probe_failed"}, got[AlertEndpointUnavailable+":bad"].Annotations)
+	assert.Equal(t, map[string]string{"reason": "gateway_unreachable"}, got[AlertGatewayUnreachable+":"].Annotations)
 }
 
 func keys(m map[string]alert.PostableAlert) []string {
@@ -346,6 +354,7 @@ func TestEndpointUnavailableResolvesOrphans(t *testing.T) {
 	require.Contains(t, got, AlertEndpointUnavailable+":deleted")
 	assert.Equal(t, orphanLabels, got[AlertEndpointUnavailable+":deleted"].Labels)
 	assert.Equal(t, now, got[AlertEndpointUnavailable+":deleted"].EndsAt)
+	assert.Equal(t, map[string]string{"reason": "probe_failed"}, got[AlertEndpointUnavailable+":deleted"].Annotations)
 
 	require.Len(t, store.queries, 1)
 	assert.Contains(t, store.queries[0], storage.Filter{Column: "source", Operator: "eq", Value: "core:endpoint-unavailable"})

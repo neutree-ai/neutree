@@ -23,7 +23,7 @@ func (r endpointRef) key() string {
 // fire, and keep firing on every further failure; a success resolves.
 type probeTracker struct {
 	threshold int
-	// alertOf renders a state's alert; an empty lastErr renders the resolved one.
+	// alertOf renders a state's alert; a state without failures renders the resolved one.
 	alertOf func(s *probeState) alert.PostableAlert
 	states  map[string]*probeState
 }

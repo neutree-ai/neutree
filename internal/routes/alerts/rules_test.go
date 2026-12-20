@@ -68,8 +68,8 @@ func TestListRules(t *testing.T) {
 
 	require.Len(t, got, 1)
 	assert.Equal(t, "endpoint-unavailable", got[0].Name)
-	assert.Equal(t, "core:endpoint-unavailable", got[0].Source)
 	assert.Equal(t, int64(60), got[0].IntervalSeconds)
+	assert.Equal(t, map[string]int64{"failure_threshold": 3, "timeout_seconds": 30}, got[0].Params)
 
 	names := []string{}
 	for _, a := range got[0].Alerts {
@@ -78,7 +78,26 @@ func TestListRules(t *testing.T) {
 	}
 
 	assert.Equal(t, []string{"EndpointUnavailable", "GatewayUnreachable"}, names)
-	assert.Contains(t, got[0].Alerts[0].FireCondition, "3 consecutive probes")
+	assert.Equal(t, []string{"workspace", "endpoint"}, got[0].Alerts[0].Labels)
+	assert.Equal(t, []string{}, got[0].Alerts[1].Labels)
+
+	// The contract the UI builds on: identifiers and parameters only.
+	var raw []map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+	assert.ElementsMatch(t, []string{"name", "interval_seconds", "params", "alerts"}, mapKeys(raw[0]))
+
+	for _, a := range raw[0]["alerts"].([]any) {
+		assert.ElementsMatch(t, []string{"alertname", "severity", "labels"}, mapKeys(a.(map[string]any)))
+	}
+}
+
+func mapKeys(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+
+	return out
 }
 
 func TestListRulesRequiresAuth(t *testing.T) {
