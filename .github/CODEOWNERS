@@ -200,59 +200,59 @@
 /db/migrations/153_* @Yuyz0112 @ZeroLiu2018
 
 # operations: Operations: API key lifecycle, limits and quota policies, usage, billing
-/api/v1/api_key_*.go @Yuyz0112 @ZeroLiu2018
-/api/v1/group_policy_types*.go @Yuyz0112 @ZeroLiu2018
-/controllers/api_key_controller*.go @Yuyz0112 @ZeroLiu2018
-/internal/routes/proxies/api_key_*.go @Yuyz0112 @ZeroLiu2018
-/db/dbtest/api_key_*_test.go @Yuyz0112 @ZeroLiu2018
-/db/dbtest/group_policy_test.go @Yuyz0112 @ZeroLiu2018
-/db/dbtest/group_token_pool_test.go @Yuyz0112 @ZeroLiu2018
-/db/dbtest/subject_policy_test.go @Yuyz0112 @ZeroLiu2018
-/pkg/billing/ @Yuyz0112 @ZeroLiu2018
-/cmd/neutree-cli/app/cmd/export/ @Yuyz0112 @ZeroLiu2018
-/pkg/client/usage*.go @Yuyz0112 @ZeroLiu2018
-/db/dbtest/billing_*_test.go @Yuyz0112 @ZeroLiu2018
-/db/dbtest/group_daily_usage_test.go @Yuyz0112 @ZeroLiu2018
-/db/dbtest/record_api_usage_*_test.go @Yuyz0112 @ZeroLiu2018
-/db/dbtest/sync_api_key_usage_test.go @Yuyz0112 @ZeroLiu2018
-/db/dbtest/usage_*_test.go @Yuyz0112 @ZeroLiu2018
-/internal/routes/billing/ @Yuyz0112 @ZeroLiu2018
-/pkg/client/cost*.go @Yuyz0112 @ZeroLiu2018
-/pkg/costcsv/ @Yuyz0112 @ZeroLiu2018
-/db/migrations/012_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/018_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/046_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/054_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/062_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/063_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/064_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/065_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/066_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/070_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/071_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/078_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/079_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/092_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/096_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/099_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/113_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/133_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/136_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/137_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/138_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/141_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/142_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/143_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/144_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/146_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/147_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/148_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/149_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/150_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/151_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/152_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/154_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/155_* @Yuyz0112 @ZeroLiu2018
+/api/v1/api_key_*.go @Yuyz0112
+/api/v1/group_policy_types*.go @Yuyz0112
+/controllers/api_key_controller*.go @Yuyz0112
+/internal/routes/proxies/api_key_*.go @Yuyz0112
+/db/dbtest/api_key_*_test.go @Yuyz0112
+/db/dbtest/group_policy_test.go @Yuyz0112
+/db/dbtest/group_token_pool_test.go @Yuyz0112
+/db/dbtest/subject_policy_test.go @Yuyz0112
+/pkg/billing/ @Yuyz0112
+/cmd/neutree-cli/app/cmd/export/ @Yuyz0112
+/pkg/client/usage*.go @Yuyz0112
+/db/dbtest/billing_*_test.go @Yuyz0112
+/db/dbtest/group_daily_usage_test.go @Yuyz0112
+/db/dbtest/record_api_usage_*_test.go @Yuyz0112
+/db/dbtest/sync_api_key_usage_test.go @Yuyz0112
+/db/dbtest/usage_*_test.go @Yuyz0112
+/internal/routes/billing/ @Yuyz0112
+/pkg/client/cost*.go @Yuyz0112
+/pkg/costcsv/ @Yuyz0112
+/db/migrations/012_* @Yuyz0112
+/db/migrations/018_* @Yuyz0112
+/db/migrations/046_* @Yuyz0112
+/db/migrations/054_* @Yuyz0112
+/db/migrations/062_* @Yuyz0112
+/db/migrations/063_* @Yuyz0112
+/db/migrations/064_* @Yuyz0112
+/db/migrations/065_* @Yuyz0112
+/db/migrations/066_* @Yuyz0112
+/db/migrations/070_* @Yuyz0112
+/db/migrations/071_* @Yuyz0112
+/db/migrations/078_* @Yuyz0112
+/db/migrations/079_* @Yuyz0112
+/db/migrations/092_* @Yuyz0112
+/db/migrations/096_* @Yuyz0112
+/db/migrations/099_* @Yuyz0112
+/db/migrations/113_* @Yuyz0112
+/db/migrations/133_* @Yuyz0112
+/db/migrations/136_* @Yuyz0112
+/db/migrations/137_* @Yuyz0112
+/db/migrations/138_* @Yuyz0112
+/db/migrations/141_* @Yuyz0112
+/db/migrations/142_* @Yuyz0112
+/db/migrations/143_* @Yuyz0112
+/db/migrations/144_* @Yuyz0112
+/db/migrations/146_* @Yuyz0112
+/db/migrations/147_* @Yuyz0112
+/db/migrations/148_* @Yuyz0112
+/db/migrations/149_* @Yuyz0112
+/db/migrations/150_* @Yuyz0112
+/db/migrations/151_* @Yuyz0112
+/db/migrations/152_* @Yuyz0112
+/db/migrations/154_* @Yuyz0112
+/db/migrations/155_* @Yuyz0112
 
 # identity: Identity and tenancy: users, workspaces, roles, identity sources, org units, service accounts
 /api/v1/role_*.go @Yuyz0112
@@ -411,21 +411,21 @@
 /db/migrations/126_* @Yuyz0112
 
 # fw-apiserver: API server skeleton: startup, router, middleware, generic proxies, storage client
-/cmd/neutree-api/ @Yuyz0112 @Levi080513
-/internal/routes/router.go @Yuyz0112 @Levi080513
-/internal/middleware/ @Yuyz0112 @Levi080513
-/internal/routes/credentials/ @Yuyz0112 @Levi080513
-/internal/routes/proxies/proxies*.go @Yuyz0112 @Levi080513
-/internal/routes/proxies/resource_proxy*.go @Yuyz0112 @Levi080513
-/internal/routes/proxies/postgrest_errors*.go @Yuyz0112 @Levi080513
-/internal/routes/proxies/caller_lookup*.go @Yuyz0112 @Levi080513
-/internal/routes/proxies/caller_visibility_test.go @Yuyz0112 @Levi080513
-/internal/routes/proxies/sensitive_query*.go @Yuyz0112 @Levi080513
-/internal/routes/proxies/validation_error*.go @Yuyz0112 @Levi080513
-/internal/routes/proxies/path_escaping_test.go @Yuyz0112 @Levi080513
-/pkg/storage/ @Yuyz0112 @Levi080513
-/internal/utils/request/ @Yuyz0112 @Levi080513
-/pkg/callerlookup/ @Yuyz0112 @Levi080513
+/cmd/neutree-api/ @Levi080513 @Yuyz0112
+/internal/routes/router.go @Levi080513 @Yuyz0112
+/internal/middleware/ @Levi080513 @Yuyz0112
+/internal/routes/credentials/ @Levi080513 @Yuyz0112
+/internal/routes/proxies/proxies*.go @Levi080513 @Yuyz0112
+/internal/routes/proxies/resource_proxy*.go @Levi080513 @Yuyz0112
+/internal/routes/proxies/postgrest_errors*.go @Levi080513 @Yuyz0112
+/internal/routes/proxies/caller_lookup*.go @Levi080513 @Yuyz0112
+/internal/routes/proxies/caller_visibility_test.go @Levi080513 @Yuyz0112
+/internal/routes/proxies/sensitive_query*.go @Levi080513 @Yuyz0112
+/internal/routes/proxies/validation_error*.go @Levi080513 @Yuyz0112
+/internal/routes/proxies/path_escaping_test.go @Levi080513 @Yuyz0112
+/pkg/storage/ @Levi080513 @Yuyz0112
+/internal/utils/request/ @Levi080513 @Yuyz0112
+/pkg/callerlookup/ @Levi080513 @Yuyz0112
 
 # fw-controller: Controller skeleton: core startup, base controller, scheduling, scheme
 /cmd/neutree-core/ @Levi080513
@@ -484,37 +484,37 @@
 /tests/e2e/mock_upstream.go @Levi080513 @Yuyz0112 @ZeroLiu2018
 
 # fw-repo: Repository: build, CI, lint, dependencies, contributor docs, shared utilities, ownership rules
-/Makefile @Levi080513 @Yuyz0112
-/go.mod @Levi080513 @Yuyz0112
-/requirements.txt @Levi080513 @Yuyz0112
-/vendir.yml @Levi080513 @Yuyz0112
-/vendir.lock.yml @Levi080513 @Yuyz0112
-/.golangci.yaml @Levi080513 @Yuyz0112
-/.gitignore @Levi080513 @Yuyz0112
-/.dockerignore @Levi080513 @Yuyz0112
-/.githooks/ @Levi080513 @Yuyz0112
-/.dewhale/ @Levi080513 @Yuyz0112
-/.github/pull_request_template.md @Levi080513 @Yuyz0112
-/.github/workflows/ci.yaml @Levi080513 @Yuyz0112
-/.github/workflows/ownership-comment.yaml @Levi080513 @Yuyz0112
-/.github/workflows/dewhale-issue-trigger.yaml @Levi080513 @Yuyz0112
-/CLAUDE.md @Levi080513 @Yuyz0112
-/README.md @Levi080513 @Yuyz0112
-/contributing/ @Levi080513 @Yuyz0112
-/docs/architecture.md @Levi080513 @Yuyz0112
-/scripts/check-boundaries.sh @Levi080513 @Yuyz0112
-/scripts/codeowner/ @Levi080513 @Yuyz0112
-/.github/ownership.toml @Levi080513 @Yuyz0112
-/.github/CODEOWNERS @Levi080513 @Yuyz0112
-/internal/util/.mockery.yaml @Levi080513 @Yuyz0112
-/internal/util/deep_copy*.go @Levi080513 @Yuyz0112
-/internal/util/hash*.go @Levi080513 @Yuyz0112
-/internal/util/http_client*.go @Levi080513 @Yuyz0112
-/internal/util/json*.go @Levi080513 @Yuyz0112
-/internal/util/time*.go @Levi080513 @Yuyz0112
-/internal/util/url*.go @Levi080513 @Yuyz0112
-/internal/util/render*.go @Levi080513 @Yuyz0112
-/internal/util/namespace*.go @Levi080513 @Yuyz0112
-/internal/semver/ @Levi080513 @Yuyz0112
-/internal/version/ @Levi080513 @Yuyz0112
-/pkg/util/ @Levi080513 @Yuyz0112
+/Makefile @Levi080513 @Yuyz0112 @ZeroLiu2018
+/go.mod @Levi080513 @Yuyz0112 @ZeroLiu2018
+/requirements.txt @Levi080513 @Yuyz0112 @ZeroLiu2018
+/vendir.yml @Levi080513 @Yuyz0112 @ZeroLiu2018
+/vendir.lock.yml @Levi080513 @Yuyz0112 @ZeroLiu2018
+/.golangci.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
+/.gitignore @Levi080513 @Yuyz0112 @ZeroLiu2018
+/.dockerignore @Levi080513 @Yuyz0112 @ZeroLiu2018
+/.githooks/ @Levi080513 @Yuyz0112 @ZeroLiu2018
+/.dewhale/ @Levi080513 @Yuyz0112 @ZeroLiu2018
+/.github/pull_request_template.md @Levi080513 @Yuyz0112 @ZeroLiu2018
+/.github/workflows/ci.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
+/.github/workflows/ownership-comment.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
+/.github/workflows/dewhale-issue-trigger.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
+/CLAUDE.md @Levi080513 @Yuyz0112 @ZeroLiu2018
+/README.md @Levi080513 @Yuyz0112 @ZeroLiu2018
+/contributing/ @Levi080513 @Yuyz0112 @ZeroLiu2018
+/docs/architecture.md @Levi080513 @Yuyz0112 @ZeroLiu2018
+/scripts/check-boundaries.sh @Levi080513 @Yuyz0112 @ZeroLiu2018
+/scripts/codeowner/ @Levi080513 @Yuyz0112 @ZeroLiu2018
+/.github/ownership.toml @Levi080513 @Yuyz0112 @ZeroLiu2018
+/.github/CODEOWNERS @Levi080513 @Yuyz0112 @ZeroLiu2018
+/internal/util/.mockery.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
+/internal/util/deep_copy*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
+/internal/util/hash*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
+/internal/util/http_client*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
+/internal/util/json*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
+/internal/util/time*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
+/internal/util/url*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
+/internal/util/render*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
+/internal/util/namespace*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
+/internal/semver/ @Levi080513 @Yuyz0112 @ZeroLiu2018
+/internal/version/ @Levi080513 @Yuyz0112 @ZeroLiu2018
+/pkg/util/ @Levi080513 @Yuyz0112 @ZeroLiu2018

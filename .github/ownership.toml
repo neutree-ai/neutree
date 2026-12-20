@@ -80,7 +80,7 @@ paths = [
 id = "fw-apiserver"
 kind = "framework"
 title = "API server skeleton: startup, router, middleware, generic proxies, storage client"
-owners = ["Yuyz0112", "Levi080513"]
+owners = ["Levi080513", "Yuyz0112"]
 paths = [
   "cmd/neutree-api/",
   "internal/routes/router.go",
@@ -189,7 +189,7 @@ paths = [
 id = "fw-repo"
 kind = "framework"
 title = "Repository: build, CI, lint, dependencies, contributor docs, shared utilities, ownership rules"
-owners = ["Levi080513", "Yuyz0112"]
+owners = ["Levi080513", "Yuyz0112", "ZeroLiu2018"]
 paths = [
   "Makefile",
   "go.mod",
@@ -385,7 +385,7 @@ paths = [
 id = "operations"
 kind = "domain"
 title = "Operations: API key lifecycle, limits and quota policies, usage, billing"
-owners = ["Yuyz0112", "ZeroLiu2018"]
+owners = ["Yuyz0112"]
 migrations = [
   12, 18, 46, 54, 62, 63, 64, 65, 66, 70, 71, 78, 79, 92, 96, 99, 113, 133, 136, 137,
   138, 141, 142, 143, 144, 146, 147, 148, 149, 150, 151, 152, 154, 155,
