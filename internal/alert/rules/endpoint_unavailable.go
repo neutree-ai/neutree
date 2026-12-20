@@ -33,11 +33,14 @@ const (
 
 	probeInterval = time.Minute
 	probeTimeout  = 30 * time.Second
+	// recheckInterval is the wait, after a failed probe ends, before the same
+	// target is probed again within the round, until it succeeds or fires.
+	recheckInterval = 15 * time.Second
 	// probeFailureThreshold consecutive failed probes fire the alert; one
 	// success resolves it.
 	probeFailureThreshold = 3
-	// probeConcurrency bounds parallel probes; up to this many hung endpoints
-	// are all probed within one round.
+	// probeConcurrency bounds parallel probes, rechecks included; up to this
+	// many hung endpoints are all probed within one round.
 	probeConcurrency    = 32
 	probeErrorBodyLimit = 256
 )
@@ -61,23 +64,28 @@ type EndpointUnavailable struct {
 
 	client       *http.Client
 	now          func() time.Time
+	after        func(time.Duration) <-chan time.Time
 	probeTimeout time.Duration
-	concurrency  int
-	tracker      *probeTracker
-	gateway      *probeTracker
+	// recheckInterval of zero turns rechecks off.
+	recheckInterval time.Duration
+	concurrency     int
+	tracker         *probeTracker
+	gateway         *probeTracker
 }
 
 func NewEndpointUnavailable(store EndpointProbeStorage, gatewayURL, probeKey string) *EndpointUnavailable {
 	return &EndpointUnavailable{
-		storage:      store,
-		gatewayURL:   strings.TrimRight(gatewayURL, "/"),
-		probeKey:     probeKey,
-		client:       &http.Client{Timeout: probeTimeout},
-		now:          time.Now,
-		probeTimeout: probeTimeout,
-		concurrency:  probeConcurrency,
-		tracker:      newProbeTracker(probeFailureThreshold, endpointUnavailableAlert),
-		gateway:      newProbeTracker(probeFailureThreshold, gatewayUnreachableAlert),
+		storage:         store,
+		gatewayURL:      strings.TrimRight(gatewayURL, "/"),
+		probeKey:        probeKey,
+		client:          &http.Client{Timeout: probeTimeout},
+		now:             time.Now,
+		after:           time.After,
+		probeTimeout:    probeTimeout,
+		recheckInterval: recheckInterval,
+		concurrency:     probeConcurrency,
+		tracker:         newProbeTracker(probeFailureThreshold, endpointUnavailableAlert),
+		gateway:         newProbeTracker(probeFailureThreshold, gatewayUnreachableAlert),
 	}
 }
 
@@ -96,27 +104,21 @@ type probeTarget struct {
 	body []byte
 }
 
-func (r *EndpointUnavailable) Evaluate(ctx context.Context) ([]alert.PostableAlert, error) {
-	now := r.now()
-
-	if err := r.checkGateway(ctx); err != nil {
-		// Keep what was already firing open; the gateway outage says nothing new about it.
-		alerts := r.tracker.refreshFiring(nil)
-		if a := r.gateway.observe(endpointRef{}, err.Error(), now); a != nil {
-			alerts = append([]alert.PostableAlert{*a}, alerts...)
-		}
-
-		return alerts, nil
+func (r *EndpointUnavailable) Evaluate(ctx context.Context, report func([]alert.PostableAlert)) error {
+	gatewayAlert, up := r.awaitGateway(ctx, report)
+	if !up {
+		return nil
 	}
 
 	var alerts []alert.PostableAlert
-	if a := r.gateway.observe(endpointRef{}, "", now); a != nil {
-		alerts = append(alerts, *a)
+	if gatewayAlert != nil {
+		alerts = append(alerts, *gatewayAlert)
 	}
 
 	endpoints, err := r.storage.ListEndpoint(storage.ListOption{})
 	if err != nil {
-		return alerts, errors.Wrap(err, "failed to list endpoints")
+		report(alerts)
+		return errors.Wrap(err, "failed to list endpoints")
 	}
 
 	targets := make(map[string]*probeTarget)
@@ -129,24 +131,71 @@ func (r *EndpointUnavailable) Evaluate(ctx context.Context) ([]alert.PostableAle
 
 	r.tracker.retain(maps.Keys(targets))
 
-	results := r.probeAll(ctx, targets)
+	r.probeAll(ctx, targets, func(firstPass []alert.PostableAlert) []alert.PostableAlert {
+		// Close alerts of endpoints no longer probed, including those raised before a leader change.
+		orphans, orphanErr := r.orphanAlerts(targets, r.now())
+		err = orphanErr
 
-	// A target left unprobed this round keeps its count; a firing one stays refreshed.
-	alerts = append(alerts, r.tracker.refreshFiring(results)...)
+		return append(append(alerts, firstPass...), orphans...)
+	}, report)
 
-	for key, errMsg := range results {
-		if a := r.tracker.observe(targets[key].endpointRef, errMsg, now); a != nil {
+	return err
+}
+
+// awaitGateway checks the gateway, and after a failure rechecks it until it
+// answers or GatewayUnreachable fires. It returns the gateway alert to report
+// with the round's results, and whether the endpoints can be probed.
+func (r *EndpointUnavailable) awaitGateway(ctx context.Context, report func([]alert.PostableAlert)) (*alert.PostableAlert, bool) {
+	refreshed := false
+
+	for {
+		err := r.checkGateway(ctx)
+
+		if ctx.Err() != nil {
+			// The round ended; a cut-short check counts for nothing.
+			if !refreshed {
+				report(r.tracker.refreshFiring(nil))
+			}
+
+			return nil, false
+		}
+
+		if err == nil {
+			return r.gateway.observe(endpointRef{}, "", r.now()), true
+		}
+
+		var alerts []alert.PostableAlert
+		if a := r.gateway.observe(endpointRef{}, err.Error(), r.now()); a != nil {
 			alerts = append(alerts, *a)
 		}
+
+		// Keep what was already firing open; the gateway outage says nothing new about it.
+		if !refreshed {
+			alerts = append(alerts, r.tracker.refreshFiring(nil)...)
+			refreshed = true
+		}
+
+		report(alerts)
+
+		if r.gateway.isFiring(endpointRef{}) || !r.wait(ctx) {
+			return nil, false
+		}
+	}
+}
+
+// wait sleeps for the recheck interval and reports whether a recheck should
+// follow: false when rechecks are off or the round ended.
+func (r *EndpointUnavailable) wait(ctx context.Context) bool {
+	if r.recheckInterval <= 0 {
+		return false
 	}
 
-	// Close alerts of endpoints no longer probed, including those raised before a leader change.
-	orphans, err := r.orphanAlerts(targets, now)
-	if err != nil {
-		return alerts, err
+	select {
+	case <-ctx.Done():
+		return false
+	case <-r.after(r.recheckInterval):
+		return true
 	}
-
-	return append(alerts, orphans...), nil
 }
 
 // targetOf returns the probe of an endpoint that has been Running (ServiceURL is set), or nil. It stays a
@@ -211,54 +260,107 @@ func probeRequest(task, model string) (path string, body []byte, ok bool) {
 	return path, body, true
 }
 
-// probeAll probes targets with r.concurrency workers; the result maps each
-// probed key to "" or the failure. A probe without its full timeout left before
-// ctx's deadline is skipped and one cut short by ctx is dropped, so the end of
-// a round never counts as a failure.
-func (r *EndpointUnavailable) probeAll(ctx context.Context, targets map[string]*probeTarget) map[string]string {
-	results := make(map[string]string, len(targets))
-
+// probeAll probes every target once and rechecks the failed ones. Once every
+// first probe is done it reports finish(the first probes' alerts plus refreshes
+// of firing targets left unprobed). A recheck follows recheckInterval after a
+// failed probe of a target that is not firing, until the target succeeds or
+// fires, and its alert is reported at once. At most r.concurrency probes run at
+// a time. A first probe without its full timeout left before ctx's deadline is
+// skipped, and any probe cut short by ctx is dropped, so the end of a round
+// never counts as a failure.
+func (r *EndpointUnavailable) probeAll(ctx context.Context, targets map[string]*probeTarget,
+	finish func([]alert.PostableAlert) []alert.PostableAlert, report func([]alert.PostableAlert)) {
 	var (
-		mu    sync.Mutex
-		wg    sync.WaitGroup
-		queue = make(chan *probeTarget)
+		mu        sync.Mutex
+		firstPass = make(map[string]string, len(targets))
+		alerts    []alert.PostableAlert
+		first     sync.WaitGroup
+		all       sync.WaitGroup
+		slots     = make(chan struct{}, max(r.concurrency, 1))
 	)
 
-	for range min(r.concurrency, len(targets)) {
-		wg.Add(1)
+	// probeOnce returns the probe's error message and whether it counts.
+	probeOnce := func(t *probeTarget, recheck bool) (string, bool) {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return "", false
+		}
+
+		defer func() { <-slots }()
+
+		if deadline, ok := ctx.Deadline(); ok && !recheck && time.Until(deadline) < r.probeTimeout {
+			return "", false
+		}
+
+		errMsg := ""
+		if err := r.probe(ctx, t); err != nil {
+			errMsg = err.Error()
+		}
+
+		return errMsg, ctx.Err() == nil
+	}
+
+	for _, t := range targets {
+		first.Add(1)
+		all.Add(1)
 
 		go func() {
-			defer wg.Done()
+			defer all.Done()
 
-			for t := range queue {
-				if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < r.probeTimeout {
-					continue
+			firstDone := false
+			doneFirst := func() {
+				if !firstDone {
+					firstDone = true
+
+					first.Done()
 				}
+			}
 
-				errMsg := ""
-				if err := r.probe(ctx, t); err != nil {
-					errMsg = err.Error()
-				}
+			defer doneFirst()
 
-				if ctx.Err() != nil {
-					continue
+			for recheck := false; ; recheck = true {
+				errMsg, ok := probeOnce(t, recheck)
+				if !ok {
+					return
 				}
 
 				mu.Lock()
-				results[t.key()] = errMsg
+				a := r.tracker.observe(t.endpointRef, errMsg, r.now())
+				again := errMsg != "" && !r.tracker.isFiring(t.endpointRef)
+
+				if !recheck {
+					firstPass[t.key()] = errMsg
+
+					if a != nil {
+						alerts = append(alerts, *a)
+					}
+				}
 				mu.Unlock()
+
+				if recheck && a != nil {
+					report([]alert.PostableAlert{*a})
+				}
+
+				doneFirst()
+
+				if !again || !r.wait(ctx) {
+					return
+				}
 			}
 		}()
 	}
 
-	for _, t := range targets {
-		queue <- t
-	}
+	first.Wait()
 
-	close(queue)
-	wg.Wait()
+	mu.Lock()
+	// A target left unprobed this round keeps its count; a firing one stays refreshed.
+	batch := append(r.tracker.refreshFiring(firstPass), alerts...)
+	mu.Unlock()
 
-	return results
+	report(finish(batch))
+
+	all.Wait()
 }
 
 func (r *EndpointUnavailable) probe(ctx context.Context, t *probeTarget) error {

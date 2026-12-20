@@ -2,6 +2,7 @@ package alert
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -14,7 +15,10 @@ import (
 type Rule interface {
 	Name() string
 	Interval() time.Duration
-	Evaluate(ctx context.Context) ([]PostableAlert, error)
+	// Evaluate runs one round and passes alerts to report as soon as it has
+	// them, possibly several times, so a recheck inside the round is not held
+	// back until the round ends. report is safe for concurrent use.
+	Evaluate(ctx context.Context, report func([]PostableAlert)) error
 }
 
 // SourcePrefix marks alerts written by a rule; the source is SourcePrefix + Name().
@@ -29,17 +33,23 @@ func RunRule(ctx context.Context, rpc RPCCaller, rule Rule) {
 		ctx, cancel := context.WithTimeout(ctx, rule.Interval())
 		defer cancel()
 
-		alerts, err := rule.Evaluate(ctx)
-		if err != nil {
+		var mu sync.Mutex
+
+		report := func(alerts []PostableAlert) {
+			if len(alerts) == 0 {
+				return
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			if _, err := Ingest(rpc, alerts, SourcePrefix+rule.Name()); err != nil {
+				klog.Errorf("Failed to record the alerts of rule %s: %v", rule.Name(), err)
+			}
+		}
+
+		if err := rule.Evaluate(ctx, report); err != nil {
 			klog.Errorf("Alert rule %s failed: %v", rule.Name(), err)
-		}
-
-		if len(alerts) == 0 {
-			return
-		}
-
-		if _, err := Ingest(rpc, alerts, SourcePrefix+rule.Name()); err != nil {
-			klog.Errorf("Failed to record the alerts of rule %s: %v", rule.Name(), err)
 		}
 	}, rule.Interval())
 }

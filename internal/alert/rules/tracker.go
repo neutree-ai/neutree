@@ -77,6 +77,11 @@ func (t *probeTracker) observe(ref endpointRef, errMsg string, now time.Time) *a
 	return &a
 }
 
+func (t *probeTracker) isFiring(ref endpointRef) bool {
+	s, ok := t.states[ref.key()]
+	return ok && s.firing
+}
+
 // refreshFiring returns the firing alerts of every key not in probed, in key order.
 func (t *probeTracker) refreshFiring(probed map[string]string) []alert.PostableAlert {
 	var alerts []alert.PostableAlert

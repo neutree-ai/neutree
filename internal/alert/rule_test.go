@@ -24,7 +24,7 @@ type timedRule struct {
 func (r *timedRule) Name() string            { return "timed" }
 func (r *timedRule) Interval() time.Duration { return r.interval }
 
-func (r *timedRule) Evaluate(ctx context.Context) ([]PostableAlert, error) {
+func (r *timedRule) Evaluate(ctx context.Context, _ func([]PostableAlert)) error {
 	if atomic.AddInt32(&r.running, 1) > 1 {
 		r.overlap = true
 	}
@@ -42,7 +42,7 @@ func (r *timedRule) Evaluate(ctx context.Context) ([]PostableAlert, error) {
 
 	time.Sleep(r.work)
 
-	return nil, nil
+	return nil
 }
 
 // Rounds start every interval however long a round takes, never overlap, and

@@ -69,7 +69,7 @@ func TestListRules(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, "endpoint-unavailable", got[0].Name)
 	assert.Equal(t, int64(60), got[0].IntervalSeconds)
-	assert.Equal(t, map[string]int64{"failure_threshold": 3, "timeout_seconds": 30}, got[0].Params)
+	assert.Equal(t, map[string]int64{"failure_threshold": 3, "timeout_seconds": 30, "recheck_interval_seconds": 15}, got[0].Params)
 
 	names := []string{}
 	for _, a := range got[0].Alerts {

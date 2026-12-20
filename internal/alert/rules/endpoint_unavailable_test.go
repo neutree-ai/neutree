@@ -68,6 +68,22 @@ func TestProbeTracker(t *testing.T) {
 
 func intPtr(i int) *int { return &i }
 
+// evaluate runs one round and returns everything it reported.
+func evaluate(rule *EndpointUnavailable, ctx context.Context) ([]alert.PostableAlert, error) { //nolint:revive
+	var (
+		mu     sync.Mutex
+		alerts []alert.PostableAlert
+	)
+
+	err := rule.Evaluate(ctx, func(a []alert.PostableAlert) {
+		mu.Lock()
+		alerts = append(alerts, a...)
+		mu.Unlock()
+	})
+
+	return alerts, err
+}
+
 func endpoint(name, task string, mutate func(*v1.Endpoint)) v1.Endpoint {
 	ep := v1.Endpoint{
 		Metadata: &v1.Metadata{Name: name, Workspace: "default"},
@@ -239,13 +255,14 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 
 	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
 	rule := NewEndpointUnavailable(store, srv.URL+"/", "probe-key")
+	rule.recheckInterval = 0
 	rule.now = func() time.Time { return now }
 
 	ctx := context.Background()
 	gw.status["bad"] = http.StatusServiceUnavailable
 
 	// Round 1: everything is unknown; successes resolve leftovers.
-	alerts, err := rule.Evaluate(ctx)
+	alerts, err := evaluate(rule, ctx)
 	require.NoError(t, err)
 	got := byName(alerts)
 	assert.Len(t, got, 2)
@@ -265,11 +282,11 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 	}
 
 	// Rounds 2 and 3: the third consecutive failure fires.
-	alerts, err = rule.Evaluate(ctx)
+	alerts, err = evaluate(rule, ctx)
 	require.NoError(t, err)
 	assert.Empty(t, alerts)
 
-	alerts, err = rule.Evaluate(ctx)
+	alerts, err = evaluate(rule, ctx)
 	require.NoError(t, err)
 	require.Len(t, alerts, 1)
 
@@ -287,12 +304,12 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 	gw.setDown(true)
 
 	for i := 0; i < 2; i++ {
-		alerts, err = rule.Evaluate(ctx)
+		alerts, err = evaluate(rule, ctx)
 		require.NoError(t, err)
 		assert.Equal(t, []string{AlertEndpointUnavailable + ":bad"}, keys(byName(alerts)))
 	}
 
-	alerts, err = rule.Evaluate(ctx)
+	alerts, err = evaluate(rule, ctx)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{AlertEndpointUnavailable + ":bad", AlertGatewayUnreachable + ":"}, keys(byName(alerts)))
 	assert.NotContains(t, byName(alerts)[AlertGatewayUnreachable+":"].Labels, alert.LabelWorkspace, "a global alert")
@@ -307,7 +324,7 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 	delete(gw.status, "bad")
 	gw.mu.Unlock()
 
-	alerts, err = rule.Evaluate(ctx)
+	alerts, err = evaluate(rule, ctx)
 	require.NoError(t, err)
 	got = byName(alerts)
 	assert.ElementsMatch(t, []string{AlertEndpointUnavailable + ":bad", AlertGatewayUnreachable + ":"}, keys(got))
@@ -344,10 +361,11 @@ func TestEndpointUnavailableResolvesOrphans(t *testing.T) {
 	}
 
 	rule := NewEndpointUnavailable(store, srv.URL, "")
+	rule.recheckInterval = 0
 	now := time.Now()
 	rule.now = func() time.Time { return now }
 
-	alerts, err := rule.Evaluate(context.Background())
+	alerts, err := evaluate(rule, context.Background())
 	require.NoError(t, err)
 
 	got := byName(alerts)
@@ -370,13 +388,14 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("bad", v1.TextGenerationModelTask, nil)}}
 	rule := NewEndpointUnavailable(store, srv.URL, "")
+	rule.recheckInterval = 0
 	ctx := context.Background()
 
 	var alerts []alert.PostableAlert
 
 	for i := 0; i < probeFailureThreshold; i++ {
 		var err error
-		alerts, err = rule.Evaluate(ctx)
+		alerts, err = evaluate(rule, ctx)
 		require.NoError(t, err)
 	}
 
@@ -387,7 +406,7 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 	store.openAlerts = firing
 	store.endpoints[0].Status.Phase = v1.EndpointPhaseDEPLOYING
 
-	alerts, err := rule.Evaluate(ctx)
+	alerts, err := evaluate(rule, ctx)
 	require.NoError(t, err)
 	require.Len(t, alerts, 1)
 	assert.True(t, alerts[0].EndsAt.IsZero(), "still firing, not resolved as an orphan")
@@ -396,7 +415,7 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 	delete(gw.status, "bad")
 	gw.mu.Unlock()
 
-	alerts, err = rule.Evaluate(ctx)
+	alerts, err = evaluate(rule, ctx)
 	require.NoError(t, err)
 	require.Len(t, alerts, 1)
 	assert.False(t, alerts[0].EndsAt.IsZero(), "resolved by the successful probe")
@@ -404,7 +423,7 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 	// Pausing is intentional: the open alert closes as an orphan.
 	store.endpoints[0].Spec.Replicas.Num = intPtr(0)
 
-	alerts, err = rule.Evaluate(ctx)
+	alerts, err = evaluate(rule, ctx)
 	require.NoError(t, err)
 	require.Len(t, alerts, 1)
 	assert.False(t, alerts[0].EndsAt.IsZero())
@@ -454,13 +473,14 @@ func TestEndpointUnavailableProbeBudget(t *testing.T) {
 		endpoint("c", v1.TextGenerationModelTask, nil),
 	}}
 	rule := NewEndpointUnavailable(store, srv.URL, "")
+	rule.recheckInterval = 0
 	rule.concurrency = 1
 	rule.probeTimeout = 400 * time.Millisecond
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 
-	_, err := rule.Evaluate(ctx)
+	_, err := evaluate(rule, ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 1, gw.count(), "only the first probe had its full timeout left")
 
@@ -480,9 +500,10 @@ func TestEndpointUnavailableRefreshesUnprobedFiring(t *testing.T) {
 
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("bad", v1.TextGenerationModelTask, nil)}}
 	rule := NewEndpointUnavailable(store, srv.URL, "")
+	rule.recheckInterval = 0
 
 	for i := 0; i < probeFailureThreshold; i++ {
-		_, err := rule.Evaluate(context.Background())
+		_, err := evaluate(rule, context.Background())
 		require.NoError(t, err)
 	}
 
@@ -493,7 +514,7 @@ func TestEndpointUnavailableRefreshesUnprobedFiring(t *testing.T) {
 	before := len(gw.requests)
 	gw.mu.Unlock()
 
-	alerts, err := rule.Evaluate(ctx)
+	alerts, err := evaluate(rule, ctx)
 	require.NoError(t, err)
 	require.Len(t, alerts, 1)
 	assert.True(t, alerts[0].EndsAt.IsZero())

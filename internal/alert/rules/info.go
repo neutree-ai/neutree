@@ -15,8 +15,9 @@ func endpointUnavailableInfo() alert.RuleInfo {
 		Name:            EndpointUnavailableRule,
 		IntervalSeconds: int64(probeInterval.Seconds()),
 		Params: map[string]int64{
-			"failure_threshold": probeFailureThreshold,
-			"timeout_seconds":   int64(probeTimeout.Seconds()),
+			"failure_threshold":        probeFailureThreshold,
+			"timeout_seconds":          int64(probeTimeout.Seconds()),
+			"recheck_interval_seconds": int64(recheckInterval.Seconds()),
 		},
 		Alerts: []alert.RuleAlertInfo{
 			{
