@@ -89,3 +89,48 @@ func TestCleanupUploadSessions(t *testing.T) {
 func TestCleanupUploadSessions_NoStaging(t *testing.T) {
 	assert.NoError(t, CleanupUploadSessions(t.TempDir(), time.Now(), 0))
 }
+
+// stagingEntry makes .staging/<prefix><v7 id at created> with one file, every
+// mtime at created.
+func stagingEntry(t *testing.T, home, prefix string, created time.Time) string {
+	t.Helper()
+
+	dir := filepath.Join(home, stagingDirName, prefix+v7At(t, created))
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o600))
+	touchAll(t, dir, created)
+
+	return dir
+}
+
+func TestCleanupStore(t *testing.T) {
+	now := time.Now()
+	home := t.TempDir()
+
+	staleImport := stagingEntry(t, home, stagingPrefix, now.Add(-StaleStagingAge-time.Hour))
+	youngImport := stagingEntry(t, home, stagingPrefix, now.Add(-time.Hour))
+	idleUpload := stagingEntry(t, home, uploadPrefix, now.Add(-UploadIdleTimeout-time.Hour))
+	activeUpload := stagingEntry(t, home, uploadPrefix, now.Add(-UploadIdleTimeout-time.Hour))
+	require.NoError(t, os.Chtimes(filepath.Join(activeUpload, "f"), now, now))
+
+	require.NoError(t, CleanupStore(home, now, 0))
+
+	assert.NoDirExists(t, staleImport, "publish residue is removed")
+	assert.DirExists(t, youngImport)
+	assert.NoDirExists(t, idleUpload, "idle sessions are removed")
+	assert.DirExists(t, activeUpload)
+}
+
+// A residue failure does not stop session cleanup, and is still reported.
+func TestCleanupStore_RunsBothPasses(t *testing.T) {
+	now := time.Now()
+	home := t.TempDir()
+
+	require.NoError(t, os.MkdirAll(filepath.Join(home, InboxDirName), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(home, InboxDirName, inboxImporting), nil, 0o600))
+
+	idleUpload := stagingEntry(t, home, uploadPrefix, now.Add(-UploadIdleTimeout-time.Hour))
+
+	assert.Error(t, CleanupStore(home, now, 0))
+	assert.NoDirExists(t, idleUpload)
+}

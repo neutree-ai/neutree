@@ -16,6 +16,15 @@ import (
 // before cleanup removes it, finished or not.
 const UploadIdleTimeout = 24 * time.Hour
 
+// CleanupStore is the one maintenance pass for a store this process writes:
+// publish residue (CleanupResidue) and idle upload sessions
+// (CleanupUploadSessions). It runs both even when one fails.
+func CleanupStore(homePath string, now time.Time, idleAfter time.Duration) error {
+	residueErr := CleanupResidue(homePath, now)
+
+	return errors.Join(residueErr, CleanupUploadSessions(homePath, now, idleAfter))
+}
+
 // CleanupUploadSessions removes upload sessions idle for idleAfter (zero means
 // UploadIdleTimeout). Activity is the newest of the v7 id's time and every
 // mtime inside the session, so a long upload or complete is never taken for
