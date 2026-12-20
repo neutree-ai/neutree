@@ -19,7 +19,7 @@ Framework owners also keep the conventions of their layer written down, so that 
 2. Two framework units, or two domain units, matching one file is a conflict.
 3. A file that matches no unit must be listed in `ignore`.
 
-Patterns are root-anchored, a subset of CODEOWNERS syntax: `*` stays inside one directory, `**` crosses directories, and a trailing `/` means the whole directory. `exclude` removes files from a unit's patterns, so that another unit can own them.
+Patterns are root-anchored, a subset of CODEOWNERS syntax: `*` stays inside one directory, `**` crosses directories, and a trailing `/` means the whole directory. `exclude` removes files from a unit's patterns, so that another unit can own them. `migrations = [13, 24]` is shorthand for the patterns `db/migrations/013_*` and `db/migrations/024_*`. `[layers]` groups paths for the report matrix only and does not affect ownership.
 
 `owners` are GitHub handles. GitHub requests a review from all of them, and one approval is enough. List the primary owner first.
 
@@ -42,7 +42,7 @@ The tool needs Python 3.11 or later and no packages.
 | Situation | Action |
 |-----------|--------|
 | You add a file that no rule matches | Add a pattern to its unit. Prefer a directory or a glob over a single file name. |
-| You add a migration | Add `db/migrations/<NNN>_*` to the unit of the feature. The check prints the exact pattern. |
+| You add a migration | Add its number to `migrations` of the unit of the feature. The check names the number. |
 | You move, rename or delete files | Fix or remove the patterns that the check reports as matching no file. |
 | A unit changes owners, or a unit is split or merged | Edit the unit in the rules. |
 
