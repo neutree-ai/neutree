@@ -1,8 +1,6 @@
 module github.com/neutree-ai/neutree
 
-go 1.23.0
-
-toolchain go1.26.12
+go 1.26.12
 
 require (
 	github.com/Masterminds/semver/v3 v3.3.1
