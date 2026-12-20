@@ -1,3 +1,4 @@
+// Package alerts serves the list of alert rules built into neutree-core.
 package alerts
 
 import (

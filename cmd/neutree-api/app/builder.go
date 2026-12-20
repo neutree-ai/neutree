@@ -98,7 +98,6 @@ func NewBuilder() *Builder {
 		"rest/team-application-permissions": ProxiesRouteFactory(proxies.RegisterTeamApplicationPermissionRoutes),
 		"rest/alert-receivers":              ProxiesRouteFactory(proxies.RegisterAlertReceiverRoutes),
 		"rest/alerts":                       ProxiesRouteFactory(proxies.RegisterAlertRoutes),
-		"alert-ingest":                      ProxiesRouteFactory(alerts.RegisterIngestRoutes),
 		"alert-rules":                       ProxiesRouteFactory(alerts.RegisterRuleRoutes),
 	}
 
@@ -156,7 +155,6 @@ func NewBuilder() *Builder {
 		"rest/team-application-permissions": {"auth"},
 		"rest/alert-receivers":              {"auth"},
 		"rest/alerts":                       {"auth"},
-		"alert-ingest":                      {"auth"},
 		"alert-rules":                       {"auth"},
 		"credentials":                       {"auth"},
 	}

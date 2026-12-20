@@ -59,7 +59,7 @@ func getRules(r *gin.Engine, authorization string) *httptest.ResponseRecorder {
 }
 
 func TestListRules(t *testing.T) {
-	w := getRules(newRuleRouter(t, true), "Bearer sk_x")
+	w := getRules(newRuleRouter(t, true), "Bearer t")
 	require.Equal(t, http.StatusOK, w.Code)
 
 	var got []alert.RuleInfo
@@ -86,7 +86,7 @@ func TestListRulesRequiresAuth(t *testing.T) {
 }
 
 func TestListRulesRequiresAlertRead(t *testing.T) {
-	w := getRules(newRuleRouter(t, false), "Bearer sk_x")
+	w := getRules(newRuleRouter(t, false), "Bearer t")
 	assert.Equal(t, http.StatusForbidden, w.Code)
 	assert.Contains(t, w.Body.String(), "alert:read")
 }

@@ -72,24 +72,18 @@ func TestPrepare(t *testing.T) {
 	assert.Nil(t, records[1].StartsAt)
 	require.NotNil(t, records[1].EndsAt)
 
-	body, err := json.Marshal(IngestParams(records[1:], "core:x"))
+	body, err := json.Marshal(records[1:])
 	require.NoError(t, err)
-	assert.JSONEq(t, fmt.Sprintf(`{"p_source":"core:x","p_alerts":[{"fingerprint":%q,"labels":{"alertname":"B"},"ends_at":"2026-12-01T00:00:00Z"}]}`,
+	assert.JSONEq(t, fmt.Sprintf(`[{"fingerprint":%q,"labels":{"alertname":"B"},"ends_at":"2026-12-01T00:00:00Z"}]`,
 		records[1].Fingerprint), string(body))
 }
 
 func TestPrepareRejects(t *testing.T) {
-	tooMany := make([]PostableAlert, MaxAlertsPerRequest+1)
-	for i := range tooMany {
-		tooMany[i] = PostableAlert{Labels: map[string]string{"alertname": "A"}}
-	}
-
 	for name, alerts := range map[string][]PostableAlert{
 		"no alertname":     {{Labels: map[string]string{"workspace": "default"}}},
 		"empty alertname":  {{Labels: map[string]string{"alertname": ""}}},
 		"no labels":        {{}},
 		"empty label name": {{Labels: map[string]string{"alertname": "A", "": "x"}}},
-		"too many":         tooMany,
 	} {
 		_, err := Prepare(alerts)
 		assert.Error(t, err, name)
@@ -139,7 +133,7 @@ func TestIngest(t *testing.T) {
 
 	// The RPC client hands back PostgREST's error body as the result.
 	rpc.result = func(string, map[string]interface{}) (string, error) {
-		return `{"code":"10350","message":"permission denied"}`, nil
+		return `{"code":"10347","message":"labels.alertname is required"}`, nil
 	}
 	_, err = Ingest(rpc, []PostableAlert{{Labels: map[string]string{"alertname": "A"}}}, "core:r")
 	assert.Error(t, err)

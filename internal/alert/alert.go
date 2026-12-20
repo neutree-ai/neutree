@@ -1,6 +1,6 @@
-// Package alert holds what the alert ingest API, the notification outbox and
-// the alert rules share: the Alertmanager-compatible payloads, fingerprints,
-// webhook delivery and the database calls that record alerts.
+// Package alert holds what the notification outbox and the alert rules share:
+// the Alertmanager-compatible payloads, fingerprints, webhook delivery and the
+// database calls that record alerts.
 package alert
 
 import (
@@ -14,12 +14,6 @@ const (
 	LabelAlertName = "alertname"
 	// LabelWorkspace scopes an alert to a workspace; without it the alert is global.
 	LabelWorkspace = "workspace"
-
-	// MaxAlertsPerRequest bounds one ingest call; the RPC enforces the same limit.
-	MaxAlertsPerRequest = 1000
-
-	// SourceExternal marks alerts written through the ingest API.
-	SourceExternal = "external"
 
 	ingestRPC = "ingest_alerts"
 )
@@ -65,10 +59,6 @@ func Fingerprint(labels map[string]string) string {
 
 // Prepare validates alerts and turns them into ingest records.
 func Prepare(alerts []PostableAlert) ([]Record, error) {
-	if len(alerts) > MaxAlertsPerRequest {
-		return nil, errors.Errorf("too many alerts: %d, at most %d per request", len(alerts), MaxAlertsPerRequest)
-	}
-
 	records := make([]Record, 0, len(alerts))
 
 	for i := range alerts {
@@ -107,14 +97,6 @@ func Prepare(alerts []PostableAlert) ([]Record, error) {
 	return records, nil
 }
 
-// IngestParams are the ingest_alerts RPC parameters.
-func IngestParams(records []Record, source string) map[string]interface{} {
-	return map[string]interface{}{
-		"p_alerts": records,
-		"p_source": source,
-	}
-}
-
 // RPCCaller calls a database function; storage.Storage implements it with
 // the service_role token.
 type RPCCaller interface {
@@ -138,7 +120,10 @@ func Ingest(rpc RPCCaller, alerts []PostableAlert, source string) (*IngestResult
 		Message *string `json:"message"`
 	}
 
-	if err := rpc.CallDatabaseFunction(ingestRPC, IngestParams(records, source), &res); err != nil {
+	if err := rpc.CallDatabaseFunction(ingestRPC, map[string]interface{}{
+		"p_alerts": records,
+		"p_source": source,
+	}, &res); err != nil {
 		return nil, errors.Wrap(err, "failed to ingest alerts")
 	}
 

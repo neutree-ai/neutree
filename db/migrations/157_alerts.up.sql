@@ -1,7 +1,7 @@
--- Alerts: what an Alertmanager-compatible sender (vmalert) or a neutree-core
--- rule reports, the AlertReceivers that get notified, and the outbox that
--- delivers the notifications. An alert is a fact pushed from outside, so it is
--- a plain table; an AlertReceiver is user intent, so it is a Kind.
+-- Alerts: what the neutree-core rules report, the AlertReceivers that get
+-- notified, and the outbox that delivers the notifications. An alert is a
+-- fact pushed by a sender, so it is a plain table; an AlertReceiver is user
+-- intent, so it is a Kind.
 --
 -- An alert is firing while its sender keeps refreshing it. When the refresh
 -- stops (ends_at passes), it becomes stale: the sender is gone and the state
@@ -196,7 +196,7 @@ CREATE TABLE api.alerts (
     stale_at TIMESTAMPTZ,
     resolved_at TIMESTAMPTZ,
     generator_url TEXT NOT NULL DEFAULT '',
-    -- 'external' for the ingest API, 'core:<rule>' for a neutree-core rule.
+    -- 'core:<rule>' for a neutree-core rule.
     source TEXT NOT NULL
 );
 
@@ -258,16 +258,6 @@ REVOKE ALL ON api.alert_notifications FROM api_user, anonymous;
 -- RPCs
 -- ----------------------
 
-CREATE OR REPLACE FUNCTION api.alert_is_service_role()
-RETURNS BOOLEAN
-LANGUAGE sql
-STABLE
-SET search_path = pg_catalog
-AS $$
-    SELECT COALESCE((NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role') = 'service_role', false)
-        OR COALESCE(current_setting('request.jwt.claim.role', true) = 'service_role', false);
-$$;
-
 -- Adds one notification of p_event for every enabled receiver that matches the
 -- alert: same workspace or global, and every match_labels pair present.
 CREATE OR REPLACE FUNCTION api.enqueue_alert_notifications(p_alert api.alerts, p_event TEXT)
@@ -305,18 +295,15 @@ $$;
 -- refresh of the active one; a refresh that brings a stale alert back to
 -- firing notifies 'firing' again, so receivers learn the sender is back and the
 -- alert is still open); ends_at not in the future resolves the active alert, if any.
--- Every alert needs alert:create in the workspace of its labels.workspace
--- (none: a global grant), checked once per workspace; one denial rejects the whole batch. p_source is kept
--- for service_role callers only, every other caller is 'external'.
-CREATE OR REPLACE FUNCTION api.ingest_alerts(p_alerts JSONB, p_source TEXT DEFAULT 'external')
+-- p_source is stored as the alerts' source. Only neutree-core (service_role)
+-- calls it; there is no external write API.
+CREATE OR REPLACE FUNCTION api.ingest_alerts(p_alerts JSONB, p_source TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog
 AS $$
 DECLARE
-    v_service BOOLEAN := api.alert_is_service_role();
-    v_source TEXT := 'external';
     v_now TIMESTAMPTZ := now();
     v_item JSONB;
     v_labels JSONB;
@@ -332,23 +319,7 @@ DECLARE
     v_resolved INTEGER := 0;
     v_ignored INTEGER := 0;
 BEGIN
-    IF v_service AND NULLIF(trim(p_source), '') IS NOT NULL THEN
-        v_source := p_source;
-    END IF;
-
-    IF jsonb_typeof(p_alerts) IS DISTINCT FROM 'array' THEN
-        RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10345","message": "alerts must be a JSON array"}',
-            detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
-    END IF;
-
-    IF jsonb_array_length(p_alerts) > 1000 THEN
-        RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10346","message": "too many alerts in one request","hint": "Send at most 1000 alerts per request"}',
-            detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
-    END IF;
-
-    -- Validate and authorize everything before the first write.
+    -- Validate everything before the first write.
     FOR v_item IN SELECT value FROM jsonb_array_elements(p_alerts) LOOP
         v_labels := v_item->'labels';
 
@@ -383,16 +354,6 @@ BEGIN
 
     END LOOP;
 
-    IF NOT v_service AND (auth.uid() IS NULL OR EXISTS (
-        SELECT 1
-        FROM (SELECT DISTINCT NULLIF(value->'labels'->>'workspace', '') AS workspace FROM jsonb_array_elements(p_alerts)) w
-        WHERE api.has_permission(auth.uid(), 'alert:create', w.workspace) IS NOT TRUE
-    )) THEN
-        RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10350","message": "permission denied: alert:create is required","hint": "Alerts without a workspace label need a global alert:create grant"}',
-            detail = '{"status": 403, "headers": {"X-Powered-By": "Neutree"}}';
-    END IF;
-
     FOR v_item IN SELECT value FROM jsonb_array_elements(p_alerts) LOOP
         v_labels := v_item->'labels';
         v_annotations := COALESCE(NULLIF(v_item->'annotations', 'null'::jsonb), '{}'::jsonb);
@@ -412,7 +373,7 @@ BEGIN
                 starts_at, ends_at, last_received_at, generator_url, source
             ) VALUES (
                 v_item->>'fingerprint', v_workspace, v_labels->>'alertname', v_labels, v_annotations, 'firing',
-                LEAST(v_starts, v_now), v_ends, v_now, COALESCE(v_item->>'generator_url', ''), v_source
+                LEAST(v_starts, v_now), v_ends, v_now, COALESCE(v_item->>'generator_url', ''), p_source
             )
             ON CONFLICT (fingerprint) WHERE state IN ('firing', 'stale')
             DO UPDATE SET
@@ -462,8 +423,6 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION api.ingest_alerts(JSONB, TEXT) FROM PUBLIC, anonymous;
-GRANT EXECUTE ON FUNCTION api.ingest_alerts(JSONB, TEXT) TO api_user, service_role;
 
 -- Marks firing alerts whose refresh stopped (ends_at passed) as stale and
 -- notifies once. Returns how many it marked; callers repeat while it returns p_limit.
@@ -639,13 +598,14 @@ END;
 $$;
 
 -- neutree-core only.
-REVOKE ALL ON FUNCTION api.alert_is_service_role() FROM PUBLIC, anonymous, api_user;
+REVOKE ALL ON FUNCTION api.ingest_alerts(JSONB, TEXT) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.enqueue_alert_notifications(api.alerts, TEXT) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.mark_stale_alerts(INTEGER) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.claim_alert_notifications(INTEGER, INTEGER) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.complete_alert_notification(BIGINT, TEXT, TEXT, TIMESTAMPTZ) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.cleanup_resolved_alerts(INTERVAL, INTEGER) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.cleanup_alert_notifications(INTERVAL, INTEGER) FROM PUBLIC, anonymous, api_user;
+GRANT EXECUTE ON FUNCTION api.ingest_alerts(JSONB, TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION api.mark_stale_alerts(INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION api.claim_alert_notifications(INTEGER, INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION api.complete_alert_notification(BIGINT, TEXT, TEXT, TIMESTAMPTZ) TO service_role;

@@ -90,16 +90,13 @@ func Auth(deps Dependencies) gin.HandlerFunc {
 		var err error
 		var is_api_key bool
 
-		// Prometheus-style senders (vmalert) can only send an API key as a bearer token.
-		apiKey := strings.TrimPrefix(authHeader, "Bearer ")
-
 		switch {
-		case strings.HasPrefix(apiKey, "sk_"):
-			parsedInfo, err = parseApiKey(apiKey, deps.Config, deps.Storage)
-			is_api_key = true
 		case strings.HasPrefix(authHeader, "Bearer "):
 			parsedInfo, err = parseBearerToken(deps.Config, authHeader, deps.Storage, sessions)
 			is_api_key = false
+		case strings.HasPrefix(authHeader, "sk_"):
+			parsedInfo, err = parseApiKey(authHeader, deps.Config, deps.Storage)
+			is_api_key = true
 		default:
 			err = errors.New("invalid Authorization header format")
 		}

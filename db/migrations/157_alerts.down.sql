@@ -5,7 +5,6 @@ DROP FUNCTION IF EXISTS api.claim_alert_notifications(INTEGER, INTEGER);
 DROP FUNCTION IF EXISTS api.mark_stale_alerts(INTEGER);
 DROP FUNCTION IF EXISTS api.ingest_alerts(JSONB, TEXT);
 DROP FUNCTION IF EXISTS api.enqueue_alert_notifications(api.alerts, TEXT);
-DROP FUNCTION IF EXISTS api.alert_is_service_role();
 
 DROP TABLE IF EXISTS api.alert_notifications;
 DROP TABLE IF EXISTS api.alerts;
@@ -22,12 +21,12 @@ SET spec = ROW(
     ARRAY(
         SELECT p FROM unnest((spec).permissions) AS p
         WHERE p::text NOT IN (
-            'alert:read', 'alert:create',
+            'alert:read',
             'alert_receiver:read', 'alert_receiver:create', 'alert_receiver:update', 'alert_receiver:delete'
         )
     )::api.permission_action[]
 )::api.role_spec
 WHERE (spec).permissions && ARRAY[
-    'alert:read', 'alert:create',
+    'alert:read',
     'alert_receiver:read', 'alert_receiver:create', 'alert_receiver:update', 'alert_receiver:delete'
 ]::api.permission_action[];

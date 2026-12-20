@@ -279,7 +279,6 @@ func TestAlertIngest_ReceiverMatching(t *testing.T) {
 }
 
 func TestAlertIngest_ValidationRejectsTheWholeBatch(t *testing.T) {
-	token := adminToken(t)
 	name := newAlertName("invalid")
 
 	t.Cleanup(func() {
@@ -293,7 +292,6 @@ func TestAlertIngest_ValidationRejectsTheWholeBatch(t *testing.T) {
 		alerts any
 		code   string
 	}{
-		{"not an array", map[string]any{}, "10345"},
 		{"no alertname", []any{valid, alertJSON(newFingerprint(t), map[string]string{"x": "y"}, 0)}, "10347"},
 		{"non-string label", []any{valid, map[string]any{"fingerprint": newFingerprint(t),
 			"labels": map[string]any{"alertname": name, "n": 1}}}, "10348"},
@@ -302,10 +300,12 @@ func TestAlertIngest_ValidationRejectsTheWholeBatch(t *testing.T) {
 			"labels": map[string]string{"alertname": name}, "annotations": map[string]any{"a": true}}}, "10352"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, raw := postgrestAs(t, token, http.MethodPost, "/rpc/ingest_alerts",
-				mustJSON(map[string]any{"p_alerts": tc.alerts}))
-			if code != http.StatusBadRequest || !strings.Contains(raw, `"code":"`+tc.code+`"`) {
-				t.Errorf("HTTP %d %s, want 400 with code %s", code, raw, tc.code)
+			err := execWithContext(t, GetTestDB(t), []SetContextFunc{setServiceRoleContext()}, func(tx *sql.Tx) error {
+				_, err := tx.Exec(`SELECT api.ingest_alerts($1::jsonb, 'core:test')`, mustJSON(tc.alerts))
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), `"code": "`+tc.code+`"`) {
+				t.Errorf("ingest_alerts error = %v, want code %s", err, tc.code)
 			}
 		})
 	}
@@ -317,61 +317,6 @@ func TestAlertIngest_ValidationRejectsTheWholeBatch(t *testing.T) {
 
 	if n != 0 {
 		t.Errorf("%d alerts stored from rejected batches", n)
-	}
-
-	many := make([]any, 1001)
-	for i := range many {
-		many[i] = valid
-	}
-
-	if code, raw := postgrestAs(t, token, http.MethodPost, "/rpc/ingest_alerts",
-		mustJSON(map[string]any{"p_alerts": many})); code != http.StatusBadRequest || !strings.Contains(raw, `"10346"`) {
-		t.Errorf("1001 alerts = HTTP %d %s, want 400 with code 10346", code, raw)
-	}
-}
-
-func TestAlertIngest_Permission(t *testing.T) {
-	name := newAlertName("perm")
-	db := GetTestDB(t)
-
-	t.Cleanup(func() {
-		_, _ = db.Exec(`DELETE FROM api.alerts WHERE alertname = $1`, name)
-	})
-
-	reader := userTokenWithPermissions(t, "alert-reader", []string{"alert:read"})
-	writer := userTokenWithPermissions(t, "alert-writer", []string{"alert:create"})
-
-	for _, labels := range []map[string]string{
-		{"alertname": name, "workspace": "default"},
-		{"alertname": name},
-	} {
-		body := mustJSON(map[string]any{"p_alerts": []any{alertJSON(newFingerprint(t), labels, 0)}})
-
-		if code, raw := postgrestAs(t, reader, http.MethodPost, "/rpc/ingest_alerts", body); code != http.StatusForbidden ||
-			!strings.Contains(raw, `"10350"`) {
-			t.Errorf("without alert:create %v = HTTP %d %s, want 403 with code 10350", labels, code, raw)
-		}
-
-		if code, raw := postgrestAs(t, "", http.MethodPost, "/rpc/ingest_alerts", body); code != http.StatusUnauthorized &&
-			code != http.StatusForbidden {
-			t.Errorf("anonymous %v = HTTP %d %s, want 401 or 403", labels, code, raw)
-		}
-	}
-
-	// A user cannot claim to be a core rule.
-	fp := newFingerprint(t)
-	body := mustJSON(map[string]any{
-		"p_alerts": []any{alertJSON(fp, map[string]string{"alertname": name, "workspace": "default"}, 0)},
-		"p_source": "core:endpoint-unavailable",
-	})
-
-	if code, raw := postgrestAs(t, writer, http.MethodPost, "/rpc/ingest_alerts", body); code != http.StatusOK ||
-		!strings.Contains(raw, `"created": 1`) {
-		t.Fatalf("with alert:create = HTTP %d %s, want 200 creating 1", code, raw)
-	}
-
-	if r := latestAlert(t, fp); r.Source != alert.SourceExternal {
-		t.Errorf("source = %q, want %q", r.Source, alert.SourceExternal)
 	}
 }
 
@@ -424,7 +369,7 @@ func TestAlertRead_RLS(t *testing.T) {
 	if code, raw := postgrestAs(t, admin, http.MethodPost, "/alerts", mustJSON(map[string]any{
 		"fingerprint": newFingerprint(t), "alertname": name, "labels": map[string]string{"alertname": name},
 		"state": "firing", "starts_at": "2026-01-01T00:00:00Z", "ends_at": "2026-01-01T00:00:00Z",
-		"last_received_at": "2026-01-01T00:00:00Z", "source": "external",
+		"last_received_at": "2026-01-01T00:00:00Z", "source": "core:test",
 	})); code < 400 {
 		t.Errorf("direct insert = HTTP %d %s, want a rejection", code, raw)
 	}
@@ -438,6 +383,7 @@ func TestAlertServiceRPCs_DeniedToUsers(t *testing.T) {
 	admin := adminToken(t)
 
 	for rpc, params := range map[string]map[string]any{
+		"ingest_alerts":               {"p_alerts": []any{}, "p_source": "core:test"},
 		"mark_stale_alerts":           {"p_limit": 1},
 		"claim_alert_notifications":   {"p_limit": 1},
 		"complete_alert_notification": {"p_id": 0, "p_status": "delivered"},
@@ -592,7 +538,7 @@ func TestAlertCleanup_KeepsActiveAlerts(t *testing.T) {
 			VALUES ($1, $2, jsonb_build_object('alertname', $2::text), $3,
 				now() - interval '90 days', now() - interval '60 days', now() - interval '60 days',
 				CASE WHEN $3 = 'stale' THEN now() - interval '60 days' END,
-				CASE WHEN $3 = 'resolved' THEN now() - $4::interval END, 'external')`,
+				CASE WHEN $3 = 'resolved' THEN now() - $4::interval END, 'core:test')`,
 			newFingerprint(t), name, state, resolvedAgo); err != nil {
 			t.Fatalf("seed %s alert: %v", state, err)
 		}
@@ -697,7 +643,7 @@ func TestAlertPermissions_GrantedToAdmin(t *testing.T) {
 	var missing []string
 	if err := GetTestDB(t).QueryRow(`
 		SELECT COALESCE(array_agg(p::text), '{}') FROM unnest(ARRAY[
-			'alert:read', 'alert:create', 'alert_receiver:read', 'alert_receiver:create',
+			'alert:read', 'alert_receiver:read', 'alert_receiver:create',
 			'alert_receiver:update', 'alert_receiver:delete']::api.permission_action[]) p
 		WHERE NOT EXISTS (
 			SELECT 1 FROM api.roles r WHERE (r.metadata).name = 'admin' AND p = ANY((r.spec).permissions))`,
