@@ -14,6 +14,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/pkg/callerlookup"
@@ -40,7 +41,50 @@ type endpointValidationInput struct {
 	Operation   endpointValidationOperation
 }
 
-type endpointValidator func(storage.Storage, *endpointValidationInput) *validationError
+// endpointTargetReader lists the clusters, engines and model registries an
+// endpoint's spec names.
+type endpointTargetReader interface {
+	ListCluster(option storage.ListOption) ([]v1.Cluster, error)
+	ListEngine(option storage.ListOption) ([]v1.Engine, error)
+	ListModelRegistry(option storage.ListOption) ([]v1.ModelRegistry, error)
+}
+
+// callerTargets reads deploy targets as the caller. The workspace they are
+// looked up in comes from the request, so a service-role read would tell the
+// caller whether a cluster or registry exists in a workspace it cannot see.
+type callerTargets struct {
+	c          *gin.Context
+	storageURL string
+}
+
+func listAsCaller[T any](t callerTargets, table string, option storage.ListOption) ([]T, error) {
+	filters := url.Values{}
+	for _, filter := range option.Filters {
+		filters.Add(filter.Column, filter.Operator+"."+filter.Value)
+	}
+
+	return callerlookup.Rows[T](t.c, t.storageURL, table, "*", filters, 0)
+}
+
+func (t callerTargets) ListCluster(option storage.ListOption) ([]v1.Cluster, error) {
+	return listAsCaller[v1.Cluster](t, storage.CLUSTERS_TABLE, option)
+}
+
+func (t callerTargets) ListEngine(option storage.ListOption) ([]v1.Engine, error) {
+	return listAsCaller[v1.Engine](t, storage.ENGINE_TABLE, option)
+}
+
+func (t callerTargets) ListModelRegistry(option storage.ListOption) ([]v1.ModelRegistry, error) {
+	return listAsCaller[v1.ModelRegistry](t, storage.MODEL_REGISTRY_TABLE, option)
+}
+
+// targetLookupError reports a failed deploy-target read without its detail.
+func targetLookupError(err error) *validationError {
+	klog.Warningf("Failed to read an endpoint deploy target: %v", err)
+	return internalServerValidationError()
+}
+
+type endpointValidator func(endpointTargetReader, *endpointValidationInput) *validationError
 
 type endpointValidationConfig struct {
 	Validators []endpointValidator
@@ -65,7 +109,7 @@ var endpointValidationConfigs = map[endpointValidationOperation]endpointValidati
 	endpointValidationSoftDelete: {},
 }
 
-func validateEndpoint(storageURL string, store storage.Storage, providers ...kvcache.Providers) gin.HandlerFunc {
+func validateEndpoint(storageURL string, providers ...kvcache.Providers) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost && c.Request.Method != http.MethodPatch {
 			c.Next()
@@ -81,6 +125,7 @@ func validateEndpoint(storageURL string, store storage.Storage, providers ...kvc
 		}
 
 		config := endpointValidationConfigs[input.Operation]
+		store := callerTargets{c: c, storageURL: storageURL}
 
 		if validationErr := prepareEndpointValidationInput(c, storageURL, input); validationErr != nil {
 			c.JSON(validationErrStatus(validationErr), validationErr)
@@ -233,7 +278,7 @@ func endpointPatchIsSoftDelete(payload map[string]json.RawMessage) (bool, error)
 }
 
 // validateEndpointCreateDeployTarget runs the deploy-target checks on create.
-func validateEndpointCreateDeployTarget(store storage.Storage, input *endpointValidationInput) *validationError {
+func validateEndpointCreateDeployTarget(store endpointTargetReader, input *endpointValidationInput) *validationError {
 	if input == nil || input.Patch.GetDeletionTimestamp() != "" {
 		return nil
 	}
@@ -251,7 +296,7 @@ func validateEndpointCreateDeployTarget(store storage.Storage, input *endpointVa
 // The cluster is not re-checked: validateEndpointPatchClusterImmutable already
 // refuses to change it, so the cluster the endpoint was created with is the
 // one that was checked at create time.
-func validateEndpointPatchEngine(store storage.Storage, input *endpointValidationInput) *validationError {
+func validateEndpointPatchEngine(store endpointTargetReader, input *endpointValidationInput) *validationError {
 	if input == nil || input.New == nil || input.Patch.Spec == nil {
 		return nil
 	}
@@ -268,7 +313,7 @@ func validateEndpointPatchEngine(store storage.Storage, input *endpointValidatio
 // spec.cluster being required is left to the api_usage trigger
 // validate_endpoint_cluster_name, which already answers with code 10010; only
 // its existence is checked here.
-func validateEndpointDeployTarget(store storage.Storage, endpoint *v1.Endpoint) *validationError {
+func validateEndpointDeployTarget(store endpointTargetReader, endpoint *v1.Endpoint) *validationError {
 	if validationErr := validateEndpointClusterExists(store, endpoint); validationErr != nil {
 		return validationErr
 	}
@@ -278,7 +323,7 @@ func validateEndpointDeployTarget(store storage.Storage, endpoint *v1.Endpoint) 
 
 // validateEndpointEngineRef requires spec.engine and checks that the engine and
 // version it names are registered in the endpoint's workspace.
-func validateEndpointEngineRef(store storage.Storage, endpoint *v1.Endpoint) *validationError {
+func validateEndpointEngineRef(store endpointTargetReader, endpoint *v1.Endpoint) *validationError {
 	if endpoint == nil || endpoint.Spec == nil {
 		return endpointEngineError("spec.engine is required")
 	}
@@ -297,7 +342,7 @@ func validateEndpointEngineRef(store storage.Storage, endpoint *v1.Endpoint) *va
 
 // validateEndpointClusterExists checks the named cluster is visible in the
 // endpoint's workspace. An empty name is left to the database trigger.
-func validateEndpointClusterExists(store storage.Storage, endpoint *v1.Endpoint) *validationError {
+func validateEndpointClusterExists(store endpointTargetReader, endpoint *v1.Endpoint) *validationError {
 	if endpoint == nil || endpoint.Spec == nil || endpoint.Spec.Cluster == "" {
 		return nil
 	}
@@ -312,7 +357,7 @@ func validateEndpointClusterExists(store storage.Storage, endpoint *v1.Endpoint)
 		Filters: endpointClusterLookupFilters(endpoint.Spec.Cluster, workspace),
 	})
 	if err != nil {
-		return internalServerValidationError()
+		return targetLookupError(err)
 	}
 
 	if len(clusters) == 0 {
@@ -325,7 +370,7 @@ func validateEndpointClusterExists(store storage.Storage, endpoint *v1.Endpoint)
 // validateEndpointEngineExists checks the named engine is visible in the
 // endpoint's workspace and publishes the requested version. The lookup mirrors
 // getUsedEngine, which is what the orchestrator resolves the engine with.
-func validateEndpointEngineExists(store storage.Storage, endpoint *v1.Endpoint) *validationError {
+func validateEndpointEngineExists(store endpointTargetReader, endpoint *v1.Endpoint) *validationError {
 	if store == nil {
 		return internalServerValidationError()
 	}
@@ -340,7 +385,7 @@ func validateEndpointEngineExists(store storage.Storage, endpoint *v1.Endpoint) 
 		},
 	})
 	if err != nil {
-		return internalServerValidationError()
+		return targetLookupError(err)
 	}
 
 	if len(engines) == 0 {
@@ -364,7 +409,7 @@ func validateEndpointEngineExists(store storage.Storage, endpoint *v1.Endpoint) 
 		"engine %s/%s has no version %s", workspace, spec.Engine, spec.Version))
 }
 
-func validateEndpointCreateModelSource(store storage.Storage, input *endpointValidationInput) *validationError {
+func validateEndpointCreateModelSource(store endpointTargetReader, input *endpointValidationInput) *validationError {
 	if input == nil || input.Patch.GetDeletionTimestamp() != "" {
 		return nil
 	}
@@ -372,7 +417,7 @@ func validateEndpointCreateModelSource(store storage.Storage, input *endpointVal
 	return validateEndpointModelSource(store, input.New)
 }
 
-func validateEndpointPatchModelSource(store storage.Storage, input *endpointValidationInput) *validationError {
+func validateEndpointPatchModelSource(store endpointTargetReader, input *endpointValidationInput) *validationError {
 	if input == nil || input.New == nil {
 		return nil
 	}
@@ -433,12 +478,11 @@ func endpointPatchMayAffectModelSourceValidation(endpoint *v1.Endpoint) bool {
 // been legal -- and deployable -- ever since; demanding one here would strand
 // them on any spec change, including the resume that follows a pause.
 //
-// A registry that *is* named is resolved against the endpoint's own workspace
-// whichever engine is in play: deps.Storage runs as the service role and does
-// not apply RLS, so a spec naming another workspace's registry would otherwise
-// be honoured. The name *format*, when a name is given, stays a database
+// A registry that *is* named is resolved in the endpoint's own workspace, as
+// the caller, whichever engine is in play, so a spec cannot name a registry of
+// another workspace. The name *format*, when a name is given, stays a database
 // concern -- it does not depend on the engine.
-func validateEndpointModelSource(store storage.Storage, endpoint *v1.Endpoint) *validationError {
+func validateEndpointModelSource(store endpointTargetReader, endpoint *v1.Endpoint) *validationError {
 	if endpoint == nil || endpoint.Spec == nil || endpoint.Spec.Model == nil {
 		return nil
 	}
@@ -475,7 +519,7 @@ func endpointDownloadsModel(endpoint *v1.Endpoint) bool {
 		v1.IsBuiltInModelDownloaderEngine(endpoint.Spec.Engine.Engine)
 }
 
-func validateEndpointModelRegistryVisible(store storage.Storage, endpoint *v1.Endpoint) *validationError {
+func validateEndpointModelRegistryVisible(store endpointTargetReader, endpoint *v1.Endpoint) *validationError {
 	if store == nil {
 		return internalServerValidationError()
 	}
@@ -490,7 +534,7 @@ func validateEndpointModelRegistryVisible(store storage.Storage, endpoint *v1.En
 		},
 	})
 	if err != nil {
-		return internalServerValidationError()
+		return targetLookupError(err)
 	}
 
 	if len(registries) == 0 {
@@ -508,7 +552,7 @@ func endpointValidationWorkspace(endpoint *v1.Endpoint) string {
 	return defaultWorkspace
 }
 
-func validateEndpointCreateResourceShape(store storage.Storage, input *endpointValidationInput) *validationError {
+func validateEndpointCreateResourceShape(store endpointTargetReader, input *endpointValidationInput) *validationError {
 	if input == nil || input.Patch.GetDeletionTimestamp() != "" {
 		return nil
 	}
@@ -516,11 +560,11 @@ func validateEndpointCreateResourceShape(store storage.Storage, input *endpointV
 	return validateEndpointResourceShape(store, input.New)
 }
 
-func validateEndpointPatchClusterImmutable(_ storage.Storage, input *endpointValidationInput) *validationError {
+func validateEndpointPatchClusterImmutable(_ endpointTargetReader, input *endpointValidationInput) *validationError {
 	return validateEndpointClusterImmutable(input)
 }
 
-func validateEndpointPatchResourceShape(store storage.Storage, input *endpointValidationInput) *validationError {
+func validateEndpointPatchResourceShape(store endpointTargetReader, input *endpointValidationInput) *validationError {
 	if input == nil || input.New == nil {
 		return nil
 	}
@@ -558,7 +602,7 @@ func endpointPatchMayAffectResourceValidation(endpoint *v1.Endpoint) bool {
 //
 // The cluster must always resolve to exactly one entry; the virtualization
 // path additionally enforces that the cluster is virtualization-ready.
-func validateEndpointResourceShape(store storage.Storage, endpoint *v1.Endpoint) *validationError {
+func validateEndpointResourceShape(store endpointTargetReader, endpoint *v1.Endpoint) *validationError {
 	if endpoint == nil || endpoint.Spec == nil {
 		return nil
 	}
@@ -802,7 +846,7 @@ func resolveEndpointPatch(c *gin.Context, storageURL string) (*v1.Endpoint, *val
 // cluster is a malformed request, not a request to skip validation. An
 // infrastructure failure while looking up the cluster is surfaced as an
 // internal error rather than accepted silently.
-func resolveEndpointCluster(store storage.Storage, endpoint *v1.Endpoint) (*v1.Cluster, *validationError) {
+func resolveEndpointCluster(store endpointTargetReader, endpoint *v1.Endpoint) (*v1.Cluster, *validationError) {
 	if store == nil {
 		return nil, internalServerValidationError()
 	}
@@ -822,7 +866,7 @@ func resolveEndpointCluster(store storage.Storage, endpoint *v1.Endpoint) (*v1.C
 		Filters: endpointClusterLookupFilters(clusterName, workspace),
 	})
 	if err != nil {
-		return nil, internalServerValidationError()
+		return nil, targetLookupError(err)
 	}
 
 	if len(clusters) == 0 {
