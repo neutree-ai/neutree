@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/neutree-ai/neutree/pkg/callerlookup"
 	"github.com/neutree-ai/neutree/pkg/kvcache"
 
 	"github.com/gin-gonic/gin"
@@ -321,23 +322,9 @@ func handleRayDashboardProxy(deps *Dependencies) gin.HandlerFunc {
 }
 
 // CreatePostgrestAuthModifier sets the Authorization PostgREST sees for the
-// caller: the token minted for an API key, otherwise the caller's own bearer
-// token as received. Requests built from scratch need it as much as proxied ones.
+// caller. See callerlookup.AuthModifier.
 func CreatePostgrestAuthModifier(c *gin.Context) func(*http.Request) {
-	return func(req *http.Request) {
-		if postgrestToken, exists := middleware.GetPostgrestToken(c); exists && postgrestToken != "" {
-			req.Header.Set("Authorization", "Bearer "+postgrestToken)
-			return
-		}
-
-		if c.Request == nil {
-			return
-		}
-
-		if auth := c.Request.Header.Get("Authorization"); auth != "" {
-			req.Header.Set("Authorization", auth)
-		}
-	}
+	return callerlookup.AuthModifier(c)
 }
 
 func handlePostgrestRPCProxy(deps *Dependencies) gin.HandlerFunc {
