@@ -468,7 +468,7 @@ $$;
 -- Takes up to p_limit due notifications and leases them for p_lease_seconds:
 -- a claimed row is due again only if its result is never recorded. Rows whose
 -- receiver is deleted or disabled are made dead instead of being returned.
-CREATE OR REPLACE FUNCTION api.claim_alert_notifications(p_limit INTEGER DEFAULT 50, p_lease_seconds INTEGER DEFAULT 60)
+CREATE OR REPLACE FUNCTION api.claim_alert_notifications(p_limit INTEGER DEFAULT 32, p_lease_seconds INTEGER DEFAULT 300)
 RETURNS TABLE (
     id BIGINT,
     alert_id BIGINT,

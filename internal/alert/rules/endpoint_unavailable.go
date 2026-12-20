@@ -76,12 +76,8 @@ func NewEndpointUnavailable(store EndpointProbeStorage, gatewayURL, probeKey str
 		now:          time.Now,
 		probeTimeout: probeTimeout,
 		concurrency:  probeConcurrency,
-		tracker: newProbeTracker(probeFailureThreshold, func(s *probeState) alert.PostableAlert {
-			return endpointUnavailableAlert(s.workspace, s.name, s)
-		}),
-		gateway: newProbeTracker(probeFailureThreshold, func(s *probeState) alert.PostableAlert {
-			return gatewayUnreachableAlert(s)
-		}),
+		tracker:      newProbeTracker(probeFailureThreshold, endpointUnavailableAlert),
+		gateway:      newProbeTracker(probeFailureThreshold, gatewayUnreachableAlert),
 	}
 }
 
@@ -350,12 +346,12 @@ func (r *EndpointUnavailable) orphanAlerts(targets map[string]*probeTarget, now 
 	return alerts, nil
 }
 
-func endpointUnavailableAlert(workspace, name string, s *probeState) alert.PostableAlert {
+func endpointUnavailableAlert(s *probeState) alert.PostableAlert {
 	return alert.PostableAlert{
 		Labels: map[string]string{
 			alert.LabelAlertName: AlertEndpointUnavailable,
-			alert.LabelWorkspace: workspace,
-			LabelEndpoint:        name,
+			alert.LabelWorkspace: s.workspace,
+			LabelEndpoint:        s.name,
 			LabelSeverity:        severityCritical,
 		},
 		Annotations: probeAnnotations(alert.ReasonProbeFailed, s),
