@@ -55,27 +55,52 @@ type endpointTargetReader interface {
 type callerTargets struct {
 	c          *gin.Context
 	storageURL string
+	// clusters memoizes cluster reads: one request checks the same cluster up
+	// to three times, and each read is a PostgREST round trip.
+	clusters map[string][]v1.Cluster
 }
 
-func listAsCaller[T any](t callerTargets, table string, option storage.ListOption) ([]T, error) {
+func targetFilters(option storage.ListOption) url.Values {
 	filters := url.Values{}
 	for _, filter := range option.Filters {
 		filters.Add(filter.Column, filter.Operator+"."+filter.Value)
 	}
 
+	return filters
+}
+
+func listAsCaller[T any](t *callerTargets, table string, filters url.Values) ([]T, error) {
 	return callerlookup.Rows[T](t.c, t.storageURL, table, "*", filters, 0)
 }
 
-func (t callerTargets) ListCluster(option storage.ListOption) ([]v1.Cluster, error) {
-	return listAsCaller[v1.Cluster](t, storage.CLUSTERS_TABLE, option)
+func (t *callerTargets) ListCluster(option storage.ListOption) ([]v1.Cluster, error) {
+	filters := targetFilters(option)
+	key := filters.Encode()
+
+	if clusters, ok := t.clusters[key]; ok {
+		return clusters, nil
+	}
+
+	clusters, err := listAsCaller[v1.Cluster](t, storage.CLUSTERS_TABLE, filters)
+	if err != nil {
+		return nil, err
+	}
+
+	if t.clusters == nil {
+		t.clusters = map[string][]v1.Cluster{}
+	}
+
+	t.clusters[key] = clusters
+
+	return clusters, nil
 }
 
-func (t callerTargets) ListEngine(option storage.ListOption) ([]v1.Engine, error) {
-	return listAsCaller[v1.Engine](t, storage.ENGINE_TABLE, option)
+func (t *callerTargets) ListEngine(option storage.ListOption) ([]v1.Engine, error) {
+	return listAsCaller[v1.Engine](t, storage.ENGINE_TABLE, targetFilters(option))
 }
 
-func (t callerTargets) ListModelRegistry(option storage.ListOption) ([]v1.ModelRegistry, error) {
-	return listAsCaller[v1.ModelRegistry](t, storage.MODEL_REGISTRY_TABLE, option)
+func (t *callerTargets) ListModelRegistry(option storage.ListOption) ([]v1.ModelRegistry, error) {
+	return listAsCaller[v1.ModelRegistry](t, storage.MODEL_REGISTRY_TABLE, targetFilters(option))
 }
 
 // targetLookupError reports a failed deploy-target read without its detail.
@@ -125,7 +150,7 @@ func validateEndpoint(storageURL string, providers ...kvcache.Providers) gin.Han
 		}
 
 		config := endpointValidationConfigs[input.Operation]
-		store := callerTargets{c: c, storageURL: storageURL}
+		store := &callerTargets{c: c, storageURL: storageURL}
 
 		if validationErr := prepareEndpointValidationInput(c, storageURL, input); validationErr != nil {
 			c.JSON(validationErrStatus(validationErr), validationErr)

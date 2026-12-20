@@ -393,3 +393,31 @@ func TestEndpointValidationInVisibleWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestCallerTargetsReadsAClusterOnce(t *testing.T) {
+	var reads int
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads++
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/endpoints", nil)
+
+	store := &callerTargets{c: c, storageURL: server.URL}
+	option := storage.ListOption{Filters: []storage.Filter{
+		{Column: "metadata->name", Operator: "eq", Value: `"c"`},
+		{Column: "metadata->workspace", Operator: "eq", Value: `"a"`},
+	}}
+
+	for i := 0; i < 3; i++ {
+		_, err := store.ListCluster(option)
+		require.NoError(t, err)
+	}
+
+	assert.Equal(t, 1, reads)
+}
