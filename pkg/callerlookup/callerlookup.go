@@ -16,9 +16,23 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-
-	"github.com/neutree-ai/neutree/internal/middleware"
 )
+
+// PostgrestTokenKey is the gin context key under which the auth middleware
+// stores the PostgREST token it minted for an API key caller.
+const PostgrestTokenKey = "postgrest_token"
+
+// PostgrestToken returns the token stored under PostgrestTokenKey.
+func PostgrestToken(c *gin.Context) (string, bool) {
+	token, exists := c.Get(PostgrestTokenKey)
+	if !exists {
+		return "", false
+	}
+
+	tokenStr, ok := token.(string)
+
+	return tokenStr, ok
+}
 
 // reservedParams are the PostgREST query params that do not filter rows.
 var reservedParams = map[string]struct{}{
@@ -55,7 +69,7 @@ func RowFilters(query url.Values) url.Values {
 // bearer token as received. It must run after the auth middleware.
 func AuthModifier(c *gin.Context) func(*http.Request) {
 	return func(req *http.Request) {
-		if postgrestToken, exists := middleware.GetPostgrestToken(c); exists && postgrestToken != "" {
+		if postgrestToken, exists := PostgrestToken(c); exists && postgrestToken != "" {
 			req.Header.Set("Authorization", "Bearer "+postgrestToken)
 			return
 		}
