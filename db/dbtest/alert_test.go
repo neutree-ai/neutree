@@ -298,7 +298,7 @@ func TestAlertIngest_ValidationRejectsTheWholeBatch(t *testing.T) {
 			"labels": map[string]any{"alertname": name, "n": 1}}}, "10348"},
 		{"bad fingerprint", []any{valid, alertJSON("XYZ", map[string]string{"alertname": name}, 0)}, "10349"},
 		{"non-string annotation", []any{valid, map[string]any{"fingerprint": newFingerprint(t),
-			"labels": map[string]string{"alertname": name}, "annotations": map[string]any{"a": true}}}, "10352"},
+			"labels": map[string]string{"alertname": name}, "annotations": map[string]any{"a": true}}}, "10361"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := execWithContext(t, GetTestDB(t), []SetContextFunc{setServiceRoleContext()}, func(tx *sql.Tx) error {

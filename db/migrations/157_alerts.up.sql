@@ -346,7 +346,7 @@ BEGIN
            AND (jsonb_typeof(v_item->'annotations') <> 'object'
                 OR EXISTS (SELECT 1 FROM jsonb_each(v_item->'annotations') e WHERE jsonb_typeof(e.value) <> 'string')) THEN
             RAISE sqlstate 'PGRST'
-                USING message = '{"code": "10352","message": "annotations must map names to string values"}',
+                USING message = '{"code": "10361","message": "annotations must map names to string values"}',
                 detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
         END IF;
 
@@ -532,13 +532,13 @@ AS $$
 BEGIN
     IF p_status NOT IN ('delivered', 'dead', 'pending') THEN
         RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10351","message": "status must be delivered, dead or pending"}',
+            USING message = '{"code": "10362","message": "status must be delivered, dead or pending"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
     IF p_status = 'pending' AND p_next_attempt_at IS NULL THEN
         RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10351","message": "a retry needs next_attempt_at"}',
+            USING message = '{"code": "10362","message": "a retry needs next_attempt_at"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
