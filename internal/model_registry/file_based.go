@@ -2,7 +2,6 @@ package model_registry
 
 import (
 	"context"
-	stderrors "errors"
 	"io"
 	"net/url"
 	"os"
@@ -301,12 +300,8 @@ func (f *localFile) UploadRoot() (string, error) {
 	return f.path, nil
 }
 
-// CleanupUploads also settles publish residue: uploads publish into a local
-// store too, and it has no inbox pass to do that.
 func (f *localFile) CleanupUploads(now time.Time) error {
-	residueErr := bentoml.CleanupResidue(f.path, now)
-
-	return stderrors.Join(residueErr, bentoml.CleanupUploadSessions(f.path, now, 0))
+	return bentoml.CleanupStore(f.path, now, 0)
 }
 
 func (f *localFile) GetNFSVersion() (string, error) {
@@ -469,10 +464,6 @@ func (n *nfsFile) EnsureInbox() error {
 	return bentoml.EnsureInbox(n.path)
 }
 
-func (n *nfsFile) CleanupInbox(now time.Time) error {
-	return bentoml.CleanupResidue(n.path, now)
-}
-
 func (n *nfsFile) ListInbox(ctx context.Context) ([]bentoml.InboxEntry, error) {
 	if err := n.checkMount(); err != nil {
 		return nil, err
@@ -512,14 +503,14 @@ func (n *nfsFile) UploadRoot() (string, error) {
 	return n.path, nil
 }
 
-// CleanupUploads leaves publish residue to CleanupInbox, which runs on the
-// same pass.
+// CleanupUploads refuses a vanished mount: cleaning the bare mount point
+// would find nothing and report success.
 func (n *nfsFile) CleanupUploads(now time.Time) error {
 	if err := n.checkMount(); err != nil {
 		return err
 	}
 
-	return bentoml.CleanupUploadSessions(n.path, now, 0)
+	return bentoml.CleanupStore(n.path, now, 0)
 }
 
 func (n *nfsFile) GetNFSVersion() (string, error) {

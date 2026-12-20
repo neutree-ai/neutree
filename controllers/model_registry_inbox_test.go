@@ -20,7 +20,6 @@ import (
 type fakeInboxRegistry struct {
 	*modelregistrymocks.MockModelRegistry
 	ensureErr      error
-	cleanups       int
 	uploadCleanups int
 }
 
@@ -33,12 +32,6 @@ func (f *fakeInboxRegistry) CleanupUploads(time.Time) error {
 }
 
 func (f *fakeInboxRegistry) EnsureInbox() error { return f.ensureErr }
-
-func (f *fakeInboxRegistry) CleanupInbox(time.Time) error {
-	f.cleanups++
-
-	return nil
-}
 
 func (f *fakeInboxRegistry) ListInbox(context.Context) ([]bentoml.InboxEntry, error) { return nil, nil }
 
@@ -85,15 +78,14 @@ func TestModelRegistryController_InboxStatus(t *testing.T) {
 	assert.Equal(t, v1.ModelRegistryPhaseCONNECTED, obj.Status.Phase)
 	assert.Equal(t, &v1.ModelRegistryInboxStatus{Ready: false, Message: assert.AnError.Error()}, obj.Status.Inbox)
 	assert.Equal(t, 2, obj.Status.Stats.ModelCount, "inbox writes carry stats forward")
-	assert.Zero(t, registry.cleanups, "no cleanup without an inbox")
-	assert.Equal(t, 5, registry.uploadCleanups, "upload sessions are cleaned without an inbox too")
+	assert.Equal(t, 5, registry.uploadCleanups, "the store is cleaned without an inbox too")
 
 	registry.ensureErr = nil
 	assert.NoError(t, c.sync(obj))
 
 	storage.AssertNumberOfCalls(t, "UpdateModelRegistry", 2)
 	assert.Equal(t, &v1.ModelRegistryInboxStatus{Ready: true}, obj.Status.Inbox)
-	assert.Equal(t, 1, registry.cleanups)
+	assert.Equal(t, 6, registry.uploadCleanups, "one cleanup per pass")
 }
 
 type blockingInboxRegistry struct {
@@ -185,6 +177,66 @@ func TestModelRegistryController_InboxHangIsBounded(t *testing.T) {
 
 	assert.NoError(t, c.sync(obj))
 	assert.Equal(t, int32(2), registry.ensures.Load())
+}
+
+type blockingCleanupRegistry struct {
+	*fakeInboxRegistry
+	release  chan struct{}
+	cleanups atomic.Int32
+}
+
+func (b *blockingCleanupRegistry) CleanupUploads(time.Time) error {
+	b.cleanups.Add(1)
+	<-b.release
+
+	return nil
+}
+
+// An NFS store is cleaned on the inbox pass, never in line, so a cleanup stuck
+// on a hung export is bounded like EnsureInbox is.
+func TestModelRegistryController_NFSCleanupRunsOnTheInboxPass(t *testing.T) {
+	mockModel := &modelregistrymocks.MockModelRegistry{}
+	mockModel.On("Connect").Return(nil)
+	mockModel.On("Disconnect").Return(nil)
+	mockModel.On("HealthyCheck").Return(nil)
+	mockModel.On("CollectUsage").Return(&model_registry.RegistryUsage{}, nil).Maybe()
+
+	registry := &blockingCleanupRegistry{
+		fakeInboxRegistry: &fakeInboxRegistry{MockModelRegistry: mockModel},
+		release:           make(chan struct{}),
+	}
+	t.Cleanup(func() { close(registry.release) })
+
+	orig := model_registry.NewModelRegistry
+	model_registry.NewModelRegistry = func(*v1.ModelRegistry) (model_registry.ModelRegistry, error) { return registry, nil }
+
+	t.Cleanup(func() { model_registry.NewModelRegistry = orig })
+
+	obj := &v1.ModelRegistry{
+		ID:       1,
+		Metadata: &v1.Metadata{Name: "nfs", Workspace: "default"},
+		Status:   &v1.ModelRegistryStatus{Phase: v1.ModelRegistryPhaseCONNECTED},
+	}
+
+	var mu sync.Mutex
+
+	storage := &storagemocks.MockStorage{}
+	storage.On("UpdateModelRegistry", "1", mock.Anything).Run(func(args mock.Arguments) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		obj.Status = args.Get(1).(*v1.ModelRegistry).Status //nolint:errcheck
+	}).Return(nil)
+
+	c := &ModelRegistryController{storage: storage, inboxTimeout: 50 * time.Millisecond}
+
+	start := time.Now()
+	assert.NoError(t, c.sync(obj))
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Contains(t, obj.Status.Inbox.Message, "did not answer")
+
+	assert.NoError(t, c.sync(obj))
+	assert.Equal(t, int32(1), registry.cleanups.Load())
 }
 
 // fakeUploadRegistry is a local store: uploads, no inbox.

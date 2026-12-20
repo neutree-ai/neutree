@@ -191,7 +191,7 @@ func (c *ModelRegistryController) sync(obj *v1.ModelRegistry) (err error) {
 	return nil
 }
 
-// inboxTask is one EnsureInbox+CleanupInbox pass. On a hard NFS mount it may
+// inboxTask is one EnsureInbox+CleanupUploads pass. On a hard NFS mount it may
 // never return, so it runs apart from the reconcile and at most one per
 // registry exists: later reconciles collect its result instead of piling more
 // stuck goroutines on top of it.
@@ -265,21 +265,15 @@ func (c *ModelRegistryController) forgetInboxTask(id int, task *inboxTask) {
 func (c *ModelRegistryController) runInboxTask(name string, registry model_registry.InboxRegistry, task *inboxTask) {
 	defer close(task.done)
 
-	if uploads, ok := registry.(model_registry.UploadRegistry); ok {
-		defer c.cleanupUploads(name, uploads)
-	}
-
 	task.status = &v1.ModelRegistryInboxStatus{Ready: true}
 
 	if err := registry.EnsureInbox(); err != nil {
 		task.status = &v1.ModelRegistryInboxStatus{Ready: false, Message: err.Error()}
-
-		return
 	}
 
-	if err := registry.CleanupInbox(c.clock()); err != nil {
-		klog.V(4).Infof("inbox cleanup of model registry %s: %v", name, err)
-	}
+	// Cleanup does not need inbox/, so a store that cannot create it is still
+	// cleaned.
+	c.cleanupUploads(name, registry)
 }
 
 func (c *ModelRegistryController) cleanupUploads(name string, registry model_registry.UploadRegistry) {
