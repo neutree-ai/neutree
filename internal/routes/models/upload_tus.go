@@ -296,9 +296,10 @@ func (s tusStore) NewUpload(ctx context.Context, info handler.FileInfo) (handler
 }
 
 // GetUpload runs after tusd has taken the upload's lock, so the size it reads
-// is not moving. A complete records that it runs before it lets go of the
-// files' locks, so a HEAD or PATCH that passed serveTus's check and then
-// waited for the lock is refused here.
+// is not moving. A complete records that it runs and then waits until no
+// file's lock is held, so a HEAD or PATCH that passed serveTus's check and
+// takes its lock after the record is refused here, and one that took it
+// before is waited for.
 func (s tusStore) GetUpload(ctx context.Context, id string) (handler.Upload, error) {
 	session, index, err := s.locate(ctx, id)
 	if err != nil {

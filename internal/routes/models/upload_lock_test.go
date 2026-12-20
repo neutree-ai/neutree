@@ -111,6 +111,24 @@ func (b *killableBackend) Renew(ctx context.Context, key, owner string, ttl time
 	return b.InMemory.Renew(ctx, key, owner, ttl)
 }
 
+// ListHeld leaves out a dead owner's lease once takeOver would let someone in.
+func (b *killableBackend) ListHeld(ctx context.Context, group string) ([]lease.Held, error) {
+	held, err := b.InMemory.ListHeld(ctx, group)
+	if err != nil {
+		return nil, err
+	}
+
+	live := held[:0]
+
+	for _, h := range held {
+		if !b.isDead(h.Holder) || !b.takeOver(h.Key) {
+			live = append(live, h)
+		}
+	}
+
+	return live, nil
+}
+
 func (b *killableBackend) Release(ctx context.Context, key, owner string) (bool, error) {
 	if b.isDead(owner) {
 		return false, nil
@@ -175,10 +193,10 @@ func TestUploadLeaseOptions(t *testing.T) {
 	require.NoError(t, held.Release())
 }
 
-// A dead process holds a session's lease and every file's lease, as a complete
-// whose replica went away does. lockSession takes them all in about one TTL,
-// under one deadline, instead of one TTL per lock.
-func TestLockSession_TakesOverDeadHolderTogether(t *testing.T) {
+// A dead process holds a session's lease and every file's lease. lockSession
+// takes the session's in about one TTL and drainFiles waits out the files' in
+// about one more, as on Kubernetes, where each counts from when it is first seen.
+func TestLockSession_TakesOverDeadHolder(t *testing.T) {
 	backend := newKillableBackend()
 	backend.takeoverAfter = testLeaseOptions.TTL
 	client := lease.NewClient(backend)
@@ -203,18 +221,16 @@ func TestLockSession_TakesOverDeadHolderTogether(t *testing.T) {
 	start := time.Now()
 	lock, err := u.lockSession(context.Background(), session)
 	require.NoError(t, err)
-	assert.Less(t, time.Since(start), 2*testLeaseOptions.TTL, "taken over together")
+	require.NoError(t, u.drainFiles(context.Background(), session))
+	assert.Less(t, time.Since(start), 3*testLeaseOptions.TTL, "one TTL each")
 
 	lock.Unlock()
-
-	for _, id := range ids {
-		assertFree(t, client, id)
-	}
+	assertFree(t, client, session.Manifest.ID)
 }
 
-// When one lock cannot be had, lockSession lets go of every lock it took and
-// names the file without guessing who holds it.
-func TestLockSession_ReleasesAllOnFailure(t *testing.T) {
+// A file's lock held by a live holder that ignores release requests ends the
+// drain in busy, naming the file, within the lock wait.
+func TestDrainFiles_GivesUpOnLiveHolder(t *testing.T) {
 	client := lease.NewClient(lease.NewInMemory())
 	store := newUploadStore(t, v1.BentoMLModelRegistryType)
 	srv, u := store.serve(t, client)
@@ -222,27 +238,23 @@ func TestLockSession_ReleasesAllOnFailure(t *testing.T) {
 	f := newFixture()
 	session := openTestSession(t, store, createSession(t, srv, f.createBody("m", "v1", false)))
 
-	// A holder that ignores release requests, as a running complete does.
-	blocked := tusUploadID(session.Manifest.ID, 1)
-	other, err := client.Hold(context.Background(), uploadLeasePrefix+blocked, "live-host/1/x", testLeaseOptions)
+	other, err := client.Hold(context.Background(), uploadLeasePrefix+tusUploadID(session.Manifest.ID, 1),
+		"live-host/1/x", testLeaseOptions)
 	require.NoError(t, err)
 
 	defer other.Release() //nolint:errcheck
 
 	start := time.Now()
-	_, err = u.lockSession(context.Background(), session)
+	err = u.drainFiles(context.Background(), session)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errUploadBusy)
 	assert.Contains(t, err.Error(), "another request still holds file "+session.Manifest.Files[1].Path+"; try again")
-	assert.NotContains(t, err.Error(), "being written")
-	assert.Less(t, time.Since(start), 2*u.locker.lockTimeout(), "one shared deadline")
+	assert.Less(t, time.Since(start), 2*u.locker.lockTimeout())
 
-	assertFree(t, client, session.Manifest.ID)
-
-	for i := range session.Manifest.Files {
-		if id := tusUploadID(session.Manifest.ID, i); id != blocked {
-			assertFree(t, client, id)
-		}
+	select {
+	case <-other.ReleaseRequested():
+	default:
+		t.Error("the holder was not asked to let go")
 	}
 }
 

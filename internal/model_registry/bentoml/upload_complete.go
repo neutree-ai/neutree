@@ -336,6 +336,17 @@ func (c *Completion) run(ctx context.Context, beforePublish func() error) (*Uplo
 	return result, nil
 }
 
+// Withdraw takes back a complete that never ran, so the session reads as
+// uploading again.
+func (c *Completion) Withdraw() error {
+	data, err := json.Marshal(UploadCompletion{Phase: UploadPhaseUploading})
+	if err != nil {
+		return err
+	}
+
+	return writeFileAtomic(c.s.completionPath(), data)
+}
+
 // Fail records why the complete failed. The session can be completed again.
 func (c *Completion) Fail(f UploadFailure) {
 	if err := c.update(func(r *UploadCompletion) {

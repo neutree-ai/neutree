@@ -7,17 +7,16 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/tus/tusd/v2/pkg/handler"
-	"golang.org/x/sync/errgroup"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
-	"github.com/neutree-ai/neutree/internal/lease"
 	"github.com/neutree-ai/neutree/internal/lifecycle"
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/model_registry/bentoml"
@@ -554,7 +553,19 @@ func (u *uploads) delete(c *gin.Context) {
 	}
 	defer lock.Unlock()
 
-	if err := session.Delete(); err != nil {
+	remove, err := session.Detach()
+	if err != nil {
+		respondUploadError(c, "Failed to delete upload session", err)
+
+		return
+	}
+
+	// A file write that took its lock before the move may still run; it is
+	// asked to stop. One that takes its lock later no longer finds its file.
+	if err := u.drainFiles(ctx, session); err != nil {
+		klog.Warningf("upload %s: deleted while files may still be written (%v); residue cleanup removes the rest",
+			session.Manifest.ID, err)
+	} else if err := remove(); err != nil {
 		respondUploadError(c, "Failed to delete upload session", err)
 
 		return
@@ -616,14 +627,13 @@ func (u *uploads) complete(c *gin.Context) {
 		}
 	}()
 
-	// A complete that another replica runs holds the leases, and the wait ends
-	// in busy. One whose replica went away is taken over within the wait, so a
-	// retry after a crash succeeds in one call.
+	// A complete that another replica runs holds the session's lease, and the
+	// wait ends in busy. One whose replica went away is taken over within the
+	// wait, so a retry after a crash succeeds in one call.
 	ctx, cancel := u.stoppable(c.Request.Context(), errServerStopping)
+	defer cancel()
+
 	lock, err := u.lockSession(ctx, session)
-
-	cancel()
-
 	if err != nil {
 		if u.stopping() {
 			err = errServerStopping
@@ -645,15 +655,58 @@ func (u *uploads) complete(c *gin.Context) {
 		return
 	}
 
+	what := fmt.Sprintf("Failed to complete upload %s as %s:%s", m.ID, m.Name, m.Version)
+
 	// Marked running before the record exists, so no status read in between
 	// takes the new record for an abandoned one.
 	u.running.Store(m.ID, struct{}{})
 
-	completion, err := session.BeginComplete(u.owner, force)
-	if err != nil {
+	abort := func(err error) {
 		u.running.Delete(m.ID)
 		lock.Unlock()
-		respondUploadError(c, fmt.Sprintf("Failed to complete upload %s as %s:%s", m.ID, m.Name, m.Version), err)
+		respondUploadError(c, what, err)
+	}
+
+	// Lost while waiting, e.g. to a long pause of this process.
+	if cause := context.Cause(lock.Context()); cause != nil {
+		abort(fmt.Errorf("%w: %v", errCompleteLost, cause))
+
+		return
+	}
+
+	completion, err := session.BeginComplete(u.owner, force)
+	if err != nil {
+		abort(err)
+
+		return
+	}
+
+	// File writes check the record after taking their file's lock, so once it
+	// says completing only writes that started before it can still run. They
+	// are waited for here instead of holding every file's lease for the run.
+	drainCtx, stopDrain := withCancelOf(ctx, lock.Context())
+	err = u.drainFiles(drainCtx, session)
+
+	stopDrain()
+
+	if err != nil {
+		if cause := context.Cause(lock.Context()); cause != nil {
+			// Another replica may hold the session now; the record is left to it
+			// and reads as interrupted otherwise.
+			abort(fmt.Errorf("%w: %v", errCompleteLost, cause))
+
+			return
+		}
+
+		if werr := completion.Withdraw(); werr != nil {
+			klog.Warningf("upload %s: failed to take back a complete that did not start: %v", m.ID, werr)
+		}
+
+		if u.stopping() {
+			err = errServerStopping
+		}
+
+		abort(err)
 
 		return
 	}
@@ -665,6 +718,17 @@ func (u *uploads) complete(c *gin.Context) {
 	handedOff = true
 
 	go u.runComplete(handle, session, completion, lock, done)
+}
+
+// withCancelOf is ctx, also cancelled with other's cause when other ends.
+func withCancelOf(ctx, other context.Context) (context.Context, func()) {
+	out, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(other, func() { cancel(context.Cause(other)) })
+
+	return out, func() {
+		stop()
+		cancel(nil)
+	}
 }
 
 // answerIfStarted answers a complete of a session that is already published
@@ -705,12 +769,6 @@ func (u *uploads) runComplete(handle *registryHandle, session *bentoml.UploadSes
 	defer handle.client.Disconnect() //nolint:errcheck
 	defer lock.Unlock()
 	defer u.running.Delete(m.ID)
-
-	// The record now says completing, and every file write checks that after
-	// taking its file's lock, so the session's lease alone keeps the files
-	// still; holding a lease per file for the whole run would cost a lease
-	// write every few seconds per file.
-	lock.releaseFiles()
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -771,75 +829,25 @@ func (u *uploads) runComplete(handle *registryHandle, session *bentoml.UploadSes
 	klog.Infof("Published upload %s as %s:%s in %s", m.ID, m.Name, m.Version, time.Since(started).Round(time.Millisecond))
 }
 
-// sessionLock holds a session's lease and its files' leases, the session's
-// first.
+// sessionLock holds a session's lease. Its files are kept still by the
+// completion record and drainFiles, not by holding their leases: on Kubernetes
+// every held lease is a write every few seconds through one rate-limited client.
 type sessionLock struct {
-	id     string
-	held   []*leaseLock
-	stops  []func() bool
-	ctx    context.Context
-	cancel context.CancelCauseFunc
+	id   string
+	lock *leaseLock
+	ctx  context.Context
 }
 
-// Context is cancelled, with the cause, when any of the leases still held is
-// lost.
+// Context is cancelled, with the cause, when the lease is lost or released.
 func (l *sessionLock) Context() context.Context {
 	return l.ctx
 }
 
-func (l *sessionLock) add(lock *leaseLock) {
-	l.held = append(l.held, lock)
-
-	leaseCtx := lock.Context()
-	l.stops = append(l.stops, context.AfterFunc(leaseCtx, func() {
-		if cause := context.Cause(leaseCtx); stderrors.Is(cause, lease.ErrLost) {
-			l.cancel(cause)
-		}
-	}))
-}
-
 func (l *sessionLock) Unlock() {
-	l.release(0)
-	l.cancel(lease.ErrReleased)
-}
-
-// releaseFiles lets go of the files' leases and keeps the session's.
-func (l *sessionLock) releaseFiles() {
-	l.release(1)
-}
-
-// release lets go of the leases from index from on.
-func (l *sessionLock) release(from int) {
-	if from >= len(l.held) {
-		return
+	if err := l.lock.Unlock(); err != nil {
+		klog.Warningf("upload %s: failed to release its lock: %v", l.id, err)
 	}
-
-	for _, stop := range l.stops[from:] {
-		stop()
-	}
-
-	held := l.held[from:]
-	l.held, l.stops = l.held[:from], l.stops[:from]
-
-	g := new(errgroup.Group)
-	g.SetLimit(lockSessionConcurrency)
-
-	for _, h := range held {
-		g.Go(func() error {
-			if err := h.Unlock(); err != nil {
-				klog.Warningf("upload %s: failed to release a lock: %v", l.id, err)
-			}
-
-			return nil
-		})
-	}
-
-	_ = g.Wait()
 }
-
-// lockSessionConcurrency bounds the locks one session takes or releases at
-// once: on Kubernetes they share one rate-limited client.
-const lockSessionConcurrency = 16
 
 // lockBusyError says which lock a wait gave up on. It is errUploadBusy to the
 // error table, but names no holder: a slow PATCH, a running complete and one
@@ -855,66 +863,79 @@ func (e *lockBusyError) Error() string {
 
 func (e *lockBusyError) Unwrap() []error { return []error{errUploadBusy, e.err} }
 
-// lockSession keeps uploads, complete and delete of one session apart. The
-// locks share one deadline, so a dead complete's leases are taken over in one
-// TTL rather than one after another.
+// lockSession keeps complete and delete of one session apart.
 func (u *uploads) lockSession(ctx context.Context, session *bentoml.UploadSession) (*sessionLock, error) {
-	m := session.Manifest
-	ids := make([]string, 0, 1+len(m.Files))
-	ids = append(ids, m.ID)
+	waitCtx, cancel := context.WithTimeout(ctx, u.locker.lockTimeout())
+	defer cancel()
 
-	for i := range m.Files {
-		ids = append(ids, tusUploadID(m.ID, i))
+	l := u.locker.newLock(session.Manifest.ID)
+	if err := l.Lock(waitCtx, func() {}); err != nil {
+		if stderrors.Is(err, handler.ErrLockTimeout) || stderrors.Is(err, context.Canceled) {
+			return nil, &lockBusyError{what: "this upload session", err: err}
+		}
+
+		return nil, fmt.Errorf("lock this upload session: %w", err)
 	}
 
-	batches := (len(ids) + lockSessionConcurrency - 1) / lockSessionConcurrency
+	return &sessionLock{id: session.Manifest.ID, lock: l, ctx: l.Context()}, nil
+}
 
-	waitCtx, cancelWait := context.WithTimeout(ctx, time.Duration(batches)*u.locker.lockTimeout())
-	defer cancelWait()
+// drainFiles waits until nobody holds a lock on a file of the session, asking
+// each holder to let go. Callers first make sure a write that takes its lock
+// later is refused. A dead holder's lease counts until it expires, within the
+// wait. Each poll is one List, whatever the number of files.
+func (u *uploads) drainFiles(ctx context.Context, session *bentoml.UploadSession) error {
+	ctx, cancel := context.WithTimeout(ctx, u.locker.lockTimeout())
+	defer cancel()
 
-	held := make([]*leaseLock, len(ids))
+	m := session.Manifest
+	group := uploadLeasePrefix + m.ID
+	client := u.locker.client
 
-	g, gctx := errgroup.WithContext(waitCtx)
-	g.SetLimit(lockSessionConcurrency)
+	for {
+		held, err := client.ListHeld(ctx, group)
+		if err != nil && ctx.Err() == nil {
+			return fmt.Errorf("list the locks of this upload session's files: %w", err)
+		}
 
-	for i, id := range ids {
-		g.Go(func() error {
-			l := u.locker.newLock(id)
-			if err := l.Lock(gctx, func() {}); err != nil {
-				what := "this upload session"
-				if i > 0 {
-					what = "file " + m.Files[i-1].Path
-				}
+		if err == nil && len(held) == 0 {
+			return nil
+		}
 
-				if stderrors.Is(err, handler.ErrLockTimeout) || stderrors.Is(err, context.Canceled) {
-					return &lockBusyError{what: what, err: err}
-				}
+		for _, h := range held {
+			if _, err := client.RequestRelease(ctx, h.Key); err != nil && ctx.Err() == nil {
+				return fmt.Errorf("ask for the lock of a file to be released: %w", err)
+			}
+		}
 
-				return fmt.Errorf("lock %s: %w", what, err)
+		timer := time.NewTimer(u.locker.opts.PollInterval)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			what := "a file of this upload session"
+			if len(held) > 0 {
+				what = "file " + fileOfLease(m, held[0].Key)
 			}
 
-			held[i] = l
+			err := ctx.Err()
+			if stderrors.Is(err, context.DeadlineExceeded) {
+				err = handler.ErrLockTimeout
+			}
 
-			return nil
-		})
-	}
-
-	err := g.Wait()
-
-	lockCtx, cancel := context.WithCancelCause(context.Background())
-	lock := &sessionLock{id: m.ID, ctx: lockCtx, cancel: cancel}
-
-	for _, l := range held {
-		if l != nil {
-			lock.add(l)
+			return &lockBusyError{what: what, err: err}
+		case <-timer.C:
 		}
 	}
+}
 
-	if err != nil {
-		lock.Unlock()
-
-		return nil, err
+// fileOfLease names the file whose lock is key, or key itself.
+func fileOfLease(m bentoml.UploadManifest, key string) string {
+	_, index, _ := strings.Cut(strings.TrimPrefix(key, uploadLeasePrefix), "/")
+	if i, err := strconv.Atoi(index); err == nil && i >= 0 && i < len(m.Files) {
+		return m.Files[i].Path
 	}
 
-	return lock, nil
+	return key
 }

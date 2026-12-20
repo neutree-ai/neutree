@@ -794,12 +794,28 @@ func writeChecksumRecords(tree string, files []UploadFile, sums []string) error 
 // entry, so concurrent requests stop finding it at once even when deleting a
 // large tree takes a while.
 func (s *UploadSession) Delete() error {
-	found, err := discard(s.home, s.dir)
-	if err == nil && !found {
-		return errors.Wrapf(ErrUploadNotFound, "%s", s.Manifest.ID)
+	remove, err := s.Detach()
+	if err != nil {
+		return err
 	}
 
-	return err
+	return remove()
+}
+
+// Detach moves the session out of the uploads directory, so that requests
+// opening it or its files by path no longer find it, and returns a func that
+// removes it.
+func (s *UploadSession) Detach() (remove func() error, err error) {
+	trash, err := moveToTrash(s.home, s.dir)
+	if err != nil {
+		return nil, err
+	}
+
+	if trash == "" {
+		return nil, errors.Wrapf(ErrUploadNotFound, "%s", s.Manifest.ID)
+	}
+
+	return func() error { return os.RemoveAll(trash) }, nil
 }
 
 // discard moves dir to the trash and removes it there; found is false when
