@@ -533,9 +533,9 @@ paths = [
 ]
 
 [[unit]]
-id = "product"
+id = "system-settings"
 kind = "domain"
-title = "Product: OEM configuration, system information"
+title = "System settings: OEM configuration, system information"
 owners = ["ZeroLiu2018", "Yuyz0112"]
 migrations = [8, 9, 10, 87, 89]
 paths = [

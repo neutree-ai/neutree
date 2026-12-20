@@ -366,7 +366,7 @@
 /deploy/chart/neutree/values-ha.yaml @Yuyz0112
 /deploy/chart/neutree/templates/ha-*.yaml @Yuyz0112
 
-# product: Product: OEM configuration, system information
+# system-settings: System settings: OEM configuration, system information
 /api/v1/oem_config_types*.go @ZeroLiu2018 @Yuyz0112
 /internal/routes/proxies/oem_config_proxy*.go @ZeroLiu2018 @Yuyz0112
 /internal/routes/system/ @ZeroLiu2018 @Yuyz0112
