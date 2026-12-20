@@ -109,7 +109,7 @@ func TestTargetOf(t *testing.T) {
 	chat := endpoint("chat", v1.TextGenerationModelTask, nil)
 	target := targetOf(&chat)
 	require.NotNil(t, target)
-	assert.Equal(t, v1.RouteTypeChatCompletions, target.path)
+	assert.Equal(t, "/workspace/default/endpoint/chat"+v1.RouteTypeChatCompletions, target.path)
 	assert.JSONEq(t,
 		`{"model":"served-model","messages":[{"role":"user","content":"ping"}],"max_tokens":1,"stream":false}`,
 		string(target.body))
@@ -117,13 +117,13 @@ func TestTargetOf(t *testing.T) {
 	emb := endpoint("emb", v1.TextEmbeddingModelTask, func(ep *v1.Endpoint) { ep.Status.ServedModels = nil })
 	target = targetOf(&emb)
 	require.NotNil(t, target)
-	assert.Equal(t, v1.RouteTypeEmbeddings, target.path)
+	assert.Equal(t, "/workspace/default/endpoint/emb"+v1.RouteTypeEmbeddings, target.path)
 	assert.JSONEq(t, `{"model":"spec-model","input":"ping"}`, string(target.body))
 
 	rerank := endpoint("rr", v1.TextRerankModelTask, nil)
 	target = targetOf(&rerank)
 	require.NotNil(t, target)
-	assert.Equal(t, v1.RouteTypeRerank, target.path)
+	assert.Equal(t, "/workspace/default/endpoint/rr"+v1.RouteTypeRerank, target.path)
 	assert.JSONEq(t, `{"model":"served-model","query":"ping","documents":["pong"]}`, string(target.body))
 
 	// Once Running, an endpoint is probed in every phase but paused or deleted:

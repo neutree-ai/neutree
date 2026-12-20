@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -132,43 +133,42 @@ func (k *Kong) SyncAPIKey(apiKey *v1.ApiKey) error {
 		}
 	}
 
-	keyAuthList, _, err := k.kongClient.KeyAuths.ListForConsumer(context.Background(), consumer.ID, nil)
-	if err != nil {
-		return errors.Wrapf(err, "failed to list key auths for consumer %s", *consumer.CustomID)
-	}
-
-	// Any other credential is a value the key has been rotated away from.
-	hasCurrent := false
-
-	for _, keyAuth := range keyAuthList {
-		if keyAuth.Key != nil && *keyAuth.Key == apiKey.Status.SkValue {
-			hasCurrent = true
-			continue
-		}
-
-		if keyAuth.ID == nil {
-			continue
-		}
-
-		if err := k.kongClient.KeyAuths.Delete(context.Background(), consumer.ID, keyAuth.ID); err != nil {
-			return errors.Wrapf(err, "failed to delete stale key auth of api key %s", apiKey.ID)
-		}
-	}
-
-	if hasCurrent {
-		return k.syncAPIKeyGatewayConfig(consumer.ID, apiKey, rules)
-	}
-
-	keyAuth := &kong.KeyAuth{
-		Key: &apiKey.Status.SkValue,
-	}
-
-	_, err = k.kongClient.KeyAuths.Create(context.Background(), consumer.ID, keyAuth)
-	if err != nil {
-		return errors.Wrapf(err, "failed to create key auth for consumer %s", *consumer.CustomID)
+	if err := k.ensureOnlyKeyAuth(context.Background(), consumer.ID, apiKey.Status.SkValue); err != nil {
+		return errors.Wrapf(err, "failed to sync the credential of api key %s", apiKey.ID)
 	}
 
 	return k.syncAPIKeyGatewayConfig(consumer.ID, apiKey, rules)
+}
+
+// ensureOnlyKeyAuth makes key the consumer's only key-auth credential; any
+// other is a value the consumer has been rotated away from.
+func (k *Kong) ensureOnlyKeyAuth(ctx context.Context, consumerID *string, key string) error {
+	keyAuths, _, err := k.kongClient.KeyAuths.ListForConsumer(ctx, consumerID, nil)
+	if err != nil {
+		return errors.Wrap(err, "failed to list key auths")
+	}
+
+	isCurrent := func(a *kong.KeyAuth) bool { return a.Key != nil && *a.Key == key }
+
+	for _, keyAuth := range keyAuths {
+		if isCurrent(keyAuth) || keyAuth.ID == nil {
+			continue
+		}
+
+		if err := k.kongClient.KeyAuths.Delete(ctx, consumerID, keyAuth.ID); err != nil {
+			return errors.Wrap(err, "failed to delete a stale key auth")
+		}
+	}
+
+	if slices.ContainsFunc(keyAuths, isCurrent) {
+		return nil
+	}
+
+	if _, err := k.kongClient.KeyAuths.Create(ctx, consumerID, &kong.KeyAuth{Key: &key}); err != nil {
+		return errors.Wrap(err, "failed to create the key auth")
+	}
+
+	return nil
 }
 
 // suspendAPIKey removes the credential and the ACL groups of a key whose owner
@@ -624,7 +624,7 @@ func (k *Kong) SyncEndpoint(ep *v1.Endpoint) error {
 }
 
 func (k *Kong) GetEndpointServeUrl(ep *v1.Endpoint) (string, error) {
-	return k.proxyUrl + getEndpointRoutePath(ep), nil
+	return k.proxyUrl + EndpointRoutePath(ep), nil
 }
 
 func (k *Kong) DeleteEndpoint(ep *v1.Endpoint) error {
@@ -714,7 +714,7 @@ func (k *Kong) generateAIGatewayPlugin(ep *v1.Endpoint, curRoute *kong.Route) *k
 			// (/anthropic/v1/messages) on internal endpoints, matching the external
 			// endpoint behavior. Without it the suffix never matches and the raw
 			// Anthropic request is forwarded to the engine, which 404s.
-			"route_prefix": getEndpointRoutePath(ep),
+			"route_prefix": EndpointRoutePath(ep),
 			// endpoint_type/endpoint_name identify the IE/EE this route serves so
 			// the consumer-scoped neutree-ai-access plugin can enforce endpoint-level
 			// model allowlists. The gateway plugin stashes these into kong.ctx.shared
@@ -852,7 +852,7 @@ func isManagedAIRoutePlugin(plugin *kong.Plugin) bool {
 }
 
 func (k *Kong) syncEndpointRoute(ep *v1.Endpoint, gwService *kong.Service) (*kong.Route, error) {
-	return k.syncInferenceRoute("neutree-endpoint-"+util.HashString(ep.Key()), getEndpointRoutePath(ep), gwService)
+	return k.syncInferenceRoute("neutree-endpoint-"+util.HashString(ep.Key()), EndpointRoutePath(ep), gwService)
 }
 
 func (k *Kong) syncInferenceRoute(name, path string, gwService *kong.Service) (*kong.Route, error) {
@@ -1036,7 +1036,8 @@ func getEndpointRouteType(ep *v1.Endpoint) string {
 	return v1.RouteTypeChatCompletions
 }
 
-func getEndpointRoutePath(ep *v1.Endpoint) string {
+// EndpointRoutePath is the gateway path prefix of an endpoint.
+func EndpointRoutePath(ep *v1.Endpoint) string {
 	return "/workspace/" + ep.Metadata.Workspace + "/endpoint/" + ep.Metadata.Name
 }
 

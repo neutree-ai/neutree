@@ -60,27 +60,8 @@ func (k *Kong) syncProbeConsumer() error {
 		}
 	}
 
-	keyAuths, _, err := k.kongClient.KeyAuths.ListForConsumer(ctx, consumer.ID, nil)
-	if err != nil {
-		return errors.Wrap(err, "failed to list the probe consumer credentials")
-	}
-
-	isProbeKey := func(a *kong.KeyAuth) bool { return ptrEquals(k.probeKey)(a.Key) }
-
-	for _, keyAuth := range keyAuths {
-		if isProbeKey(keyAuth) {
-			continue
-		}
-
-		if err := k.kongClient.KeyAuths.Delete(ctx, consumer.ID, keyAuth.ID); err != nil {
-			return errors.Wrap(err, "failed to delete a stale probe credential")
-		}
-	}
-
-	if !slices.ContainsFunc(keyAuths, isProbeKey) {
-		if _, err := k.kongClient.KeyAuths.Create(ctx, consumer.ID, &kong.KeyAuth{Key: pointy.String(k.probeKey)}); err != nil {
-			return errors.Wrap(err, "failed to create the probe credential")
-		}
+	if err := k.ensureOnlyKeyAuth(ctx, consumer.ID, k.probeKey); err != nil {
+		return errors.Wrap(err, "failed to sync the probe credential")
 	}
 
 	groups, _, err := k.kongClient.ACLs.ListForConsumer(ctx, consumer.ID, nil)
