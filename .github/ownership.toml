@@ -86,7 +86,6 @@ paths = [
   "api/v1/register.go",
   "api/v1/api_gen.go",
   "api/v1/constants.go",
-  "db/migrations/153_*",
 ]
 
 [[unit]]
@@ -248,6 +247,7 @@ paths = [
   ".dewhale/",
   ".github/pull_request_template.md",
   ".github/workflows/ci.yaml",
+  ".github/workflows/ownership-comment.yaml",
   ".github/workflows/dewhale-issue-trigger.yaml",
   "CLAUDE.md",
   "README.md",
@@ -476,6 +476,7 @@ paths = [
   "db/migrations/095_*",
   "db/migrations/134_*",
   "db/migrations/140_*",
+  "db/migrations/153_*",
 ]
 
 [[unit]]

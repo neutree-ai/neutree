@@ -197,6 +197,7 @@
 /db/migrations/095_* @Yuyz0112 @ZeroLiu2018
 /db/migrations/134_* @Yuyz0112 @ZeroLiu2018
 /db/migrations/140_* @Yuyz0112 @ZeroLiu2018
+/db/migrations/153_* @Yuyz0112 @ZeroLiu2018
 
 # operations: Operations: API key lifecycle, limits and quota policies, usage, billing
 /api/v1/api_key_*.go @Yuyz0112 @ZeroLiu2018
@@ -382,7 +383,6 @@
 /api/v1/register.go @Yuyz0112 @Levi080513
 /api/v1/api_gen.go @Yuyz0112 @Levi080513
 /api/v1/constants.go @Yuyz0112 @Levi080513
-/db/migrations/153_* @Yuyz0112 @Levi080513
 
 # fw-db: Database skeleton: RBAC core, resource table conventions, soft delete, validation, test harness, migration guard
 /db/docker-compose.test.yml @Yuyz0112 @Levi080513
@@ -496,6 +496,7 @@
 /.dewhale/ @Levi080513 @Yuyz0112
 /.github/pull_request_template.md @Levi080513 @Yuyz0112
 /.github/workflows/ci.yaml @Levi080513 @Yuyz0112
+/.github/workflows/ownership-comment.yaml @Levi080513 @Yuyz0112
 /.github/workflows/dewhale-issue-trigger.yaml @Levi080513 @Yuyz0112
 /CLAUDE.md @Levi080513 @Yuyz0112
 /README.md @Levi080513 @Yuyz0112

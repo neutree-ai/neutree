@@ -16,6 +16,7 @@ Commands:
   codeowners       print CODEOWNERS; --write updates .github/CODEOWNERS
   explain PATH...  show which rules match a file and why it resolves
   report           coverage per unit; --matrix, --unowned, --dead
+  pr-comment       markdown naming units and owners of the paths on stdin
   html             owner candidates from git history, as a page under tmp/
 """
 import argparse
@@ -194,6 +195,43 @@ def cmd_codeowners(args, rules):
         print(f"wrote {CODEOWNERS.relative_to(ROOT)}")
     else:
         sys.stdout.write(text)
+    return 0
+
+
+MARKER = "<!-- code-ownership -->"
+
+
+def cmd_pr_comment(args, rules):
+    """Markdown comment naming the units and owners of changed files.
+    Paths come from stdin, one per line."""
+    by_unit = defaultdict(list)
+    unowned = []
+    for f in sorted({l.strip() for l in sys.stdin if l.strip()}):
+        unit, conflict = rules.resolve(f)
+        if unit:
+            by_unit[unit["id"]].append(f)
+        elif not rules.ignored(f):
+            unowned.append(f)
+
+    def files(fs, limit=5):
+        shown = ", ".join(f"`{f.replace('`', chr(39))}`" for f in fs[:limit])
+        return shown + (f" and {len(fs) - limit} more" if len(fs) > limit else "")
+
+    out = [MARKER, "**Code owners** for this PR, from `.github/ownership.toml` "
+           "(see `contributing/code-ownership.md`).", ""]
+    if by_unit:
+        out += ["| Unit | Owners | Files |", "|---|---|---|"]
+        for u in rules.units:  # rules order: domains and framework stay grouped
+            fs = by_unit.get(u["id"])
+            if fs:
+                owners = " ".join(f"`{o}`" for o in u.get("owners", [])) or "-"
+                out.append(f"| {u['id']} ({u['kind']}) | {owners} | {files(fs)} |")
+    else:
+        out.append("No owned files changed.")
+    if unowned:
+        out += ["", f"Unowned: {files(unowned)}. `make check-ownership` fails "
+                "until a rule covers them."]
+    print("\n".join(out))
     return 0
 
 
@@ -391,6 +429,7 @@ def main():
     r.add_argument("--unowned", action="store_true")
     r.add_argument("--matrix", action="store_true")
     r.add_argument("--dead", action="store_true")
+    sub.add_parser("pr-comment")
     h = sub.add_parser("html")
     h.add_argument("--since", default="6 months ago")
     h.add_argument("--out", default=str(ROOT / "tmp" / "ownership.html"))
@@ -398,7 +437,7 @@ def main():
     rules = Rules(args.rules)
     sys.exit({"check": cmd_check, "codeowners": cmd_codeowners,
               "explain": cmd_explain, "report": cmd_report,
-              "html": cmd_html}[args.cmd](args, rules))
+              "pr-comment": cmd_pr_comment, "html": cmd_html}[args.cmd](args, rules))
 
 
 if __name__ == "__main__":

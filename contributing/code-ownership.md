@@ -33,6 +33,8 @@ Patterns are root-anchored, a subset of CODEOWNERS syntax: `*` stays inside one 
 | `python3 scripts/codeowner/ownership.py report --matrix` | Files and lines per unit, and lines per unit and layer. |
 | `python3 scripts/codeowner/ownership.py html` | Writes `tmp/ownership.html` with owner candidates from recent git history. |
 
+On every PR from a branch of this repository, the `Code owners comment` workflow posts one comment that lists the units, owners and files the PR touches, computed with the base branch's rules. It updates the same comment on each push. This shows which rule caused each review request.
+
 The tool needs Python 3.11 or later and no packages.
 
 ## Maintenance
