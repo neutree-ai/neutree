@@ -72,6 +72,15 @@ spec:
             - --gateway-admin-url=http://{{ include "neutree.fullname" . }}-kong-admin:8001
             - --gateway-log-remote-write-url=http://{{ include "neutree.fullname" . }}-vector:30122
             - --auth-endpoint=http://{{ include "neutree.fullname" . }}-auth-service:9999
+            {{- with .Values.core.consoleExternalURL }}
+            - --console-external-url={{ . }}
+            {{- end }}
+            {{- with .Values.core.alertWebhook.denyCIDRs }}
+            - --alert-webhook-deny-cidrs={{ join "," . }}
+            {{- end }}
+            {{- with .Values.core.alertWebhook.allowCIDRs }}
+            - --alert-webhook-allow-cidrs={{ join "," . }}
+            {{- end }}
             {{- if .Values.publicModelRegistries.enabled }}
             - --enable-builtin-public-model-registries
             - --hugging-face-endpoint={{ .Values.publicModelRegistries.huggingFace.url }}

@@ -176,6 +176,15 @@ services:
       - --auth-endpoint=http://auth:9999
       - --vector-config-dir=/etc/neutree/vector
       - --vector-metrics-url=http://vector:9598/metrics
+{{ if .ConsoleExternalURL }}
+      - --console-external-url={{ .ConsoleExternalURL }}
+{{ end }}
+{{ if .AlertWebhookDenyCIDRs }}
+      - --alert-webhook-deny-cidrs={{ .AlertWebhookDenyCIDRs }}
+{{ end }}
+{{ if .AlertWebhookAllowCIDRs }}
+      - --alert-webhook-allow-cidrs={{ .AlertWebhookAllowCIDRs }}
+{{ end }}
 {{ if .BuiltinPublicModelRegistries }}
       - --enable-builtin-public-model-registries
       - --hugging-face-endpoint={{ .HuggingFaceEndpoint }}

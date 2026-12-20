@@ -10,6 +10,8 @@ DROP TABLE IF EXISTS api.alert_notifications;
 DROP TABLE IF EXISTS api.alerts;
 
 DROP TABLE IF EXISTS api.alert_receivers;
+DROP TABLE IF EXISTS api.alert_receiver_secrets;
+DROP FUNCTION IF EXISTS api.alert_receivers_after_delete();
 DROP FUNCTION IF EXISTS api.validate_alert_receiver_spec();
 DROP TYPE IF EXISTS api.alert_receiver_status;
 DROP TYPE IF EXISTS api.alert_receiver_spec;

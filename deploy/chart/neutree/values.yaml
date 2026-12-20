@@ -295,6 +295,14 @@ core:
   server:
     service:
       type: ClusterIP
+  # URL users open the console at; alert webhook messages link to alert details there.
+  consoleExternalURL: ""
+  # Alert webhooks never connect to loopback, link-local, unspecified or
+  # multicast addresses. denyCIDRs adds ranges; allowCIDRs lets a default-denied
+  # range through, e.g. 127.0.0.0/8 for a local test receiver.
+  alertWebhook:
+    denyCIDRs: []
+    allowCIDRs: []
 
 api:
   image:

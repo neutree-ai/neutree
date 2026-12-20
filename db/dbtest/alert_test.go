@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -135,14 +136,20 @@ func createReceiver(t *testing.T, url string, matchLabels map[string]string, cle
 	db := GetTestDB(t)
 
 	var id int
-	if err := db.QueryRow(`
+	// The key PostgREST passes, so neutree-core can decrypt the secret.
+	if err := execWithContext(t, db, []SetContextFunc{func(tx *sql.Tx) error {
+		_, err := tx.Exec(fmt.Sprintf("SET LOCAL app.settings.jwt_secret = '%s'", TestJWTSecret))
+		return err
+	}}, func(tx *sql.Tx) error {
+		return tx.QueryRow(`
 		INSERT INTO api.alert_receivers (api_version, kind, metadata, spec)
 		VALUES ('v1', 'AlertReceiver',
 			ROW($1, NULL, NULL, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '{}'::json, '{}'::json)::api.metadata,
 			ROW('webhook', TRUE, $2::jsonb, $3::jsonb)::api.alert_receiver_spec)
 		RETURNING id`,
-		newAlertName("recv"), mustJSON(map[string]any{"url": url, "secret": testWebhookSecret}),
-		mustJSON(matchLabels)).Scan(&id); err != nil {
+			newAlertName("recv"), mustJSON(map[string]any{"url": url, "secret": testWebhookSecret}),
+			mustJSON(matchLabels)).Scan(&id)
+	}); err != nil {
 		t.Fatalf("create receiver: %v", err)
 	}
 
@@ -152,6 +159,51 @@ func createReceiver(t *testing.T, url string, matchLabels map[string]string, cle
 	})
 
 	return id
+}
+
+// latestAlertID returns the id of the newest alert named alertname.
+func latestAlertID(t *testing.T, alertname string) int64 {
+	t.Helper()
+
+	var id int64
+	if err := GetTestDB(t).QueryRow(`SELECT max(id) FROM api.alerts WHERE alertname = $1`, alertname).Scan(&id); err != nil {
+		t.Fatalf("read alert id: %v", err)
+	}
+
+	return id
+}
+
+// newPrivateAddressServer serves handler on a non-loopback address of this
+// host, since neutree-core never connects to loopback.
+func newPrivateAddressServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatalf("list interface addresses: %v", err)
+	}
+
+	for _, a := range addrs {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok || ipNet.IP.To4() == nil || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
+			continue
+		}
+
+		l, err := net.Listen("tcp", net.JoinHostPort(ipNet.IP.String(), "0"))
+		if err != nil {
+			continue
+		}
+
+		srv := httptest.NewUnstartedServer(handler)
+		srv.Listener = l
+		srv.Start()
+
+		return srv
+	}
+
+	t.Skip("no non-loopback IPv4 address to serve a webhook on")
+
+	return nil
 }
 
 func markStale(t *testing.T, fingerprint string) int {
@@ -173,7 +225,7 @@ func markStale(t *testing.T, fingerprint string) int {
 
 func TestAlertIngest_Lifecycle(t *testing.T) {
 	name := newAlertName("lifecycle")
-	createReceiver(t, "http://127.0.0.1:1/hook", map[string]string{"alertname": name}, name)
+	createReceiver(t, "http://192.0.2.1:1/hook", map[string]string{"alertname": name}, name)
 
 	labels := map[string]string{"alertname": name, "workspace": "default", "endpoint": "qwen"}
 	fp := newFingerprint(t)
@@ -249,10 +301,10 @@ func TestAlertIngest_ReceiverMatching(t *testing.T) {
 	name := newAlertName("matching")
 	db := GetTestDB(t)
 
-	all := createReceiver(t, "http://127.0.0.1:1/g", map[string]string{"alertname": name}, name)
-	inWs := createReceiver(t, "http://127.0.0.1:1/w", map[string]string{"alertname": name, "workspace": "default"}, name)
-	otherWs := createReceiver(t, "http://127.0.0.1:1/o", map[string]string{"alertname": name, "workspace": "other-ws"}, name)
-	critical := createReceiver(t, "http://127.0.0.1:1/c",
+	all := createReceiver(t, "http://192.0.2.1:1/g", map[string]string{"alertname": name}, name)
+	inWs := createReceiver(t, "http://192.0.2.1:1/w", map[string]string{"alertname": name, "workspace": "default"}, name)
+	otherWs := createReceiver(t, "http://192.0.2.1:1/o", map[string]string{"alertname": name, "workspace": "other-ws"}, name)
+	critical := createReceiver(t, "http://192.0.2.1:1/c",
 		map[string]string{"alertname": name, "severity": "critical"}, name)
 
 	ingestAsService(t,
@@ -423,7 +475,7 @@ func TestAlertOutbox_DeliveryThroughService(t *testing.T) {
 		fail     = true
 	)
 
-	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	hook := newPrivateAddressServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 
 		mu.Lock()
@@ -458,7 +510,7 @@ func TestAlertOutbox_DeliveryThroughService(t *testing.T) {
 		t.Fatalf("disable receiver: %v", err)
 	}
 
-	d := alert.NewDispatcher(svc)
+	d := alert.NewDispatcher(svc, alert.Options{ConsoleURL: "http://console.test"})
 
 	if n, err := d.RunOnce(context.Background()); err != nil || n != 1 {
 		t.Fatalf("first RunOnce = %d, %v; want 1 claimed", n, err)
@@ -528,6 +580,12 @@ func TestAlertOutbox_DeliveryThroughService(t *testing.T) {
 	var msg alert.WebhookMessage
 	if err := json.Unmarshal([]byte(last["body"]), &msg); err != nil {
 		t.Fatalf("decode webhook body: %v", err)
+	}
+
+	alertID := latestAlertID(t, name)
+	if msg.ExternalURL != "http://console.test" ||
+		msg.Alerts[0].GeneratorURL != fmt.Sprintf("http://console.test/default/alerts?alert=%d", alertID) {
+		t.Errorf("webhook links = %q, %q; want the console and the alert's detail", msg.ExternalURL, msg.Alerts[0].GeneratorURL)
 	}
 
 	if msg.Status != "firing" || len(msg.Alerts) != 1 || msg.Alerts[0].Labels["endpoint"] != "qwen" ||
@@ -640,6 +698,15 @@ func TestAlertReceiver_Validation(t *testing.T) {
 		{"secret not base64", map[string]any{"type": "webhook", "webhook": webhook(map[string]any{"secret": "whsec_a*b"})}, "10343"},
 		{"match_labels not strings", map[string]any{"type": "webhook", "webhook": webhook(nil),
 			"match_labels": map[string]any{"a": 1}}, "10344"},
+		{"loopback url", map[string]any{"type": "webhook", "webhook": map[string]any{"url": "http://127.0.0.1:8080/x"}}, "10363"},
+		{"localhost url", map[string]any{"type": "webhook", "webhook": map[string]any{"url": "http://LOCALHOST./x"}}, "10363"},
+		{"ipv6 loopback url", map[string]any{"type": "webhook", "webhook": map[string]any{"url": "http://[::1]:80/x"}}, "10363"},
+		{"mapped loopback url", map[string]any{"type": "webhook", "webhook": map[string]any{"url": "http://[::ffff:127.0.0.1]/x"}}, "10363"},
+		{"metadata url", map[string]any{"type": "webhook", "webhook": map[string]any{"url": "http://169.254.169.254/latest"}}, "10363"},
+		{"userinfo before loopback", map[string]any{"type": "webhook", "webhook": map[string]any{"url": "http://a:b@127.0.0.9/x"}}, "10363"},
+		{"unspecified url", map[string]any{"type": "webhook", "webhook": map[string]any{"url": "http://0.0.0.0/x"}}, "10363"},
+		{"multicast url", map[string]any{"type": "webhook", "webhook": map[string]any{"url": "http://224.0.0.1/x"}}, "10363"},
+		{"ipv6 link-local url", map[string]any{"type": "webhook", "webhook": map[string]any{"url": "https://[fe80::1]/x"}}, "10363"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, raw := postgrestAs(t, token, http.MethodPost, "/alert_receivers", receiver(newAlertName("bad"), tc.spec))
@@ -659,6 +726,25 @@ func TestAlertReceiver_Validation(t *testing.T) {
 
 	if code != http.StatusCreated || !strings.Contains(raw, `"enabled":true`) {
 		t.Fatalf("valid receiver = HTTP %d %s, want 201 enabled by default", code, raw)
+	}
+
+	// Private addresses are where on-premises receivers usually are.
+	for _, url := range []string{"http://192.168.1.20:9000/hook", "http://10.0.0.1/x", "https://[fd00::1]/x", "http://127.example.com/x"} {
+		privateName := newAlertName("private")
+		code, raw := postgrestAs(t, token, http.MethodPost, "/alert_receivers",
+			receiver(privateName, map[string]any{"type": "webhook", "webhook": map[string]any{"url": url}}))
+
+		_, _ = GetTestDB(t).Exec(`DELETE FROM api.alert_receivers WHERE (metadata).name = $1`, privateName)
+
+		if code != http.StatusCreated {
+			t.Errorf("receiver at %s = HTTP %d %s, want 201", url, code, raw)
+		}
+	}
+
+	if code, raw := postgrestAs(t, token, http.MethodPatch, "/alert_receivers?metadata->>name=eq."+name,
+		mustJSON(map[string]any{"spec": map[string]any{"type": "webhook", "webhook": map[string]any{"url": "http://localhost:9/x"}}})); code != http.StatusBadRequest ||
+		!strings.Contains(raw, `"code":"10363"`) {
+		t.Errorf("update to a loopback url = HTTP %d %s, want 400 with code 10363", code, raw)
 	}
 
 	if code, raw := postgrestAs(t, token, http.MethodPost, "/alert_receivers",
@@ -686,6 +772,106 @@ func TestAlertReceiver_Validation(t *testing.T) {
 		http.MethodPost, "/alert_receivers", receiver(newAlertName("ro"),
 			map[string]any{"type": "webhook", "webhook": webhook(nil)})); code < 400 {
 		t.Errorf("a user without alert_receiver:create = HTTP %d %s, want a rejection", code, raw)
+	}
+}
+
+// The webhook secret is stored encrypted, never returned over REST, kept by an
+// update without one, and decrypted only for neutree-core's delivery.
+func TestAlertReceiver_SecretEncrypted(t *testing.T) {
+	token := adminToken(t)
+	db := GetTestDB(t)
+	name := newAlertName("secret")
+
+	spec := func(url, secret string) map[string]any {
+		hook := map[string]any{"url": url}
+		if secret != "" {
+			hook["secret"] = secret
+		}
+
+		return map[string]any{"type": "webhook", "webhook": hook}
+	}
+
+	code, raw := postgrestAs(t, token, http.MethodPost, "/alert_receivers", mustJSON(map[string]any{
+		"api_version": "v1", "kind": "AlertReceiver", "metadata": map[string]any{"name": name},
+		"spec": spec("http://192.0.2.1/a", testWebhookSecret),
+	}))
+
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM api.alert_receivers WHERE (metadata).name = $1`, name)
+	})
+
+	if code != http.StatusCreated || strings.Contains(raw, "whsec_") || strings.Contains(raw, `"secret"`) {
+		t.Fatalf("create = HTTP %d %s, want 201 without the secret", code, raw)
+	}
+
+	var id int
+	if err := db.QueryRow(`SELECT id FROM api.alert_receivers WHERE (metadata).name = $1`, name).Scan(&id); err != nil {
+		t.Fatalf("read receiver: %v", err)
+	}
+
+	stored := func() (spec string, cipher []byte, plain string) {
+		t.Helper()
+
+		if err := db.QueryRow(`SELECT (spec).webhook::text FROM api.alert_receivers WHERE id = $1`, id).Scan(&spec); err != nil {
+			t.Fatalf("read spec: %v", err)
+		}
+
+		if err := db.QueryRow(`SELECT webhook_secret, pgp_sym_decrypt(webhook_secret, $2)
+			FROM api.alert_receiver_secrets WHERE receiver_id = $1`, id, TestJWTSecret).Scan(&cipher, &plain); err != nil {
+			t.Fatalf("read secret: %v", err)
+		}
+
+		return spec, cipher, plain
+	}
+
+	specText, cipher, plain := stored()
+	if strings.Contains(specText, "secret") || strings.Contains(string(cipher), testWebhookSecret) ||
+		strings.Contains(string(cipher), strings.TrimPrefix(testWebhookSecret, "whsec_")) || plain != testWebhookSecret {
+		t.Errorf("stored spec %s, secret decrypts to %q; want no secret in spec and an encrypted copy", specText, plain)
+	}
+
+	if code, raw := postgrestAs(t, token, http.MethodGet, "/alert_receivers?id=eq."+strconv.Itoa(id), ""); code != http.StatusOK ||
+		strings.Contains(raw, "whsec_") {
+		t.Errorf("read = HTTP %d %s, want no secret", code, raw)
+	}
+
+	if code, raw := postgrestAs(t, token, http.MethodGet, "/alert_receiver_secrets", ""); code < 400 {
+		t.Errorf("reading the secrets table = HTTP %d %s, want a rejection", code, raw)
+	}
+
+	// An update without a secret keeps it; one with a secret replaces it.
+	if code, raw := postgrestAs(t, token, http.MethodPatch, "/alert_receivers?id=eq."+strconv.Itoa(id),
+		mustJSON(map[string]any{"spec": spec("http://192.0.2.1/b", "")})); code >= 300 {
+		t.Fatalf("update without a secret = HTTP %d %s", code, raw)
+	}
+
+	if specText, _, plain := stored(); !strings.Contains(specText, "/b") || plain != testWebhookSecret {
+		t.Errorf("after an update without a secret: spec %s, secret %q; want the new url and the old secret", specText, plain)
+	}
+
+	const newSecret = "whsec_bmV3LXNlY3JldC1rZXk="
+	if code, raw := postgrestAs(t, token, http.MethodPatch, "/alert_receivers?id=eq."+strconv.Itoa(id),
+		mustJSON(map[string]any{"spec": spec("http://192.0.2.1/b", newSecret)})); code >= 300 {
+		t.Fatalf("update with a secret = HTTP %d %s", code, raw)
+	}
+
+	if _, _, plain := stored(); plain != newSecret {
+		t.Errorf("after an update with a secret: %q, want %q", plain, newSecret)
+	}
+
+	// Without the key nothing is encrypted or decrypted.
+	if _, err := db.Exec(`UPDATE api.alert_receivers SET spec.webhook = '{"url": "http://192.0.2.1/c", "secret": "`+newSecret+`"}'
+		WHERE id = $1`, id); err == nil || !strings.Contains(err.Error(), "10364") {
+		t.Errorf("write without app.settings.jwt_secret = %v, want code 10364", err)
+	}
+
+	if _, err := db.Exec(`DELETE FROM api.alert_receivers WHERE id = $1`, id); err != nil {
+		t.Fatalf("delete receiver: %v", err)
+	}
+
+	var left int
+	if err := db.QueryRow(`SELECT count(*) FROM api.alert_receiver_secrets WHERE receiver_id = $1`, id).Scan(&left); err != nil || left != 0 {
+		t.Errorf("secret rows after delete = %d (%v), want 0", left, err)
 	}
 }
 

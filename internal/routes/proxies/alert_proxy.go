@@ -8,8 +8,9 @@ import (
 )
 
 // RegisterAlertReceiverRoutes registers routes for the global AlertReceiver
-// resource. The webhook secret (api:"-") is masked on reads and backfilled on
-// PATCH; deletion is a soft delete through PATCH.
+// resource. The webhook secret (api:"-") is write-only: the database stores it
+// encrypted and keeps it when a write leaves it out. Deletion is a soft delete
+// through PATCH.
 //
 // Allowed methods: GET, POST, PATCH
 func RegisterAlertReceiverRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *Dependencies) {

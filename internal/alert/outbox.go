@@ -45,13 +45,14 @@ func RetryDelay(attempts int) time.Duration {
 // Dispatcher delivers the notification outbox. Run it on one replica only;
 // the claim lease keeps a crashed run's rows from being lost or duplicated.
 type Dispatcher struct {
-	rpc    RPCCaller
-	client *http.Client
-	now    func() time.Time
+	rpc        RPCCaller
+	client     *http.Client
+	consoleURL string
+	now        func() time.Time
 }
 
-func NewDispatcher(rpc RPCCaller) *Dispatcher {
-	return &Dispatcher{rpc: rpc, client: NewWebhookClient(), now: time.Now}
+func NewDispatcher(rpc RPCCaller, opts Options) *Dispatcher {
+	return &Dispatcher{rpc: rpc, client: NewWebhookClient(opts.AddressPolicy), consoleURL: opts.ConsoleURL, now: time.Now}
 }
 
 // Start delivers due notifications every few seconds until ctx ends.
@@ -105,7 +106,7 @@ func (d *Dispatcher) RunOnce(ctx context.Context) (int, error) {
 }
 
 func (d *Dispatcher) deliver(ctx context.Context, n *Notification) error {
-	outcome, deliverErr := Deliver(ctx, d.client, n, d.now())
+	outcome, deliverErr := Deliver(ctx, d.client, n, d.consoleURL, d.now())
 
 	params := map[string]interface{}{"p_id": n.ID}
 

@@ -86,6 +86,8 @@ type CoreConfig struct {
 
 	// AlertRules run on the leader once the gateway is initialized.
 	AlertRules []alert.Rule
+	// AlertOptions configure notification delivery.
+	AlertOptions alert.Options
 
 	Scheme *scheme.Scheme
 }

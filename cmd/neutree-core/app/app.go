@@ -169,7 +169,7 @@ func (a *App) startLeaderWork(ctx context.Context) {
 
 	go cron.StartCrons(ctx, a.config.Storage) //nolint:errcheck
 
-	alert.Start(ctx, a.config.Storage, gatewayReady, a.config.AlertRules...)
+	alert.Start(ctx, a.config.Storage, gatewayReady, a.config.AlertOptions, a.config.AlertRules...)
 
 	if a.config.LeaseCleaner != nil {
 		go wait.UntilWithContext(ctx, func(ctx context.Context) {

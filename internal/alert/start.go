@@ -26,11 +26,21 @@ var cleanupJobs = []struct {
 	{rpc: "cleanup_alert_notifications", olderThan: "7 days"},
 }
 
+// Options configure notification delivery.
+type Options struct {
+	// ConsoleURL is the console's external base URL; empty leaves the webhook
+	// message's links empty.
+	ConsoleURL string
+	// AddressPolicy limits the addresses webhooks connect to; nil means the
+	// default denials.
+	AddressPolicy *AddressPolicy
+}
+
 // Start runs alerting until ctx ends: the notification outbox, stale marking,
 // history cleanup, and rules, which start once rulesReady is closed. Run it on
 // one replica only.
-func Start(ctx context.Context, rpc RPCCaller, rulesReady <-chan struct{}, rules ...Rule) {
-	go NewDispatcher(rpc).Start(ctx)
+func Start(ctx context.Context, rpc RPCCaller, rulesReady <-chan struct{}, opts Options, rules ...Rule) {
+	go NewDispatcher(rpc, opts).Start(ctx)
 	go every(ctx, staleInterval, func() { markStale(rpc) })
 	go every(ctx, cleanupInterval, func() { cleanupHistory(rpc) })
 

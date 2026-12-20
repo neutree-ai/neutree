@@ -57,16 +57,37 @@ CREATE TRIGGER validate_name_on_alert_receivers
 
 CREATE UNIQUE INDEX alert_receivers_name_unique_idx ON api.alert_receivers (((metadata).name));
 
--- Runs on UPDATE as well: the API backfills the masked secret before a PATCH
--- reaches the database. Normalizes the row: no workspace, enabled defaults to
--- true.
+-- spec.webhook.secret is write-only, as the identity source secrets (105): a
+-- write carries it in spec, this trigger encrypts it into
+-- api.alert_receiver_secrets with pgp_sym_encrypt keyed by
+-- app.settings.jwt_secret, and stores spec without it. A write without a
+-- secret keeps the stored one. Only api.claim_alert_notifications decrypts it.
+CREATE TABLE api.alert_receiver_secrets (
+    receiver_id INTEGER PRIMARY KEY,
+    webhook_secret BYTEA
+);
+
+REVOKE ALL ON api.alert_receiver_secrets FROM PUBLIC, api_user, anonymous, service_role;
+
+ALTER TABLE api.alert_receiver_secrets ENABLE ROW LEVEL SECURITY;
+
+-- Normalizes the row: no workspace, enabled defaults to true, and the secret
+-- moved out of spec.
 CREATE OR REPLACE FUNCTION api.validate_alert_receiver_spec()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
 DECLARE
     hook JSONB;
     timeout JSONB;
     meta api.metadata;
     spec api.alert_receiver_spec;
+    v_host TEXT;
+    v_ip INET;
+    v_secret TEXT;
+    v_key TEXT;
 BEGIN
     meta := NEW.metadata;
 
@@ -97,6 +118,29 @@ BEGIN
     IF NOT (hook->>'url' ~* '^https?://[^/?#]+') THEN
         RAISE sqlstate 'PGRST'
             USING message = '{"code": "10341","message": "spec.webhook.url must be an http:// or https:// URL"}',
+            detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
+    END IF;
+
+    -- An early answer for hosts that can never be a receiver. neutree-core
+    -- checks every resolved address when it connects, which is the real guard.
+    v_host := lower(substring(hook->>'url' from '^[A-Za-z]+://(?:[^/?#@]*@)?(\[[^]/?#]*\]|[^/?#:]*)'));
+    v_host := btrim(rtrim(v_host, '.'), '[]');
+
+    BEGIN
+        v_ip := v_host::inet;
+    EXCEPTION WHEN others THEN
+        v_ip := NULL;
+    END;
+
+    IF family(v_ip) = 6 AND v_ip << '::ffff:0.0.0.0/96'::inet THEN
+        v_ip := '0.0.0.0'::inet + (v_ip - '::ffff:0.0.0.0'::inet);
+    END IF;
+
+    IF v_host = 'localhost' OR v_host LIKE '%.localhost'
+       OR v_ip << ANY (ARRAY['127.0.0.0/8', '169.254.0.0/16', '224.0.0.0/4', 'fe80::/10', 'ff00::/8']::inet[])
+       OR v_ip = ANY (ARRAY['0.0.0.0', '::', '::1']::inet[]) THEN
+        RAISE sqlstate 'PGRST'
+            USING message = '{"code": "10363","message": "spec.webhook.url must not point at a loopback, link-local, unspecified or multicast address","hint": "Use an address the receiver is reachable at from neutree-core"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
@@ -133,11 +177,50 @@ BEGIN
     IF jsonb_typeof(spec.match_labels) = 'null' THEN
         spec.match_labels := NULL;
     END IF;
+
+    v_secret := NULLIF(hook->>'secret', '');
+    spec.webhook := hook - 'secret';
     NEW.spec := spec;
+
+    IF v_secret IS NOT NULL THEN
+        v_key := current_setting('app.settings.jwt_secret', true);
+
+        IF COALESCE(v_key, '') = '' THEN
+            RAISE sqlstate 'PGRST'
+                USING message = '{"code": "10364","message": "The webhook secret cannot be encrypted","hint": "app.settings.jwt_secret is not set for this database session"}',
+                detail = '{"status": 500, "headers": {"X-Powered-By": "Neutree"}}';
+        END IF;
+
+        INSERT INTO api.alert_receiver_secrets AS s (receiver_id, webhook_secret)
+        VALUES (NEW.id, pgp_sym_encrypt(v_secret, v_key, 'cipher-algo=aes256'))
+        ON CONFLICT (receiver_id) DO UPDATE SET webhook_secret = EXCLUDED.webhook_secret;
+    END IF;
 
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
+
+-- No foreign key: the BEFORE INSERT trigger writes the secret before the
+-- receiver row exists.
+CREATE OR REPLACE FUNCTION api.alert_receivers_after_delete()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+BEGIN
+    DELETE FROM api.alert_receiver_secrets WHERE receiver_id = OLD.id;
+    RETURN OLD;
+END;
+$$;
+
+CREATE TRIGGER alert_receivers_after_delete
+    AFTER DELETE ON api.alert_receivers
+    FOR EACH ROW
+    EXECUTE FUNCTION api.alert_receivers_after_delete();
+
+REVOKE ALL ON FUNCTION api.validate_alert_receiver_spec() FROM PUBLIC;
+REVOKE ALL ON FUNCTION api.alert_receivers_after_delete() FROM PUBLIC;
 
 CREATE TRIGGER validate_alert_receiver_spec_on_alert_receivers
     BEFORE INSERT OR UPDATE ON api.alert_receivers
@@ -286,7 +369,8 @@ AS $$
             'ends_at', p_alert.ends_at,
             'stale_at', p_alert.stale_at,
             'resolved_at', p_alert.resolved_at,
-            'generator_url', p_alert.generator_url
+            'generator_url', p_alert.generator_url,
+            'source', p_alert.source
         )
         FROM api.alert_receivers r
         WHERE (r.metadata).deletion_timestamp IS NULL
@@ -481,9 +565,17 @@ RETURNS TABLE (
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog
+SET search_path = pg_catalog, public
 AS $$
+DECLARE
+    v_key TEXT := current_setting('app.settings.jwt_secret', true);
 BEGIN
+    IF COALESCE(v_key, '') = '' THEN
+        RAISE sqlstate 'PGRST'
+            USING message = '{"code": "10364","message": "Webhook secrets cannot be decrypted","hint": "app.settings.jwt_secret is not set for this database session"}',
+            detail = '{"status": 500, "headers": {"X-Powered-By": "Neutree"}}';
+    END IF;
+
     UPDATE api.alert_notifications n
     SET status = 'dead', last_error = 'receiver was deleted or disabled'
     WHERE n.status = 'pending'
@@ -512,9 +604,13 @@ BEGIN
         RETURNING n.id, n.alert_id, n.event, n.payload, n.attempts, n.receiver_id
     )
     SELECT c.id, c.alert_id, c.event, c.payload, c.attempts, c.receiver_id,
-           (r.metadata).name, (r.spec).webhook
+           (r.metadata).name,
+           CASE WHEN s.webhook_secret IS NULL THEN (r.spec).webhook
+                ELSE (r.spec).webhook || jsonb_build_object('secret', pgp_sym_decrypt(s.webhook_secret, v_key))
+           END
     FROM claimed c
     JOIN api.alert_receivers r ON r.id = c.receiver_id
+    LEFT JOIN api.alert_receiver_secrets s ON s.receiver_id = r.id
     ORDER BY c.id;
 END;
 $$;

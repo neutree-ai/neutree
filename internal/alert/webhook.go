@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +63,7 @@ type NotificationAlert struct {
 	StaleAt      *time.Time        `json:"stale_at"`
 	ResolvedAt   *time.Time        `json:"resolved_at"`
 	GeneratorURL string            `json:"generator_url"`
+	Source       string            `json:"source"`
 }
 
 // WebhookMessage follows Alertmanager's webhook payload (version 4), one alert
@@ -91,8 +94,10 @@ type WebhookAlert struct {
 	Fingerprint  string            `json:"fingerprint"`
 }
 
-// BuildMessage renders a notification as a webhook message.
-func BuildMessage(n *Notification) *WebhookMessage {
+// BuildMessage renders a notification as a webhook message. With consoleURL
+// set, externalURL is the console and a built-in rule's alert without its own
+// generatorURL links to its detail in the console.
+func BuildMessage(n *Notification, consoleURL string) *WebhookMessage {
 	a := n.Payload
 
 	status := "firing"
@@ -132,6 +137,11 @@ func BuildMessage(n *Notification) *WebhookMessage {
 		Fingerprint:  a.Fingerprint,
 	}
 
+	consoleURL = strings.TrimRight(consoleURL, "/")
+	if consoleURL != "" && wa.GeneratorURL == "" && strings.HasPrefix(a.Source, SourcePrefix) {
+		wa.GeneratorURL = AlertDetailURL(consoleURL, labels[LabelWorkspace], n.AlertID)
+	}
+
 	return &WebhookMessage{
 		Version:           "4",
 		GroupKey:          a.Fingerprint,
@@ -141,8 +151,23 @@ func BuildMessage(n *Notification) *WebhookMessage {
 		GroupLabels:       map[string]string{},
 		CommonLabels:      wa.Labels,
 		CommonAnnotations: wa.Annotations,
+		ExternalURL:       consoleURL,
 		Alerts:            []WebhookAlert{wa},
 	}
+}
+
+// allWorkspaces is the console's route segment for every workspace, where a
+// global alert is listed.
+const allWorkspaces = "_all_"
+
+// AlertDetailURL is the console page that opens alert id: its list, in the
+// alert's workspace, with the detail drawer open.
+func AlertDetailURL(consoleURL, workspace string, id int64) string {
+	if workspace == "" {
+		workspace = allWorkspaces
+	}
+
+	return consoleURL + "/" + url.PathEscape(workspace) + "/alerts?alert=" + strconv.FormatInt(id, 10)
 }
 
 // reasonText renders English summary and description annotations from the
@@ -232,23 +257,13 @@ func Classify(statusCode int) Outcome {
 // maxErrorBody bounds how much of a receiver's error response is kept.
 const maxErrorBody = 512
 
-// NewWebhookClient returns the client deliveries use. Redirects are not
-// followed: a redirected POST would be replayed as a GET.
-func NewWebhookClient() *http.Client {
-	return &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-}
-
 // Deliver posts n to its receiver once and classifies the result.
-func Deliver(ctx context.Context, client *http.Client, n *Notification, now time.Time) (Outcome, error) {
+func Deliver(ctx context.Context, client *http.Client, n *Notification, consoleURL string, now time.Time) (Outcome, error) {
 	if n.Webhook == nil || n.Webhook.URL == "" {
 		return Dead, errors.New("receiver has no webhook URL")
 	}
 
-	body, err := json.Marshal(BuildMessage(n))
+	body, err := json.Marshal(BuildMessage(n, consoleURL))
 	if err != nil {
 		return Dead, errors.Wrap(err, "failed to encode the webhook message")
 	}
@@ -279,6 +294,12 @@ func Deliver(ctx context.Context, client *http.Client, n *Notification, now time
 
 	resp, err := client.Do(req)
 	if err != nil {
+		// Retrying cannot reach an address the policy denies.
+		var blocked *BlockedAddressError
+		if stderrors.As(err, &blocked) {
+			return Dead, blocked
+		}
+
 		return Retry, err
 	}
 	defer resp.Body.Close()

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,6 +78,11 @@ const pgPayload = `{
 	"generator_url": "http://vmalert/x"
 }`
 
+// loopbackClient reaches the httptest servers, which listen on loopback.
+func loopbackClient() *http.Client {
+	return NewWebhookClient(&AddressPolicy{Allow: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
+}
+
 func testNotification(t *testing.T, event string) *Notification {
 	t.Helper()
 
@@ -87,7 +93,7 @@ func testNotification(t *testing.T, event string) *Notification {
 }
 
 func TestBuildMessage(t *testing.T) {
-	firing := BuildMessage(testNotification(t, EventFiring))
+	firing := BuildMessage(testNotification(t, EventFiring), "")
 	assert.Equal(t, "4", firing.Version)
 	assert.Equal(t, "firing", firing.Status)
 	assert.Equal(t, "firing", firing.State)
@@ -99,7 +105,7 @@ func TestBuildMessage(t *testing.T) {
 	assert.Equal(t, map[string]string{"summary": "down"}, firing.Alerts[0].Annotations)
 	assert.Equal(t, "http://vmalert/x", firing.Alerts[0].GeneratorURL)
 
-	stale := BuildMessage(testNotification(t, EventStale))
+	stale := BuildMessage(testNotification(t, EventStale), "")
 	assert.Equal(t, "firing", stale.Status, "a stale alert is still open")
 	assert.Equal(t, EventStale, stale.State)
 	assert.Equal(t, EventStale, stale.Alerts[0].State)
@@ -107,7 +113,7 @@ func TestBuildMessage(t *testing.T) {
 	assert.Equal(t, "down", stale.CommonAnnotations["summary"])
 
 	n := testNotification(t, EventResolved)
-	resolved := BuildMessage(n)
+	resolved := BuildMessage(n, "")
 	assert.Equal(t, "resolved", resolved.Status)
 	assert.Equal(t, n.Payload.EndsAt, resolved.Alerts[0].EndsAt)
 	assert.NotContains(t, resolved.Alerts[0].Annotations, StaleAnnotation)
@@ -124,7 +130,7 @@ func TestBuildMessageRendersReasonText(t *testing.T) {
 	n.Payload.Labels = map[string]string{"alertname": "EndpointUnavailable", "workspace": "default", "endpoint": "qwen"}
 	n.Payload.Annotations = map[string]string{"reason": ReasonProbeFailed, "failures": "3", "last_error": "HTTP 503: busy"}
 
-	msg := BuildMessage(n)
+	msg := BuildMessage(n, "")
 	assert.Equal(t, "Endpoint default/qwen is unavailable", msg.Alerts[0].Annotations["summary"])
 	assert.Equal(t, "3 consecutive inference requests through the gateway failed. Last error: HTTP 503: busy",
 		msg.Alerts[0].Annotations["description"])
@@ -135,13 +141,13 @@ func TestBuildMessageRendersReasonText(t *testing.T) {
 	n.Payload.Labels = map[string]string{"alertname": "GatewayUnreachable"}
 	n.Payload.Annotations = map[string]string{"reason": ReasonGatewayUnreachable}
 
-	msg = BuildMessage(n)
+	msg = BuildMessage(n, "")
 	assert.Equal(t, "The inference gateway is unreachable", msg.Alerts[0].Annotations["summary"])
 	assert.NotContains(t, msg.Alerts[0].Annotations, "description", "a resolved alert has no failures to describe")
 
 	n = testNotification(t, EventFiring)
 	n.Payload.Annotations = map[string]string{"reason": "unknown"}
-	assert.Equal(t, map[string]string{"reason": "unknown"}, BuildMessage(n).Alerts[0].Annotations)
+	assert.Equal(t, map[string]string{"reason": "unknown"}, BuildMessage(n, "").Alerts[0].Annotations)
 }
 
 type receivedRequest struct {
@@ -162,7 +168,7 @@ func TestDeliver(t *testing.T) {
 	n := testNotification(t, EventStale)
 	n.Webhook = &v1.AlertReceiverWebhookSpec{URL: srv.URL, Secret: testSecret}
 
-	outcome, err := Deliver(context.Background(), NewWebhookClient(), n, now)
+	outcome, err := Deliver(context.Background(), loopbackClient(), n, "", now)
 	require.NoError(t, err)
 	assert.Equal(t, Delivered, outcome)
 
@@ -185,14 +191,14 @@ func TestDeliver(t *testing.T) {
 
 	// No secret: unsigned.
 	n.Webhook.Secret = ""
-	_, err = Deliver(context.Background(), NewWebhookClient(), n, now)
+	_, err = Deliver(context.Background(), loopbackClient(), n, "", now)
 	require.NoError(t, err)
 	assert.Empty(t, got.header.Get(HeaderWebhookSignature))
 	assert.Equal(t, "42", got.header.Get(HeaderWebhookID))
 
 	// A malformed secret cannot sign, and retrying will not fix it.
 	n.Webhook.Secret = "topsecret"
-	outcome, err = Deliver(context.Background(), NewWebhookClient(), n, now)
+	outcome, err = Deliver(context.Background(), loopbackClient(), n, "", now)
 	assert.Equal(t, Dead, outcome)
 	assert.Error(t, err)
 }
@@ -214,22 +220,22 @@ func TestDeliverFailures(t *testing.T) {
 	n := testNotification(t, EventFiring)
 	n.Webhook = &v1.AlertReceiverWebhookSpec{URL: srv.URL}
 
-	outcome, err := Deliver(context.Background(), NewWebhookClient(), n, time.Now())
+	outcome, err := Deliver(context.Background(), loopbackClient(), n, "", time.Now())
 	assert.Equal(t, Retry, outcome)
 	assert.ErrorContains(t, err, "HTTP 503: try later")
 
 	status = http.StatusFound
-	outcome, err = Deliver(context.Background(), NewWebhookClient(), n, time.Now())
+	outcome, err = Deliver(context.Background(), loopbackClient(), n, "", time.Now())
 	assert.Equal(t, Dead, outcome, "redirects are not followed")
 	assert.ErrorContains(t, err, "HTTP 302")
 
 	n.Webhook = &v1.AlertReceiverWebhookSpec{URL: "http://127.0.0.1:1"}
-	outcome, err = Deliver(context.Background(), NewWebhookClient(), n, time.Now())
+	outcome, err = Deliver(context.Background(), loopbackClient(), n, "", time.Now())
 	assert.Equal(t, Retry, outcome)
 	assert.Error(t, err)
 
 	n.Webhook = nil
-	outcome, _ = Deliver(context.Background(), NewWebhookClient(), n, time.Now())
+	outcome, _ = Deliver(context.Background(), loopbackClient(), n, "", time.Now())
 	assert.Equal(t, Dead, outcome)
 }
 
@@ -273,7 +279,7 @@ func TestDispatcherRunOnce(t *testing.T) {
 	}}
 
 	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
-	d := &Dispatcher{rpc: rpc, client: NewWebhookClient(), now: func() time.Time { return now }}
+	d := &Dispatcher{rpc: rpc, client: loopbackClient(), now: func() time.Time { return now }}
 
 	n, err := d.RunOnce(context.Background())
 	require.NoError(t, err)
@@ -299,7 +305,7 @@ func TestDispatcherClaimError(t *testing.T) {
 		return `{"code":"42501","message":"permission denied"}`, nil
 	}}
 
-	d := NewDispatcher(rpc)
+	d := NewDispatcher(rpc, Options{})
 	_, err := d.RunOnce(context.Background())
 	assert.Error(t, err, "an error body must not read as an empty batch")
 }
@@ -319,4 +325,32 @@ func (l *lockedRPC) CallDatabaseFunction(name string, params map[string]interfac
 	}
 
 	return json.Unmarshal([]byte(raw), result)
+}
+
+// A built-in rule's alert links to its detail in the console; a sender's own
+// link is kept, and without a console URL both links stay empty.
+func TestBuildMessageLinks(t *testing.T) {
+	n := testNotification(t, EventFiring)
+	n.AlertID = 7
+	n.Payload.GeneratorURL = ""
+	n.Payload.Source = SourcePrefix + "endpoint-unavailable"
+
+	msg := BuildMessage(n, "http://console.example:4174/")
+	assert.Equal(t, "http://console.example:4174", msg.ExternalURL)
+	assert.Equal(t, "http://console.example:4174/default/alerts?alert=7", msg.Alerts[0].GeneratorURL)
+
+	delete(n.Payload.Labels, LabelWorkspace)
+	assert.Equal(t, "http://c/_all_/alerts?alert=7", BuildMessage(n, "http://c").Alerts[0].GeneratorURL,
+		"a global alert is listed under every workspace")
+
+	empty := BuildMessage(n, "")
+	assert.Empty(t, empty.ExternalURL)
+	assert.Empty(t, empty.Alerts[0].GeneratorURL)
+
+	n.Payload.GeneratorURL = "http://vmalert/x"
+	assert.Equal(t, "http://vmalert/x", BuildMessage(n, "http://c").Alerts[0].GeneratorURL)
+
+	n.Payload.GeneratorURL = ""
+	n.Payload.Source = "other"
+	assert.Empty(t, BuildMessage(n, "http://c").Alerts[0].GeneratorURL, "only built-in rules get a link")
 }

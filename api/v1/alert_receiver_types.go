@@ -59,7 +59,8 @@ func (in *AlertReceiverSpec) IsEnabled() bool {
 type AlertReceiverWebhookSpec struct {
 	URL string `json:"url"`
 	// Secret signs each request (webhook-signature): "whsec_" + base64 key.
-	// Empty sends unsigned requests.
+	// Without one, requests are unsigned. Write-only: reads never return it,
+	// and a write without it keeps the stored one.
 	Secret         string `json:"secret,omitempty" api:"-"`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
 }

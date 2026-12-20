@@ -42,6 +42,10 @@ type neutreeCoreInstallOptions struct {
 	enablePublicModelRegistries bool
 	huggingFaceEndpoint         string
 	modelScopeEndpoint          string
+
+	consoleExternalURL     string
+	alertWebhookDenyCIDRs  []string
+	alertWebhookAllowCIDRs []string
 }
 
 const (
@@ -144,6 +148,12 @@ Examples:
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.modelScopeEndpoint, "model-scope-endpoint",
 		model_registry.DefaultModelScopeEndpoint,
 		"address the built-in ModelScope registry points at, e.g. an in-network mirror")
+	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.consoleExternalURL, "console-external-url", "",
+		"URL users open the console at; alert webhook messages link to it")
+	neutreeCoreInstallCmd.PersistentFlags().StringSliceVar(&options.alertWebhookDenyCIDRs, "alert-webhook-deny-cidrs", nil,
+		"CIDRs alert webhooks may not connect to, in addition to loopback, link-local, unspecified and multicast addresses")
+	neutreeCoreInstallCmd.PersistentFlags().StringSliceVar(&options.alertWebhookAllowCIDRs, "alert-webhook-allow-cidrs", nil,
+		"CIDRs alert webhooks may connect to although denied by default, e.g. 127.0.0.0/8 for a local test receiver")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.adminPassword, "admin-password", "", "the password for the neutree admin user."+
 		"it is valid when starting neutree core for the first time. "+
 		"It is recommended to change it quickly after installation.")
@@ -332,6 +342,9 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 		"BuiltinPublicModelRegistries": builtinPublicModelRegistries,
 		"HuggingFaceEndpoint":          huggingFaceEndpoint,
 		"ModelScopeEndpoint":           modelScopeEndpoint,
+		"ConsoleExternalURL":           options.consoleExternalURL,
+		"AlertWebhookDenyCIDRs":        strings.Join(options.alertWebhookDenyCIDRs, ","),
+		"AlertWebhookAllowCIDRs":       strings.Join(options.alertWebhookAllowCIDRs, ","),
 	}
 
 	err = util.BatchParseTemplateFiles(tempplateFiles, templateParams)

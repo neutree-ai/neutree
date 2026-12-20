@@ -100,3 +100,29 @@ func TestCoreDeploymentProbesGatewayInCluster(t *testing.T) {
 	require.Contains(t, args, "--gateway-proxy-url=http://api.example.com")
 	require.Contains(t, args, "--gateway-internal-proxy-url=http://neutree-kong-proxy:80")
 }
+
+// The alert flags are rendered only when set.
+func TestCoreDeploymentAlertFlags(t *testing.T) {
+	var deployment appsv1.Deployment
+	renderedObject(t, renderChart(t, nil), "Deployment", "neutree-core", &deployment)
+
+	for _, arg := range deployment.Spec.Template.Spec.Containers[0].Args {
+		require.NotContains(t, arg, "console-external-url")
+		require.NotContains(t, arg, "alert-webhook")
+	}
+
+	renderedObject(t, renderChart(t, map[string]interface{}{
+		"core": map[string]interface{}{
+			"consoleExternalURL": "https://console.example.com",
+			"alertWebhook": map[string]interface{}{
+				"denyCIDRs":  []interface{}{"10.9.0.0/16", "10.8.0.0/16"},
+				"allowCIDRs": []interface{}{"127.0.0.0/8"},
+			},
+		},
+	}), "Deployment", "neutree-core", &deployment)
+
+	args := deployment.Spec.Template.Spec.Containers[0].Args
+	require.Contains(t, args, "--console-external-url=https://console.example.com")
+	require.Contains(t, args, "--alert-webhook-deny-cidrs=10.9.0.0/16,10.8.0.0/16")
+	require.Contains(t, args, "--alert-webhook-allow-cidrs=127.0.0.0/8")
+}

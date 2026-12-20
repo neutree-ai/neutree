@@ -10,6 +10,7 @@ import (
 	"k8s.io/klog"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-core/app/config"
+	"github.com/neutree-ai/neutree/internal/alert"
 	"github.com/neutree-ai/neutree/internal/alert/rules"
 	"github.com/neutree-ai/neutree/internal/gateway"
 	"github.com/neutree-ai/neutree/internal/lease"
@@ -33,6 +34,7 @@ type NeutreeCoreOptions struct {
 	ModelRegistry *ModelRegistryOptions
 	LogSink       *LogSinkOptions
 	LeaderElect   *LeaderElectionOptions
+	Alert         *AlertOptions
 }
 
 func NewOptions() *NeutreeCoreOptions {
@@ -47,6 +49,7 @@ func NewOptions() *NeutreeCoreOptions {
 		ModelRegistry: NewModelRegistryOptions(),
 		LogSink:       NewLogSinkOptions(),
 		LeaderElect:   NewLeaderElectionOptions(),
+		Alert:         NewAlertOptions(),
 	}
 }
 
@@ -61,6 +64,7 @@ func (o *NeutreeCoreOptions) AddFlags(fs *pflag.FlagSet) {
 	o.ModelRegistry.AddFlags(fs)
 	o.LogSink.AddFlags(fs)
 	o.LeaderElect.AddFlags(fs)
+	o.Alert.AddFlags(fs)
 }
 
 func (o *NeutreeCoreOptions) Validate() error {
@@ -69,6 +73,10 @@ func (o *NeutreeCoreOptions) Validate() error {
 	}
 
 	if err := o.LeaderElect.Validate(); err != nil {
+		return err
+	}
+
+	if err := o.Alert.Validate(); err != nil {
 		return err
 	}
 
@@ -137,6 +145,13 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to create gateway service token")
 	}
+
+	policy, err := alert.ParseAddressPolicy(o.Alert.WebhookDenyCIDRs, o.Alert.WebhookAllowCIDRs)
+	if err != nil {
+		return nil, errors.Wrap(err, "invalid alert webhook CIDRs")
+	}
+
+	c.AlertOptions = alert.Options{ConsoleURL: o.Alert.ConsoleExternalURL, AddressPolicy: policy}
 
 	// The one place that turns the endpoint probe on; an empty key means off.
 	var probeKey string
