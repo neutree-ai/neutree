@@ -57,11 +57,10 @@ CREATE TRIGGER validate_name_on_alert_receivers
 
 CREATE UNIQUE INDEX alert_receivers_name_unique_idx ON api.alert_receivers (((metadata).name));
 
--- spec.webhook.secret is write-only, as the identity source secrets (105): a
--- write carries it in spec, this trigger encrypts it into
--- api.alert_receiver_secrets with pgp_sym_encrypt keyed by
--- app.settings.jwt_secret, and stores spec without it. A write without a
--- secret keeps the stored one. Only api.claim_alert_notifications decrypts it.
+-- spec.webhook.secret is write-only, like the identity source secrets:
+-- validate_alert_receiver_spec encrypts it here keyed by app.settings.jwt_secret
+-- and drops it from spec; a write without one keeps the stored secret. Only
+-- claim_alert_notifications decrypts it.
 CREATE TABLE api.alert_receiver_secrets (
     receiver_id INTEGER PRIMARY KEY,
     webhook_secret BYTEA
@@ -71,8 +70,7 @@ REVOKE ALL ON api.alert_receiver_secrets FROM PUBLIC, api_user, anonymous, servi
 
 ALTER TABLE api.alert_receiver_secrets ENABLE ROW LEVEL SECURITY;
 
--- Normalizes the row: no workspace, enabled defaults to true, and the secret
--- moved out of spec.
+-- Normalizes the row: no workspace, enabled defaults to true.
 CREATE OR REPLACE FUNCTION api.validate_alert_receiver_spec()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -602,15 +600,20 @@ BEGIN
         FROM due
         WHERE n.id = due.id
         RETURNING n.id, n.alert_id, n.event, n.payload, n.attempts, n.receiver_id
+    ), receivers AS MATERIALIZED (
+        -- Decrypt once per receiver, not once per claimed row.
+        SELECT r.id AS rid,
+               (r.metadata).name AS rname,
+               CASE WHEN s.webhook_secret IS NULL THEN (r.spec).webhook
+                    ELSE (r.spec).webhook || jsonb_build_object('secret', pgp_sym_decrypt(s.webhook_secret, v_key))
+               END AS rwebhook
+        FROM api.alert_receivers r
+        LEFT JOIN api.alert_receiver_secrets s ON s.receiver_id = r.id
+        WHERE r.id IN (SELECT c.receiver_id FROM claimed c)
     )
-    SELECT c.id, c.alert_id, c.event, c.payload, c.attempts, c.receiver_id,
-           (r.metadata).name,
-           CASE WHEN s.webhook_secret IS NULL THEN (r.spec).webhook
-                ELSE (r.spec).webhook || jsonb_build_object('secret', pgp_sym_decrypt(s.webhook_secret, v_key))
-           END
+    SELECT c.id, c.alert_id, c.event, c.payload, c.attempts, c.receiver_id, rc.rname, rc.rwebhook
     FROM claimed c
-    JOIN api.alert_receivers r ON r.id = c.receiver_id
-    LEFT JOIN api.alert_receiver_secrets s ON s.receiver_id = r.id
+    JOIN receivers rc ON rc.rid = c.receiver_id
     ORDER BY c.id;
 END;
 $$;

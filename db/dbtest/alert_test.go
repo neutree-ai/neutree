@@ -137,10 +137,7 @@ func createReceiver(t *testing.T, url string, matchLabels map[string]string, cle
 
 	var id int
 	// The key PostgREST passes, so neutree-core can decrypt the secret.
-	if err := execWithContext(t, db, []SetContextFunc{func(tx *sql.Tx) error {
-		_, err := tx.Exec(fmt.Sprintf("SET LOCAL app.settings.jwt_secret = '%s'", TestJWTSecret))
-		return err
-	}}, func(tx *sql.Tx) error {
+	if err := execWithContext(t, db, []SetContextFunc{setJwtSecretContextTo(TestJWTSecret)}, func(tx *sql.Tx) error {
 		return tx.QueryRow(`
 		INSERT INTO api.alert_receivers (api_version, kind, metadata, spec)
 		VALUES ('v1', 'AlertReceiver',
