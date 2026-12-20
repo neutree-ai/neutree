@@ -28,7 +28,7 @@ else
 GOBIN=$(shell go env GOBIN)
 endif
 
-GO_VERSION ?= $(shell awk '/^go / {print $$2}' go.mod)
+GO_VERSION ?= 1.26.12
 
 # Host information.
 HOST_OS ?= $(shell sh -c "PATH=$(PATH) go env GOOS")

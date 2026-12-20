@@ -22,26 +22,19 @@ var (
 	testCommand       = "echo hello"
 	testEnvVars       = map[string]interface{}{"ENV1": "value1", "ENV2": "value2"}
 	testPortForward   = []string{"8080:localhost:8080"}
-
-	testSSHBaseOptions = []string{
+	testSSHOptions    = []string{
+		"-T",
 		"-o", "StrictHostKeyChecking=no",
 		"-o", "UserKnownHostsFile=/dev/null",
-		"-o", "KexAlgorithms=-diffie-hellman-group1-sha1,diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1",
-		"-o", "HostKeyAlgorithms=-ssh-rsa,ssh-dss",
-		"-o", "PubkeyAcceptedAlgorithms=-ssh-rsa,ssh-dss",
 		"-o", "LogLevel=ERROR",
 		"-o", "IdentitiesOnly=yes",
 		"-o", "ExitOnForwardFailure=yes",
 		"-o", "ServerAliveInterval=5",
 		"-o", "ServerAliveCountMax=3",
+		"-i", testSSHPrivateKey,
+		fmt.Sprintf("%s@%s", testSSHUser, testSSHIP),
 	}
-	testSSHOptions = expectedSSHArgs(testSSHPrivateKey)
 )
-
-func expectedSSHArgs(privateKey string) []string {
-	args := append([]string{"-T"}, testSSHBaseOptions...)
-	return append(args, "-i", privateKey, fmt.Sprintf("%s@%s", testSSHUser, testSSHIP))
-}
 
 func newSSHCommandRunner(exector *commandmocks.MockExecutor) *SSHCommandRunner {
 	return NewSSHCommandRunner(testNode, testSSHIP, v1.Auth{
@@ -198,12 +191,25 @@ func TestSSHCommandRunner_Run_WithSSHOptionsOverride(t *testing.T) {
 	runner := newSSHCommandRunner(mockExec)
 
 	overrideKey := "override_key"
-	expectedArgs := append(expectedSSHArgs(overrideKey), testCommand)
+	expectedArgs := []string{
+		"ssh",
+		"-T",
+		"-o", "StrictHostKeyChecking=no",
+		"-o", "UserKnownHostsFile=/dev/null",
+		"-o", "LogLevel=ERROR",
+		"-o", "IdentitiesOnly=yes",
+		"-o", "ExitOnForwardFailure=yes",
+		"-o", "ServerAliveInterval=5",
+		"-o", "ServerAliveCountMax=3",
+		"-i", overrideKey,
+		fmt.Sprintf("%s@%s", testSSHUser, testSSHIP),
+		testCommand,
+	}
 	mockExec.On("Execute", mock.Anything, "ssh", mock.Anything).Run(func(args mock.Arguments) {
 		cmd := args.Get(2).([]string)
 		assert.Contains(t, strings.Join(cmd, " "), "uptime")
 	}).Return([]byte("success"), nil).Once()
-	mockExec.On("Execute", mock.Anything, "ssh", expectedArgs).Return([]byte("success"), nil)
+	mockExec.On("Execute", mock.Anything, "ssh", expectedArgs[1:]).Return([]byte("success"), nil)
 
 	_, err := runner.Run(context.Background(), testCommand, false, nil, false, nil, overrideKey, false)
 	assert.NoError(t, err)

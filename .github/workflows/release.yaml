@@ -66,7 +66,7 @@ jobs:
       - name: Set up go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: "1.26.12"
       - name: build amd64 image
         run: export ARCH=amd64; make docker-build && make docker-push
         env:
@@ -92,7 +92,7 @@ jobs:
       - name: Set up go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: "1.26.12"
       - name: build arm64 image
         run: export ARCH=arm64; make docker-build && make docker-push
         env:
@@ -134,7 +134,7 @@ jobs:
       - name: Set up go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: "1.26.12"
       - name: generate release artifacts
         run: make release
       - name: Generate draft release

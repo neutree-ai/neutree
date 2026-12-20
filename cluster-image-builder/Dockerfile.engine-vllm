@@ -35,9 +35,6 @@ RUN /ray/python/build-wheel-manylinux2014.sh
 # --- Engine image ---
 FROM ${ENGINE_BASE_IMAGE}
 
-RUN --mount=type=bind,source=upgrade-ubuntu-packages.sh,target=/upgrade-ubuntu-packages.sh \
-    bash /upgrade-ubuntu-packages.sh
-
 ENV HOME=/home/ray
 WORKDIR ${HOME}
 
