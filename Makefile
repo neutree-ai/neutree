@@ -504,3 +504,11 @@ sync-images-list: ## Sync images list for building package
 .PHONY: check-images-list
 check-images-list: ## Check controlplane images list is up to date
 	bash scripts/builder/sync-controlplane-images.sh --check
+
+.PHONY: codeowners
+codeowners: ## Regenerate .github/CODEOWNERS from .github/ownership.toml
+	python3 scripts/codeowner/ownership.py codeowners --write
+
+.PHONY: check-ownership
+check-ownership: ## Check every file has one owner and CODEOWNERS is up to date
+	python3 scripts/codeowner/ownership.py check
