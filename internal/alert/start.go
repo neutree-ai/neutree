@@ -28,18 +28,17 @@ var cleanupJobs = []struct {
 
 // Options configure notification delivery.
 type Options struct {
-	// ConsoleURL is the console's external base URL; empty leaves the webhook
-	// message's links empty.
+	// ConsoleURL is the console's external base URL without a trailing slash;
+	// empty leaves the webhook message's links empty.
 	ConsoleURL string
-	// AddressPolicy limits the addresses webhooks connect to; nil means the
-	// default denials.
+	// AddressPolicy limits the addresses webhooks connect to.
 	AddressPolicy *AddressPolicy
 }
 
 // Start runs alerting until ctx ends: the notification outbox, stale marking,
 // history cleanup, and rules, which start once rulesReady is closed. Run it on
 // one replica only.
-func Start(ctx context.Context, rpc RPCCaller, rulesReady <-chan struct{}, opts Options, rules ...Rule) {
+func Start(ctx context.Context, rpc cron.RPCCaller, rulesReady <-chan struct{}, opts Options, rules ...Rule) {
 	go NewDispatcher(rpc, opts).Start(ctx)
 	go every(ctx, staleInterval, func() { markStale(rpc) })
 	go every(ctx, cleanupInterval, func() { cleanupHistory(rpc) })
@@ -76,7 +75,7 @@ func every(ctx context.Context, interval time.Duration, f func()) {
 	}
 }
 
-func markStale(rpc RPCCaller) {
+func markStale(rpc cron.RPCCaller) {
 	marked, err := cron.DrainInBatches(rpc, "mark_stale_alerts",
 		map[string]interface{}{"p_limit": batchSize}, batchSize, maxBatches)
 	if err != nil {
@@ -84,7 +83,7 @@ func markStale(rpc RPCCaller) {
 	}
 }
 
-func cleanupHistory(rpc RPCCaller) {
+func cleanupHistory(rpc cron.RPCCaller) {
 	for _, job := range cleanupJobs {
 		deleted, err := cron.DrainInBatches(rpc, job.rpc, map[string]interface{}{
 			"p_older_than": job.olderThan,

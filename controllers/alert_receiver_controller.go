@@ -1,13 +1,13 @@
 package controllers
 
 import (
-	"net/url"
 	"strconv"
 
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -73,13 +73,8 @@ func validateAlertReceiver(spec *v1.AlertReceiverSpec) error {
 		return errors.New("spec.webhook is required")
 	}
 
-	u, err := url.Parse(spec.Webhook.URL)
-	if err != nil {
-		return errors.Wrap(err, "spec.webhook.url is invalid")
-	}
-
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return errors.New("spec.webhook.url must be an http:// or https:// URL with a host")
+	if _, err := util.ParseHTTPURL(spec.Webhook.URL); err != nil {
+		return errors.Wrap(err, "spec.webhook.url")
 	}
 
 	return nil

@@ -12,21 +12,21 @@ import (
 	"github.com/pkg/errors"
 )
 
-// BlockedAddressError is returned when a webhook connection would reach an
+// blockedAddressError is returned when a webhook connection would reach an
 // address the AddressPolicy denies.
-type BlockedAddressError struct {
+type blockedAddressError struct {
 	Addr   netip.Addr
 	Reason string
 }
 
-func (e *BlockedAddressError) Error() string {
+func (e *blockedAddressError) Error() string {
 	return fmt.Sprintf("receiver address %s is not allowed: %s", e.Addr, e.Reason)
 }
 
-// DefaultBlockReason says why addr can never be a webhook receiver, or "" when
+// defaultBlockReason says why addr can never be a webhook receiver, or "" when
 // it can. Private ranges stay allowed: on-premises receivers are often
 // adapters on the intranet. An IPv4-mapped IPv6 address counts as its IPv4 one.
-func DefaultBlockReason(addr netip.Addr) string {
+func defaultBlockReason(addr netip.Addr) string {
 	addr = addr.Unmap()
 
 	switch {
@@ -52,56 +52,62 @@ type AddressPolicy struct {
 
 // ParseAddressPolicy builds a policy from CIDR lists.
 func ParseAddressPolicy(deny, allow []string) (*AddressPolicy, error) {
-	p := &AddressPolicy{}
-
-	for _, list := range []struct {
-		cidrs []string
-		out   *[]netip.Prefix
-	}{{deny, &p.Deny}, {allow, &p.Allow}} {
-		for _, c := range list.cidrs {
-			c = strings.TrimSpace(c)
-			if c == "" {
-				continue
-			}
-
-			prefix, err := netip.ParsePrefix(c)
-			if err != nil {
-				return nil, errors.Wrapf(err, "invalid CIDR %q", c)
-			}
-
-			*list.out = append(*list.out, prefix.Masked())
-		}
+	denyPrefixes, err := parsePrefixes(deny)
+	if err != nil {
+		return nil, err
 	}
 
-	return p, nil
+	allowPrefixes, err := parsePrefixes(allow)
+	if err != nil {
+		return nil, err
+	}
+
+	return &AddressPolicy{Deny: denyPrefixes, Allow: allowPrefixes}, nil
 }
 
-// Check returns a *BlockedAddressError when addr is denied.
+// parsePrefixes parses CIDRs, skipping blank entries.
+func parsePrefixes(cidrs []string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+
+	for _, c := range cidrs {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+
+		prefix, err := netip.ParsePrefix(c)
+		if err != nil {
+			return nil, errors.Wrapf(err, "invalid CIDR %q", c)
+		}
+
+		prefixes = append(prefixes, prefix.Masked())
+	}
+
+	return prefixes, nil
+}
+
+// Check returns a *blockedAddressError when addr is denied.
 func (p *AddressPolicy) Check(addr netip.Addr) error {
 	addr = addr.Unmap()
 
-	if p != nil {
-		for _, prefix := range p.Deny {
-			if prefix.Contains(addr) {
-				return &BlockedAddressError{Addr: addr, Reason: "denied by --alert-webhook-deny-cidrs"}
-			}
+	for _, prefix := range p.Deny {
+		if prefix.Contains(addr) {
+			return &blockedAddressError{Addr: addr, Reason: "denied by --alert-webhook-deny-cidrs"}
 		}
 	}
 
-	reason := DefaultBlockReason(addr)
+	reason := defaultBlockReason(addr)
 	if reason == "" {
 		return nil
 	}
 
-	if p != nil {
-		for _, prefix := range p.Allow {
-			if prefix.Contains(addr) {
-				return nil
-			}
+	for _, prefix := range p.Allow {
+		if prefix.Contains(addr) {
+			return nil
 		}
 	}
 
-	return &BlockedAddressError{Addr: addr, Reason: reason}
+	return &blockedAddressError{Addr: addr, Reason: reason}
 }
 
 // control checks each address a dial is about to connect to, after name

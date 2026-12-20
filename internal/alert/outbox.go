@@ -9,6 +9,8 @@ import (
 	"github.com/pkg/errors"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
+
+	"github.com/neutree-ai/neutree/internal/cron"
 )
 
 const (
@@ -45,13 +47,13 @@ func RetryDelay(attempts int) time.Duration {
 // Dispatcher delivers the notification outbox. Run it on one replica only;
 // the claim lease keeps a crashed run's rows from being lost or duplicated.
 type Dispatcher struct {
-	rpc        RPCCaller
+	rpc        cron.RPCCaller
 	client     *http.Client
 	consoleURL string
 	now        func() time.Time
 }
 
-func NewDispatcher(rpc RPCCaller, opts Options) *Dispatcher {
+func NewDispatcher(rpc cron.RPCCaller, opts Options) *Dispatcher {
 	return &Dispatcher{rpc: rpc, client: NewWebhookClient(opts.AddressPolicy), consoleURL: opts.ConsoleURL, now: time.Now}
 }
 

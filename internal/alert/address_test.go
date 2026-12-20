@@ -35,7 +35,7 @@ func TestDefaultBlockReason(t *testing.T) {
 	}
 
 	for addr, want := range blocked {
-		assert.Equal(t, want, DefaultBlockReason(netip.MustParseAddr(addr)), addr)
+		assert.Equal(t, want, defaultBlockReason(netip.MustParseAddr(addr)), addr)
 	}
 
 	// Private ranges are where on-premises receivers usually live.
@@ -43,7 +43,7 @@ func TestDefaultBlockReason(t *testing.T) {
 		"10.0.0.1", "172.16.5.4", "192.168.1.20", "192.168.1.30", "100.64.0.1", "8.8.8.8",
 		"fd00::1", "2001:db8::1", "::ffff:192.168.1.10",
 	} {
-		assert.Empty(t, DefaultBlockReason(netip.MustParseAddr(addr)), addr)
+		assert.Empty(t, defaultBlockReason(netip.MustParseAddr(addr)), addr)
 	}
 }
 
@@ -61,11 +61,11 @@ func TestAddressPolicy(t *testing.T) {
 	assert.Error(t, p.Check(netip.MustParseAddr("::ffff:10.20.3.4")))
 	assert.NoError(t, p.Check(netip.MustParseAddr("10.21.0.1")))
 
-	var nilPolicy *AddressPolicy
-	assert.NoError(t, nilPolicy.Check(netip.MustParseAddr("192.168.1.20")))
+	defaults := &AddressPolicy{}
+	assert.NoError(t, defaults.Check(netip.MustParseAddr("192.168.1.20")))
 
-	var blocked *BlockedAddressError
-	require.ErrorAs(t, nilPolicy.Check(netip.MustParseAddr("169.254.169.254")), &blocked)
+	var blocked *blockedAddressError
+	require.ErrorAs(t, defaults.Check(netip.MustParseAddr("169.254.169.254")), &blocked)
 	assert.Equal(t, "link-local", blocked.Reason)
 }
 
@@ -89,7 +89,7 @@ func TestWebhookClientBlocksResolvedLoopback(t *testing.T) {
 	outcome, err := Deliver(context.Background(), NewWebhookClient(nil), n, "", time.Now())
 	assert.Equal(t, Dead, outcome, "retrying cannot help")
 
-	var blocked *BlockedAddressError
+	var blocked *blockedAddressError
 	require.ErrorAs(t, err, &blocked)
 	assert.True(t, blocked.Addr.IsLoopback())
 	assert.Contains(t, err.Error(), "is not allowed: loopback")

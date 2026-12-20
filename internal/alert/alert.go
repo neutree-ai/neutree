@@ -8,6 +8,8 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/prometheus/common/model"
+
+	"github.com/neutree-ai/neutree/internal/cron"
 )
 
 const (
@@ -107,14 +109,8 @@ func Prepare(alerts []PostableAlert) ([]Record, error) {
 	return records, nil
 }
 
-// RPCCaller calls a database function; storage.Storage implements it with
-// the service_role token.
-type RPCCaller interface {
-	CallDatabaseFunction(name string, params map[string]interface{}, result interface{}) error
-}
-
 // Ingest records alerts as neutree-core, tagging them with source.
-func Ingest(rpc RPCCaller, alerts []PostableAlert, source string) (*IngestResult, error) {
+func Ingest(rpc cron.RPCCaller, alerts []PostableAlert, source string) (*IngestResult, error) {
 	records, err := Prepare(alerts)
 	if err != nil {
 		return nil, err

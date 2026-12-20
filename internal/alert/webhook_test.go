@@ -335,7 +335,7 @@ func TestBuildMessageLinks(t *testing.T) {
 	n.Payload.GeneratorURL = ""
 	n.Payload.Source = SourcePrefix + "endpoint-unavailable"
 
-	msg := BuildMessage(n, "http://console.example:4174/")
+	msg := BuildMessage(n, "http://console.example:4174")
 	assert.Equal(t, "http://console.example:4174", msg.ExternalURL)
 	assert.Equal(t, "http://console.example:4174/default/alerts?alert=7", msg.Alerts[0].GeneratorURL)
 

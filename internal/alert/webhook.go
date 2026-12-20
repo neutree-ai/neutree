@@ -137,7 +137,6 @@ func BuildMessage(n *Notification, consoleURL string) *WebhookMessage {
 		Fingerprint:  a.Fingerprint,
 	}
 
-	consoleURL = strings.TrimRight(consoleURL, "/")
 	if consoleURL != "" && wa.GeneratorURL == "" && strings.HasPrefix(a.Source, SourcePrefix) {
 		wa.GeneratorURL = AlertDetailURL(consoleURL, labels[LabelWorkspace], n.AlertID)
 	}
@@ -295,7 +294,7 @@ func Deliver(ctx context.Context, client *http.Client, n *Notification, consoleU
 	resp, err := client.Do(req)
 	if err != nil {
 		// Retrying cannot reach an address the policy denies.
-		var blocked *BlockedAddressError
+		var blocked *blockedAddressError
 		if stderrors.As(err, &blocked) {
 			return Dead, blocked
 		}

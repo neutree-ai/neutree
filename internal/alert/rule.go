@@ -7,6 +7,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
+
+	"github.com/neutree-ai/neutree/internal/cron"
 )
 
 // Rule reports the alerts it currently sees. A firing alert has a zero EndsAt
@@ -28,7 +30,7 @@ const SourcePrefix = "core:"
 // until ctx ends and records the result. Rounds run one at a time, and each
 // gets a context that ends at the next round's start; a late round delays the
 // next instead of overlapping it.
-func RunRule(ctx context.Context, rpc RPCCaller, rule Rule) {
+func RunRule(ctx context.Context, rpc cron.RPCCaller, rule Rule) {
 	wait.NonSlidingUntilWithContext(ctx, func(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, rule.Interval())
 		defer cancel()

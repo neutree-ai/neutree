@@ -1,11 +1,12 @@
 package options
 
 import (
-	"net/url"
 	"strings"
 
 	"github.com/pkg/errors"
 	"github.com/spf13/pflag"
+
+	"github.com/neutree-ai/neutree/internal/util"
 )
 
 type AlertOptions struct {
@@ -32,8 +33,8 @@ func (o *AlertOptions) Validate() error {
 		return nil
 	}
 
-	u, err := url.Parse(o.ConsoleExternalURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+	u, err := util.ParseHTTPURL(o.ConsoleExternalURL)
+	if err != nil || u.RawQuery != "" || u.Fragment != "" {
 		return errors.Errorf("invalid --console-external-url %q: must be an http or https URL without query or fragment", o.ConsoleExternalURL)
 	}
 
