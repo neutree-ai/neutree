@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
 func TestUploadSession_BeginRecordsCompleting(t *testing.T) {
@@ -88,6 +91,26 @@ func TestUploadSession_RehashIsKeptAcrossRetries(t *testing.T) {
 	for p, data := range files {
 		assert.Equal(t, sha(data), readChecksum(t, ModelDir(home, "m", "v1"), p), p)
 	}
+}
+
+// A latest pointer that fails to update after the rename leaves the model
+// published, so the complete succeeds rather than being recorded as failed.
+func TestUploadSession_LatestFailureStillPublishes(t *testing.T) {
+	home := t.TempDir()
+	files := uploadModel(t)
+
+	s, err := CreateUploadSession(home, manifestOf(files, "m", "v1", false))
+	require.NoError(t, err)
+	writeAll(t, s, files)
+
+	// A non-empty directory where latest goes cannot be renamed over.
+	latest := filepath.Join(filepath.Dir(ModelDir(home, "m", "v1")), v1.LatestVersion)
+	require.NoError(t, os.MkdirAll(filepath.Join(latest, "x"), 0o755))
+
+	result, err := complete(s, false)
+	require.NoError(t, err)
+	require.NotNil(t, result.Model)
+	assert.DirExists(t, ModelDir(home, "m", "v1"))
 }
 
 func safetensorsLike(n int, seed byte) []byte {

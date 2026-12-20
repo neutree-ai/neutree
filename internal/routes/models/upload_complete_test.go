@@ -274,6 +274,12 @@ func TestUpload_CompleteAcrossReplicas(t *testing.T) {
 	assert.Equal(t, reasonCompleteInterrupted, failure["reason"], out)
 	assert.NoDirExists(t, bentoml.ModelDir(store.home, "m", "v1"), "a lost complete does not publish")
 
+	session, err := bentoml.OpenUploadSession(store.home, id)
+	require.NoError(t, err)
+	rec, err := session.Completion()
+	require.NoError(t, err)
+	assert.Equal(t, bentoml.UploadPhaseCompleting, rec.Phase, "a lost complete leaves the record to whoever holds the lease")
+
 	start := time.Now()
 	resp, out = doJSON(t, http.MethodPost, srvB.URL+uploadsPath+"/"+id+"/complete", "")
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, "one call is enough: %v", out)

@@ -752,7 +752,12 @@ func (u *uploads) runComplete(handle *registryHandle, session *bentoml.UploadSes
 			failure.Reason = reasonCompleteFailed
 		}
 
-		completion.Fail(failure)
+		// Another replica may have taken the session; an orphaned completing
+		// record is reported as interrupted anyway.
+		if !stderrors.Is(err, errCompleteLost) {
+			completion.Fail(failure)
+		}
+
 		klog.Warningf("%s: %v", what, err)
 
 		return

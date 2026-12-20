@@ -469,6 +469,37 @@ func TestUpload_TusCreateValidatesAgainstManifest(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode, "an unknown session")
 }
 
+// Data comes only with PATCH, which takes a stream token and reads the offset
+// under the file's lock; a create that carries data is refused unwritten.
+func TestUpload_TusCreateWithDataIsRefused(t *testing.T) {
+	srv, _ := setupUploads(t, v1.BentoMLModelRegistryType)
+	f := newFixture()
+	id := createSession(t, srv, f.createBody("m", "v1", false))
+	data := f.data["config.json"]
+
+	req, err := http.NewRequest(http.MethodPost, srv.URL+uploadsPath+"/"+id+"/files", bytes.NewReader(data))
+	require.NoError(t, err)
+	req.Header.Set("Tus-Resumable", "1.0.0")
+	req.Header.Set("Upload-Length", strconv.Itoa(len(data)))
+	req.Header.Set("Upload-Metadata", "path "+base64.StdEncoding.EncodeToString([]byte("config.json")))
+	req.Header.Set("Content-Type", "application/offset+octet-stream")
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+
+	out := map[string]any{}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	_ = json.Unmarshal(raw, &out)
+
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	assert.Equal(t, reasonInvalid, out["reason"])
+
+	created := tusCreate(t, srv, id, "config.json", len(data))
+	require.Equal(t, http.StatusCreated, created.StatusCode, "the refused POST created no file")
+	assert.Equal(t, 0, tusHead(t, srv.URL+created.Header.Get("Location")), "and wrote no data")
+}
+
 func TestUpload_CreateValidation(t *testing.T) {
 	srv, _ := setupUploads(t, v1.BentoMLModelRegistryType)
 

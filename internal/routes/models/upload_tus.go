@@ -92,6 +92,17 @@ func (u *uploads) serveTus(c *gin.Context) {
 	}
 	defer handle.client.Disconnect() //nolint:errcheck
 
+	// tusd writes a POST body (creation-with-upload) without the stream token
+	// and without re-reading the offset under the file's lock.
+	if c.Request.Method == http.MethodPost && c.GetHeader("Content-Type") == tusChunkContentType {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "file data must be sent with PATCH after the file is created",
+			"reason":  reasonInvalid,
+		})
+
+		return
+	}
+
 	if u.stopping() {
 		respondUploadError(c, tusFailure, errServerStopping)
 
@@ -128,6 +139,10 @@ func (u *uploads) serveTus(c *gin.Context) {
 }
 
 const tusFailure = "Failed to upload the file"
+
+// tusChunkContentType marks a tus request body as file data; tusd matches it
+// exactly.
+const tusChunkContentType = "application/offset+octet-stream"
 
 // admitFile refuses access to the session's files while a complete runs and
 // after it has published.

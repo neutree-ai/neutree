@@ -109,9 +109,9 @@ func (l *leaseLock) Lock(ctx context.Context, requestRelease func()) error {
 	client, owner, opts := l.locker.client, l.locker.uniqueOwner(), l.locker.opts
 
 	for {
-		// ctx only bounds the wait: the lease must outlive the request that took
-		// it, e.g. for a complete that runs in the background.
-		held, err := client.Hold(context.Background(), l.key, owner, opts)
+		// ctx only bounds the wait and the acquire: the lease must outlive the
+		// request that took it, e.g. for a complete that runs in the background.
+		held, err := client.HoldDetached(ctx, l.key, owner, opts)
 		if err == nil {
 			l.watch(held, requestRelease)
 

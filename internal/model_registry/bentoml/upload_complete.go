@@ -317,7 +317,12 @@ func (c *Completion) run(ctx context.Context, beforePublish func() error) (*Uplo
 
 	meta, err := publishModel(s.home, tree, m.Name, m.Version, report.SizeBytes, c.rec.Force)
 	if err != nil {
-		return nil, err
+		if meta == nil {
+			return nil, err
+		}
+
+		// The tree is already renamed into the store, so the model is published.
+		klog.Warningf("upload %s: %v", m.ID, err)
 	}
 
 	result.Model = meta
