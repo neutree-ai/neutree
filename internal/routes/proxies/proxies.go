@@ -142,7 +142,7 @@ func handleServeProxy(deps *Dependencies) gin.HandlerFunc {
 		})
 		if err != nil {
 			errS := fmt.Sprintf("Failed to list endpoints: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": errS,
@@ -177,7 +177,7 @@ func handleServeProxy(deps *Dependencies) gin.HandlerFunc {
 
 		if err != nil {
 			errS := fmt.Sprintf("Failed to list clusters: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error": errS,
 			})
@@ -204,7 +204,7 @@ func handleServeProxy(deps *Dependencies) gin.HandlerFunc {
 		serviceURL, err := utils.FormatServiceURL(&clusters[0], &endpoints[0])
 		if err != nil {
 			errS := fmt.Sprintf("Failed to get cluster serve address: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error": errS,
 			})
@@ -285,7 +285,7 @@ func handleRayDashboardProxy(deps *Dependencies) gin.HandlerFunc {
 
 		if err != nil {
 			errS := fmt.Sprintf("Failed to list clusters: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": errS,
@@ -389,7 +389,7 @@ func handleKubernetesProxy(deps *Dependencies) gin.HandlerFunc {
 
 		if err != nil {
 			errS := fmt.Sprintf("Failed to list clusters: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": errS,
@@ -411,7 +411,7 @@ func handleKubernetesProxy(deps *Dependencies) gin.HandlerFunc {
 		kubeconfig, err := util.GetKubeConfigFromCluster(&cluster)
 		if err != nil {
 			errS := fmt.Sprintf("Failed to get kubeconfig: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error": errS,
@@ -423,7 +423,7 @@ func handleKubernetesProxy(deps *Dependencies) gin.HandlerFunc {
 		apiServerURL, err := util.GetApiServerUrlFromDecodedKubeConfig(kubeconfig)
 		if err != nil {
 			errS := fmt.Sprintf("Failed to get API server URL: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error": errS,
@@ -436,7 +436,7 @@ func handleKubernetesProxy(deps *Dependencies) gin.HandlerFunc {
 		transport, err := util.GetTransportFromDecodedKubeConfig(kubeconfig)
 		if err != nil {
 			errS := fmt.Sprintf("Failed to create authenticated transport: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error": errS,
