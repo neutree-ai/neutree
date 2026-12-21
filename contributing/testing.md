@@ -23,6 +23,10 @@
 - **Style**: stub the Kong PDK as globals before loading the handler, then drive its public entry points (`handler:access(conf)`), so tests pin the plugin's decision for a request shape rather than the shape of its internals.
 - **Priorities are load-bearing**: `PRIORITY` decides which plugin enforces first (Kong runs high to low within a phase, and `kong.response.exit` aborts the rest of the phase). `internal/gateway/kong_plugin_priority_test.go` pins the values; read it before reasoning about ordering.
 
+### Tests against a real Kong
+
+`make gateway-kong-test` starts Kong with our plugins from `gateway/kong/docker-compose.test.yml` and runs the `*OnKong` tests of `internal/gateway`, which skip elsewhere. Use them for what a stub cannot show: credential expiry, ACL decisions, and what reaches the access log.
+
 ## Python Unit Tests
 
 Python unit tests use **pytest** and **Python 3.12**. The local
