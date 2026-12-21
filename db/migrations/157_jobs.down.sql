@@ -65,5 +65,7 @@ $$ LANGUAGE plpgsql;
 
 DROP TABLE IF EXISTS api.jobs;
 
+DROP FUNCTION IF EXISTS api.protect_job_control_plane_fields();
+
 DROP TYPE IF EXISTS api.job_status;
 DROP TYPE IF EXISTS api.job_spec;

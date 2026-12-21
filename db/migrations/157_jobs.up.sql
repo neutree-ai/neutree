@@ -2,8 +2,8 @@
 -- Resource: Job (v1)
 -- ----------------------
 -- A single run of a container to completion on one cluster. spec is immutable
--- after creation except spec.cancel; the API enforces that, the controller
--- writes status.
+-- after creation except spec.cancel; the API enforces that. status, id and the
+-- name and workspace belong to the control plane; a trigger enforces that.
 
 CREATE TYPE api.job_spec AS (
     cluster TEXT,
@@ -59,6 +59,43 @@ CREATE TRIGGER enforce_soft_delete_integrity_jobs
     BEFORE UPDATE ON api.jobs
     FOR EACH ROW
     EXECUTE FUNCTION api.validate_soft_delete();
+
+-- status.runtime_ref and id select the object on the cluster, so a user write
+-- must not change them. A client may send back a status it read earlier, so
+-- status is ignored rather than refused. RLS is inactive only for the control
+-- plane (service_role) and the database owner.
+CREATE FUNCTION api.protect_job_control_plane_fields()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NOT row_security_active(TG_RELID) THEN
+        RETURN NEW;
+    END IF;
+
+    IF TG_OP = 'INSERT' THEN
+        NEW.id := nextval(pg_get_serial_sequence('api.jobs', 'id'));
+        NEW.status := NULL;
+
+        RETURN NEW;
+    END IF;
+
+    IF NEW.id IS DISTINCT FROM OLD.id
+        OR (NEW.metadata).name IS DISTINCT FROM (OLD.metadata).name
+        OR (NEW.metadata).workspace IS DISTINCT FROM (OLD.metadata).workspace THEN
+        RAISE sqlstate 'PGRST'
+            USING message = '{"code": "10346","message": "id, metadata.name and metadata.workspace of a job cannot be changed","hint": "Send the current values, or create a new job"}',
+            detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
+    END IF;
+
+    NEW.status := OLD.status;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER enforce_control_plane_fields_jobs
+    BEFORE INSERT OR UPDATE ON api.jobs
+    FOR EACH ROW
+    EXECUTE FUNCTION api.protect_job_control_plane_fields();
 
 CREATE UNIQUE INDEX jobs_name_workspace_unique_idx ON api.jobs (((metadata).workspace), ((metadata).name));
 

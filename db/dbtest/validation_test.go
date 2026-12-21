@@ -2,9 +2,14 @@ package dbtest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"strconv"
 	"strings"
 	"testing"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
 func TestKubernetesClusterConfigValidation(t *testing.T) {
@@ -995,6 +1000,117 @@ func TestJobMetadataValidation(t *testing.T) {
 		`)
 		if err == nil || !strings.Contains(err.Error(), "jobs_name_workspace_unique_idx") {
 			t.Fatalf("expected unique violation, got %v", err)
+		}
+	})
+}
+
+// status, id, name and workspace of a job select the object on the cluster, so
+// only the control plane may set them. Runs through PostgREST because the
+// trigger depends on the role PostgREST switches to.
+func TestJobControlPlaneFields(t *testing.T) {
+	db := GetTestDB(t)
+	s := NewTestStorage(t)
+
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("failed to begin transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	token := tokenOf(t, createUserWithPermissions(t, tx, "job-fields", "job-fields@example.com",
+		[]string{"job:read", "job:create", "job:update", "job:delete"}))
+
+	if err = tx.Commit(); err != nil {
+		t.Fatalf("failed to commit: %v", err)
+	}
+
+	one := func(t *testing.T, code int, body string) v1.Job {
+		t.Helper()
+
+		var jobs []v1.Job
+		if code >= http.StatusBadRequest {
+			t.Fatalf("request failed: %d %s", code, body)
+		}
+
+		if err := json.Unmarshal([]byte(body), &jobs); err != nil || len(jobs) != 1 {
+			t.Fatalf("want one job, got %s (%v)", body, err)
+		}
+
+		return jobs[0]
+	}
+
+	const (
+		spec    = `{"cluster": "c1", "image": "busybox", "command": ["true"]}`
+		running = `"status": {"phase": "Running", "runtime_ref": "job-1"}`
+	)
+
+	create := func(t *testing.T, name, extra string) v1.Job {
+		t.Helper()
+
+		code, body := postgrestAs(t, token, http.MethodPost, "/jobs",
+			`{"api_version": "v1", "kind": "Job", "metadata": {"name": "`+name+`", "workspace": "job-fields"}, "spec": `+spec+extra+`}`)
+
+		return one(t, code, body)
+	}
+	path := func(job v1.Job) string { return "/jobs?id=eq." + strconv.Itoa(job.ID) }
+	patch := func(job v1.Job, body string) (int, string) {
+		return postgrestAs(t, token, http.MethodPatch, path(job), body)
+	}
+
+	t.Run("create ignores status and id", func(t *testing.T) {
+		job := create(t, "job-fields-create", `, "id": 987654, `+running)
+
+		if job.ID == 987654 || job.Status != nil && *job.Status != (v1.JobStatus{}) {
+			t.Errorf("got id %d, status %+v", job.ID, job.Status)
+		}
+	})
+
+	t.Run("update", func(t *testing.T) {
+		job := create(t, "job-fields-update", "")
+
+		stored := v1.JobStatus{Phase: v1.JobPhaseRUNNING, RuntimeRef: "job-" + strconv.Itoa(job.ID)}
+		if err := s.UpdateJob(strconv.Itoa(job.ID), &v1.Job{Status: &stored}); err != nil {
+			t.Fatalf("the control plane must be able to write status: %v", err)
+		}
+
+		code, body := patch(job, `{"status": {"phase": "Succeeded", "runtime_ref": "job-1"}}`)
+		if got := one(t, code, body); got.Status == nil || *got.Status != stored {
+			t.Errorf("a user write changed status: %+v", got.Status)
+		}
+
+		for name, body := range map[string]string{
+			"id":        `{"id": 987655}`,
+			"name":      `{"metadata": {"name": "job-fields-other", "workspace": "job-fields"}}`,
+			"workspace": `{"metadata": {"name": "job-fields-update", "workspace": "job-fields-other"}}`,
+		} {
+			if code, resp := patch(job, body); code != http.StatusBadRequest || !strings.Contains(resp, "10346") {
+				t.Errorf("changing %s: got %d %s", name, code, resp)
+			}
+		}
+
+		// A client that sends back the whole object, with a status that is out
+		// of date by now, can still cancel, relabel and delete.
+		code, body = patch(job, `{"id": `+strconv.Itoa(job.ID)+`, "status": null,
+			"metadata": {"name": "job-fields-update", "workspace": "job-fields", "labels": {"a": "b"}},
+			"spec": {"cluster": "c1", "image": "busybox", "command": ["true"], "cancel": true}}`)
+		if got := one(t, code, body); !got.Spec.Cancel || got.Metadata.Labels["a"] != "b" || got.Status == nil || *got.Status != stored {
+			t.Errorf("cancel with the whole object: %s", body)
+		}
+
+		code, body = patch(job, `{"status": null, "metadata": {"name": "job-fields-update", "workspace": "job-fields",
+			"deletion_timestamp": "2026-12-01T00:00:00Z", "annotations": {"neutree.ai/force-delete": "true"}}}`)
+		if got := one(t, code, body); got.GetDeletionTimestamp() == "" || !v1.IsForceDelete(got.Metadata.Annotations) || *got.Status != stored {
+			t.Errorf("force delete: %s", body)
+		}
+
+		// The rest of the delete flow is the controller's.
+		stored.Phase = v1.JobPhaseDELETED
+		if err := s.UpdateJob(strconv.Itoa(job.ID), &v1.Job{Status: &stored}); err != nil {
+			t.Fatalf("mark deleted: %v", err)
+		}
+
+		if err := s.DeleteJob(strconv.Itoa(job.ID)); err != nil {
+			t.Fatalf("delete: %v", err)
 		}
 	})
 }
