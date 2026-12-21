@@ -12,6 +12,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/registry"
 	"github.com/neutree-ai/neutree/internal/routes/auth"
+	"github.com/neutree-ai/neutree/internal/routes/benchmarks"
 	"github.com/neutree-ai/neutree/internal/routes/billing"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
@@ -221,6 +222,19 @@ type DatasetsRegisterFunc func(group *gin.RouterGroup, middlewares []gin.Handler
 func DatasetsRouteFactory(register DatasetsRegisterFunc) RouteFactory {
 	return func(deps *RouteOptions) error {
 		register(deps.Group, deps.Middlewares, &datasets.Dependencies{Storage: deps.Config.Storage})
+
+		return nil
+	}
+}
+
+type BenchmarksRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *benchmarks.Dependencies)
+
+func BenchmarksRouteFactory(register BenchmarksRegisterFunc) RouteFactory {
+	return func(deps *RouteOptions) error {
+		register(deps.Group, deps.Middlewares, &benchmarks.Dependencies{
+			Storage:   deps.Config.Storage,
+			JwtSecret: deps.Config.AuthConfig.JwtSecret,
+		})
 
 		return nil
 	}
