@@ -77,6 +77,10 @@ func (k *kubernetesRunner) render(job *v1.Job, platformEnv map[string]string) (*
 		return nil, errors.Wrap(ErrInvalidInput, "job has no spec")
 	}
 
+	if err := ValidateSpec(job.Spec); err != nil {
+		return nil, err
+	}
+
 	res, err := k.convertResources(job)
 	if err != nil {
 		return nil, errors.Wrap(ErrInvalidInput, err.Error())

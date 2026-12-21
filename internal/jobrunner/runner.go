@@ -6,7 +6,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
+	"regexp"
+	"slices"
 
+	"github.com/distribution/reference"
 	"github.com/pkg/errors"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -54,6 +58,26 @@ type Runner interface {
 	// Logs returns the job's output. It returns ErrNotFound if the cluster no
 	// longer has it.
 	Logs(ctx context.Context, job *v1.Job, opts LogOptions) (io.ReadCloser, error)
+}
+
+var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// ValidateSpec checks image and env names by the same rules on every kind of
+// cluster. The API calls it to report problems at creation, and Submit calls it
+// because the stored spec is what runs.
+func ValidateSpec(spec *v1.JobSpec) error {
+	if _, err := reference.ParseNormalizedNamed(spec.Image); err != nil {
+		return errors.Wrapf(ErrInvalidInput, "spec.image %q is not a valid image reference: %v", spec.Image, err)
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(spec.Env)) {
+		if !envNamePattern.MatchString(name) {
+			return errors.Wrapf(ErrInvalidInput, "spec.env name %q must contain only letters, digits and underscores, "+
+				"and must not start with a digit", name)
+		}
+	}
+
+	return nil
 }
 
 // RuntimeName names the object a new job gets on the cluster. It is derived

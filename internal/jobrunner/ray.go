@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,12 +83,16 @@ func (r *rayRunner) render(job *v1.Job, platformEnv map[string]string) (*dashboa
 		return nil, pkgerrors.Wrap(ErrInvalidInput, "job has no command")
 	}
 
+	if err := ValidateSpec(job.Spec); err != nil {
+		return nil, err
+	}
+
 	req := &dashboard.JobSubmitRequest{
 		SubmissionID: RuntimeName(job),
 		Entrypoint:   shellJoin(job.Spec.Command),
 	}
 
-	var runOptions []string
+	runOptions := envRunOptions(job.Spec.Env, platformEnv)
 
 	if spec := job.Spec.Resources; spec != nil {
 		res, err := r.convertResources(spec)
@@ -103,10 +108,12 @@ func (r *rayRunner) render(job *v1.Job, platformEnv map[string]string) (*dashboa
 		if accType := spec.GetAcceleratorType(); accType != "" && accType != acceleratorCPU {
 			// Same as the endpoint's engine container: without these the
 			// accelerator device is not visible inside the container.
-			runOptions, err = r.acceleratorMgr.GetEngineContainerRunOptions(accType)
+			opts, err := r.acceleratorMgr.GetEngineContainerRunOptions(accType)
 			if err != nil {
 				return nil, pkgerrors.Wrap(ErrInvalidInput, err.Error())
 			}
+
+			runOptions = append(runOptions, opts...)
 		}
 	}
 
@@ -115,20 +122,27 @@ func (r *rayRunner) render(job *v1.Job, platformEnv map[string]string) (*dashboa
 	runOptions = append(runOptions, "--rm",
 		"--name", RuntimeName(job), "--label", fmt.Sprintf("%s=%d", rayJobIDLabelKey, job.ID))
 
-	runtimeEnv := map[string]interface{}{
+	req.RuntimeEnv = map[string]interface{}{
 		"container": map[string]interface{}{"image": job.Spec.Image, "run_options": runOptions},
 	}
-	envVars := map[string]string{}
-	maps.Copy(envVars, job.Spec.Env)
-	maps.Copy(envVars, platformEnv)
-
-	if len(envVars) > 0 {
-		runtimeEnv["env_vars"] = envVars
-	}
-
-	req.RuntimeEnv = runtimeEnv
 
 	return req, nil
+}
+
+// envRunOptions passes env as quoted container options, so every value reaches
+// the container unchanged and is set only there, not in the process that starts
+// the container.
+func envRunOptions(jobEnv, platformEnv map[string]string) []string {
+	env := map[string]string{}
+	maps.Copy(env, jobEnv)
+	maps.Copy(env, platformEnv)
+
+	opts := make([]string, 0, 2*len(env))
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		opts = append(opts, "--env", shellQuote(name+"="+env[name]))
+	}
+
+	return opts
 }
 
 // convertResources mirrors the orchestrator's endpoint conversion, which is
@@ -177,16 +191,19 @@ func (r *rayRunner) convertResources(spec *v1.ResourceSpec) (*v1.RayResourceSpec
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 
+func shellQuote(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // shellJoin quotes each argument so Ray's shell passes it through unchanged.
 func shellJoin(args []string) string {
 	parts := make([]string, len(args))
-
 	for i, a := range args {
-		if shellSafe.MatchString(a) {
-			parts[i] = a
-		} else {
-			parts[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
-		}
+		parts[i] = shellQuote(a)
 	}
 
 	return strings.Join(parts, " ")

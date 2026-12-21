@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/jobrunner"
 	"github.com/neutree-ai/neutree/pkg/callerlookup"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
@@ -95,6 +96,10 @@ func validateJobCreate(store storage.Storage, body []byte) *validationError {
 
 	if len(spec.Command) == 0 {
 		return jobSpecError("spec.command must not be empty")
+	}
+
+	if err := jobrunner.ValidateSpec(spec); err != nil {
+		return jobSpecError(err.Error())
 	}
 
 	if spec.TimeoutSeconds != nil && *spec.TimeoutSeconds <= 0 {

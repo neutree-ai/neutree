@@ -138,6 +138,22 @@ func TestValidateJobCreate(t *testing.T) {
 			wantCode: "10341", wantHint: "spec.command",
 		},
 		{
+			name:     "invalid image",
+			body:     `{"metadata": {"name": "j1", "workspace": "default"}, "spec": {"cluster": "c1", "image": "a b", "command": ["x"]}}`,
+			wantCode: "10341", wantHint: "spec.image",
+		},
+		{
+			name:     "invalid env name",
+			body:     `{"metadata": {"name": "j1", "workspace": "default"}, "spec": {"cluster": "c1", "image": "i", "command": ["x"], "env": {"A-B": "1"}}}`,
+			wantCode: "10341", wantHint: "A-B",
+		},
+		{
+			name: "any env value",
+			body: `{"metadata": {"name": "j1", "workspace": "default"}, "spec": {"cluster": "c1", "image": "reg.example.com:5000/a/b:v1",
+				"command": ["x"], "env": {"A_1": "it's $HOME\n中文"}}}`,
+			cluster: []v1.Cluster{{}}, lookup: true, wantOK: true,
+		},
+		{
 			name:     "zero timeout",
 			body:     `{"metadata": {"name": "j1", "workspace": "default"}, "spec": {"cluster": "c1", "image": "i", "command": ["x"], "timeout_seconds": 0}}`,
 			wantCode: "10341", wantHint: "spec.timeout_seconds",

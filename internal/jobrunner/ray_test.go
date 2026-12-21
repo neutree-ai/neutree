@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,10 +60,10 @@ func TestRaySubmitRendersRequest(t *testing.T) {
 	assert.Equal(t, "job-42", ref)
 	assert.Equal(t, "job-42", got.SubmissionID)
 	assert.Equal(t, `python -c 'print('\''hi'\'')'`, got.Entrypoint)
-	assert.Equal(t, map[string]string{"B": "2", "A": "1"}, got.RuntimeEnv["env_vars"])
+	assert.NotContains(t, got.RuntimeEnv, "env_vars")
 	assert.Equal(t, map[string]interface{}{
 		"image":       "busybox:1.36",
-		"run_options": []string{"--rm", "--name", "job-42", "--label", "neutree.ai/job-id=42"},
+		"run_options": []string{"--env", "A=1", "--env", "B=2", "--rm", "--name", "job-42", "--label", "neutree.ai/job-id=42"},
 	}, got.RuntimeEnv["container"])
 	assert.Zero(t, got.EntrypointNumGPUs)
 }
@@ -77,10 +79,51 @@ func TestRaySubmitSetsPlatformEnv(t *testing.T) {
 
 	_, err := r.Submit(context.Background(), job, map[string]string{"CONTROL_PLANE_ARTIFACT_URL": "http://api/x", "CONTROL_PLANE_ARTIFACT_TOKEN": "tok"})
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{
-		"A": "1", "B": "2", "CONTROL_PLANE_ARTIFACT_URL": "http://api/x", "CONTROL_PLANE_ARTIFACT_TOKEN": "tok",
-	}, got.RuntimeEnv["env_vars"])
+	assert.Equal(t, []string{
+		"--env", "A=1", "--env", "B=2", "--env", "CONTROL_PLANE_ARTIFACT_TOKEN=tok", "--env", "CONTROL_PLANE_ARTIFACT_URL=http://api/x",
+	}, rayRunOptions(got)[:8])
 	assert.Equal(t, "user-set", job.Spec.Env["CONTROL_PLANE_ARTIFACT_TOKEN"], "the job spec must not be changed")
+}
+
+func rayRunOptions(req dashboard.JobSubmitRequest) []string {
+	return req.RuntimeEnv["container"].(map[string]interface{})["run_options"].([]string)
+}
+
+// The options are part of a command that bash runs.
+func TestRayEnvSurvivesTheShell(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not found")
+	}
+
+	r, svc := newTestRay(nil)
+	job := testJob()
+	job.Spec.Env = map[string]string{
+		"QUOTES": `it's "quoted"`, "SPACES": "  a  b ", "DOLLAR": "$HOME ${HOME} $(echo x) `echo y`",
+		"LINES": "a\nb\n", "BACKSLASH": `a\b\'`, "CHINESE": "中文，值", "EMPTY": "", "GLOB": "* ; & | > #", "EQUALS": "a=b=c",
+	}
+
+	var got dashboard.JobSubmitRequest
+
+	svc.On("SubmitJob", mock.Anything).Run(func(a mock.Arguments) { got = a.Get(0).(dashboard.JobSubmitRequest) }).Return(nil)
+
+	_, err = r.Submit(context.Background(), job, nil)
+	require.NoError(t, err)
+
+	out, err := exec.Command(bash, "-c", `printf '%s\0' `+strings.Join(rayRunOptions(got), " ")).Output()
+	require.NoError(t, err)
+
+	env := map[string]string{}
+	args := strings.Split(string(out), "\x00")
+
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--env" {
+			name, value, _ := strings.Cut(args[i+1], "=")
+			env[name] = value
+		}
+	}
+
+	assert.Equal(t, job.Spec.Env, env)
 }
 
 func TestRaySubmitGPUResources(t *testing.T) {
@@ -107,9 +150,8 @@ func TestRaySubmitGPUResources(t *testing.T) {
 	assert.Equal(t, float64(2), got.EntrypointNumCPUs)
 	assert.Equal(t, int64(4*plugin.BytesPerGiB), got.EntrypointMemory)
 
-	opts := got.RuntimeEnv["container"].(map[string]interface{})["run_options"].([]string)
-	assert.Equal(t, []string{"--runtime=nvidia", "-e", "NVIDIA_VISIBLE_DEVICES=all", "--rm",
-		"--name", "job-42", "--label", "neutree.ai/job-id=42"}, opts)
+	assert.Equal(t, []string{"--env", "A=1", "--env", "B=2", "--runtime=nvidia", "-e", "NVIDIA_VISIBLE_DEVICES=all", "--rm",
+		"--name", "job-42", "--label", "neutree.ai/job-id=42"}, rayRunOptions(got))
 }
 
 func TestRaySubmitIsIdempotent(t *testing.T) {
