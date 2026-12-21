@@ -106,7 +106,7 @@ func checkSummary(t *testing.T, summary v1.DatasetSummary, requests []dataset.Re
 	for _, dim := range []struct {
 		values    []int
 		stats     v1.DatasetTokenStats
-		histogram v1.DatasetHistogram
+		histogram *v1.DatasetHistogram
 	}{{inputs, summary.InputTokens, summary.InputHistogram}, {outputs, summary.OutputTokens, summary.OutputHistogram}} {
 		slices.Sort(dim.values)
 

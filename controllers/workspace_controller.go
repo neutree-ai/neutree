@@ -100,6 +100,10 @@ func (c *WorkspaceController) sync(obj *v1.Workspace) error {
 		}
 
 		if deleteErr == nil {
+			deleteErr = c.softDeleteBenchmarks(obj)
+		}
+
+		if deleteErr == nil {
 			deleteErr = c.softDeleteFinishedJobs(obj)
 		}
 
@@ -283,6 +287,36 @@ func (c *WorkspaceController) DeleteWorkspaceEngine(workspace *v1.Workspace) err
 		if err = c.storage.DeleteEngine(strconv.Itoa(engine.ID)); err != nil {
 			return errors.Wrapf(err, "failed to delete engine %s/%s",
 				workspace.Metadata.Name, engine.Metadata.Name)
+		}
+	}
+
+	return nil
+}
+
+// softDeleteBenchmarks hands the workspace's benchmarks to the benchmark
+// controller. That includes unfinished ones, which the API does not let
+// through: their gateway key must not outlive the workspace.
+func (c *WorkspaceController) softDeleteBenchmarks(workspace *v1.Workspace) error {
+	benchmarks, err := c.storage.ListBenchmark(storage.ListOption{
+		Filters: []storage.Filter{
+			{Column: "metadata->workspace", Operator: "eq", Value: strconv.Quote(workspace.Metadata.Name)},
+		},
+	})
+	if err != nil {
+		return errors.Wrapf(err, "failed to list benchmarks for workspace %s", workspace.Metadata.Name)
+	}
+
+	for i := range benchmarks {
+		if benchmarks[i].Metadata == nil || benchmarks[i].Metadata.DeletionTimestamp != "" {
+			continue
+		}
+
+		// metadata is a composite column, so the whole of it is sent.
+		metadata := *benchmarks[i].Metadata
+		metadata.DeletionTimestamp = FormatStatusTime()
+
+		if err := c.storage.UpdateBenchmark(benchmarks[i].GetID(), &v1.Benchmark{Metadata: &metadata}); err != nil {
+			return errors.Wrapf(err, "failed to soft delete benchmark %s", metadata.WorkspaceName())
 		}
 	}
 

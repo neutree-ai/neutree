@@ -39,6 +39,7 @@ const (
 	JOB_TABLE                 = "jobs"
 	JOB_ARTIFACT_TABLE        = "job_artifacts"
 	DATASET_TABLE             = "datasets"
+	BENCHMARK_TABLE           = "benchmarks"
 	ORG_UNIT_TABLE            = "org_units"
 	ORG_UNIT_MEMBER_TABLE     = "org_unit_members"
 	TEAM_TABLE                = "teams"
@@ -87,6 +88,19 @@ type DatasetStorage interface {
 	GetDataset(id string) (*v1.Dataset, error)
 	// ListDataset retrieves a list of datasets with optional filters.
 	ListDataset(option ListOption) ([]v1.Dataset, error)
+}
+
+type BenchmarkStorage interface {
+	// CreateBenchmark creates a new benchmark in the database.
+	CreateBenchmark(data *v1.Benchmark) error
+	// DeleteBenchmark deletes a benchmark by its ID.
+	DeleteBenchmark(id string) error
+	// UpdateBenchmark updates an existing benchmark in the database.
+	UpdateBenchmark(id string, data *v1.Benchmark) error
+	// GetBenchmark retrieves a benchmark by its ID.
+	GetBenchmark(id string) (*v1.Benchmark, error)
+	// ListBenchmark retrieves a list of benchmarks with optional filters.
+	ListBenchmark(option ListOption) ([]v1.Benchmark, error)
 }
 
 type LogSinkStorage interface {
@@ -467,6 +481,7 @@ type Storage interface {
 	AlertReceiverStorage
 	JobStorage
 	DatasetStorage
+	BenchmarkStorage
 	OrgUnitStorage
 	TeamStorage
 

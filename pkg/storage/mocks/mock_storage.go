@@ -275,6 +275,52 @@ func (_c *MockStorage_CreateApiKey_Call) RunAndReturn(run func(*v1.ApiKey) error
 	return _c
 }
 
+// CreateBenchmark provides a mock function with given fields: data
+func (_m *MockStorage) CreateBenchmark(data *v1.Benchmark) error {
+	ret := _m.Called(data)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreateBenchmark")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(*v1.Benchmark) error); ok {
+		r0 = rf(data)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockStorage_CreateBenchmark_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CreateBenchmark'
+type MockStorage_CreateBenchmark_Call struct {
+	*mock.Call
+}
+
+// CreateBenchmark is a helper method to define mock.On call
+//   - data *v1.Benchmark
+func (_e *MockStorage_Expecter) CreateBenchmark(data interface{}) *MockStorage_CreateBenchmark_Call {
+	return &MockStorage_CreateBenchmark_Call{Call: _e.mock.On("CreateBenchmark", data)}
+}
+
+func (_c *MockStorage_CreateBenchmark_Call) Run(run func(data *v1.Benchmark)) *MockStorage_CreateBenchmark_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(*v1.Benchmark))
+	})
+	return _c
+}
+
+func (_c *MockStorage_CreateBenchmark_Call) Return(_a0 error) *MockStorage_CreateBenchmark_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockStorage_CreateBenchmark_Call) RunAndReturn(run func(*v1.Benchmark) error) *MockStorage_CreateBenchmark_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // CreateCluster provides a mock function with given fields: data
 func (_m *MockStorage) CreateCluster(data *v1.Cluster) error {
 	ret := _m.Called(data)
@@ -1333,6 +1379,52 @@ func (_c *MockStorage_DeleteApiKey_Call) RunAndReturn(run func(string) error) *M
 	return _c
 }
 
+// DeleteBenchmark provides a mock function with given fields: id
+func (_m *MockStorage) DeleteBenchmark(id string) error {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteBenchmark")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(string) error); ok {
+		r0 = rf(id)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockStorage_DeleteBenchmark_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeleteBenchmark'
+type MockStorage_DeleteBenchmark_Call struct {
+	*mock.Call
+}
+
+// DeleteBenchmark is a helper method to define mock.On call
+//   - id string
+func (_e *MockStorage_Expecter) DeleteBenchmark(id interface{}) *MockStorage_DeleteBenchmark_Call {
+	return &MockStorage_DeleteBenchmark_Call{Call: _e.mock.On("DeleteBenchmark", id)}
+}
+
+func (_c *MockStorage_DeleteBenchmark_Call) Run(run func(id string)) *MockStorage_DeleteBenchmark_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string))
+	})
+	return _c
+}
+
+func (_c *MockStorage_DeleteBenchmark_Call) Return(_a0 error) *MockStorage_DeleteBenchmark_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockStorage_DeleteBenchmark_Call) RunAndReturn(run func(string) error) *MockStorage_DeleteBenchmark_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // DeleteCluster provides a mock function with given fields: id
 func (_m *MockStorage) DeleteCluster(id string) error {
 	ret := _m.Called(id)
@@ -2357,6 +2449,64 @@ func (_c *MockStorage_GetApiKey_Call) Return(_a0 *v1.ApiKey, _a1 error) *MockSto
 }
 
 func (_c *MockStorage_GetApiKey_Call) RunAndReturn(run func(string) (*v1.ApiKey, error)) *MockStorage_GetApiKey_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetBenchmark provides a mock function with given fields: id
+func (_m *MockStorage) GetBenchmark(id string) (*v1.Benchmark, error) {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetBenchmark")
+	}
+
+	var r0 *v1.Benchmark
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string) (*v1.Benchmark, error)); ok {
+		return rf(id)
+	}
+	if rf, ok := ret.Get(0).(func(string) *v1.Benchmark); ok {
+		r0 = rf(id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*v1.Benchmark)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string) error); ok {
+		r1 = rf(id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockStorage_GetBenchmark_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetBenchmark'
+type MockStorage_GetBenchmark_Call struct {
+	*mock.Call
+}
+
+// GetBenchmark is a helper method to define mock.On call
+//   - id string
+func (_e *MockStorage_Expecter) GetBenchmark(id interface{}) *MockStorage_GetBenchmark_Call {
+	return &MockStorage_GetBenchmark_Call{Call: _e.mock.On("GetBenchmark", id)}
+}
+
+func (_c *MockStorage_GetBenchmark_Call) Run(run func(id string)) *MockStorage_GetBenchmark_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string))
+	})
+	return _c
+}
+
+func (_c *MockStorage_GetBenchmark_Call) Return(_a0 *v1.Benchmark, _a1 error) *MockStorage_GetBenchmark_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockStorage_GetBenchmark_Call) RunAndReturn(run func(string) (*v1.Benchmark, error)) *MockStorage_GetBenchmark_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -3517,6 +3667,64 @@ func (_c *MockStorage_ListApiKey_Call) Return(_a0 []v1.ApiKey, _a1 error) *MockS
 }
 
 func (_c *MockStorage_ListApiKey_Call) RunAndReturn(run func(storage.ListOption) ([]v1.ApiKey, error)) *MockStorage_ListApiKey_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ListBenchmark provides a mock function with given fields: option
+func (_m *MockStorage) ListBenchmark(option storage.ListOption) ([]v1.Benchmark, error) {
+	ret := _m.Called(option)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListBenchmark")
+	}
+
+	var r0 []v1.Benchmark
+	var r1 error
+	if rf, ok := ret.Get(0).(func(storage.ListOption) ([]v1.Benchmark, error)); ok {
+		return rf(option)
+	}
+	if rf, ok := ret.Get(0).(func(storage.ListOption) []v1.Benchmark); ok {
+		r0 = rf(option)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]v1.Benchmark)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(storage.ListOption) error); ok {
+		r1 = rf(option)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockStorage_ListBenchmark_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListBenchmark'
+type MockStorage_ListBenchmark_Call struct {
+	*mock.Call
+}
+
+// ListBenchmark is a helper method to define mock.On call
+//   - option storage.ListOption
+func (_e *MockStorage_Expecter) ListBenchmark(option interface{}) *MockStorage_ListBenchmark_Call {
+	return &MockStorage_ListBenchmark_Call{Call: _e.mock.On("ListBenchmark", option)}
+}
+
+func (_c *MockStorage_ListBenchmark_Call) Run(run func(option storage.ListOption)) *MockStorage_ListBenchmark_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(storage.ListOption))
+	})
+	return _c
+}
+
+func (_c *MockStorage_ListBenchmark_Call) Return(_a0 []v1.Benchmark, _a1 error) *MockStorage_ListBenchmark_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockStorage_ListBenchmark_Call) RunAndReturn(run func(storage.ListOption) ([]v1.Benchmark, error)) *MockStorage_ListBenchmark_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -5142,6 +5350,53 @@ func (_c *MockStorage_UpdateApiKey_Call) Return(_a0 error) *MockStorage_UpdateAp
 }
 
 func (_c *MockStorage_UpdateApiKey_Call) RunAndReturn(run func(string, *v1.ApiKey) error) *MockStorage_UpdateApiKey_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// UpdateBenchmark provides a mock function with given fields: id, data
+func (_m *MockStorage) UpdateBenchmark(id string, data *v1.Benchmark) error {
+	ret := _m.Called(id, data)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateBenchmark")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(string, *v1.Benchmark) error); ok {
+		r0 = rf(id, data)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockStorage_UpdateBenchmark_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateBenchmark'
+type MockStorage_UpdateBenchmark_Call struct {
+	*mock.Call
+}
+
+// UpdateBenchmark is a helper method to define mock.On call
+//   - id string
+//   - data *v1.Benchmark
+func (_e *MockStorage_Expecter) UpdateBenchmark(id interface{}, data interface{}) *MockStorage_UpdateBenchmark_Call {
+	return &MockStorage_UpdateBenchmark_Call{Call: _e.mock.On("UpdateBenchmark", id, data)}
+}
+
+func (_c *MockStorage_UpdateBenchmark_Call) Run(run func(id string, data *v1.Benchmark)) *MockStorage_UpdateBenchmark_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(*v1.Benchmark))
+	})
+	return _c
+}
+
+func (_c *MockStorage_UpdateBenchmark_Call) Return(_a0 error) *MockStorage_UpdateBenchmark_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockStorage_UpdateBenchmark_Call) RunAndReturn(run func(string, *v1.Benchmark) error) *MockStorage_UpdateBenchmark_Call {
 	_c.Call.Return(run)
 	return _c
 }

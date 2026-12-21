@@ -31,6 +31,7 @@ var KindPriority = map[string]int{
 	"ModelCatalog":     3,
 	"RoleAssignment":   3,
 	"Dataset":          4,
+	"Benchmark":        5,
 }
 
 // ParseMultiDocYAML splits a multi-document YAML file and decodes each document

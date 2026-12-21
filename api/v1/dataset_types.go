@@ -90,11 +90,12 @@ type DatasetStatus struct {
 
 // DatasetSummary describes the content, so lists do not have to read it.
 type DatasetSummary struct {
-	Requests        int               `json:"requests"`
-	InputTokens     DatasetTokenStats `json:"input_tokens"`
-	OutputTokens    DatasetTokenStats `json:"output_tokens"`
-	InputHistogram  DatasetHistogram  `json:"input_histogram"`
-	OutputHistogram DatasetHistogram  `json:"output_histogram"`
+	Requests     int               `json:"requests"`
+	InputTokens  DatasetTokenStats `json:"input_tokens"`
+	OutputTokens DatasetTokenStats `json:"output_tokens"`
+	// The histograms are left out of the copy in a Benchmark.
+	InputHistogram  *DatasetHistogram `json:"input_histogram,omitempty"`
+	OutputHistogram *DatasetHistogram `json:"output_histogram,omitempty"`
 	// SharedPrefixRatio is null when no request has prefix information.
 	SharedPrefixRatio     *float64 `json:"shared_prefix_ratio"`
 	PrefixUnknownRequests int      `json:"prefix_unknown_requests"`
