@@ -14,13 +14,13 @@ const (
 )
 
 type Options struct {
-	MultipartPrefixLimit                                      int64
-	MultipartSpillSlots                                       int
-	MultipartModelTimeout                                     time.Duration
-	PGDSN                                                     string
+	MultipartPrefixLimit                                                  int64
+	MultipartSpillSlots                                                   int
+	MultipartModelTimeout                                                 time.Duration
+	PGDSN                                                                 string
 	Mode, Host, Namespace, Selector, ConfigFile, Kong, Vector string
-	Port, Connections, VectorQueueSize                        int
-	Connect, Dial, First, Idle, Total, KeepAlive              time.Duration
+	Port, Connections, VectorQueueSize                                    int
+	Connect, Dial, First, Idle, Total, KeepAlive                          time.Duration
 }
 
 type OptionBinder interface {
@@ -53,6 +53,7 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
 	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration")
 	f.StringVar(&o.ConfigFile, "config", "", "optional route config JSON")
+
 	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 1024, "maximum queued audit records")
 
 	for _, extra := range extras {
@@ -77,17 +78,21 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 		return o, fmt.Errorf("unexpected argument %q", f.Arg(0))
 	}
 
-	if err := validateOptions(o, sd, multipartTimeout); err != nil {
+	if err := o.validateCore(sd, multipartTimeout); err != nil {
 		return o, err
 	}
 
-	applyFrontDefaults(o.Mode, set, &connect, &read, &keepAlive)
+	if o.Mode == Front {
+		if !set["connect-timeout-seconds"] {
+			connect = 10
+		}
 
-	for _, extra := range extras {
-		if extra != nil {
-			if err := extra.Validate(); err != nil {
-				return o, err
-			}
+		if !set["sock-read-timeout-seconds"] {
+			read = 120
+		}
+
+		if !set["sse-keepalive-seconds"] {
+			keepAlive = 15
 		}
 	}
 
@@ -109,10 +114,18 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 		o.First = 30 * time.Second
 	}
 
+	for _, extra := range extras {
+		if extra != nil {
+			if err := extra.Validate(); err != nil {
+				return o, err
+			}
+		}
+	}
+
 	return o, nil
 }
 
-func validateOptions(o Options, sd string, multipartTimeout float64) error {
+func (o Options) validateCore(sd string, multipartTimeout float64) error {
 	switch o.Mode {
 	case Front, Cluster:
 	default:
@@ -136,22 +149,4 @@ func validateOptions(o Options, sd string, multipartTimeout float64) error {
 	}
 
 	return nil
-}
-
-func applyFrontDefaults(mode string, set map[string]bool, connect, read, keepAlive *float64) {
-	if mode != Front {
-		return
-	}
-
-	if !set["connect-timeout-seconds"] {
-		*connect = 10
-	}
-
-	if !set["sock-read-timeout-seconds"] {
-		*read = 120
-	}
-
-	if !set["sse-keepalive-seconds"] {
-		*keepAlive = 15
-	}
 }
