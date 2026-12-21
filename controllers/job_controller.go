@@ -1,0 +1,338 @@
+package controllers
+
+import (
+	"context"
+	"strconv"
+	"time"
+
+	"github.com/pkg/errors"
+	"k8s.io/klog/v2"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/accelerator"
+	"github.com/neutree-ai/neutree/internal/jobrunner"
+	"github.com/neutree-ai/neutree/pkg/storage"
+)
+
+const jobRuntimeTimeout = 30 * time.Second
+
+type JobController struct {
+	storage        storage.Storage
+	acceleratorMgr accelerator.Manager
+	newRunner      func(cluster *v1.Cluster) (jobrunner.Runner, error)
+	syncHandler    func(job *v1.Job) error
+}
+
+type JobControllerOption struct {
+	Storage        storage.Storage
+	AcceleratorMgr accelerator.Manager
+}
+
+func NewJobController(option *JobControllerOption) (*JobController, error) {
+	c := &JobController{storage: option.Storage, acceleratorMgr: option.AcceleratorMgr}
+
+	c.newRunner = func(cluster *v1.Cluster) (jobrunner.Runner, error) {
+		return jobrunner.New(cluster, c.acceleratorMgr)
+	}
+	c.syncHandler = c.sync
+
+	return c, nil
+}
+
+func (c *JobController) Reconcile(obj interface{}) error {
+	job, ok := obj.(*v1.Job)
+	if !ok {
+		return errors.New("failed to assert obj to *v1.Job")
+	}
+
+	klog.V(4).Info("Reconcile job " + job.Metadata.WorkspaceName())
+
+	return c.syncHandler(job)
+}
+
+func (c *JobController) sync(job *v1.Job) error {
+	if job.Metadata != nil && job.Metadata.DeletionTimestamp != "" {
+		return c.handleDeletion(job)
+	}
+
+	if job.Spec == nil || job.Metadata == nil {
+		return nil
+	}
+
+	// A terminal status is final, so the runtime object may already be gone.
+	if job.Status != nil && job.Status.Phase.IsTerminal() {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), jobRuntimeTimeout)
+	defer cancel()
+
+	cluster, err := c.getCluster(job)
+	if err != nil {
+		return c.reportTransient(job, errors.Wrap(err, "failed to get cluster"))
+	}
+
+	if job.Spec.Cancel {
+		return c.cancel(ctx, job, cluster)
+	}
+
+	if cluster == nil {
+		return c.fail(job, v1.JobReasonInvalidInput, "cluster "+job.Spec.Cluster+" not found")
+	}
+
+	runner, err := c.newRunner(cluster)
+	if err != nil {
+		if errors.Is(err, jobrunner.ErrInvalidInput) {
+			return c.fail(job, v1.JobReasonInvalidInput, err.Error())
+		}
+
+		return c.reportTransient(job, err)
+	}
+
+	ref := ""
+	if job.Status != nil {
+		ref = job.Status.RuntimeRef
+	}
+
+	if ref == "" {
+		ref, err = runner.Submit(ctx, job, nil)
+		if err != nil {
+			if errors.Is(err, jobrunner.ErrInvalidInput) {
+				return c.fail(job, v1.JobReasonInvalidInput, err.Error())
+			}
+
+			return c.reportTransient(job, err)
+		}
+	}
+
+	observed, err := runner.GetStatus(ctx, job)
+	if err != nil {
+		if errors.Is(err, jobrunner.ErrNotFound) {
+			return c.fail(job, v1.JobReasonRuntimeSetup, "the job object disappeared from the cluster before it finished")
+		}
+
+		return c.reportTransient(job, err)
+	}
+
+	return c.writeObserved(job, ref, observed)
+}
+
+func (c *JobController) cancel(ctx context.Context, job *v1.Job, cluster *v1.Cluster) error {
+	// Nothing to stop if the cluster is gone.
+	if cluster != nil {
+		runner, err := c.newRunner(cluster)
+
+		switch {
+		case err == nil:
+			if err := runner.Stop(ctx, job); err != nil {
+				// The phase stays until the runtime confirms the stop; see ErrStopping.
+				if errors.Is(err, jobrunner.ErrStopping) {
+					err = errors.Wrap(err, "cancelling")
+				}
+
+				return c.reportTransient(job, err)
+			}
+		case !errors.Is(err, jobrunner.ErrInvalidInput):
+			return c.reportTransient(job, err)
+		}
+	}
+
+	status := c.baseStatus(job)
+	status.Phase = v1.JobPhaseCANCELLED
+	status.Reason = v1.JobReasonCancelled
+	status.ErrorMessage = ""
+	status.CompletionTime = FormatStatusTime()
+
+	return c.updateStatus(job, status)
+}
+
+// writeObserved copies what the cluster reported into status. The whole status
+// is written every time: a partial PATCH of a composite column nulls the rest.
+func (c *JobController) writeObserved(job *v1.Job, ref string, o *jobrunner.Status) error {
+	status := c.baseStatus(job)
+	status.RuntimeRef = ref
+	status.Phase = o.Phase
+	status.Reason = o.Reason
+	status.ErrorMessage = o.ErrorMessage
+	status.ExitCode = o.ExitCode
+	status.CompletionTime = o.CompletionTime
+
+	// The first start time wins: the runtime reports slightly different values
+	// as the pod comes up, and the field should not flicker.
+	if status.StartTime == "" {
+		status.StartTime = o.StartTime
+	}
+
+	if status.Phase.IsTerminal() && status.CompletionTime == "" {
+		status.CompletionTime = FormatStatusTime()
+	}
+
+	return c.updateStatus(job, status)
+}
+
+func (c *JobController) fail(job *v1.Job, reason, message string) error {
+	status := c.baseStatus(job)
+	status.Phase = v1.JobPhaseFAILED
+	status.Reason = reason
+	status.ErrorMessage = message
+	status.CompletionTime = FormatStatusTime()
+
+	return c.updateStatus(job, status)
+}
+
+// reportTransient shows a retryable problem to the user and returns it so the
+// next sync tries again. The phase is not changed. ErrStopping is an expected
+// wait, not a failure: it is logged quietly and the periodic resync retries.
+func (c *JobController) reportTransient(job *v1.Job, err error) error {
+	status := c.baseStatus(job)
+	if status.Phase == "" {
+		status.Phase = v1.JobPhasePENDING
+	}
+
+	status.ErrorMessage = FormatErrorForStatus(err)
+
+	if updateErr := c.updateStatus(job, status); updateErr != nil {
+		klog.Errorf("failed to update job %s status: %v", job.Metadata.WorkspaceName(), updateErr)
+	}
+
+	if errors.Is(err, jobrunner.ErrStopping) {
+		klog.V(2).Infof("job %s: %v", job.Metadata.WorkspaceName(), err)
+
+		return nil
+	}
+
+	return err
+}
+
+// baseStatus starts from the stored status so fields this sync does not own
+// (start time, runtime ref) survive the full-status write.
+func (c *JobController) baseStatus(job *v1.Job) *v1.JobStatus {
+	status := &v1.JobStatus{}
+	if job.Status != nil {
+		*status = *job.Status
+		status.Reason = ""
+		status.ErrorMessage = ""
+		status.ExitCode = nil
+		status.CompletionTime = ""
+	}
+
+	return status
+}
+
+func (c *JobController) updateStatus(job *v1.Job, status *v1.JobStatus) error {
+	if job.Status != nil && sameJobStatus(job.Status, status) {
+		return nil
+	}
+
+	if job.Status != nil && job.Status.Phase == status.Phase && job.Status.Reason == status.Reason &&
+		job.Status.LastTransitionTime != "" {
+		status.LastTransitionTime = job.Status.LastTransitionTime
+	} else {
+		status.LastTransitionTime = FormatStatusTime()
+	}
+
+	return c.storage.UpdateJob(strconv.Itoa(job.ID), &v1.Job{Status: status})
+}
+
+func sameJobStatus(a, b *v1.JobStatus) bool {
+	if (a.ExitCode == nil) != (b.ExitCode == nil) || (a.ExitCode != nil && *a.ExitCode != *b.ExitCode) {
+		return false
+	}
+
+	return a.Phase == b.Phase && a.Reason == b.Reason && a.ErrorMessage == b.ErrorMessage &&
+		a.StartTime == b.StartTime && a.CompletionTime == b.CompletionTime && a.RuntimeRef == b.RuntimeRef
+}
+
+func (c *JobController) handleDeletion(job *v1.Job) error {
+	isForceDelete := v1.IsForceDelete(job.Metadata.Annotations)
+
+	if job.Status != nil && job.Status.Phase == v1.JobPhaseDELETED {
+		klog.Infof("Job %s already marked as deleted, removing from DB", job.Metadata.WorkspaceName())
+
+		err := c.storage.DeleteJob(strconv.Itoa(job.ID))
+		if err != nil && !errors.Is(err, storage.ErrResourceNotFound) {
+			return errors.Wrapf(err, "failed to delete job %s from DB", job.Metadata.WorkspaceName())
+		}
+
+		return nil
+	}
+
+	klog.Infof("Deleting job %s (force=%v)", job.Metadata.WorkspaceName(), isForceDelete)
+
+	cleanupErr := c.cleanupRuntime(job)
+	if errors.Is(cleanupErr, jobrunner.ErrStopping) && !isForceDelete {
+		klog.V(2).Infof("job %s: waiting for the runtime to stop: %v", job.Metadata.WorkspaceName(), cleanupErr)
+
+		return nil
+	}
+
+	if cleanupErr != nil && !isForceDelete {
+		return errors.Wrapf(cleanupErr, "failed to clean up job %s", job.Metadata.WorkspaceName())
+	}
+
+	status := &v1.JobStatus{}
+	if job.Status != nil {
+		*status = *job.Status
+	}
+
+	status.Phase = v1.JobPhaseDELETED
+	status.LastTransitionTime = FormatStatusTime()
+
+	if err := c.storage.UpdateJob(strconv.Itoa(job.ID), &v1.Job{Status: status}); err != nil {
+		return errors.Wrapf(err, "failed to update job %s status", job.Metadata.WorkspaceName())
+	}
+
+	LogForceDeletionWarning(isForceDelete, "job", job.Metadata.Workspace, job.Metadata.Name, cleanupErr)
+
+	return nil
+}
+
+// cleanupRuntime treats a missing cluster as nothing to clean, so a deleted
+// cluster cannot block deleting its jobs.
+func (c *JobController) cleanupRuntime(job *v1.Job) error {
+	if job.Spec == nil {
+		return nil
+	}
+
+	cluster, err := c.getCluster(job)
+	if err != nil {
+		return err
+	}
+
+	if cluster == nil {
+		return nil
+	}
+
+	runner, err := c.newRunner(cluster)
+	if err != nil {
+		if errors.Is(err, jobrunner.ErrInvalidInput) {
+			return nil
+		}
+
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), jobRuntimeTimeout)
+	defer cancel()
+
+	return runner.Cleanup(ctx, job)
+}
+
+// getCluster returns nil, nil when the cluster does not exist.
+func (c *JobController) getCluster(job *v1.Job) (*v1.Cluster, error) {
+	clusters, err := c.storage.ListCluster(storage.ListOption{
+		Filters: []storage.Filter{
+			{Column: "metadata->name", Operator: "eq", Value: strconv.Quote(job.Spec.Cluster)},
+			{Column: "metadata->workspace", Operator: "eq", Value: strconv.Quote(job.Metadata.Workspace)},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if len(clusters) == 0 {
+		return nil, nil
+	}
+
+	return &clusters[0], nil
+}

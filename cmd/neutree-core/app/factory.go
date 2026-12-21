@@ -434,3 +434,29 @@ func NewLogSinkControllerFactory() ControllerFactory {
 		return ctrl, nil
 	}
 }
+
+func NewJobControllerFactory() ControllerFactory {
+	return func(opts *ControllerOptions) (controllers.Controller, error) {
+		option := &controllers.JobControllerOption{
+			Storage:        opts.config.Storage,
+			AcceleratorMgr: opts.config.AcceleratorManager,
+		}
+
+		jobController, err := controllers.NewJobController(option)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to create job controller")
+		}
+
+		ctrl := controllers.NewController(opts.name,
+			controllers.WithWorkers(opts.config.ControllerConfig.Workers),
+			controllers.WithBeforeReconcileHook(opts.beforeHooks),
+			controllers.WithAfterReconcileHook(opts.afterHooks),
+			controllers.WithReconciler(jobController),
+			controllers.WithObject(&v1.Job{}),
+			controllers.WithScheme(opts.scheme),
+			controllers.WithStorage(opts.storage),
+		)
+
+		return ctrl, nil
+	}
+}

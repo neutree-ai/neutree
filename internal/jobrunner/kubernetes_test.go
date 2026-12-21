@@ -1,0 +1,328 @@
+package jobrunner
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/accelerator/mocks"
+	"github.com/neutree-ai/neutree/internal/accelerator/plugin"
+)
+
+func ptr[T any](v T) *T { return &v }
+
+func testCluster() *v1.Cluster {
+	return &v1.Cluster{
+		Metadata: &v1.Metadata{Name: "k8s", Workspace: "default"},
+		Spec:     &v1.ClusterSpec{Type: v1.KubernetesClusterType},
+	}
+}
+
+func testJob() *v1.Job {
+	return &v1.Job{
+		ID:       42,
+		Metadata: &v1.Metadata{Name: "train", Workspace: "default"},
+		Spec: &v1.JobSpec{
+			Cluster: "k8s",
+			Image:   "busybox:1.36",
+			Command: []string{"sh", "-c", "echo ok"},
+			Env:     map[string]string{"B": "2", "A": "1"},
+		},
+	}
+}
+
+func newTestRunner(t *testing.T, mgr *mocks.MockManager, objs ...client.Object) (*kubernetesRunner, client.Client) {
+	t.Helper()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, batchv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+
+	return newKubernetes(cli, testCluster(), mgr), cli
+}
+
+func getJob(t *testing.T, r *kubernetesRunner, name string) *batchv1.Job {
+	t.Helper()
+
+	obj := &batchv1.Job{}
+	require.NoError(t, r.client.Get(context.Background(), client.ObjectKey{Namespace: r.namespace, Name: name}, obj))
+
+	return obj
+}
+
+func TestSubmitSetsPlatformEnv(t *testing.T) {
+	r, _ := newTestRunner(t, nil)
+	job := testJob()
+	job.Spec.Env["CONTROL_PLANE_ARTIFACT_URL"] = "http://user-set"
+
+	ref, err := r.Submit(context.Background(), job, map[string]string{
+		"CONTROL_PLANE_ARTIFACT_URL": "http://api:3000/api/v1/jobs/default/train/artifacts", "CONTROL_PLANE_ARTIFACT_TOKEN": "tok",
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, []corev1.EnvVar{
+		{Name: "A", Value: "1"}, {Name: "B", Value: "2"},
+		{Name: "CONTROL_PLANE_ARTIFACT_TOKEN", Value: "tok"},
+		{Name: "CONTROL_PLANE_ARTIFACT_URL", Value: "http://api:3000/api/v1/jobs/default/train/artifacts"},
+	}, getJob(t, r, ref).Spec.Template.Spec.Containers[0].Env)
+}
+
+func TestSubmitRendersJob(t *testing.T) {
+	r, _ := newTestRunner(t, nil)
+	job := testJob()
+	job.Spec.TimeoutSeconds = ptr(90)
+	job.Spec.Resources = &v1.ResourceSpec{CPU: ptr("2"), Memory: ptr("4")}
+
+	ref, err := r.Submit(context.Background(), job, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "job-42", ref)
+
+	obj := getJob(t, r, ref)
+	assert.Equal(t, int32(0), *obj.Spec.BackoffLimit)
+	assert.Equal(t, int64(90), *obj.Spec.ActiveDeadlineSeconds)
+	assert.Equal(t, finishedTTLSeconds, *obj.Spec.TTLSecondsAfterFinished)
+
+	pod := obj.Spec.Template
+	assert.Equal(t, corev1.RestartPolicyNever, pod.Spec.RestartPolicy)
+	assert.Equal(t, "job", pod.Labels["app"])
+	assert.Equal(t, "train", pod.Labels[jobLabelKey])
+	assert.Equal(t, "default", pod.Labels["workspace"])
+	assert.NotEqual(t, "inference", pod.Labels["app"])
+	assert.Equal(t, "image-pull-secret", pod.Spec.ImagePullSecrets[0].Name)
+
+	c := pod.Spec.Containers[0]
+	assert.Equal(t, "busybox:1.36", c.Image)
+	assert.Equal(t, []string{"sh", "-c", "echo ok"}, c.Command)
+	assert.Equal(t, corev1.TerminationMessageFallbackToLogsOnError, c.TerminationMessagePolicy)
+	assert.Equal(t, []corev1.EnvVar{{Name: "A", Value: "1"}, {Name: "B", Value: "2"}}, c.Env)
+	assert.Equal(t, "2", c.Resources.Requests.Cpu().String())
+	assert.Equal(t, "4Gi", c.Resources.Limits.Memory().String())
+}
+
+func TestSubmitNoTimeoutAndIdempotent(t *testing.T) {
+	r, _ := newTestRunner(t, nil)
+
+	_, err := r.Submit(context.Background(), testJob(), nil)
+	require.NoError(t, err)
+	_, err = r.Submit(context.Background(), testJob(), nil)
+	require.NoError(t, err)
+
+	assert.Nil(t, getJob(t, r, "job-42").Spec.ActiveDeadlineSeconds)
+}
+
+func TestSubmitGPUResources(t *testing.T) {
+	mgr := &mocks.MockManager{}
+	mgr.On("GetConverter", string(v1.AcceleratorTypeNVIDIAGPU)).Return(plugin.NewGPUConverter(), true)
+
+	r, _ := newTestRunner(t, mgr)
+	job := testJob()
+	job.Spec.Resources = &v1.ResourceSpec{
+		GPU:         ptr("1"),
+		Accelerator: map[string]string{v1.AcceleratorTypeKey: string(v1.AcceleratorTypeNVIDIAGPU), v1.AcceleratorProductKey: "L40S"},
+	}
+
+	_, err := r.Submit(context.Background(), job, nil)
+	require.NoError(t, err)
+
+	obj := getJob(t, r, "job-42")
+	gpu := obj.Spec.Template.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"]
+	assert.Equal(t, "1", gpu.String())
+	assert.Equal(t, "L40S", obj.Spec.Template.Spec.NodeSelector["nvidia.com/gpu.product"])
+}
+
+func TestSubmitInvalidResources(t *testing.T) {
+	mgr := &mocks.MockManager{}
+	mgr.On("GetConverter", mock.Anything).Return(nil, false)
+
+	r, _ := newTestRunner(t, mgr)
+	job := testJob()
+	job.Spec.Resources = &v1.ResourceSpec{Accelerator: map[string]string{v1.AcceleratorTypeKey: "unknown"}}
+
+	_, err := r.Submit(context.Background(), job, nil)
+	assert.ErrorIs(t, err, ErrInvalidInput)
+}
+
+func TestNewRejectsUnknownClusterType(t *testing.T) {
+	c := testCluster()
+	c.Spec.Type = "unknown"
+
+	_, err := New(c, nil)
+	assert.ErrorIs(t, err, ErrInvalidInput)
+}
+
+func condition(t batchv1.JobConditionType, reason, msg string, at time.Time) batchv1.JobCondition {
+	return batchv1.JobCondition{Type: t, Status: corev1.ConditionTrue, Reason: reason, Message: msg,
+		LastTransitionTime: metav1.NewTime(at)}
+}
+
+func k8sPod(phase corev1.PodPhase, cs ...corev1.ContainerStatus) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-42-abcde", Namespace: "ns", Labels: map[string]string{"job-name": "job-42"}},
+		Status:     corev1.PodStatus{Phase: phase, ContainerStatuses: cs},
+	}
+}
+
+func TestGetStatusMapping(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	started := metav1.NewTime(now.Add(-time.Minute))
+	done := metav1.NewTime(now)
+
+	tests := []struct {
+		name   string
+		status batchv1.JobStatus
+		pod    *corev1.Pod
+		check  func(t *testing.T, st *Status)
+	}{
+		{
+			name:   "no pod yet",
+			status: batchv1.JobStatus{},
+			check: func(t *testing.T, st *Status) {
+				assert.Equal(t, v1.JobPhasePENDING, st.Phase)
+				assert.Empty(t, st.ErrorMessage)
+			},
+		},
+		{
+			name: "image pull backoff",
+			pod: k8sPod(corev1.PodPending, corev1.ContainerStatus{
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "pull denied"}}}),
+			check: func(t *testing.T, st *Status) {
+				assert.Equal(t, v1.JobPhasePENDING, st.Phase)
+				assert.Contains(t, st.ErrorMessage, "ImagePullBackOff")
+				assert.Contains(t, st.ErrorMessage, "pull denied")
+			},
+		},
+		{
+			name: "container creating is not an error",
+			pod: k8sPod(corev1.PodPending, corev1.ContainerStatus{
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}}),
+			check: func(t *testing.T, st *Status) {
+				assert.Equal(t, v1.JobPhasePENDING, st.Phase)
+				assert.Empty(t, st.ErrorMessage)
+			},
+		},
+		{
+			name: "unschedulable",
+			pod: func() *corev1.Pod {
+				p := k8sPod(corev1.PodPending)
+				p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse,
+					Reason: "Unschedulable", Message: "0/1 nodes are available"}}
+
+				return p
+			}(),
+			check: func(t *testing.T, st *Status) {
+				assert.Equal(t, v1.JobPhasePENDING, st.Phase)
+				assert.Contains(t, st.ErrorMessage, "0/1 nodes are available")
+			},
+		},
+		{
+			name: "running",
+			pod: k8sPod(corev1.PodRunning, corev1.ContainerStatus{
+				State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}}}),
+			check: func(t *testing.T, st *Status) {
+				assert.Equal(t, v1.JobPhaseRUNNING, st.Phase)
+				assert.Equal(t, "2026-11-28T09:59:00Z", st.StartTime)
+			},
+		},
+		{
+			name: "complete",
+			status: batchv1.JobStatus{StartTime: &started, CompletionTime: &done,
+				Conditions: []batchv1.JobCondition{condition(batchv1.JobComplete, "", "", now)}},
+			check: func(t *testing.T, st *Status) {
+				assert.Equal(t, v1.JobPhaseSUCCEEDED, st.Phase)
+				require.NotNil(t, st.ExitCode)
+				assert.Equal(t, 0, *st.ExitCode)
+				assert.Equal(t, "2026-11-28T10:00:00Z", st.CompletionTime)
+			},
+		},
+		{
+			name: "timeout",
+			status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
+				condition(batchv1.JobFailed, batchv1.JobReasonDeadlineExceeded, "Job was active longer than specified deadline", now)}},
+			pod: k8sPod(corev1.PodFailed, corev1.ContainerStatus{
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137}}}),
+			check: func(t *testing.T, st *Status) {
+				assert.Equal(t, v1.JobPhaseFAILED, st.Phase)
+				assert.Equal(t, v1.JobReasonTimeout, st.Reason)
+				assert.Nil(t, st.ExitCode)
+			},
+		},
+		{
+			name: "non-zero exit",
+			status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
+				condition(batchv1.JobFailed, "BackoffLimitExceeded", "Job has reached the specified backoff limit", now)}},
+			pod: k8sPod(corev1.PodFailed, corev1.ContainerStatus{
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 3, Reason: "Error", Message: "boom\n"}}}),
+			check: func(t *testing.T, st *Status) {
+				assert.Equal(t, v1.JobPhaseFAILED, st.Phase)
+				assert.Equal(t, v1.JobReasonExitCode, st.Reason)
+				require.NotNil(t, st.ExitCode)
+				assert.Equal(t, 3, *st.ExitCode)
+				assert.Equal(t, "boom", st.ErrorMessage)
+			},
+		},
+		{
+			name: "failed and pod gone",
+			status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
+				condition(batchv1.JobFailed, "BackoffLimitExceeded", "Job has reached the specified backoff limit", now)}},
+			check: func(t *testing.T, st *Status) {
+				assert.Equal(t, v1.JobPhaseFAILED, st.Phase)
+				assert.Equal(t, v1.JobReasonRuntimeSetup, st.Reason)
+				assert.Contains(t, st.ErrorMessage, "BackoffLimitExceeded")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r0, _ := newTestRunner(t, nil)
+			obj := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "job-42", Namespace: r0.namespace}, Status: tt.status}
+			objs := []client.Object{obj}
+
+			if tt.pod != nil {
+				tt.pod.Namespace = r0.namespace
+				objs = append(objs, tt.pod)
+			}
+
+			r, _ := newTestRunner(t, nil, objs...)
+
+			st, err := r.GetStatus(context.Background(), testJob())
+			require.NoError(t, err)
+			tt.check(t, st)
+		})
+	}
+}
+
+func TestGetStatusNotFound(t *testing.T) {
+	r, _ := newTestRunner(t, nil)
+
+	_, err := r.GetStatus(context.Background(), testJob())
+	assert.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestStopAndCleanupAreIdempotent(t *testing.T) {
+	r, cli := newTestRunner(t, nil)
+	_, err := r.Submit(context.Background(), testJob(), nil)
+	require.NoError(t, err)
+
+	require.NoError(t, r.Stop(context.Background(), testJob()))
+
+	err = cli.Get(context.Background(), client.ObjectKey{Namespace: r.namespace, Name: "job-42"}, &batchv1.Job{})
+	assert.True(t, apierrors.IsNotFound(err))
+
+	assert.NoError(t, r.Stop(context.Background(), testJob()))
+	assert.NoError(t, r.Cleanup(context.Background(), testJob()))
+}
