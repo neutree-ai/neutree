@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"maps"
 	"strings"
@@ -56,11 +55,11 @@ func Detect(path string) ID {
 }
 
 type Envelope struct {
-	Raw                            []byte
-	Fields                         map[string]json.RawMessage
-	Model, Session                 string
-	Stream, ClientUsage, HasPrefix bool
-	PrefixHash                     uint64
+	Raw         []byte
+	Fields      map[string]json.RawMessage
+	Model       string
+	Stream      bool
+	ClientUsage bool
 }
 
 func isNull(raw json.RawMessage) bool {
@@ -111,7 +110,7 @@ func Inspect(raw []byte) (Envelope, error) {
 		return e, errors.New("unexpected trailing input")
 	}
 
-	for _, key := range []string{"model", "stream", "stream_options", "session_id", "prompt_cache_key"} {
+	for _, key := range []string{"model", "stream", "stream_options"} {
 		val := e.Fields[key]
 		if isNull(val) {
 			continue
@@ -128,10 +127,6 @@ func Inspect(raw []byte) (Envelope, error) {
 			}
 			err = json.Unmarshal(val, &opts)
 			e.ClientUsage = opts.Include
-		default:
-			if e.Session == "" {
-				err = json.Unmarshal(val, &e.Session)
-			}
 		}
 
 		if err != nil {
@@ -139,90 +134,7 @@ func Inspect(raw []byte) (Envelope, error) {
 		}
 	}
 
-	err = e.inspectPrefix()
-
-	return e, err
-}
-
-type prefixMessage struct {
-	Role    string
-	Content json.RawMessage
-}
-
-func (e *Envelope) inspectPrefix() error {
-	var msgs []prefixMessage
-	// Embedding inputs may be token IDs. Only Responses message items carry roles.
-	if raw := e.Fields["messages"]; raw != nil {
-		if err := json.Unmarshal(raw, &msgs); err != nil {
-			return err
-		}
-	} else if raw := e.Fields["input"]; len(raw) > 0 {
-		switch raw[0] {
-		case '"':
-			msgs = []prefixMessage{{Role: roleUser, Content: raw}}
-		case '[':
-			items := bytes.TrimSpace(raw[1:])
-			if len(items) > 0 && items[0] == '{' {
-				if err := json.Unmarshal(raw, &msgs); err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	system := e.Fields["system"]
-	if isNull(system) {
-		system = e.Fields["instructions"]
-	}
-
-	if !isNull(system) {
-		msgs = append([]prefixMessage{{roleSystem, system}}, msgs...)
-	}
-
-	if len(msgs) == 0 {
-		return nil
-	}
-
-	h := fnv.New64a()
-	var users int
-
-	for _, m := range msgs {
-		if m.Role == "developer" {
-			m.Role = roleSystem
-		}
-
-		if m.Role != roleSystem && m.Role != roleUser {
-			continue
-		}
-
-		if m.Role == roleUser {
-			users++
-			if users > 2 {
-				continue
-			}
-		}
-		var compact bytes.Buffer
-
-		if len(m.Content) == 0 {
-			continue
-		}
-
-		if err := json.Compact(&compact, m.Content); err != nil {
-			return err
-		}
-
-		for _, part := range [][]byte{[]byte(m.Role), {0}, compact.Bytes(), {0}} {
-			h.Write(part)
-		}
-
-		e.HasPrefix = true
-	}
-
-	if e.HasPrefix {
-		e.PrefixHash = h.Sum64()
-	}
-
-	return nil
+	return e, nil
 }
 
 func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, reasoning Reasoning, format OutputFormat) (bool, error) {
@@ -344,39 +256,68 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 
 // PromptBytes estimates input only from text-bearing fields of the client request.
 func (e Envelope) PromptBytes() int64 {
-	var n int64
+	var n textBytes
 
 	for _, key := range []string{"system", "instructions", "messages", "input", "prompt"} {
-		var value any
+		var value textBytes
 		if json.Unmarshal(e.Fields[key], &value) == nil {
-			n += inputTextBytes(value)
+			n += value
 		}
 	}
 
-	return n
+	return int64(n)
 }
 
-func inputTextBytes(v any) int64 {
-	switch v := v.(type) {
-	case string:
-		return int64(len(v))
-	case []any:
-		var n int64
-		for _, part := range v {
-			n += inputTextBytes(part)
-		}
+type textBytes int64
 
-		return n
-	case map[string]any:
-		var n int64
-		for _, key := range []string{"content", "text", "thinking", "output", "arguments", "tool_calls", "function"} {
-			n += inputTextBytes(v[key])
-		}
-
-		return n
+func (n *textBytes) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 {
+		return errors.New("empty JSON value")
 	}
 
-	return 0
+	switch b[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+
+		*n = textBytes(len(s))
+	case '[':
+		var values []textBytes
+
+		if err := json.Unmarshal(b, &values); err != nil {
+			return err
+		}
+
+		var total textBytes
+		for _, value := range values {
+			total += value
+		}
+
+		*n = total
+	case '{':
+		var value struct {
+			Content   textBytes `json:"content"`
+			Text      textBytes `json:"text"`
+			Thinking  textBytes `json:"thinking"`
+			Output    textBytes `json:"output"`
+			Arguments textBytes `json:"arguments"`
+			ToolCalls textBytes `json:"tool_calls"`
+			Function  textBytes `json:"function"`
+		}
+
+		if err := json.Unmarshal(b, &value); err != nil {
+			return err
+		}
+
+		*n = value.Content + value.Text + value.Thinking + value.Output + value.Arguments + value.ToolCalls + value.Function
+	default:
+		*n = 0
+	}
+
+	return nil
 }
 
 // Responses enables storage and strict function schemas when those flags are omitted.
