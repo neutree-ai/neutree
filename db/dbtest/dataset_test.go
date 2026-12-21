@@ -1,0 +1,425 @@
+package dbtest
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v4"
+)
+
+const (
+	validAccessLogSpec = `ROW('access-log', ROW('qwen', '2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z', NULL)::api.dataset_access_log, NULL)::api.dataset_spec`
+	builtinSpec        = `ROW('builtin', NULL, NULL)::api.dataset_spec`
+)
+
+// execAsServiceRole runs statements the way the control plane does.
+func execAsServiceRole(t *testing.T, db *sql.DB, fn func(*sql.Tx) error) error {
+	t.Helper()
+
+	return execWithContext(t, db, []SetContextFunc{func(tx *sql.Tx) error {
+		_, err := tx.Exec("SET LOCAL ROLE service_role")
+		return err
+	}}, fn)
+}
+
+func insertDataset(tx *sql.Tx, name, workspace, spec, status string) (int, error) {
+	var id int
+
+	err := tx.QueryRow(`
+		INSERT INTO api.datasets (api_version, kind, metadata, spec, status)
+		VALUES ('v1', 'Dataset',
+			ROW($1, NULL, $2, NULL, NULL, NULL, '{}'::json, '{}'::json)::api.metadata, `+spec+`, `+status+`)
+		RETURNING id`, name, workspace).Scan(&id)
+
+	return id, err
+}
+
+func createDataset(t *testing.T, db *sql.DB, name, workspace, spec, status string) int {
+	t.Helper()
+
+	var id int
+
+	if err := execAsServiceRole(t, db, func(tx *sql.Tx) error {
+		var err error
+		id, err = insertDataset(tx, name, workspace, spec, status)
+
+		return err
+	}); err != nil {
+		t.Fatalf("failed to create dataset %s: %v", name, err)
+	}
+
+	return id
+}
+
+func createDatasetUser(t *testing.T, db *sql.DB, name string, permissions ...string) string {
+	t.Helper()
+
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("failed to begin transaction: %v", err)
+	}
+
+	id := createUserWithPermissions(t, tx, name, name+"@example.com", permissions)
+
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("failed to commit: %v", err)
+	}
+
+	return id
+}
+
+// requireDatasetErr checks the code; an empty code means success.
+func requireDatasetErr(t *testing.T, err error, code string) {
+	t.Helper()
+
+	if code == "" {
+		if err != nil {
+			t.Fatalf("expected success, got %v", err)
+		}
+
+		return
+	}
+
+	if err == nil || !strings.Contains(err.Error(), code) {
+		t.Fatalf("expected error %s, got %v", code, err)
+	}
+}
+
+func TestDatasetRLS(t *testing.T) {
+	db := GetTestDB(t)
+
+	createDataset(t, db, "ds-rls", "ds-rls-ws", validAccessLogSpec, "NULL")
+
+	reader := createDatasetUser(t, db, "ds-reader", "dataset:read")
+	outsider := createDatasetUser(t, db, "ds-outsider", "endpoint:trace-read")
+
+	count := func(userID, table string) int {
+		var n int
+
+		if err := executeAsUser(t, db, userID, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT COUNT(*) FROM api.` + table).Scan(&n)
+		}); err != nil {
+			t.Fatalf("query failed: %v", err)
+		}
+
+		return n
+	}
+
+	if count(reader, "datasets") == 0 {
+		t.Error("dataset:read should see datasets")
+	}
+
+	if n := count(outsider, "datasets"); n != 0 {
+		t.Errorf("a user without dataset:read sees %d datasets", n)
+	}
+
+	// Without dataset:create the insert is refused even with trace-read.
+	if err := executeAsUser(t, db, outsider, func(tx *sql.Tx) error {
+		_, err := insertDataset(tx, "ds-rls-new", "ds-rls-ws", validAccessLogSpec, "NULL")
+		return err
+	}); err == nil || !strings.Contains(err.Error(), "row-level security") {
+		t.Errorf("expected an RLS violation, got %v", err)
+	}
+}
+
+func TestDatasetCreateRules(t *testing.T) {
+	db := GetTestDB(t)
+
+	full := createDatasetUser(t, db, "ds-create-full", "dataset:read", "dataset:create", "endpoint:trace-read")
+	noTrace := createDatasetUser(t, db, "ds-create-no-trace", "dataset:read", "dataset:create", "external_endpoint:trace-read")
+
+	spec := func(log string) string {
+		return `ROW('access-log', ROW(` + log + `)::api.dataset_access_log, NULL)::api.dataset_spec`
+	}
+
+	cases := []struct {
+		name, user, spec, status, code string
+	}{
+		{"valid", full, validAccessLogSpec, "NULL", ""},
+		{"empty status object", full, validAccessLogSpec, "ROW(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)::api.dataset_status", ""},
+		{"no trace permission", noTrace, validAccessLogSpec, "NULL", "10371"},
+		{"builtin by a user", full, builtinSpec, "NULL", "10373"},
+		{"status phase", full, validAccessLogSpec, "ROW('Building',NULL,NULL,NULL,NULL,NULL,NULL,NULL)::api.dataset_status", "10373"},
+		{"status job_id", full, validAccessLogSpec, "ROW(NULL,NULL,NULL,NULL,7,NULL,NULL,NULL)::api.dataset_status", "10373"},
+		{"no spec", full, "NULL", "NULL", "10370"},
+		{"unknown source", full, `ROW('upload', NULL, NULL)::api.dataset_spec`, "NULL", "10370"},
+		{"no access_log", full, `ROW('access-log', NULL, NULL)::api.dataset_spec`, "NULL", "10370"},
+		{"no endpoint", full, spec(`'', '2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z', 1`), "NULL", "10370"},
+		{"no start", full, spec(`'e', NULL, '2026-12-20T02:00:00Z', 1`), "NULL", "10370"},
+		{"no end", full, spec(`'e', '2026-12-20T02:00:00Z', NULL, 1`), "NULL", "10370"},
+		{"start equals end", full, spec(`'e', '2026-12-20T02:00:00Z', '2026-12-20T02:00:00Z', 1`), "NULL", "10370"},
+		{"infinite start", full, spec(`'e', '-infinity', '2026-12-20T02:00:00Z', 1`), "NULL", "10370"},
+		{"zero max_requests", full, spec(`'e', '2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z', 0`), "NULL", "10370"},
+		{"5001 max_requests", full, spec(`'e', '2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z', 5001`), "NULL", "10370"},
+		{"5000 max_requests", full, spec(`'e', '2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z', 5000`), "NULL", ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireDatasetErr(t, executeAsUser(t, db, tc.user, func(tx *sql.Tx) error {
+				id, err := insertDataset(tx, "ds-create", "ds-create-ws", tc.spec, tc.status)
+				if err != nil {
+					return err
+				}
+
+				var (
+					maxRequests int
+					cancel      sql.NullBool
+				)
+
+				if err := tx.QueryRow(`SELECT ((spec).access_log).max_requests, (spec).cancel FROM api.datasets WHERE id = $1`, id).
+					Scan(&maxRequests, &cancel); err != nil {
+					return err
+				}
+
+				if tc.name == "valid" && (maxRequests != 1000 || !cancel.Valid || cancel.Bool) {
+					t.Errorf("defaults not applied: max_requests=%d cancel=%v", maxRequests, cancel)
+				}
+
+				return nil
+			}), tc.code)
+		})
+	}
+}
+
+func TestDatasetUpdateRules(t *testing.T) {
+	db := GetTestDB(t)
+
+	id := createDataset(t, db, "ds-update", "ds-update-ws", validAccessLogSpec, "NULL")
+	cancelled := createDataset(t, db, "ds-update-cancelled", "ds-update-ws",
+		strings.Replace(validAccessLogSpec, "NULL)::api.dataset_spec", "TRUE)::api.dataset_spec", 1), "NULL")
+	final := createDataset(t, db, "ds-update-final", "ds-update-ws", validAccessLogSpec,
+		`ROW('Failed', NULL, NULL, NULL, 3, NULL, NULL, NULL)::api.dataset_status`)
+	builtin := createDataset(t, db, "ds-update-builtin", "ds-update-ws", builtinSpec, "NULL")
+
+	// Everything a user may hold, so only the trigger can refuse.
+	all := createDatasetUser(t, db, "ds-update-all", "dataset:read", "dataset:create", "dataset:update", "dataset:delete", "endpoint:trace-read")
+	updater := createDatasetUser(t, db, "ds-updater", "dataset:read", "dataset:update")
+	deleter := createDatasetUser(t, db, "ds-deleter", "dataset:read", "dataset:delete")
+
+	cases := []struct {
+		name, user string
+		id         int
+		set, code  string
+	}{
+		{"cancel", updater, id, `spec.cancel = TRUE`, ""},
+		{"cancel a final dataset", updater, final, `spec.cancel = TRUE`, ""},
+		{"cancel without dataset:update", deleter, id, `spec.cancel = TRUE`, "row-level security"},
+		{"soft delete", deleter, id, `metadata.deletion_timestamp = now()`, ""},
+		{"soft delete without dataset:delete", updater, id, `metadata.deletion_timestamp = now()`, "row-level security"},
+		{"soft delete with status", all, id, `metadata.deletion_timestamp = now(), status.job_id = 7`, "Cannot modify status"},
+		{"revoke cancel", all, cancelled, `spec.cancel = FALSE`, "10372"},
+		{"revoke cancel with null", all, cancelled, `spec.cancel = NULL`, "10372"},
+		{"point job_id at another job", all, id, `status.job_id = 7`, "10373"},
+		{"forge phase", all, id, `status.phase = 'Building'`, "10373"},
+		{"forge summary", all, id, `status.summary = '{}'`, "10373"},
+		{"cancel and forge status", all, id, `spec.cancel = TRUE, status.job_id = 7`, "10373"},
+		{"change workspace", all, id, `metadata.workspace = 'other-ws'`, "10372"},
+		{"rename", all, id, `metadata.name = 'other'`, "10372"},
+		{"change id", all, id, `id = 424242`, "10372"},
+		{"change endpoint", all, id, `spec.access_log = ROW('other', '2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z', 1000)::api.dataset_access_log`, "10372"},
+		{"widen time range", all, id, `spec.access_log = ROW('qwen', '2020-12-20T01:00:00Z', '2026-12-20T02:00:00Z', 1000)::api.dataset_access_log`, "10372"},
+		{"partial spec", all, id, `spec = ROW(NULL, NULL, TRUE)::api.dataset_spec`, "10372"},
+		{"become builtin", all, id, `spec.source_type = 'builtin'`, "10373"},
+		{"soft delete builtin", all, builtin, `metadata.deletion_timestamp = now()`, "10373"},
+		{"label builtin", all, builtin, `metadata.labels = '{"a":"b"}'`, "10373"},
+		{"builtin to access-log", all, builtin, `spec = ` + validAccessLogSpec, "10373"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireDatasetErr(t, executeAsUser(t, db, tc.user, func(tx *sql.Tx) error {
+				_, err := tx.Exec(`UPDATE api.datasets SET `+tc.set+` WHERE id = $1`, tc.id)
+				return err
+			}), tc.code)
+		})
+	}
+
+	t.Run("hard delete builtin", func(t *testing.T) {
+		requireDatasetErr(t, executeAsUser(t, db, all, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`DELETE FROM api.datasets WHERE id = $1`, builtin)
+			return err
+		}), "10373")
+	})
+
+	t.Run("the control plane writes status and deletes builtin", func(t *testing.T) {
+		requireDatasetErr(t, execAsServiceRole(t, db, func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`UPDATE api.datasets SET status.phase = 'Building', status.job_id = 7 WHERE id = $1`, id); err != nil {
+				return err
+			}
+
+			_, err := tx.Exec(`DELETE FROM api.datasets WHERE id = $1`, builtin)
+
+			return err
+		}), "")
+	})
+}
+
+func TestDatasetContents(t *testing.T) {
+	db := GetTestDB(t)
+	ctx := context.Background()
+	s := NewTestStorage(t)
+
+	id := createDataset(t, db, "ds-content", "ds-content-ws", validAccessLogSpec, "NULL")
+	content := bytes.Repeat([]byte{0x00, 0xff, 0x28, 0xb5}, 100)
+
+	if err := execAsServiceRole(t, db, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO api.dataset_contents (dataset_id, size, sha256, data) VALUES ($1, $2, 'x', $3)`,
+			id, len(content), content)
+
+		return err
+	}); err != nil {
+		t.Fatalf("service_role should write contents: %v", err)
+	}
+
+	user := createDatasetUser(t, db, "ds-content-user", "dataset:read", "dataset:create", "dataset:update", "dataset:delete")
+
+	var visible int
+
+	if err := executeAsUser(t, db, user, func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT COUNT(*) FROM api.dataset_contents`).Scan(&visible)
+	}); err != nil || visible != 0 {
+		t.Errorf("users must not read contents: rows=%d err=%v", visible, err)
+	}
+
+	for name, stmt := range map[string]string{
+		"insert":   `INSERT INTO api.dataset_contents (dataset_id, size, sha256, data) VALUES ($1 + 1, 1, 'x', 'x')`,
+		"read rpc": `SELECT api.read_dataset_content($1, 0, 10)`,
+	} {
+		if err := executeAsUser(t, db, user, func(tx *sql.Tx) error {
+			_, err := tx.Exec(stmt, id)
+			return err
+		}); err == nil {
+			t.Errorf("%s: users must not reach contents", name)
+		}
+	}
+
+	read := func(offset, length int) *string {
+		var out *string
+
+		if err := s.CallDatabaseFunction("read_dataset_content", map[string]interface{}{
+			"p_dataset_id": id, "p_offset": offset, "p_length": length,
+		}, &out); err != nil {
+			t.Fatalf("rpc failed: %v", err)
+		}
+
+		return out
+	}
+
+	if got := read(2, 3); got == nil || *got != "KLUA" {
+		t.Errorf("partial read: got %v, want KLUA", got)
+	}
+
+	if got := read(len(content), 10); got == nil || *got != "" {
+		t.Errorf("read past the end: got %v, want an empty string", got)
+	}
+
+	if _, err := db.ExecContext(ctx, `SET ROLE service_role; DELETE FROM api.datasets WHERE id = `+strconv.Itoa(id)+`; RESET ROLE`); err != nil {
+		t.Fatalf("failed to delete dataset: %v", err)
+	}
+
+	if got := read(0, 10); got != nil {
+		t.Error("contents must be deleted with their dataset")
+	}
+}
+
+// TestDatasetPostgREST checks the status codes and bodies clients see.
+func TestDatasetPostgREST(t *testing.T) {
+	db := GetTestDB(t)
+	NewTestStorage(t) // waits for PostgREST
+
+	user := createDatasetUser(t, db, "ds-http", "dataset:read", "dataset:create", "dataset:update", "dataset:delete", "endpoint:trace-read")
+	noTrace := createDatasetUser(t, db, "ds-http-no-trace", "dataset:read", "dataset:create")
+	builtin := createDataset(t, db, "ds-http-builtin", "ds-http-ws", builtinSpec, "NULL")
+
+	do := func(userID, method, query, body string) (int, string, []byte) {
+		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+			"sub": userID, "role": "api_user", "exp": time.Now().Add(time.Hour).Unix(),
+		}).SignedString([]byte(TestJWTSecret))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		req, _ := http.NewRequest(method, GetPostgRESTURL()+"/datasets"+query, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Prefer", "return=representation")
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+
+		data, _ := io.ReadAll(resp.Body)
+
+		var e struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(data, &e)
+
+		return resp.StatusCode, e.Code, data
+	}
+
+	expect := func(what string, status int, code string, wantStatus int, wantCode string, body []byte) {
+		t.Helper()
+
+		if status != wantStatus || code != wantCode {
+			t.Errorf("%s: got %d %q, want %d %q: %s", what, status, code, wantStatus, wantCode, body)
+		}
+	}
+
+	const create = `{"api_version":"v1","kind":"Dataset","metadata":{"name":"ds-http","workspace":"ds-http-ws"},
+		"spec":{"source_type":"access-log","access_log":{"endpoint":"qwen","start_time":"2026-12-20T09:00:00+08:00","end_time":"2026-12-20T02:00:00Z"}}}`
+
+	status, code, body := do(noTrace, http.MethodPost, "", create)
+	expect("create without trace-read", status, code, 403, "10371", body)
+
+	status, code, body = do(user, http.MethodPost, "", strings.Replace(create, `{`, `{"id":999999,`, 1))
+	expect("create", status, code, 201, "", body)
+
+	var rows []struct {
+		ID   int             `json:"id"`
+		Spec json.RawMessage `json:"spec"`
+	}
+	if err := json.Unmarshal(body, &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("unexpected create response: %s", body)
+	}
+
+	if rows[0].ID == 999999 {
+		t.Error("a user must not choose the id")
+	}
+
+	// What a client does: send the complete spec with cancel set. Times count
+	// by value, not by format.
+	cancel := `{"source_type":"access-log","cancel":true,"access_log":{"endpoint":"qwen","max_requests":1000,
+		"start_time":"2026-12-20T01:00:00.000Z","end_time":"2026-12-20T10:00:00+08:00"}}`
+	status, code, body = do(user, http.MethodPatch, "?metadata->>name=eq.ds-http", `{"spec":`+cancel+`}`)
+	expect("cancel", status, code, 200, "", body)
+
+	status, code, body = do(user, http.MethodPatch, "?metadata->>name=eq.ds-http", `{"spec":`+string(rows[0].Spec)+`}`)
+	expect("revoke cancel", status, code, 400, "10372", body)
+
+	status, code, body = do(user, http.MethodPatch, "?metadata->>name=eq.ds-http", `{"spec":{"cancel":true}}`)
+	expect("partial spec", status, code, 400, "10372", body)
+
+	status, code, body = do(user, http.MethodPatch, "?metadata->>name=eq.ds-http", `{"status":{"phase":"Building","job_id":1}}`)
+	expect("write status", status, code, 403, "10373", body)
+
+	status, code, body = do(user, http.MethodPatch, "?id=eq."+strconv.Itoa(builtin), `{"metadata":{"name":"ds-http-builtin","workspace":"ds-http-ws","deletion_timestamp":"2026-12-21T00:00:00Z"}}`)
+	expect("delete builtin", status, code, 403, "10373", body)
+
+	status, code, body = do(user, http.MethodPost, "", strings.Replace(create, `"access-log"`, `"builtin"`, 1))
+	expect("create builtin", status, code, 403, "10373", body)
+
+	status, code, body = do(user, http.MethodPatch, "?metadata->>name=eq.ds-http", `{"metadata":{"name":"ds-http","workspace":"ds-http-ws","deletion_timestamp":"2026-12-21T00:00:00Z"}}`)
+	expect("soft delete", status, code, 200, "", body)
+}
