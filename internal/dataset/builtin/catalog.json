@@ -1,0 +1,471 @@
+[
+  {
+    "name": "fixed-1k-128",
+    "display_name": "1K in / 128 out",
+    "description": "Short answers to medium prompts, such as classification or extraction.",
+    "content_sha256": "bf05cd6457a391815b55de11673db00889f0a7d96b5fea034e0f8f41604fb769",
+    "content_size": 1055339,
+    "source": "ShareGPT (anon8231489123/ShareGPT_Vicuna_unfiltered)",
+    "license": "Apache-2.0",
+    "summary": {
+      "requests": 1000,
+      "input_tokens": {
+        "mean": 1024.0,
+        "p50": 1024,
+        "p90": 1024,
+        "max": 1024
+      },
+      "output_tokens": {
+        "mean": 128.0,
+        "p50": 128,
+        "p90": 128,
+        "max": 128
+      },
+      "input_histogram": {
+        "edges": [
+          1024,
+          1218
+        ],
+        "counts": [
+          1000
+        ]
+      },
+      "output_histogram": {
+        "edges": [
+          128,
+          152
+        ],
+        "counts": [
+          1000
+        ]
+      },
+      "shared_prefix_ratio": 0.0,
+      "prefix_unknown_requests": 0,
+      "excluded_requests": 0
+    }
+  },
+  {
+    "name": "fixed-1k-1k",
+    "display_name": "1K in / 1K out",
+    "description": "Medium prompts with long answers, such as chat and writing.",
+    "content_sha256": "4c4ad498e958354421ca765db6f9aa8af3cd8e7a3cc41160151a44d70fba21dd",
+    "content_size": 1060655,
+    "source": "ShareGPT (anon8231489123/ShareGPT_Vicuna_unfiltered)",
+    "license": "Apache-2.0",
+    "summary": {
+      "requests": 1000,
+      "input_tokens": {
+        "mean": 1024.0,
+        "p50": 1024,
+        "p90": 1024,
+        "max": 1024
+      },
+      "output_tokens": {
+        "mean": 1024.0,
+        "p50": 1024,
+        "p90": 1024,
+        "max": 1024
+      },
+      "input_histogram": {
+        "edges": [
+          1024,
+          1218
+        ],
+        "counts": [
+          1000
+        ]
+      },
+      "output_histogram": {
+        "edges": [
+          1024,
+          1218
+        ],
+        "counts": [
+          1000
+        ]
+      },
+      "shared_prefix_ratio": 0.0,
+      "prefix_unknown_requests": 0,
+      "excluded_requests": 0
+    }
+  },
+  {
+    "name": "fixed-8k-1k",
+    "display_name": "8K in / 1K out",
+    "description": "Long prompts with long answers, such as document summaries and questions over retrieved text.",
+    "content_sha256": "50670c5492d56f85edf848d23156f17c3307b733ae74a4fcad224899534af569",
+    "content_size": 1853311,
+    "source": "ShareGPT (anon8231489123/ShareGPT_Vicuna_unfiltered)",
+    "license": "Apache-2.0",
+    "summary": {
+      "requests": 1000,
+      "input_tokens": {
+        "mean": 8192.0,
+        "p50": 8192,
+        "p90": 8192,
+        "max": 8192
+      },
+      "output_tokens": {
+        "mean": 1024.0,
+        "p50": 1024,
+        "p90": 1024,
+        "max": 1024
+      },
+      "input_histogram": {
+        "edges": [
+          8192,
+          9742
+        ],
+        "counts": [
+          1000
+        ]
+      },
+      "output_histogram": {
+        "edges": [
+          1024,
+          1218
+        ],
+        "counts": [
+          1000
+        ]
+      },
+      "shared_prefix_ratio": 0.0,
+      "prefix_unknown_requests": 0,
+      "excluded_requests": 0
+    }
+  },
+  {
+    "name": "sharegpt",
+    "display_name": "ShareGPT chat",
+    "description": "Real first questions from chat users, with their natural mix of lengths.",
+    "content_sha256": "fb1492182f43515c82eb0077d07b96a63168ddac34024d5447a7f9cf21019d5d",
+    "content_size": 129322,
+    "source": "ShareGPT (anon8231489123/ShareGPT_Vicuna_unfiltered)",
+    "license": "Apache-2.0",
+    "summary": {
+      "requests": 1000,
+      "input_tokens": {
+        "mean": 90.2,
+        "p50": 28,
+        "p90": 219,
+        "max": 1446
+      },
+      "output_tokens": {
+        "mean": 278.6,
+        "p50": 252,
+        "p90": 499,
+        "max": 910
+      },
+      "input_histogram": {
+        "edges": [
+          8,
+          10,
+          11,
+          13,
+          16,
+          19,
+          23,
+          27,
+          32,
+          38,
+          45,
+          54,
+          64,
+          76,
+          91,
+          108,
+          128,
+          152,
+          181,
+          215,
+          256,
+          304,
+          362,
+          431,
+          512,
+          609,
+          724,
+          861,
+          1024,
+          1218,
+          1448
+        ],
+        "counts": [
+          72,
+          40,
+          70,
+          95,
+          72,
+          79,
+          60,
+          55,
+          48,
+          45,
+          43,
+          36,
+          36,
+          35,
+          28,
+          24,
+          21,
+          20,
+          18,
+          15,
+          13,
+          16,
+          13,
+          10,
+          7,
+          6,
+          11,
+          3,
+          5,
+          4
+        ]
+      },
+      "output_histogram": {
+        "edges": [
+          8,
+          10,
+          11,
+          13,
+          16,
+          19,
+          23,
+          27,
+          32,
+          38,
+          45,
+          54,
+          64,
+          76,
+          91,
+          108,
+          128,
+          152,
+          181,
+          215,
+          256,
+          304,
+          362,
+          431,
+          512,
+          609,
+          724,
+          861,
+          1024
+        ],
+        "counts": [
+          4,
+          2,
+          6,
+          2,
+          4,
+          6,
+          9,
+          9,
+          7,
+          6,
+          9,
+          14,
+          22,
+          31,
+          31,
+          54,
+          33,
+          66,
+          79,
+          114,
+          126,
+          109,
+          91,
+          70,
+          34,
+          32,
+          28,
+          2
+        ]
+      },
+      "shared_prefix_ratio": 0.0,
+      "prefix_unknown_requests": 0,
+      "excluded_requests": 0
+    }
+  },
+  {
+    "name": "agent-toolcall",
+    "display_name": "Agent tool calls",
+    "description": "Long agent and tool-calling prompts that share prefixes, in the order and at the times of a real service.",
+    "content_sha256": "8cb3bf96b7d927ee9d290f910774607e252540685bea2edba410c8a1cd9b82cc",
+    "content_size": 1888640,
+    "source": "Mooncake FAST'25 toolagent trace (kvcache-ai/Mooncake); text from ShareGPT (anon8231489123/ShareGPT_Vicuna_unfiltered)",
+    "license": "Apache-2.0",
+    "summary": {
+      "requests": 1000,
+      "input_tokens": {
+        "mean": 9798.4,
+        "p50": 6559,
+        "p90": 19878,
+        "max": 121298
+      },
+      "output_tokens": {
+        "mean": 199.1,
+        "p50": 34,
+        "p90": 534,
+        "max": 2000
+      },
+      "input_histogram": {
+        "edges": [
+          861,
+          1024,
+          1218,
+          1448,
+          1722,
+          2048,
+          2435,
+          2896,
+          3444,
+          4096,
+          4871,
+          5793,
+          6889,
+          8192,
+          9742,
+          11585,
+          13777,
+          16384,
+          19484,
+          23170,
+          27554,
+          32768,
+          38968,
+          46341,
+          55109,
+          65536,
+          77936,
+          92682,
+          110218,
+          131072
+        ],
+        "counts": [
+          42,
+          17,
+          13,
+          9,
+          16,
+          12,
+          9,
+          134,
+          24,
+          29,
+          24,
+          254,
+          144,
+          54,
+          29,
+          26,
+          29,
+          32,
+          26,
+          27,
+          9,
+          8,
+          8,
+          6,
+          0,
+          9,
+          5,
+          1,
+          4
+        ]
+      },
+      "output_histogram": {
+        "edges": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          10,
+          11,
+          13,
+          16,
+          19,
+          23,
+          27,
+          32,
+          38,
+          45,
+          54,
+          64,
+          76,
+          91,
+          108,
+          128,
+          152,
+          181,
+          215,
+          256,
+          304,
+          362,
+          431,
+          512,
+          609,
+          724,
+          861,
+          1024,
+          1218,
+          1448,
+          1722,
+          2048
+        ],
+        "counts": [
+          3,
+          0,
+          221,
+          0,
+          1,
+          0,
+          0,
+          1,
+          0,
+          1,
+          10,
+          33,
+          91,
+          69,
+          52,
+          35,
+          13,
+          13,
+          7,
+          3,
+          5,
+          5,
+          14,
+          7,
+          11,
+          12,
+          28,
+          26,
+          59,
+          75,
+          85,
+          69,
+          34,
+          9,
+          4,
+          0,
+          0,
+          1,
+          3
+        ]
+      },
+      "shared_prefix_ratio": 0.3905,
+      "prefix_unknown_requests": 0,
+      "excluded_requests": 0
+    }
+  }
+]

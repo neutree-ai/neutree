@@ -71,6 +71,9 @@ RUN apt-get update && apt-get install tini util-linux python3 python3-dev nfs-co
 WORKDIR /
 COPY --from=go-builder /workspace/neutree-api .
 
+# The binary embeds third-party text; see the NOTICE.
+COPY --from=go-builder /workspace/LICENSE /workspace/internal/dataset/builtin/content/NOTICE /licenses/
+
 # Copy the fronted static files
 RUN mkdir -p /public
 COPY --from=fronted-builder /app/refine/dist /public
