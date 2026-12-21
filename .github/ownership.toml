@@ -346,6 +346,7 @@ paths = [
   "api/v1/job_types*.go",
   "cmd/neutree-cli/app/cmd/artifacts/",
   "cmd/neutree-cli/app/cmd/logs/",
+  "controllers/owned_job.go",
   "controllers/job_controller*.go",
   "internal/jobrunner/",
   "internal/routes/jobs/",
@@ -354,6 +355,19 @@ paths = [
   "pkg/client/job*.go",
   "docs/job-artifacts.md",
   "db/dbtest/job_*test.go",
+]
+
+[[unit]]
+id = "benchmark"
+kind = "domain"
+title = "Benchmarks: measuring an endpoint with a dataset and the jobs that do it"
+owners = ["Yuyz0112"]
+paths = [
+  "api/v1/benchmark_types*.go",
+  "controllers/benchmark_*.go",
+  "internal/routes/benchmarks/",
+  "internal/routes/proxies/benchmark_*.go",
+  "db/dbtest/benchmark*_test.go",
 ]
 
 [[unit]]
