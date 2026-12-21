@@ -117,7 +117,16 @@ func (p *policyHook) audit(outcome, revision string, tags map[string]string) {
 			policy["audit_tags"] = grouped
 		}
 
-		grouped[p.id] = tags
+		merged := maps.Clone(grouped[p.id])
+		if merged == nil {
+			merged = map[string]string{}
+		}
+
+		for key, value := range tags {
+			merged[key] = value
+		}
+
+		grouped[p.id] = merged
 	}
 }
 func (p *policyHook) failure() error {
@@ -254,6 +263,19 @@ func (p *policyHook) auditTags(raw json.RawMessage) (map[string]string, error) {
 
 		policy, _ := p.rc.AuditAI["policy"].(proxy.Record)
 		grouped, _ := policy["audit_tags"].(map[string]map[string]string)
+		merged := maps.Clone(grouped[p.id])
+
+		if merged == nil {
+			merged = map[string]string{}
+		}
+
+		for key, value := range tags {
+			merged[key] = value
+		}
+
+		if len(merged) > 8 {
+			return nil, ErrUnavailable
+		}
 
 		for id, old := range grouped {
 			if id == p.id {
@@ -265,7 +287,7 @@ func (p *policyHook) auditTags(raw json.RawMessage) (map[string]string, error) {
 			}
 		}
 
-		for k, v := range tags {
+		for k, v := range merged {
 			size += len(k) + len(v)
 		}
 

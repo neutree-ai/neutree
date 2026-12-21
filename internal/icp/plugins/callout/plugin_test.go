@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -410,6 +411,39 @@ func TestStreamEmptyFinalWindowMutation(t *testing.T) {
 				t.Fatal(body)
 			}
 		})
+	}
+}
+
+func TestStreamAuditTagsAccumulate(t *testing.T) {
+	var calls atomic.Int32
+	svc := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			io.WriteString(w, `{"decision":"allow","mutations":{"audit_tags":{"pii_match":"true","pii_action":"mask"}}}`)
+			return
+		}
+		io.WriteString(w, `{"decision":"allow","mutations":{"audit_tags":{"guardrail_checked":"true"}}}`)
+	})
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: "+`{"choices":[{"delta":{"content":"abcd"}}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer kong.Close()
+
+	item := state.PolicyItem{ID: "guard", URL: svc.URL, WindowBytes: 4, AllowMutations: []string{"audit_tags"}}
+	app := calloutApp(t, kong.URL, svc, state.PolicyChain{ResponseStream: []state.PolicyItem{item}})
+	sink := make(recordSink, 1)
+	app.Sink = sink
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(chatPath, `{"model":"m","stream":true}`))
+	if rec.Code != http.StatusOK || calls.Load() != 2 {
+		t.Fatal(rec.Code, calls.Load(), rec.Body.String())
+	}
+	audit := (<-sink)["ai"].(proxy.Record)["policy"].(proxy.Record)
+	grouped := audit["audit_tags"].(map[string]map[string]string)
+	got := grouped["global/guard"]
+	want := map[string]string{"pii_match": "true", "pii_action": "mask", "guardrail_checked": "true"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("audit tags = %#v, want %#v", got, want)
 	}
 }
 
