@@ -25,7 +25,7 @@
 
 ### Tests against a real Kong
 
-`make gateway-kong-test` starts Kong with our plugins from `gateway/kong/docker-compose.test.yml` and runs the `*OnKong` tests of `internal/gateway`, which skip elsewhere. Use them for what a stub cannot show: credential expiry, ACL decisions, and what reaches the access log.
+`make gateway-kong-test` starts Kong with our plugins from `gateway/kong/docker-compose.test.yml` and runs the `*OnKong` tests of `internal/gateway`, which skip elsewhere. Use them for what a stub cannot show: credential expiry, ACL decisions, and what reaches the access log. The `TestBenchmarkFlow*` tests of `db/dbtest` use the same Kong when `TEST_KONG_ADMIN_URL` and `TEST_KONG_PROXY_URL` are set, and a stub otherwise.
 
 ## Python Unit Tests
 
