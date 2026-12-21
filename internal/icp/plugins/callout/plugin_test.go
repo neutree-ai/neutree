@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -149,7 +148,7 @@ func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if env.Model != "B" || r.Header.Get(proxyInternal+"Model") != "B" || r.Header.Get(proxyInternal+"Prefix-Hash") != strconv.FormatUint(env.PrefixHash, 16) || !strings.Contains(string(b), "after") || env.Fields["vendor_field"] == nil || r.Header.Get("X-Dept") != "risk" {
+		if env.Model != "B" || r.Header.Get(proxyInternal+"Model") != "B" || !strings.Contains(string(b), "after") || env.Fields["vendor_field"] == nil || r.Header.Get("X-Dept") != "risk" {
 			t.Error("inconsistent rewritten request", string(b), r.Header.Get(proxyInternal+"Model"))
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -183,8 +182,8 @@ func TestCalloutRewriteIsStableAcrossReplayAttempts(t *testing.T) {
 	})
 
 	type request struct {
-		body, hash, model string
-		length            int64
+		body, model string
+		length      int64
 	}
 	received := make(chan request, 2)
 	backend := func(status int) *httptest.Server {
@@ -193,7 +192,7 @@ func TestCalloutRewriteIsStableAcrossReplayAttempts(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			received <- request{string(body), r.Header.Get(proxyInternal + "Prefix-Hash"), r.Header.Get(proxyInternal + "Model"), r.ContentLength}
+			received <- request{string(body), r.Header.Get(proxyInternal + "Model"), r.ContentLength}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
 			io.WriteString(w, `{"model":"B","choices":[]}`)
@@ -221,7 +220,7 @@ func TestCalloutRewriteIsStableAcrossReplayAttempts(t *testing.T) {
 	first, second := <-received, <-received
 	env, err := protocol.Inspect([]byte(first.body))
 	if err != nil || first != second || first.length != int64(len(first.body)) || first.model != "B" || env.Model != "B" ||
-		!env.HasPrefix || first.hash != strconv.FormatUint(env.PrefixHash, 16) || !strings.Contains(first.body, `"content":"rewritten"`) {
+		!strings.Contains(first.body, `"content":"rewritten"`) {
 		t.Fatalf("inconsistent replay: first=%+v second=%+v err=%v", first, second, err)
 	}
 }
@@ -517,11 +516,11 @@ func TestStreamReplacementOverBudget(t *testing.T) {
 			h := hooks[0].(proxy.StreamHook)
 			var output []string
 			emit := func(e protocol.Event) error {
-				output = append(output, fmt.Sprintf("%d:%s", e.Index, e.Block.Text))
+				output = append(output, fmt.Sprintf("%d:%s", e.Index, e.Delta.Text))
 				return nil
 			}
 			push := func(index int, text string) error {
-				return h.OnStreamEvent(&protocol.Event{Kind: "block", Index: index, Block: protocol.Block{Kind: "text", Text: text}}, emit)
+				return h.OnStreamEvent(&protocol.Event{Kind: "block", Index: index, Delta: protocol.Delta{Kind: "text", Text: text}}, emit)
 			}
 			if err := push(0, "a"); err != nil || len(output) != 0 {
 				t.Fatal("first block escaped its window", err, output)
@@ -560,7 +559,7 @@ func TestStreamPoliciesShareRetainedByteLimit(t *testing.T) {
 	hooks := plugin.Hooks(&rc)
 	h0, h1 := hooks[0].(proxy.StreamHook), hooks[1].(proxy.StreamHook)
 	push := func(text string) error {
-		return h0.OnStreamEvent(&protocol.Event{Kind: "block", Block: protocol.Block{Kind: "text", Text: text}}, func(ev protocol.Event) error {
+		return h0.OnStreamEvent(&protocol.Event{Kind: "block", Delta: protocol.Delta{Kind: "text", Text: text}}, func(ev protocol.Event) error {
 			return h1.OnStreamEvent(&ev, func(protocol.Event) error {
 				t.Error("second policy released a pending window")
 				return nil

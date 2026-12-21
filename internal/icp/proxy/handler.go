@@ -156,10 +156,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	x.RequestContext.rewrite = x.RewriteRequest
 	w.Header().Set("X-Request-Id", x.ID)
 
-	if s.Options.Mode == Cluster {
-		readAffinity(out.Header, &x.Signals)
-	}
-
 	cleanHop(out.Header)
 	cleanInternal(out.Header)
 
@@ -267,7 +263,6 @@ func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
 	}
 
 	x.Envelope, x.Model = env, env.Model
-	x.Signals.HasPrefix, x.Signals.PrefixHash = env.HasPrefix, env.PrefixHash
 	x.replay, x.requestIR, x.encodedBody, x.encodedWire = raw, nil, nil, ""
 	x.Request.Header.Set(internal+"Model", x.Model)
 
@@ -363,7 +358,6 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 		}
 
 		out.Header.Set(internal+"Stream", stream)
-		writeAffinity(out.Header, x.Signals)
 
 		out.Header.Set("Accept-Encoding", "identity")
 	}
@@ -435,15 +429,6 @@ func (x *exchange) targetWire(provider []string, route state.Route) protocol.ID 
 }
 
 func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, media, boundary string, passthrough bool) error {
-	fromFirstHop := x.Signals.HasPrefix || x.Signals.Session != ""
-
-	if x.Signals.Session == "" {
-		x.Signals.Session = out.Header.Get(s.Options.SessionKey)
-		if x.Signals.Session == "" {
-			x.Signals.Session = out.Header.Get("X-Session-ID")
-		}
-	}
-
 	if passthrough || out.Method != http.MethodPost {
 		return nil
 	}
@@ -466,23 +451,18 @@ func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, 
 		return nil
 	}
 
-	return s.prepareJSON(x, out, fromFirstHop)
+	return s.prepareJSON(x, out)
 }
 
-func (s *Server) prepareJSON(x *exchange, out *http.Request, fromFirstHop bool) error {
+func (s *Server) prepareJSON(x *exchange, out *http.Request) error {
 	front := s.Options.Mode == Front
-	// On trusted first-hop requests the router already has the key. Retain a bounded
-	// replay body only for JSON inference, never for an opaque upload.
+	// Retain a bounded replay body only for JSON inference, never for an opaque upload.
 	raw, err := readBounded(out.Body, 16<<20)
 	if err != nil {
 		return err
 	}
 
 	x.replay = raw
-
-	if !front && fromFirstHop {
-		return nil
-	}
 
 	if front {
 		x.requestBody = raw[:min(len(raw), traceLimit)]
@@ -499,18 +479,6 @@ func (s *Server) prepareJSON(x *exchange, out *http.Request, fromFirstHop bool) 
 
 	x.Envelope = env
 	x.Model = env.Model
-	x.Signals.HasPrefix = env.HasPrefix
-	x.Signals.PrefixHash = env.PrefixHash
-
-	if x.Signals.Session == "" {
-		if v := env.Fields[s.Options.SessionKey]; v != nil {
-			_ = json.Unmarshal(v, &x.Signals.Session)
-		}
-	}
-
-	if x.Signals.Session == "" {
-		x.Signals.Session = env.Session
-	}
 
 	if front && !ValidModel(x.Model) {
 		return bad(errors.New("invalid model field"))
