@@ -221,9 +221,9 @@ func (h *textWindow) OnCanonicalResponse(r *protocol.Response) error {
 func (h *textWindow) OnStreamEvent(ev *protocol.Event, emit func(protocol.Event) error) error {
 	switch ev.Kind {
 	case "block":
-		if ev.Block.Text != "" {
+		if ev.Delta.Text != "" {
 			next := *ev
-			next.Block.Text = "edited"
+			next.Delta.Text = "edited"
 			h.pending = &next
 			return nil
 		}

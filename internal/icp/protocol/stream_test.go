@@ -111,18 +111,18 @@ func TestStreamConversionMatrix(t *testing.T) {
 							end = ev
 						case evBlock:
 							if ev.Index == len(kinds) {
-								kinds = append(kinds, ev.Block.Kind)
+								kinds = append(kinds, ev.Delta.Kind)
 							}
-							switch ev.Block.Kind {
+							switch ev.Delta.Kind {
 							case "thinking":
-								thinking += ev.Block.Text
+								thinking += ev.Delta.Text
 							case "text":
-								text += ev.Block.Text
+								text += ev.Delta.Text
 							case "tool_use":
-								if ev.Block.ID != "" {
-									calls[ev.Index] = ev.Block.ID
+								if ev.Delta.ID != "" {
+									calls[ev.Index] = ev.Delta.ID
 								}
-								args[calls[ev.Index]] += string(ev.Block.Data)
+								args[calls[ev.Index]] += string(ev.Delta.Data)
 							}
 						}
 						return nil
