@@ -77,41 +77,11 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 		return o, fmt.Errorf("unexpected argument %q", f.Arg(0))
 	}
 
-	switch o.Mode {
-	case Front, Cluster:
-	default:
-		return o, fmt.Errorf("unknown mode %q", o.Mode)
+	if err := validateOptions(o, sd, multipartTimeout); err != nil {
+		return o, err
 	}
 
-	if sd != "" && sd != "k8s" {
-		return o, fmt.Errorf("unknown discovery %q", sd)
-	}
-
-	if o.MultipartPrefixLimit <= 0 || o.MultipartSpillSlots <= 0 || multipartTimeout <= 0 {
-		return o, fmt.Errorf("multipart limits and timeout must be positive")
-	}
-
-	if o.Port < 0 || o.Port > 65535 || o.Connections < 0 || o.Connections > 65535 {
-		return o, fmt.Errorf("port and connection limit must be in [0, 65535]")
-	}
-
-	if o.VectorQueueSize <= 0 {
-		return o, fmt.Errorf("audit queue limit must be positive")
-	}
-
-	if o.Mode == Front {
-		if !set["connect-timeout-seconds"] {
-			connect = 10
-		}
-
-		if !set["sock-read-timeout-seconds"] {
-			read = 120
-		}
-
-		if !set["sse-keepalive-seconds"] {
-			keepAlive = 15
-		}
-	}
+	applyFrontDefaults(o.Mode, set, &connect, &read, &keepAlive)
 
 	for _, extra := range extras {
 		if extra != nil {
@@ -140,4 +110,48 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	}
 
 	return o, nil
+}
+
+func validateOptions(o Options, sd string, multipartTimeout float64) error {
+	switch o.Mode {
+	case Front, Cluster:
+	default:
+		return fmt.Errorf("unknown mode %q", o.Mode)
+	}
+
+	if sd != "" && sd != "k8s" {
+		return fmt.Errorf("unknown discovery %q", sd)
+	}
+
+	if o.MultipartPrefixLimit <= 0 || o.MultipartSpillSlots <= 0 || multipartTimeout <= 0 {
+		return fmt.Errorf("multipart limits and timeout must be positive")
+	}
+
+	if o.Port < 0 || o.Port > 65535 || o.Connections < 0 || o.Connections > 65535 {
+		return fmt.Errorf("port and connection limit must be in [0, 65535]")
+	}
+
+	if o.VectorQueueSize <= 0 {
+		return fmt.Errorf("audit queue limit must be positive")
+	}
+
+	return nil
+}
+
+func applyFrontDefaults(mode string, set map[string]bool, connect, read, keepAlive *float64) {
+	if mode != Front {
+		return
+	}
+
+	if !set["connect-timeout-seconds"] {
+		*connect = 10
+	}
+
+	if !set["sock-read-timeout-seconds"] {
+		*read = 120
+	}
+
+	if !set["sse-keepalive-seconds"] {
+		*keepAlive = 15
+	}
 }
