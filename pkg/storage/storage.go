@@ -38,6 +38,7 @@ const (
 	LOG_SINK_TABLE            = "log_sinks"
 	JOB_TABLE                 = "jobs"
 	JOB_ARTIFACT_TABLE        = "job_artifacts"
+	DATASET_TABLE             = "datasets"
 	ORG_UNIT_TABLE            = "org_units"
 	ORG_UNIT_MEMBER_TABLE     = "org_unit_members"
 	TEAM_TABLE                = "teams"
@@ -73,6 +74,19 @@ type JobStorage interface {
 	GetJob(id string) (*v1.Job, error)
 	// ListJob retrieves a list of jobs with optional filters.
 	ListJob(option ListOption) ([]v1.Job, error)
+}
+
+type DatasetStorage interface {
+	// CreateDataset creates a new dataset in the database.
+	CreateDataset(data *v1.Dataset) error
+	// DeleteDataset deletes a dataset by its ID.
+	DeleteDataset(id string) error
+	// UpdateDataset updates an existing dataset in the database.
+	UpdateDataset(id string, data *v1.Dataset) error
+	// GetDataset retrieves a dataset by its ID.
+	GetDataset(id string) (*v1.Dataset, error)
+	// ListDataset retrieves a list of datasets with optional filters.
+	ListDataset(option ListOption) ([]v1.Dataset, error)
 }
 
 type LogSinkStorage interface {
@@ -452,6 +466,7 @@ type Storage interface {
 	LogSinkStorage
 	AlertReceiverStorage
 	JobStorage
+	DatasetStorage
 	OrgUnitStorage
 	TeamStorage
 

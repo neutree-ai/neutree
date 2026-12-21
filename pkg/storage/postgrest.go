@@ -248,6 +248,56 @@ func (s *postgrestStorage) GetJob(id string) (*v1.Job, error) {
 	return &response[0], nil
 }
 
+func (s *postgrestStorage) ListDataset(option ListOption) ([]v1.Dataset, error) {
+	var response []v1.Dataset
+	err := s.genericList(DATASET_TABLE, &response, option)
+
+	return response, err
+}
+
+func (s *postgrestStorage) CreateDataset(data *v1.Dataset) error {
+	if _, _, err := s.postgrestClient.From(DATASET_TABLE).Insert(data, true, "", "", "").Execute(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *postgrestStorage) DeleteDataset(id string) error {
+	if _, _, err := s.postgrestClient.From(DATASET_TABLE).Delete("", "").Filter("id", "eq", id).Execute(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *postgrestStorage) UpdateDataset(id string, data *v1.Dataset) error {
+	if _, _, err := s.postgrestClient.From(DATASET_TABLE).Update(data, "", "").Filter("id", "eq", id).Execute(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *postgrestStorage) GetDataset(id string) (*v1.Dataset, error) {
+	var response []v1.Dataset
+
+	responseContent, _, err := s.postgrestClient.From(DATASET_TABLE).Select("*", "", false).Filter("id", "eq", id).Execute()
+	if err != nil {
+		return nil, err
+	}
+
+	if err = parseResponse(&response, responseContent); err != nil {
+		return nil, err
+	}
+
+	if len(response) == 0 {
+		return nil, ErrResourceNotFound
+	}
+
+	return &response[0], nil
+}
+
 func (s *postgrestStorage) ListModelRegistry(option ListOption) ([]v1.ModelRegistry, error) {
 	var response []v1.ModelRegistry
 	err := s.genericList(MODEL_REGISTRY_TABLE, &response, option)
