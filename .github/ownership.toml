@@ -356,6 +356,22 @@ paths = [
 ]
 
 [[unit]]
+id = "dataset"
+kind = "domain"
+title = "Datasets: built-in and access log request sets, their build jobs and preview"
+owners = ["Yuyz0112"]
+paths = [
+  "api/v1/dataset_types*.go",
+  "controllers/dataset_*.go",
+  "controllers/workspace_dataset*.go",
+  "internal/dataset/",
+  "internal/routes/datasets/",
+  "internal/routes/logs/dataset_*.go",
+  "internal/routes/proxies/dataset_*.go",
+  "db/dbtest/dataset_test.go",
+]
+
+[[unit]]
 id = "model"
 kind = "domain"
 title = "Models and artifacts: model registry, catalog, recipe, alias, inbox, downloader"
