@@ -11,21 +11,19 @@ type wireObject = map[string]any
 
 func mediaPart(wire ID, b Block, role string) wireObject {
 	if b.Kind == blockImage {
-		link := b.Image.DataURL()
-
 		switch wire {
 		case AnthropicMessages:
-			source := wireObject{"type": "url", "url": link}
-
 			if b.Image.Data != "" {
-				source = wireObject{"type": "base64", "media_type": b.Image.MediaType, "data": b.Image.Data}
+				return wireObject{"type": blockImage, "source": wireObject{
+					"type": "base64", "media_type": b.Image.MediaType, "data": b.Image.Data,
+				}}
 			}
 
-			return wireObject{"type": blockImage, "source": source}
+			return wireObject{"type": blockImage, "source": wireObject{"type": "url", "url": b.Image.URL}}
 		case OpenAIResponses:
-			return wireObject{"type": inputImage, "image_url": link}
+			return wireObject{"type": inputImage, "image_url": b.Image.DataURL()}
 		default:
-			return wireObject{"type": "image_url", "image_url": wireObject{"url": link}}
+			return wireObject{"type": "image_url", "image_url": wireObject{"url": b.Image.DataURL()}}
 		}
 	}
 
