@@ -44,7 +44,7 @@ func (editHook) OnCanonicalResponse(r *protocol.Response) error {
 	return nil
 }
 func (editHook) OnStreamEvent(ev *protocol.Event, emit func(protocol.Event) error) error {
-	ev.Block.Text = "edited"
+	ev.Delta.Text = "edited"
 	return emit(*ev)
 }
 func (editHook) OnStreamEnd(func(protocol.Event) error) error { return nil }
@@ -63,7 +63,7 @@ func (textCodec) Push(f protocol.Frame, emit func(protocol.Event) error) error {
 	if string(f.Data) == "[DONE]" {
 		return emit(protocol.Event{Kind: "end"})
 	}
-	return emit(protocol.Event{Kind: "block", Block: protocol.Block{Text: string(f.Data)}})
+	return emit(protocol.Event{Kind: "block", Delta: protocol.Delta{Text: string(f.Data)}})
 }
 func (textCodec) Finish() error { return nil }
 
@@ -73,7 +73,7 @@ func (textEncoder) Push(ev protocol.Event, emit func(protocol.Frame) error) erro
 	if ev.Kind == "end" {
 		return emit(protocol.Frame{Raw: []byte("data: [DONE]\n\n")})
 	}
-	return emit(protocol.Frame{Raw: []byte("data: " + ev.Block.Text + "\n\n"), GeneratedBytes: len(ev.Block.Text)})
+	return emit(protocol.Frame{Raw: []byte("data: " + ev.Delta.Text + "\n\n"), GeneratedBytes: len(ev.Delta.Text)})
 }
 
 type responseHookFunc func(*protocol.Response) error

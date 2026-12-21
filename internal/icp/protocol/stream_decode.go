@@ -100,11 +100,11 @@ func (o wireStreamObserver) Push(f Frame, emit func(Event) error) (bool, error) 
 
 	for _, ev := range events {
 		if ev.Kind == evBlock {
-			switch ev.Block.Kind {
+			switch ev.Delta.Kind {
 			case blockText, blockThink, blockRefusal:
-				ev.GeneratedBytes = len(ev.Block.Text)
+				ev.GeneratedBytes = len(ev.Delta.Text)
 			case blockCall:
-				ev.GeneratedBytes = len(ev.Block.Data)
+				ev.GeneratedBytes = len(ev.Delta.Data)
 			}
 		}
 
@@ -124,7 +124,7 @@ func (d *streamDecoder) terminal(message string) Event {
 	if message != "" {
 		ev.Kind = evError
 		ev.FinishReason = evError
-		ev.Block.Text = message
+		ev.Err = message
 	} else if ev.FinishReason == "" {
 		ev.FinishReason = finishStop
 		if d.sawTool {
@@ -153,13 +153,13 @@ func (d *streamDecoder) part(item, part int) int {
 	return n
 }
 
-func (d *streamDecoder) block(index int, b Block) Event {
+func (d *streamDecoder) block(index int, b Delta) Event {
 	b.Source = d.wire
 	if b.Kind == blockCall {
 		d.sawTool = true
 	}
 
-	return Event{Kind: evBlock, Index: index, Block: b}
+	return Event{Kind: evBlock, Index: index, Delta: b}
 }
 
 func (d *streamDecoder) metadata(id, model string, usage json.RawMessage, finalFrame bool) (Event, error) {
@@ -243,7 +243,7 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 			delta.Reasoning = delta.ReasoningContent
 		}
 
-		for _, b := range []Block{{Kind: blockThink, Text: delta.Reasoning}, {Kind: blockText, Text: delta.Content}, {Kind: blockRefusal, Text: delta.Refusal}} {
+		for _, b := range []Delta{{Kind: blockThink, Text: delta.Reasoning}, {Kind: blockText, Text: delta.Content}, {Kind: blockRefusal, Text: delta.Refusal}} {
 			if b.Text != "" {
 				if d.chatKind != b.Kind {
 					d.chatKind, d.chatIndex = b.Kind, d.next
@@ -256,7 +256,7 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 
 		for _, call := range delta.ToolCalls {
 			d.chatKind = ""
-			b := Block{Kind: blockCall, ID: call.ID, Name: call.Function.Name, Data: json.RawMessage(call.Function.Arguments)}
+			b := Delta{Kind: blockCall, ID: call.ID, Name: call.Function.Name, Data: json.RawMessage(call.Function.Arguments)}
 			out = append(out, d.block(d.part(0, call.Index), b))
 		}
 
@@ -324,7 +324,7 @@ func (d *streamDecoder) anthropic(f Frame) ([]Event, error) {
 	case evError:
 		ev = d.failed(a.Error.Message)
 	case "content_block_start":
-		b := Block{Kind: a.Block.Type, Text: a.Block.Text, ID: a.Block.ID, Name: a.Block.Name, Signature: a.Block.Signature}
+		b := Delta{Kind: a.Block.Type, Text: a.Block.Text, ID: a.Block.ID, Name: a.Block.Name, Signature: a.Block.Signature}
 		switch b.Kind {
 		case blockText:
 		case blockThink:
@@ -341,15 +341,15 @@ func (d *streamDecoder) anthropic(f Frame) ([]Event, error) {
 
 		ev = d.block(a.Index, b)
 	case "content_block_delta":
-		var b Block
+		var b Delta
 
 		switch a.Delta.Type {
 		case "text_delta":
-			b = Block{Kind: blockText, Text: a.Delta.Text}
+			b = Delta{Kind: blockText, Text: a.Delta.Text}
 		case "thinking_delta", "signature_delta":
-			b = Block{Kind: blockThink, Text: a.Delta.Thinking, Signature: a.Delta.Signature}
+			b = Delta{Kind: blockThink, Text: a.Delta.Thinking, Signature: a.Delta.Signature}
 		case "input_json_delta":
-			b = Block{Kind: blockCall, Data: json.RawMessage(a.Delta.JSON)}
+			b = Delta{Kind: blockCall, Data: json.RawMessage(a.Delta.JSON)}
 		default:
 			return nil, nil
 		}
@@ -436,7 +436,7 @@ func (d *streamDecoder) responses(f Frame) ([]Event, error) {
 func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 	it := d.items[r.Index]
 	hasArgs := it != nil && it.hasArgs
-	var b Block
+	var b Delta
 	part := r.Part
 
 	switch r.Type {
@@ -445,23 +445,23 @@ func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 			return nil
 		}
 
-		b = Block{Kind: blockCall, Name: r.Item.Name, ID: r.Item.CallID}
+		b = Delta{Kind: blockCall, Name: r.Item.Name, ID: r.Item.CallID}
 		if r.Item.Arguments != "{}" {
 			b.Data = json.RawMessage(r.Item.Arguments)
 		}
 	case "response.function_call_arguments.delta":
-		b = Block{Kind: blockCall, Data: json.RawMessage(r.Delta)}
+		b = Delta{Kind: blockCall, Data: json.RawMessage(r.Delta)}
 	case "response.function_call_arguments.done":
 		if hasArgs || r.Arguments == "" {
 			return nil
 		}
 
-		b = Block{Kind: blockCall, Data: json.RawMessage(r.Arguments)}
+		b = Delta{Kind: blockCall, Data: json.RawMessage(r.Arguments)}
 	case "response.output_item.done":
 		var events []Event
 
 		if r.Item.Type == itemCall && !hasArgs && (it == nil || r.Item.Arguments != "") {
-			b = Block{Kind: blockCall, ID: r.Item.CallID, Name: r.Item.Name, Data: json.RawMessage(r.Item.Arguments)}
+			b = Delta{Kind: blockCall, ID: r.Item.CallID, Name: r.Item.Name, Data: json.RawMessage(r.Item.Arguments)}
 			events = append(events, d.block(d.part(r.Index, 0), b))
 			it = d.items[r.Index]
 		}
@@ -476,12 +476,12 @@ func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 
 		return events
 	case "response.output_text.delta":
-		b = Block{Kind: blockText, Text: r.Delta}
+		b = Delta{Kind: blockText, Text: r.Delta}
 	case "response.refusal.delta":
-		b = Block{Kind: blockRefusal, Text: r.Delta}
+		b = Delta{Kind: blockRefusal, Text: r.Delta}
 	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 		part = r.Summary
-		b = Block{Kind: blockThink, Text: r.Delta}
+		b = Delta{Kind: blockThink, Text: r.Delta}
 	default:
 		return nil
 	}

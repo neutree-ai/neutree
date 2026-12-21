@@ -3,11 +3,40 @@ package protocol
 import "encoding/json"
 
 type Block struct {
-	Kind, Text, ID, Name, Signature string
-	Data                            json.RawMessage
-	Source                          ID
-	Content                         []Block // tool result content, including images
-	IsError                         bool
+	Kind, Text, ID, Name string
+	Data                 json.RawMessage
+	Image                Image
+	Opaque               Opaque
+	Content              []Block // tool result content, including images
+	IsError              bool
+}
+
+type Delta struct {
+	Kind, Text, ID, Name string
+	Data                 json.RawMessage
+	Source               ID
+	Signature            string
+}
+
+type Image struct {
+	URL, MediaType, Data string
+}
+
+func (i Image) DataURL() string {
+	if i.Data == "" {
+		return i.URL
+	}
+
+	return "data:" + i.MediaType + ";base64," + i.Data
+}
+
+type Opaque struct {
+	Wire ID
+	Data string
+}
+
+func (o Opaque) For(wire ID) (string, bool) {
+	return o.Data, o.Wire == wire && o.Data != ""
 }
 
 type Message struct {
@@ -53,7 +82,8 @@ type Event struct {
 	ID, Model, FinishReason string
 	Kind                    string
 	Index                   int
-	Block                   Block
+	Delta                   Delta
+	Err                     string
 	Usage                   *Usage
 	Raw                     []byte // Complete native SSE frame when no codec is selected.
 	GeneratedBytes          int

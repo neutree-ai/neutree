@@ -256,39 +256,68 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 
 // PromptBytes estimates input only from text-bearing fields of the client request.
 func (e Envelope) PromptBytes() int64 {
-	var n int64
+	var n textBytes
 
 	for _, key := range []string{"system", "instructions", "messages", "input", "prompt"} {
-		var value any
+		var value textBytes
 		if json.Unmarshal(e.Fields[key], &value) == nil {
-			n += inputTextBytes(value)
+			n += value
 		}
 	}
 
-	return n
+	return int64(n)
 }
 
-func inputTextBytes(v any) int64 {
-	switch v := v.(type) {
-	case string:
-		return int64(len(v))
-	case []any:
-		var n int64
-		for _, part := range v {
-			n += inputTextBytes(part)
-		}
+type textBytes int64
 
-		return n
-	case map[string]any:
-		var n int64
-		for _, key := range []string{"content", "text", "thinking", "output", "arguments", "tool_calls", "function"} {
-			n += inputTextBytes(v[key])
-		}
-
-		return n
+func (n *textBytes) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 {
+		return errors.New("empty JSON value")
 	}
 
-	return 0
+	switch b[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+
+		*n = textBytes(len(s))
+	case '[':
+		var values []textBytes
+
+		if err := json.Unmarshal(b, &values); err != nil {
+			return err
+		}
+
+		var total textBytes
+		for _, value := range values {
+			total += value
+		}
+
+		*n = total
+	case '{':
+		var value struct {
+			Content   textBytes `json:"content"`
+			Text      textBytes `json:"text"`
+			Thinking  textBytes `json:"thinking"`
+			Output    textBytes `json:"output"`
+			Arguments textBytes `json:"arguments"`
+			ToolCalls textBytes `json:"tool_calls"`
+			Function  textBytes `json:"function"`
+		}
+
+		if err := json.Unmarshal(b, &value); err != nil {
+			return err
+		}
+
+		*n = value.Content + value.Text + value.Thinking + value.Output + value.Arguments + value.ToolCalls + value.Function
+	default:
+		*n = 0
+	}
+
+	return nil
 }
 
 // Responses enables storage and strict function schemas when those flags are omitted.
