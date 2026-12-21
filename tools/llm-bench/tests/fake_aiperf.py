@@ -52,7 +52,7 @@ def send(line):
     except urllib.error.HTTPError as e:
         record["error"] = {"code": e.code, "type": e.reason, "message": e.read().decode()}
     except OSError as e:
-        record["error"] = {"code": None, "type": type(e).__name__, "message": str(e)}
+        record["error"] = {"code": None, "type": "ClientConnectorError", "message": repr(e)}
     record["metadata"]["request_end_ns"] = time.time_ns()
     with lock:
         out.write(json.dumps(record) + "\n")

@@ -90,6 +90,7 @@ class Endpoint:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.request_queue_size = 100
+        self.server.handle_error = lambda *_: None  # AIPerf closes connections when a level ends
         self.url = f"http://127.0.0.1:{self.server.server_port}/default/m"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -114,6 +115,7 @@ def bench(plane, endpoint, tmp_path, monkeypatch, capfd):
     monkeypatch.setattr(target, "SUCCESS_INTERVAL_SECONDS", 0)
     monkeypatch.setattr(target, "RETRY_INTERVAL_SECONDS", 0.01)
     monkeypatch.setattr(load, "POLL_SECONDS", 0.1)
+    monkeypatch.setattr(load, "PROGRESS_SECONDS", 0.1)
     monkeypatch.setattr(controlplane, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda s: None))
     env = {
         "CONTROL_PLANE_BENCHMARK_URL": f"{plane.url}/api/v1/benchmarks/default/b",
@@ -214,11 +216,25 @@ def test_another_run_has_other_markers(endpoint, bench):
     assert len({m for m, _ in sent(endpoint)}) == 2
 
 
+def test_workers_grow_with_the_concurrency():
+    t = target.Target("http://x", KEY, "m")
+    commands = [load._command(t, "in", "out", c, c, 60) for c in (1, 64, 128, 129, 256, 500)]
+    assert [c[c.index("--workers-max") + 1] for c in commands] == ["1", "1", "1", "2", "2", "4"]
+
+
 def test_too_long_requests_are_skipped(endpoint, bench):
     endpoint.max_model_len = 204 + run.EXTRA_INPUT_TOKENS  # the second row fits exactly
     code, _, levels = bench((1, 3))
     assert code == 0 and levels[0]["skipped_too_long"] == 3
     assert [t for _, t in sent(endpoint)] == [bench.dataset[i].text for i in (0, 1, 0)]
+
+
+def test_context_length_from_the_control_plane(endpoint, bench):
+    assert bench((1, 3), max_model_len=204 + run.EXTRA_INPUT_TOKENS)[2][0]["skipped_too_long"] == 3
+    endpoint.max_model_len = 304 + run.EXTRA_INPUT_TOKENS  # the value of the engine wins
+    assert bench((1, 3), max_model_len=204 + run.EXTRA_INPUT_TOKENS)[2][0]["skipped_too_long"] == 2
+    endpoint.max_model_len = None
+    assert bench((1, 3), max_model_len=None)[2][0]["skipped_too_long"] == 0
 
 
 def test_all_requests_too_long(endpoint, bench):
@@ -273,6 +289,31 @@ def test_all_requests_fail(endpoint, bench):
     assert last.startswith("No request succeeded at concurrency 2. The most common error: HTTP 500: request ")
     assert [x["state"] for x in levels] == ["failed", "waiting"]
     assert levels[0]["failed"] == levels[0]["error"]["count"] == 4 and levels[0]["ttft_ms"] is None
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_key_is_removed_during_a_level(endpoint, bench, status):
+    endpoint.delay = 0.02
+    endpoint.answer = lambda n, body: status if n > 5 else 200
+    code, last, levels = bench((1, 2), (1, 2000), (2, 2))
+    assert (code, last) == (1, f"The gateway no longer accepts the key of this benchmark: HTTP {status}.")
+    assert [x["state"] for x in levels] == ["completed", "running", "waiting"]
+    assert len(endpoint.requests) < 200
+
+
+def test_connection_lost_during_a_level(endpoint, bench, monkeypatch):
+    ready = target.Target.wait_until_ready
+
+    def wait_until_ready(self):
+        length = ready(self)
+        self.base_url = "http://127.0.0.1:1"
+        return length
+
+    monkeypatch.setattr(target.Target, "wait_until_ready", wait_until_ready)
+    code, last, levels = bench((1, 3))
+    assert code == 12
+    assert levels[0]["error"] == {"status": None, "message": "Could not connect to the endpoint.", "count": 3}
+    assert last == "No request succeeded at concurrency 1. The most common error: Could not connect to the endpoint."
 
 
 def test_no_more_levels_after_one_without_success(endpoint, bench):
@@ -351,7 +392,7 @@ def test_no_connection_to_the_endpoint(bench, monkeypatch):
     code, last, _ = bench((1, 2), base_url="http://127.0.0.1:1/x/")
     assert (code, last) == (
         11,
-        "The endpoint cannot be used at http://127.0.0.1:1/x/v1/models: no HTTP response (ConnectionRefusedError)",
+        "The endpoint cannot be used at http://127.0.0.1:1/x/v1/models: could not connect",
     )
 
 
@@ -476,6 +517,20 @@ def test_metrics():
     }
 
 
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [
+        ("ClientConnectorDNSError", "Could not connect to the endpoint."),
+        ("ServerDisconnectedError", "The connection was closed before the answer was complete."),
+        ("ClientPayloadError", "The connection was closed before the answer was complete."),
+        ("SocketTimeoutError", "The endpoint did not answer in time."),
+        ("NoContentError", "raw"),
+    ],
+)
+def test_error_without_status(kind, message):
+    assert load._error({"code": None, "type": kind, "message": "raw"}) == (None, message)
+
+
 def test_percentile():
     assert percentile([1, 2, 3, 4, 5], 90) == pytest.approx(4.6)
     assert percentile([7], 99) == 7
@@ -495,6 +550,9 @@ def test_most_common_error():
         ('{"error": {"message": "a\\nb"}}', "a b"),
         ('{"error": "a"}', "a"),
         ('{"message": "a"}', "a"),
+        ('{"detail": "a"}', "a"),
+        ('{"detail": [{"msg": "a"}]}', '{"detail": [{"msg": "a"}]}'),
+        ('{"object": "error", "message": "a", "code": 400}', "a"),
         ('{"error": {"code": 1}}', '{"error": {"code": 1}}'),
         ("<html>", "<html>"),
         ("[1]", "[1]"),

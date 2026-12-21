@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -26,15 +28,25 @@ _opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}
 
 
 def error_message(body: str) -> str:
-    """The message in an OpenAI-style or a gateway error body, or the body itself."""
+    """The message in the error body of an engine or a gateway, or the body itself."""
     try:
-        data = json.loads(body)
-        error = data.get("error", data)
-        message = error if isinstance(error, str) else error["message"]
-        body = message if isinstance(message, str) else body
-    except (ValueError, AttributeError, KeyError, TypeError):
-        pass
-    return " ".join(body.split())
+        message = json.loads(body)
+    except ValueError:
+        message = body
+    while isinstance(message, dict):
+        message = next((message[k] for k in ("error", "message", "detail") if message.get(k)), None)
+    return " ".join((message if isinstance(message, str) else body).split())
+
+
+def _connection_problem(e: Exception) -> str:
+    reason = getattr(e, "reason", e)
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return "the TLS certificate is not trusted"
+    if isinstance(reason, socket.gaierror):
+        return "the host name cannot be resolved"
+    if isinstance(reason, TimeoutError):
+        return "no answer in time"
+    return "could not connect"
 
 
 @dataclass
@@ -75,8 +87,7 @@ class Target:
                 problem = f"HTTP {e.code}" + (f": {message}" if message else "")
                 permanent = e.code < 500 and e.code not in (401, 403, 408, 429)
             except (OSError, http.client.HTTPException) as e:
-                reason = getattr(e, "reason", e)
-                problem, permanent = f"no HTTP response ({type(reason).__name__})", False
+                problem, permanent = _connection_problem(e), False
             passed = 0
             problem = self.scrub(problem)[:300]
             if permanent or time.monotonic() > deadline:
