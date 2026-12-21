@@ -19,6 +19,12 @@ const (
 	choiceRequired      = "required"
 )
 
+var canonicalParamKeys = map[string]string{
+	responsesMaxTokens:  maxTokens,
+	completionMaxTokens: maxTokens,
+	stopSequences:       paramStop,
+}
+
 type UnsupportedError struct{ Feature string }
 
 func (e *UnsupportedError) Error() string {
@@ -268,20 +274,18 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 		return r, err
 	}
 
-	for _, k := range []string{"temperature", "top_p", maxTokens, completionMaxTokens, responsesMaxTokens, paramStop, stopSequences} {
-		v := e.Fields[k]
+	for _, key := range []string{"temperature", "top_p", maxTokens, completionMaxTokens, responsesMaxTokens, paramStop, stopSequences} {
+		v := e.Fields[key]
 		if isNull(v) {
 			continue
 		}
 
-		switch k {
-		case responsesMaxTokens, completionMaxTokens:
-			k = maxTokens
-		case stopSequences:
-			k = paramStop
+		canonical := key
+		if mapped, ok := canonicalParamKeys[key]; ok {
+			canonical = mapped
 		}
 
-		r.Params[k] = v
+		r.Params[canonical] = v
 	}
 
 	system, items := e.Fields["system"], e.Fields["messages"]
@@ -386,7 +390,7 @@ func (r Request) writeTools(wire ID, out wireObject) {
 				obj["parameters"] = schema
 			}
 
-			if t.Strict != nil {
+			if t.Strict != nil && wire != OpenAIResponses {
 				obj["strict"] = *t.Strict
 			}
 
@@ -523,7 +527,7 @@ func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 		fields[k] = v
 	}
 
-	if _, err := applyModelDefaults(wire, fields, opts.Defaults, r.Reasoning, r.OutputFormat); err != nil {
+	if err := applyModelDefaults(wire, fields, opts.Defaults, r.Reasoning, r.OutputFormat); err != nil {
 		return nil, err
 	}
 

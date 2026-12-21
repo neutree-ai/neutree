@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 )
 
 const (
-	responseFormat = "response_format"
-	jsonObject     = "json_object"
-	jsonSchema     = "json_schema"
+	responseFormat          = "response_format"
+	jsonObject              = "json_object"
+	jsonSchema              = "json_schema"
+	defaultOutputFormatName = "output"
 )
 
 func (f *OutputFormat) decode(wire ID, path string, raw json.RawMessage) error {
@@ -107,7 +109,7 @@ func (f OutputFormat) marshal(wire ID) (json.RawMessage, error) {
 
 	if f.Type == jsonSchema {
 		if f.Name == "" {
-			f.Name = "output"
+			f.Name = defaultOutputFormatName
 		}
 
 		if wire == OpenAIChat {
@@ -150,71 +152,70 @@ func (f OutputFormat) anthropicSchema() (json.RawMessage, error) {
 	return append(schema, bytes.TrimSpace(f.Schema)[1:]...), nil
 }
 
-func applyOpenAIFormat(wire ID, fields, defaults map[string]json.RawMessage, format OutputFormat) (bool, error) {
+func applyOpenAIFormat(wire ID, fields, defaults map[string]json.RawMessage, format OutputFormat) error {
 	if wire == OpenAIChat {
 		if format.Type != "" {
 			raw, err := format.marshal(wire)
 			if err != nil {
-				return false, err
+				return err
 			}
 
 			fields[responseFormat] = raw
 
-			return true, nil
+			return nil
 		}
 
 		if isNull(fields[responseFormat]) && !isNull(defaults[responseFormat]) {
 			fields[responseFormat] = defaults[responseFormat]
-			return true, nil
 		}
 
-		return false, nil
+		return nil
 	}
 
 	if format.Type == "" && isNull(defaults[blockText]) {
-		return false, nil
+		return nil
 	}
 
 	text := make(map[string]json.RawMessage)
 	if raw := fields[blockText]; !isNull(raw) {
 		if err := json.Unmarshal(raw, &text); err != nil {
-			return false, err
+			return err
 		}
 	}
 
-	changed, err := mergeOutputDefaults(wire, text, defaults[blockText], format, false)
-	if err != nil {
-		return false, err
+	before := maps.Clone(text)
+
+	if err := mergeOutputDefaults(wire, text, defaults[blockText], format, false); err != nil {
+		return err
 	}
 
-	if changed {
-		fields[blockText], err = json.Marshal(text)
+	if !maps.EqualFunc(before, text, func(a, b json.RawMessage) bool {
+		return bytes.Equal(a, b)
+	}) {
+		fields[blockText], _ = json.Marshal(text)
 	}
 
-	return changed, err
+	return nil
 }
 
 // Responses text and Anthropic output_config both default their sibling fields independently.
-func mergeOutputDefaults(wire ID, output map[string]json.RawMessage, raw json.RawMessage, format OutputFormat, clientReasoning bool) (bool, error) {
-	changed := false
-
+func mergeOutputDefaults(wire ID, output map[string]json.RawMessage, raw json.RawMessage, format OutputFormat, clientReasoning bool) error {
 	if format.Type != "" && !(wire == AnthropicMessages && format.Type == blockText) {
 		value, err := format.marshal(wire)
 		if err != nil {
-			return false, err
+			return err
 		}
 
 		output["format"] = value
-		changed = true
 	}
 
 	if isNull(raw) {
-		return changed, nil
+		return nil
 	}
 
 	var defaults map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &defaults); err != nil {
-		return false, err
+		return err
 	}
 
 	for k, v := range defaults {
@@ -224,9 +225,8 @@ func mergeOutputDefaults(wire ID, output map[string]json.RawMessage, raw json.Ra
 
 		if !isNull(v) && isNull(output[k]) {
 			output[k] = v
-			changed = true
 		}
 	}
 
-	return changed, nil
+	return nil
 }

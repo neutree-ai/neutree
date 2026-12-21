@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -270,9 +271,7 @@ func decodeMessage(wire ID, raw json.RawMessage) (Message, error) {
 		return Message{}, fmt.Errorf("invalid message role %q", it.Role)
 	}
 
-	if it.ReasonContent != "" {
-		it.Reasoning = it.ReasonContent
-	}
+	it.Reasoning = cmp.Or(it.ReasonContent, it.Reasoning)
 
 	if it.Reasoning != "" {
 		parts = append([]Block{{Kind: blockThink, Text: it.Reasoning, Opaque: Opaque{Wire: wire}}}, parts...)

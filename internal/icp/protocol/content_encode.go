@@ -9,6 +9,8 @@ import (
 
 type wireObject = map[string]any
 
+const toolErrorPrefix = "Tool error: "
+
 func mediaPart(wire ID, b Block, role string) wireObject {
 	if b.Kind == blockImage {
 		switch wire {
@@ -47,15 +49,20 @@ func toolOutput(wire ID, b Block) any {
 	parts := b.Content
 	// Chat and Responses have no is_error field. Keep failure visible in their tool output.
 	if b.IsError && wire != AnthropicMessages {
-		parts = append([]Block{{Kind: blockText, Text: "Tool error: "}}, parts...)
+		parts = append([]Block{{Kind: blockText, Text: toolErrorPrefix}}, parts...)
 	}
 	var text strings.Builder
 	var out []wireObject
+	hasImage := false
 
 	for _, p := range parts {
-		if p.Kind == blockImage && wire == OpenAIChat {
-			// The following user message carries these images on Chat.
-			continue
+		if p.Kind == blockImage {
+			hasImage = true
+
+			if wire == OpenAIChat {
+				// The following user message carries these images on Chat.
+				continue
+			}
 		}
 
 		out = append(out, mediaPart(wire, p, roleUser))
@@ -65,10 +72,8 @@ func toolOutput(wire ID, b Block) any {
 		}
 	}
 
-	for _, p := range parts {
-		if p.Kind == blockImage && wire != OpenAIChat {
-			return out
-		}
+	if hasImage && wire != OpenAIChat {
+		return out
 	}
 
 	return text.String()
@@ -233,11 +238,10 @@ func renderResponseItems(m Message) []wireObject {
 	return out
 }
 
-func renderMessages(wire ID, msgs []Message) ([]wireObject, error) {
+func renderAnthropic(msgs []Message) ([]wireObject, error) {
 	out := []wireObject{}
 	var content []wireObject
 	var prevRole string
-	var toolImages []wireObject
 	flush := func() {
 		if len(content) > 0 {
 			out = append(out, wireObject{"role": prevRole, "content": content})
@@ -246,40 +250,53 @@ func renderMessages(wire ID, msgs []Message) ([]wireObject, error) {
 	}
 
 	for _, m := range msgs {
+		var parts []wireObject
+
+		for _, b := range m.Blocks {
+			p, err := anthropicHistoryBlock(b)
+			if err != nil {
+				return nil, err
+			}
+
+			if p != nil {
+				parts = append(parts, p)
+			}
+		}
+
+		if len(parts) == 0 {
+			continue
+		}
+
+		if m.Role != prevRole {
+			flush()
+
+			prevRole = m.Role
+		}
+
+		content = append(content, parts...)
+	}
+
+	flush()
+
+	return out, nil
+}
+
+func renderMessages(wire ID, msgs []Message) ([]wireObject, error) {
+	if wire == AnthropicMessages {
+		return renderAnthropic(msgs)
+	}
+
+	out := []wireObject{}
+	var toolImages []wireObject
+
+	for _, m := range msgs {
 		switch wire {
 		case OpenAIChat:
 			out = append(out, renderChatMessage(m, &toolImages)...)
 		case OpenAIResponses:
 			out = append(out, renderResponseItems(m)...)
-		case AnthropicMessages:
-			var parts []wireObject
-
-			for _, b := range m.Blocks {
-				p, err := anthropicHistoryBlock(b)
-				if err != nil {
-					return nil, err
-				}
-
-				if p != nil {
-					parts = append(parts, p)
-				}
-			}
-
-			if len(parts) == 0 {
-				continue
-			}
-
-			if m.Role != prevRole {
-				flush()
-
-				prevRole = m.Role
-			}
-
-			content = append(content, parts...)
 		}
 	}
-
-	flush()
 
 	if len(toolImages) > 0 {
 		out = append(out, wireObject{"role": roleUser, "content": toolImages})

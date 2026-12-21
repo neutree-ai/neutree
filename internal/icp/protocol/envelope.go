@@ -8,24 +8,27 @@ import (
 	"io"
 	"maps"
 	"strings"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
 type ID string
 
 const (
-	OpenAICompletions ID = "openai.completions"
-	OpenAIEmbeddings  ID = "openai.embeddings"
-	OpenAIRerank      ID = "openai.rerank"
-	OpenAIChat        ID = "openai.chat"
-	AnthropicMessages ID = "anthropic.messages"
-	OpenAIResponses   ID = "openai.responses"
+	OpenAICompletions         ID = "openai.completions"
+	OpenAIEmbeddings          ID = "openai.embeddings"
+	OpenAIRerank              ID = "openai.rerank"
+	OpenAIChat                ID = v1.ProtocolOpenAIChat
+	AnthropicMessages         ID = v1.ProtocolAnthropicMessages
+	OpenAIResponses           ID = v1.ProtocolOpenAIResponses
+	anthropicDefaultMaxTokens    = "4096"
 )
 
 // Path returns the upstream inference path for a conversational protocol.
 func (id ID) Path() string {
 	switch id {
 	case OpenAIChat:
-		return "/v1/chat/completions"
+		return v1.RouteTypeChatCompletions
 	case AnthropicMessages:
 		return "/v1/messages"
 	case OpenAIResponses:
@@ -39,15 +42,15 @@ func Detect(path string) ID {
 	switch strings.TrimSuffix(path, "/") {
 	case "/v1/completions":
 		return OpenAICompletions
-	case "/v1/embeddings":
+	case v1.RouteTypeEmbeddings:
 		return OpenAIEmbeddings
-	case "/v1/rerank":
+	case v1.RouteTypeRerank:
 		return OpenAIRerank
-	case "/v1/chat/completions":
+	case OpenAIChat.Path():
 		return OpenAIChat
-	case "/anthropic/v1/messages", "/v1/messages":
+	case "/anthropic/v1/messages", AnthropicMessages.Path():
 		return AnthropicMessages
-	case "/v1/responses":
+	case OpenAIResponses.Path():
 		return OpenAIResponses
 	}
 
@@ -110,36 +113,34 @@ func Inspect(raw []byte) (Envelope, error) {
 		return e, errors.New("unexpected trailing input")
 	}
 
-	for _, key := range []string{"model", "stream", "stream_options"} {
-		val := e.Fields[key]
-		if isNull(val) {
-			continue
+	if val := e.Fields["model"]; !isNull(val) {
+		if err := json.Unmarshal(val, &e.Model); err != nil {
+			return e, fmt.Errorf("model: %w", err)
+		}
+	}
+
+	if val := e.Fields["stream"]; !isNull(val) {
+		if err := json.Unmarshal(val, &e.Stream); err != nil {
+			return e, fmt.Errorf("stream: %w", err)
+		}
+	}
+
+	if val := e.Fields["stream_options"]; !isNull(val) {
+		var opts struct {
+			Include bool `json:"include_usage"`
 		}
 
-		switch key {
-		case "model":
-			err = json.Unmarshal(val, &e.Model)
-		case "stream":
-			err = json.Unmarshal(val, &e.Stream)
-		case "stream_options":
-			var opts struct {
-				Include bool `json:"include_usage"`
-			}
-			err = json.Unmarshal(val, &opts)
-			e.ClientUsage = opts.Include
+		if err := json.Unmarshal(val, &opts); err != nil {
+			return e, fmt.Errorf("stream_options: %w", err)
 		}
 
-		if err != nil {
-			return e, fmt.Errorf("%s: %w", key, err)
-		}
+		e.ClientUsage = opts.Include
 	}
 
 	return e, nil
 }
 
-func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, reasoning Reasoning, format OutputFormat) (bool, error) {
-	changed := false
-
+func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, reasoning Reasoning, format OutputFormat) error {
 	for k, v := range defaults {
 		if isNull(v) || (wire.Path() != "" && (isReasoningDefault(k) || k == responseFormat || k == blockText)) {
 			continue
@@ -158,48 +159,42 @@ func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, re
 
 			k, v, err = wireParam(wire, k, v)
 			if err != nil {
-				return false, err
+				return err
 			}
 		}
 
 		if isNull(fields[k]) {
 			fields[k] = v
-			changed = true
 		}
 	}
 
 	switch wire {
 	case AnthropicMessages:
-		updated, err := applyAnthropicReasoning(fields, defaults, reasoning, format)
-		if err != nil {
-			return false, err
+		if err := applyAnthropicReasoning(fields, defaults, reasoning, format); err != nil {
+			return err
 		}
 
 		if isNull(fields[maxTokens]) {
-			fields[maxTokens] = json.RawMessage("4096")
-			updated = true
+			fields[maxTokens] = json.RawMessage(anthropicDefaultMaxTokens)
 		}
 
-		return changed || updated, nil
+		return nil
 	case OpenAIChat, OpenAIResponses:
-		updated, err := applyOpenAIReasoning(wire, fields, defaults, reasoning)
-		if err != nil {
-			return false, err
+		if err := applyOpenAIReasoning(wire, fields, defaults, reasoning); err != nil {
+			return err
 		}
 
-		formatted, err := applyOpenAIFormat(wire, fields, defaults, format)
-
-		return changed || updated || formatted, err
+		return applyOpenAIFormat(wire, fields, defaults, format)
 	}
 
-	return changed, nil
+	return nil
 }
 
 func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]byte, error) {
-	e.Fields = maps.Clone(e.Fields)
+	orig := e.Fields
+	e.Fields = maps.Clone(orig)
 
-	changed, err := applyModelDefaults(wire, e.Fields, defaults, Reasoning{}, OutputFormat{})
-	if err != nil {
+	if err := applyModelDefaults(wire, e.Fields, defaults, Reasoning{}, OutputFormat{}); err != nil {
 		return nil, err
 	}
 
@@ -211,19 +206,14 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 		for _, key := range nullableReferences {
 			if _, ok := e.Fields[key]; ok {
 				delete(e.Fields, key)
-
-				changed = true
 			}
 		}
 	}
 
 	if wire == OpenAIResponses {
-		updated, err := applyResponseDefaults(e.Fields)
-		if err != nil {
+		if err := applyResponseDefaults(e.Fields); err != nil {
 			return nil, err
 		}
-
-		changed = changed || updated
 	}
 
 	if (wire == OpenAIChat || wire == OpenAICompletions) && e.Stream && !e.ClientUsage {
@@ -236,9 +226,11 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 
 		opts["include_usage"] = json.RawMessage("true")
 		e.Fields["stream_options"], _ = json.Marshal(opts)
-		changed = true
 	}
 
+	changed := !maps.EqualFunc(orig, e.Fields, func(a, b json.RawMessage) bool {
+		return bytes.Equal(a, b)
+	})
 	if !changed {
 		return e.Raw, nil
 	}
@@ -321,18 +313,15 @@ func (n *textBytes) UnmarshalJSON(b []byte) error {
 }
 
 // Responses enables storage and strict function schemas when those flags are omitted.
-func applyResponseDefaults(fields map[string]json.RawMessage) (bool, error) {
-	changed := false
-
+func applyResponseDefaults(fields map[string]json.RawMessage) error {
 	if isNull(fields["store"]) {
 		fields["store"] = json.RawMessage("false")
-		changed = true
 	}
 
 	if raw := fields["tools"]; !isNull(raw) {
 		var tools []map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &tools); err != nil {
-			return false, err
+			return err
 		}
 
 		rewrite := false
@@ -347,9 +336,8 @@ func applyResponseDefaults(fields map[string]json.RawMessage) (bool, error) {
 
 		if rewrite {
 			fields["tools"], _ = json.Marshal(tools)
-			changed = true
 		}
 	}
 
-	return changed, nil
+	return nil
 }

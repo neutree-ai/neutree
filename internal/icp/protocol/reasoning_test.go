@@ -109,3 +109,25 @@ func TestRequestOptionsOnTargetWire(t *testing.T) {
 		})
 	}
 }
+
+func TestReasoningBudgetLadder(t *testing.T) {
+	for _, tc := range []struct {
+		budget int
+		effort string
+	}{
+		{1024, "minimal"},
+		{2048, "low"},
+		{8192, "medium"},
+		{16384, "high"},
+		{32000, "xhigh"},
+		{32001, "max"},
+	} {
+		if got := effortForReasoningBudget(tc.budget); got != tc.effort {
+			t.Errorf("budget %d: got %q, want %q", tc.budget, got, tc.effort)
+		}
+	}
+
+	if got := reasoningBudgetForEffort("max"); got != 32000 {
+		t.Errorf("max budget: got %d, want 32000", got)
+	}
+}

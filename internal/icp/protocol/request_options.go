@@ -34,12 +34,16 @@ func checkCrossOption(key string, raw json.RawMessage) error {
 	case "verbosity":
 		_, err := enumOption(raw, key, "medium")
 		return err
-	case "include", "modalities":
-		return checkListOption(key, raw)
+	case "include":
+		return checkIncludeOption(raw)
+	case "modalities":
+		return checkModalitiesOption(raw)
 	case "context_management", "container", "mcp_servers":
 		return requireEmptyOption(key, raw)
-	case "n", "top_logprobs":
-		return checkIntOption(key, raw)
+	case "n":
+		return checkNOption(raw)
+	case "top_logprobs":
+		return checkTopLogprobsOption(raw)
 	case "logprobs":
 		var b bool
 		if err := json.Unmarshal(raw, &b); err != nil {
@@ -56,37 +60,55 @@ func checkCrossOption(key string, raw json.RawMessage) error {
 	return nil
 }
 
-func checkListOption(key string, raw json.RawMessage) error {
+func checkModalitiesOption(raw json.RawMessage) error {
 	var names []string
 	if err := json.Unmarshal(raw, &names); err != nil {
 		return err
 	}
 
-	if key == "modalities" {
-		if !slices.Equal(names, []string{blockText}) {
-			return &UnsupportedError{key}
-		}
+	if !slices.Equal(names, []string{blockText}) {
+		return &UnsupportedError{"modalities"}
+	}
 
-		return nil
+	return nil
+}
+
+func checkIncludeOption(raw json.RawMessage) error {
+	var names []string
+	if err := json.Unmarshal(raw, &names); err != nil {
+		return err
 	}
 
 	for _, name := range names {
 		if name != "reasoning.encrypted_content" {
-			return &UnsupportedError{key}
+			return &UnsupportedError{"include"}
 		}
 	}
 
 	return nil
 }
 
-func checkIntOption(key string, raw json.RawMessage) error {
+func checkNOption(raw json.RawMessage) error {
 	var n int
 	if err := json.Unmarshal(raw, &n); err != nil {
 		return err
 	}
 
-	if (key == "n" && n != 1) || (key == "top_logprobs" && n != 0) {
-		return &UnsupportedError{key}
+	if n != 1 {
+		return &UnsupportedError{"n"}
+	}
+
+	return nil
+}
+
+func checkTopLogprobsOption(raw json.RawMessage) error {
+	var n int
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return err
+	}
+
+	if n != 0 {
+		return &UnsupportedError{"top_logprobs"}
 	}
 
 	return nil
