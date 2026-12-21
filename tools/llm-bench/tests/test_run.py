@@ -215,20 +215,22 @@ def test_another_run_has_other_markers(endpoint, bench):
 
 
 def test_too_long_requests_are_skipped(endpoint, bench):
-    endpoint.max_model_len = 204  # input + output of the second row
+    endpoint.max_model_len = 204 + run.EXTRA_INPUT_TOKENS  # the second row fits exactly
     code, _, levels = bench((1, 3))
     assert code == 0 and levels[0]["skipped_too_long"] == 3
     assert [t for _, t in sent(endpoint)] == [bench.dataset[i].text for i in (0, 1, 0)]
 
 
 def test_all_requests_too_long(endpoint, bench):
-    endpoint.max_model_len = 103
+    bench.dataset = [Request("x", 8192, 1024)]  # fixed-8k-1k
+    endpoint.max_model_len = 9216
     code, last, levels = bench((1, 1), (2, 2))
     assert code == 10
     assert last == (
-        "No request of the dataset fits in the context length of the model, 103 tokens. "
-        "The shortest request needs 104 tokens for its input and output."
+        "No request of the dataset fits in the context length of the model, 9216 tokens. "
+        "The shortest request needs 9216 tokens for its input and output, plus 128 tokens for the chat template."
     )
+    assert [x["skipped_too_long"] for x in levels] == [1, 1]
     assert not endpoint.requests
 
 

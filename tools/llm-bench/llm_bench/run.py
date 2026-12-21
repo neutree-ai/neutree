@@ -26,6 +26,9 @@ from llm_bench.load import Record, metrics, run_level
 from llm_bench.target import Target
 
 EXIT_STOPPED = 128 + signal.SIGTERM
+# The engine also counts the marker line (at most 14 tokens) and the chat template (3 to about 75 tokens, gpt-oss has
+# the longest known default).
+EXTRA_INPUT_TOKENS = 128
 MAX_REQUEST_FILE_BYTES = 256 << 20
 PROGRESS_UPLOAD_TIMEOUT_SECONDS = 10
 # Ray kills a job 3 seconds after SIGTERM.
@@ -171,12 +174,15 @@ def _read_rows(url: str, token: str, sha256: str, directory: str) -> list[Row]:
     return [Row.of(r.text, r.input_tokens, r.output_tokens) for r in read_content(path)]
 
 
-def _fitting_rows(rows: list[Row], context_length: int | None) -> list[Row]:
-    fitting = [r for r in rows if context_length is None or r.tokens <= context_length]
+def _fitting_rows(report: Report, rows: list[Row], context_length: int | None) -> list[Row]:
+    fitting = [r for r in rows if context_length is None or r.tokens + EXTRA_INPUT_TOKENS <= context_length]
+    for level in report.levels:
+        level["skipped_too_long"] = len(rows) - len(fitting)
     if not fitting:
         raise BenchError(
             f"No request of the dataset fits in the context length of the model, {context_length} tokens. "
-            f"The shortest request needs {min(r.tokens for r in rows)} tokens for its input and output.",
+            f"The shortest request needs {min(r.tokens for r in rows)} tokens for its input and output, "
+            f"plus {EXTRA_INPUT_TOKENS} tokens for the chat template.",
             EXIT_REQUESTS_TOO_LONG,
         )
     return fitting
@@ -193,10 +199,9 @@ def _failure(level: dict, timeout: int) -> str:
 def _run_levels(report: Report, params: dict, rows: list[Row], directory: str) -> None:
     target = Target(params["base_url"].rstrip("/"), params["api_key"], params["model"])
     timeout = params["level_timeout_seconds"]
-    fitting = _fitting_rows(rows, target.wait_until_ready())
+    fitting = _fitting_rows(report, rows, target.wait_until_ready())
     log(f"the endpoint is ready; {len(rows) - len(fitting)} of {len(rows)} dataset requests are too long")
     for level in report.levels:
-        level["skipped_too_long"] = len(rows) - len(fitting)
         if request_file_size(fitting, level["requests"]) > MAX_REQUEST_FILE_BYTES:
             raise BenchError(
                 f"The {level['requests']} requests at concurrency {level['concurrency']} are larger than "
