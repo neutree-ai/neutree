@@ -24,9 +24,14 @@ RUN pip install --no-cache-dir --disable-pip-version-check . \
  && python -m llm_bench.corpus /src/sharegpt.json /data/corpus.jsonl.zst
 
 FROM ${BASE_IMAGE}
+# Two venvs, so the Python packages of Ray stay unchanged. AIPerf needs other package versions than llm-bench.
+COPY aiperf-requirements.txt /opt/llm-bench/src/
+RUN python3 -m venv /opt/llm-bench/aiperf \
+ && /opt/llm-bench/aiperf/bin/pip install --no-cache-dir --disable-pip-version-check \
+      --only-binary :all: -r /opt/llm-bench/src/aiperf-requirements.txt \
+ && HF_HUB_OFFLINE=1 /opt/llm-bench/aiperf/bin/aiperf --help > /dev/null
 COPY pyproject.toml /opt/llm-bench/src/
 COPY llm_bench /opt/llm-bench/src/llm_bench
-# Its own venv, so the Python packages of Ray stay unchanged.
 RUN python3 -m venv /opt/llm-bench/venv \
  && /opt/llm-bench/venv/bin/pip install --no-cache-dir --disable-pip-version-check /opt/llm-bench/src \
  && ln -s /opt/llm-bench/venv/bin/llm-bench /usr/local/bin/llm-bench \

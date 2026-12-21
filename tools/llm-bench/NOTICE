@@ -18,3 +18,7 @@ Mooncake FAST'25 toolagent trace (lengths, prefix blocks and timestamps of the b
 Qwen2.5 tokenizer (used to measure token lengths)
   Source:  https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct, revision 7ae557604adf67be50417f59c2c2f167def9a775
   License: Apache License 2.0, Copyright 2024 Alibaba Cloud
+
+AIPerf 0.15.0 (load generator, installed unchanged in the image)
+  Source:  https://github.com/ai-dynamo/aiperf
+  License: Apache License 2.0, Copyright NVIDIA CORPORATION & AFFILIATES
