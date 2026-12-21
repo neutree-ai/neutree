@@ -1,0 +1,8 @@
+.cache/
+.venv/
+out/
+tests/
+build/
+*.egg-info/
+**/__pycache__/
+curate/
