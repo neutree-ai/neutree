@@ -311,52 +311,61 @@ func (resourceObserver) ResourceQueries(scope cacheobservations.Scope) []cacheob
 	}}}
 }
 
-func TestRuntimeSamplesWithoutAcceleratorUUID(t *testing.T) {
-	now := time.Unix(1700000000, 0)
-	latestAt := now.Unix() - 15
+func TestCPUUsageCores(t *testing.T) {
+	now := time.Unix(1000, 0)
 	for _, tc := range []struct {
 		name     string
-		previous string
-		latest   string
+		history  string
+		latest   float64
 		wantRate float64
 		hasRate  bool
 	}{
-		{name: "CPU cores from the last scrape interval", previous: "10", latest: "13", wantRate: 0.2, hasRate: true},
-		{name: "skip an unusable counter point", previous: "NaN", latest: "9", wantRate: 0.2, hasRate: true},
-		{name: "counter reset", previous: "10", latest: "3", wantRate: 0.2, hasRate: true},
-		{name: "zero CPU rate remains known", previous: "3", latest: "3", hasRate: true},
-		{name: "first scrape has no rate", latest: "3"},
+		{name: "last scrape interval", history: `[[940,"0"],[970,"10"]]`, latest: 13, wantRate: 0.2, hasRate: true},
+		{name: "skip an unusable counter point", history: `[[940,"0"],[970,"NaN"]]`, latest: 9, wantRate: 0.2, hasRate: true},
+		{name: "counter reset", history: `[[970,"10"]]`, latest: 3, wantRate: 0.2, hasRate: true},
+		{name: "zero CPU rate remains known", history: `[[970,"3"]]`, latest: 3, hasRate: true},
+		{name: "first scrape has no rate", history: `[]`, latest: 3},
+		{name: "no earlier valid sample", history: `[[970,"NaN"]]`, latest: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			points := fmt.Sprintf(`[%d,%q]`, latestAt, tc.latest)
-			if tc.previous != "" {
-				points = fmt.Sprintf(`[%d,"0"],[%d,%q],`, latestAt-45, latestAt-15, tc.previous) + points
-			}
-			body := fmt.Sprintf(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"neutree_endpoint_replica_cpu_usage_seconds_total","node":"worker","endpoint":"model","replica":"replica-a","instance_id":"actor-a","container":"Backend","container_id":"container-a","workload_role":"backend","private":"hidden"},"values":[%s]}]}}`, points)
-			samples, err := decodeSamples([]byte(body), now)
-			require.NoError(t, err)
-			want := 1
-			if tc.hasRate {
-				want++
-			}
-			require.Len(t, samples, want)
-			require.Equal(t, "neutree_endpoint_replica_cpu_usage_seconds_total", samples[0].Metric)
-			require.Equal(t, "container-a", samples[0].Labels["container_id"])
-			require.NotContains(t, samples[0].Labels, "private")
-			if tc.hasRate {
-				require.Equal(t, "neutree_endpoint_replica_cpu_usage_cores", samples[1].Metric)
-				require.InDelta(t, tc.wantRate, samples[1].Value, 1e-12)
-				require.Equal(t, float64(latestAt), samples[1].ObservedAt)
+			var history [][2]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(tc.history), &history))
+			rate, ok := cpuUsageCores(Sample{ObservedAt: 985, Value: tc.latest}, history, now)
+			require.Equal(t, tc.hasRate, ok)
+			if ok {
+				require.InDelta(t, tc.wantRate, rate, 1e-12)
 			}
 		})
 	}
+}
+
+func TestRuntimeSamplesWithoutAcceleratorUUID(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	latestAt := now.Unix() - 15
 	body := fmt.Sprintf(`{"status":"success","data":{"resultType":"matrix","result":[
+		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-a","container":"Backend","container_id":"container-a","workload_role":"backend","private":"hidden"},
+		 "values":[[%[2]d,"10"],[%[3]d,"13"]]},
+		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-b","container":"Backend","container_id":"container-b","workload_role":"backend"},
+		 "values":[[%[3]d,"1"]]}
+	]}}`, runtimeCPUCounter, latestAt-15, latestAt)
+	samples, err := decodeSamples([]byte(body), now)
+	require.NoError(t, err)
+	require.Len(t, samples, 3)
+	require.Equal(t, runtimeCPUCounter, samples[0].Metric)
+	require.Equal(t, 13.0, samples[0].Value)
+	require.Equal(t, "container-a", samples[0].Labels["container_id"])
+	require.NotContains(t, samples[0].Labels, "private")
+	require.Equal(t, Sample{Metric: runtimeCPUCores, Labels: samples[0].Labels, Value: 0.2, ObservedAt: float64(latestAt)}, samples[1])
+	require.Equal(t, runtimeCPUCounter, samples[2].Metric)
+	require.Equal(t, "container-b", samples[2].Labels["container_id"])
+
+	body = fmt.Sprintf(`{"status":"success","data":{"resultType":"matrix","result":[
 		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-a","instance_id":"actor-a","container":"Backend","workload_role":"backend"},"values":[[%[2]d,"0"]]},
 		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-b","container":"Backend","workload_role":"backend"},"values":[[%[2]d,"42"]]},
 		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-c","instance_id":"actor-c","container":"Backend","workload_role":"backend"},"values":[[%[3]d,"42"]]},
 		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-d","instance_id":"actor-d","container":"Backend","workload_role":"backend"},"values":[[%[4]d,"42"]]}
 	]}}`, runtimeMemoryWorkingSet, latestAt, now.Unix()-91, now.Unix()+6)
-	samples, err := decodeSamples([]byte(body), now)
+	samples, err = decodeSamples([]byte(body), now)
 	require.NoError(t, err)
 	require.Len(t, samples, 1)
 	require.Equal(t, runtimeMemoryWorkingSet, samples[0].Metric)

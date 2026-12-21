@@ -367,32 +367,36 @@ func decodeSamples(body []byte, now time.Time, extraLabels ...string) ([]Sample,
 			labels["endpoint"] = series.Metric["application"]
 		}
 
-		result = append(result, Sample{Metric: name, Labels: labels, Value: value, ObservedAt: timestamp})
+		// Keep the counter even on the first scrape so a replacement supersedes an old rate.
+		latest := Sample{Metric: name, Labels: labels, Value: value, ObservedAt: timestamp}
+		result = append(result, latest)
 
-		if name != runtimeCPUCounter {
-			continue
-		}
-
-		// Keep the first counter sample so a replacement can supersede an old rate.
-		for i := last - 1; i >= 0; i-- {
-			previousAt, previous, ok := observationPoint(series.Values[i], now)
-			if !ok || previousAt >= timestamp {
-				continue
+		if name == runtimeCPUCounter {
+			if cores, ok := cpuUsageCores(latest, series.Values[:last], now); ok {
+				result = append(result, Sample{Metric: runtimeCPUCores, Labels: labels, Value: cores, ObservedAt: timestamp})
 			}
-
-			if previous > value {
-				// After a counter reset only work since the reset is known.
-				previous = 0
-			}
-
-			result = append(result, Sample{Metric: runtimeCPUCores, Labels: labels,
-				Value: (value - previous) / (timestamp - previousAt), ObservedAt: timestamp})
-
-			break
 		}
 	}
 
 	return result, nil
+}
+
+func cpuUsageCores(latest Sample, history [][2]json.RawMessage, now time.Time) (float64, bool) {
+	for i := len(history) - 1; i >= 0; i-- {
+		previousAt, previous, ok := observationPoint(history[i], now)
+		if !ok || previousAt >= latest.ObservedAt {
+			continue
+		}
+
+		if previous > latest.Value {
+			// After a counter reset only work since the reset is known.
+			previous = 0
+		}
+
+		return (latest.Value - previous) / (latest.ObservedAt - previousAt), true
+	}
+
+	return 0, false
 }
 
 // observationPoint keeps original scrape time and rejects unusable measurements.
