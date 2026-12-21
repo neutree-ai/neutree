@@ -3,6 +3,8 @@ package auth
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v4"
@@ -10,8 +12,8 @@ import (
 )
 
 // jobArtifactTokenType is the typ claim of a job artifact token. The token
-// proves which job the caller is: a job uploads its artifacts with it, and a
-// job that builds a dataset also reads the source records with it.
+// proves which job the caller is: a job uploads its artifacts with it, and the
+// job of a dataset or a benchmark also reads its inputs with it.
 const jobArtifactTokenType = "job-artifact"
 
 // JobArtifactClaims are the claims of a job artifact upload token.
@@ -26,8 +28,12 @@ type JobArtifactClaims struct {
 // the API accept any token signed with the secret itself, so a token signed
 // with the derived key works only on the routes that verify it with this key.
 func jobArtifactKey(jwtSecret string) []byte {
+	return deriveKey(jwtSecret, "job-artifact")
+}
+
+func deriveKey(jwtSecret, purpose string) []byte {
 	mac := hmac.New(sha256.New, []byte(jwtSecret))
-	mac.Write([]byte("job-artifact"))
+	mac.Write([]byte(purpose))
 
 	return mac.Sum(nil)
 }
@@ -69,4 +75,30 @@ func VerifyJobArtifactToken(jwtSecret, token string) (*JobArtifactClaims, error)
 	}
 
 	return claims, nil
+}
+
+// JobFromRequest identifies the job that sent a request. Every error means that
+// the caller is not authenticated.
+func JobFromRequest(r *http.Request, jwtSecret string) (*JobArtifactClaims, error) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || token == "" {
+		return nil, errors.New("missing job artifact token")
+	}
+
+	return VerifyJobArtifactToken(jwtSecret, token)
+}
+
+// OwnerJobStatus returns the HTTP status for a job that asks for the inputs of
+// a resource. jobID is the job in the status of the resource, which users
+// cannot write; running and ended describe the phase of the resource.
+// 409 means that the job is not recorded yet, so the caller retries.
+func (c *JobArtifactClaims) OwnerJobStatus(jobID int, running, ended bool) int {
+	switch {
+	case jobID == 0 && !ended:
+		return http.StatusConflict
+	case running && jobID != 0 && jobID == c.JobID:
+		return http.StatusOK
+	default:
+		return http.StatusForbidden
+	}
 }

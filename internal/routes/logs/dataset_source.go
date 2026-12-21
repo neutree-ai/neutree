@@ -110,12 +110,7 @@ func handleDatasetSource(deps *Dependencies) gin.HandlerFunc {
 // stored spec only. The token proves which job the caller is; status.job_id,
 // which users cannot write, says whether that job builds this dataset.
 func authorizeDatasetSource(c *gin.Context, deps *Dependencies) (*v1.DatasetAccessLog, int, error) {
-	token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
-	if !ok || token == "" {
-		return nil, http.StatusUnauthorized, errors.New("missing job token")
-	}
-
-	claims, err := auth.VerifyJobArtifactToken(deps.JwtSecret, token)
+	claims, err := auth.JobFromRequest(c.Request, deps.JwtSecret)
 	if err != nil {
 		return nil, http.StatusUnauthorized, err
 	}
@@ -148,15 +143,20 @@ func authorizeDatasetSource(c *gin.Context, deps *Dependencies) (*v1.DatasetAcce
 		return nil, http.StatusForbidden, forbidden
 	}
 
-	if ds.Status == nil || (ds.Status.JobID == 0 && !ds.Status.Phase.IsTerminal() && ds.Status.Phase != v1.DatasetPhaseDELETED) {
-		return nil, http.StatusConflict, errors.New("the dataset has no build job yet; retry")
+	status := v1.DatasetStatus{}
+	if ds.Status != nil {
+		status = *ds.Status
 	}
 
-	if ds.Status.Phase != v1.DatasetPhaseBUILDING || ds.Status.JobID == 0 || ds.Status.JobID != claims.JobID {
-		return nil, http.StatusForbidden, forbidden
+	switch code := claims.OwnerJobStatus(status.JobID, status.Phase == v1.DatasetPhaseBUILDING,
+		status.Phase.IsTerminal() || status.Phase == v1.DatasetPhaseDELETED); code {
+	case http.StatusOK:
+		return ds.Spec.AccessLog, http.StatusOK, nil
+	case http.StatusConflict:
+		return nil, code, errors.New("the dataset has no build job yet; retry")
+	default:
+		return nil, code, forbidden
 	}
-
-	return ds.Spec.AccessLog, http.StatusOK, nil
 }
 
 // datasetSourceWindow turns the spec and the cursor into a query window and the

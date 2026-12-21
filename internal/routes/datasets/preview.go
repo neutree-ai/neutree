@@ -176,17 +176,22 @@ func readRequests(deps *Dependencies, ds *v1.Dataset, offset, limit int) ([]data
 		return nil, nil
 	}
 
-	if ds.Spec.SourceType != v1.DatasetSourceBuiltin {
-		return dataset.ReadRequests(&storedContent{storage: deps.Storage, datasetID: ds.ID}, offset, limit)
-	}
-
-	f, err := content.Open(ds.GetName())
+	f, err := OpenContent(deps.Storage, ds)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 
 	return dataset.ReadRequests(f, offset, limit)
+}
+
+// OpenContent reads the content file of a dataset, which is compressed.
+func OpenContent(s storage.Storage, ds *v1.Dataset) (io.ReadCloser, error) {
+	if ds.Spec.SourceType == v1.DatasetSourceBuiltin {
+		return content.Open(ds.GetName())
+	}
+
+	return io.NopCloser(&storedContent{storage: s, datasetID: ds.ID}), nil
 }
 
 func respondError(c *gin.Context, status int, message string) {
