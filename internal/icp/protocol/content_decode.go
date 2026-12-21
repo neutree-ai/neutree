@@ -43,6 +43,22 @@ type contentPart struct {
 }
 
 func (p contentPart) validateFileReference(wire ID) error {
+	return validateFileReference(wire, fileReference{
+		Type:         p.Type,
+		File:         p.File,
+		FileID:       p.FileID,
+		SourceType:   p.Source.Type,
+		SourceFileID: p.Source.FileID,
+	})
+}
+
+type fileReference struct {
+	Type, FileID             string
+	File                     json.RawMessage
+	SourceType, SourceFileID string
+}
+
+func validateFileReference(wire ID, p fileReference) error {
 	switch {
 	case wire == OpenAIChat && p.Type == "file" && !isNull(p.File):
 		var file struct {
@@ -59,7 +75,7 @@ func (p contentPart) validateFileReference(wire ID) error {
 	case wire == OpenAIResponses && (p.Type == "input_file" || p.Type == inputImage) && p.FileID != "":
 		return &UnsupportedError{"file_id"}
 	case wire == AnthropicMessages && (p.Type == "document" || p.Type == blockImage):
-		if p.Source.FileID != "" || p.Source.Type == "file" {
+		if p.SourceFileID != "" || p.SourceType == "file" {
 			return &UnsupportedError{"source.file_id"}
 		}
 	}
@@ -91,16 +107,24 @@ func imageBlock(wire ID, p contentPart) (Block, error) {
 		}
 	}
 
+	if err := validateImageLink(link); err != nil {
+		return Block{}, err
+	}
+
+	return Block{Kind: blockImage, Text: link}, nil
+}
+
+func validateImageLink(link string) error {
 	if header, data, ok := strings.Cut(link, ","); ok && strings.HasPrefix(header, "data:image/") && strings.HasSuffix(header, ";base64") && data != "" {
-		return Block{Kind: blockImage, Text: link}, nil
+		return nil
 	}
 
 	u, err := url.Parse(link)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return Block{}, errors.New("image must use http(s) or a base64 image data URL")
+		return errors.New("image must use http(s) or a base64 image data URL")
 	}
 
-	return Block{Kind: blockImage, Text: link}, nil
+	return nil
 }
 
 func toolArguments(raw json.RawMessage) json.RawMessage {

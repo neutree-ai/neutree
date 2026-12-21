@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -149,7 +150,7 @@ func validateNativeParts(wire ID, v json.RawMessage, nested bool) error {
 		return nil
 	}
 
-	var parts []contentPart
+	var parts []validationPart
 	if err := json.Unmarshal(v, &parts); err != nil {
 		return err
 	}
@@ -161,7 +162,7 @@ func validateNativeParts(wire ID, v json.RawMessage, nested bool) error {
 
 		switch p.Type {
 		case blockImage, "image_url", inputImage:
-			if _, err := imageBlock(wire, p); err != nil {
+			if err := p.validateImage(wire); err != nil {
 				return err
 			}
 		case blockResult:
@@ -176,6 +177,69 @@ func validateNativeParts(wire ID, v json.RawMessage, nested bool) error {
 	}
 
 	return nil
+}
+
+type validationPart struct {
+	Type     string
+	Content  json.RawMessage
+	File     json.RawMessage
+	FileID   string          `json:"file_id"`
+	ImageURL json.RawMessage `json:"image_url"`
+	Source   struct {
+		Type      string
+		URL       string
+		Data      json.RawMessage
+		FileID    string `json:"file_id"`
+		MediaType string `json:"media_type"`
+	}
+}
+
+func (p validationPart) validateFileReference(wire ID) error {
+	return validateFileReference(wire, fileReference{
+		Type:         p.Type,
+		File:         p.File,
+		FileID:       p.FileID,
+		SourceType:   p.Source.Type,
+		SourceFileID: p.Source.FileID,
+	})
+}
+
+func (p validationPart) validateImage(wire ID) error {
+	switch wire {
+	case AnthropicMessages:
+		switch p.Source.Type {
+		case "url":
+			return validateImageLink(p.Source.URL)
+		case "base64":
+			data := bytes.TrimSpace(p.Source.Data)
+			if !strings.HasPrefix(p.Source.MediaType, "image/") || strings.Contains(p.Source.MediaType, ",") || len(data) <= 2 || data[0] != '"' || data[len(data)-1] != '"' {
+				return validateImageLink("")
+			}
+
+			return validateImageLink("data:" + p.Source.MediaType + ";base64,x")
+		default:
+			return validateImageLink("")
+		}
+	case OpenAIChat:
+		var image struct {
+			URL string `json:"url"`
+		}
+
+		if err := json.Unmarshal(p.ImageURL, &image); err != nil {
+			return err
+		}
+
+		return validateImageLink(image.URL)
+	case OpenAIResponses:
+		var link string
+		if err := json.Unmarshal(p.ImageURL, &link); err != nil {
+			return err
+		}
+
+		return validateImageLink(link)
+	default:
+		return nil
+	}
 }
 
 func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
