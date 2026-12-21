@@ -423,3 +423,140 @@ func TestDatasetPostgREST(t *testing.T) {
 	status, code, body = do(user, http.MethodPatch, "?metadata->>name=eq.ds-http", `{"metadata":{"name":"ds-http","workspace":"ds-http-ws","deletion_timestamp":"2026-12-21T00:00:00Z"}}`)
 	expect("soft delete", status, code, 200, "", body)
 }
+
+func TestFinishDataset(t *testing.T) {
+	db := GetTestDB(t)
+	s := NewTestStorage(t)
+
+	content, info := []byte("content bytes"), []byte(`{"requests": 3}`)
+
+	type result struct {
+		Result string `json:"result"`
+		SHA256 string `json:"content_sha256"`
+		Size   int    `json:"content_size"`
+		Info   []byte `json:"info"`
+	}
+
+	type opts struct {
+		jobPhase, datasetStatus string // %JOB% in datasetStatus is the job id
+		artifacts               map[string][]byte
+		after                   string // runs on the dataset row $1
+	}
+
+	building := `ROW('Building', NULL, NULL, NULL, %JOB%, NULL, NULL, NULL)::api.dataset_status`
+	both := map[string][]byte{"content": content, "dataset.json": info}
+
+	setup := func(t *testing.T, name string, o opts) (datasetID, jobID int) {
+		t.Helper()
+
+		if err := execAsServiceRole(t, db, func(tx *sql.Tx) error {
+			if err := tx.QueryRow(`
+				INSERT INTO api.jobs (api_version, kind, metadata, spec, status)
+				VALUES ('v1', 'Job', json_populate_record(NULL::api.metadata, json_build_object('name', $1::text, 'workspace', 'ds-finish-ws')),
+					json_populate_record(NULL::api.job_spec, '{"cluster":"c","image":"i","command":["x"]}'),
+					json_populate_record(NULL::api.job_status, json_build_object('phase', $2::text)))
+				RETURNING id`, name, o.jobPhase).Scan(&jobID); err != nil {
+				return err
+			}
+
+			for file, data := range o.artifacts {
+				if _, err := tx.Exec(`INSERT INTO api.job_artifacts (job_id, workspace, name, content_type, size, sha256, data)
+					VALUES ($1, 'ds-finish-ws', $2, 'application/octet-stream', $3, 'sha-' || $2, $4)`, jobID, file, len(data), data); err != nil {
+					return err
+				}
+			}
+
+			var err error
+			datasetID, err = insertDataset(tx, name, "ds-finish-ws", validAccessLogSpec, strings.Replace(o.datasetStatus, "%JOB%", strconv.Itoa(jobID), 1))
+			if err != nil || o.after == "" {
+				return err
+			}
+
+			_, err = tx.Exec(o.after, datasetID)
+
+			return err
+		}); err != nil {
+			t.Fatalf("setup failed: %v", err)
+		}
+
+		return datasetID, jobID
+	}
+
+	finish := func(t *testing.T, datasetID, jobID int) result {
+		t.Helper()
+
+		var r result
+		if err := s.CallDatabaseFunction("finish_dataset", map[string]interface{}{"p_dataset_id": datasetID, "p_job_id": jobID}, &r); err != nil {
+			t.Fatalf("rpc failed: %v", err)
+		}
+
+		return r
+	}
+
+	stored := func(t *testing.T, datasetID int) (n int) {
+		t.Helper()
+
+		if err := db.QueryRow(`SELECT COUNT(*) FROM api.dataset_contents WHERE dataset_id = $1`, datasetID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+
+		return n
+	}
+
+	t.Run("repeatable", func(t *testing.T) {
+		datasetID, jobID := setup(t, "ds-finish-ok", opts{jobPhase: "Succeeded", datasetStatus: building, artifacts: both})
+
+		for range 2 {
+			r := finish(t, datasetID, jobID)
+			if r.Result != "ok" || r.SHA256 != "sha-content" || r.Size != len(content) || !bytes.Equal(r.Info, info) {
+				t.Errorf("unexpected result: %+v", r)
+			}
+		}
+
+		var data []byte
+		if err := db.QueryRow(`SELECT data FROM api.dataset_contents WHERE dataset_id = $1`, datasetID).Scan(&data); err != nil || !bytes.Equal(data, content) {
+			t.Errorf("stored content %q, err %v", data, err)
+		}
+	})
+
+	for name, tc := range map[string]struct {
+		opts
+		want string
+	}{
+		"ds-finish-other-job":  {opts{"Succeeded", `ROW('Building', NULL, NULL, NULL, 1, NULL, NULL, NULL)::api.dataset_status`, both, ""}, "conflict"},
+		"ds-finish-running":    {opts{"Running", building, both, ""}, "conflict"},
+		"ds-finish-phase":      {opts{"Succeeded", strings.Replace(building, "Building", "Cancelled", 1), both, ""}, "conflict"},
+		"ds-finish-cancel":     {opts{"Succeeded", building, both, `UPDATE api.datasets SET spec.cancel = TRUE WHERE id = $1`}, "conflict"},
+		"ds-finish-deleted":    {opts{"Succeeded", building, both, `UPDATE api.datasets SET metadata.deletion_timestamp = now() WHERE id = $1`}, "conflict"},
+		"ds-finish-no-info":    {opts{"Succeeded", building, map[string][]byte{"content": content}, ""}, "missing"},
+		"ds-finish-no-content": {opts{"Succeeded", building, map[string][]byte{"dataset.json": info}, ""}, "missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			datasetID, jobID := setup(t, name, tc.opts)
+
+			if r := finish(t, datasetID, jobID); r.Result != tc.want || r.Info != nil {
+				t.Errorf("got %+v, want %s", r, tc.want)
+			}
+
+			if n := stored(t, datasetID); n != 0 {
+				t.Errorf("content was stored")
+			}
+		})
+	}
+
+	t.Run("missing dataset", func(t *testing.T) {
+		if r := finish(t, 0, 0); r.Result != "conflict" {
+			t.Errorf("got %+v", r)
+		}
+	})
+
+	t.Run("not for users", func(t *testing.T) {
+		user := createDatasetUser(t, db, "ds-finish-user", "dataset:read", "dataset:create", "dataset:update", "dataset:delete")
+		if err := executeAsUser(t, db, user, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`SELECT api.finish_dataset(1, 1)`)
+			return err
+		}); err == nil || !strings.Contains(err.Error(), "permission denied") {
+			t.Errorf("expected permission denied, got %v", err)
+		}
+	})
+}
