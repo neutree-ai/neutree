@@ -3,6 +3,8 @@ package controllers
 import (
 	"reflect"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
@@ -18,6 +20,10 @@ type BenchmarkController struct {
 	jwtSecret      string
 	apiExternalURL string
 	syncHandler    func(benchmark *v1.Benchmark) error
+	now            func() time.Time
+	// stopping maps the ID of a benchmark to when it began to wait for its job
+	// to stop.
+	stopping sync.Map
 }
 
 type BenchmarkControllerOption struct {
@@ -35,6 +41,7 @@ func NewBenchmarkController(option *BenchmarkControllerOption) (*BenchmarkContro
 		gw:             option.Gw,
 		jwtSecret:      option.JwtSecret,
 		apiExternalURL: strings.TrimSuffix(option.APIExternalURL, "/"),
+		now:            time.Now,
 	}
 
 	c.syncHandler = c.sync
