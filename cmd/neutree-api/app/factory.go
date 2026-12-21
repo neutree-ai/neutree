@@ -183,6 +183,7 @@ func LogsRouteFactory(register LogsRegisterFunc) RouteFactory {
 			HTTPClient:      &util.DefaultHTTPClient{},
 			K8sClient:       &util.DefaultK8sClient{},
 			AITraceStoreURL: deps.Config.AITraceStoreURL,
+			JwtSecret:       deps.Config.AuthConfig.JwtSecret,
 		})
 
 		return nil

@@ -53,6 +53,7 @@ func NewBuilder() *Builder {
 		"job-logs":        LogsRouteFactory(logs.RegisterJobLogsRoutes),
 		"job-artifacts":   JobsRouteFactory(jobs.RegisterJobArtifactRoutes),
 		"dataset-preview": DatasetsRouteFactory(datasets.RegisterDatasetPreviewRoutes),
+		"dataset-source":  LogsRouteFactory(logs.RegisterDatasetSourceRoutes),
 		"ai-traces":       LogsRouteFactory(logs.RegisterAITraceRoutes),
 		"billing":         BillingRouteFactory(billing.RegisterBillingRoutes),
 		"system":          SystemRouteFactory(system.RegisterSystemRoutes),
