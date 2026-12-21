@@ -485,3 +485,28 @@ func NewJobControllerFactory() ControllerFactory {
 		return ctrl, nil
 	}
 }
+
+func NewDatasetControllerFactory() ControllerFactory {
+	return func(opts *ControllerOptions) (controllers.Controller, error) {
+		option := &controllers.DatasetControllerOption{
+			Storage: opts.config.Storage,
+		}
+
+		datasetController, err := controllers.NewDatasetController(option)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to create dataset controller")
+		}
+
+		ctrl := controllers.NewController(opts.name,
+			controllers.WithWorkers(opts.config.ControllerConfig.Workers),
+			controllers.WithBeforeReconcileHook(opts.beforeHooks),
+			controllers.WithAfterReconcileHook(opts.afterHooks),
+			controllers.WithReconciler(datasetController),
+			controllers.WithObject(&v1.Dataset{}),
+			controllers.WithScheme(opts.scheme),
+			controllers.WithStorage(opts.storage),
+		)
+
+		return ctrl, nil
+	}
+}
