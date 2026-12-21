@@ -72,7 +72,7 @@ platform.
 1. Read the parameters and the dataset.
 2. Wait until the gateway accepts the key: 10 successful requests in a row to `/v1/models`, then one chat request.
 3. Skip the dataset rows whose input and output, plus 128 tokens for the marker and the chat template, are longer than
-   `max_model_len` of the model.
+   `max_model_len` of the model. It comes from `/v1/models`, else from the parameters. Without it, no row is skipped.
 4. Run one [AIPerf](https://github.com/ai-dynamo/aiperf) process per level, from the first dataset row each time.
 
 Every request starts with a random marker line, `[<12 hex digits>]`. It is the same for all requests of one pass over the
@@ -90,7 +90,11 @@ metrics. All of them use successful requests only; percentiles use linear interp
 | `timed_out` | The level reached its timeout. Requests in flight at that time are not counted. |
 | `failed` | Every request failed |
 
-A level without a successful request is the last one that runs.
+A level without a successful request is the last one that runs. A 401 or 403 during a level ends the run: the key
+was removed.
+
+AIPerf uses one sending process per 128 concurrent requests. With more than one, requests can start slightly out of
+order. Give the job 2 CPUs up to concurrency 128 and 4 CPUs above it, and 4 GiB of memory.
 
 | Exit code | Meaning |
 |---|---|

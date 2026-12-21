@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import signal
@@ -18,7 +19,9 @@ from llm_bench.target import USER_AGENT, Target, error_message
 
 AIPERF_PYTHON = "/opt/llm-bench/aiperf/bin/python"
 KILL_AFTER_SECONDS = 600  # on top of the level timeout: start, dataset load and export of AIPerf
-POLL_SECONDS = 5
+POLL_SECONDS = 1
+PROGRESS_SECONDS = 5
+CONCURRENCY_PER_WORKER = 128  # one process falls behind at high rates, and that would look like a slow endpoint
 
 
 @dataclass
@@ -31,6 +34,20 @@ class Record:
     output_tokens: int | None = None
     cached_tokens: int | None = None
     error: tuple[int | None, str] | None = None  # HTTP status and message
+
+
+def _error(error: dict) -> tuple[int | None, str]:
+    """HTTP status and message. Without a status, AIPerf reports the Python exception of its HTTP client."""
+    code, kind = error.get("code"), error.get("type") or ""
+    if isinstance(code, int) and 400 <= code <= 599:
+        return code, error_message(error.get("message") or kind)
+    if "Timeout" in kind:
+        return None, "The endpoint did not answer in time."
+    if kind.startswith("ClientConnector"):
+        return None, "Could not connect to the endpoint."
+    if kind.startswith(("Client", "Server", "Connection")):
+        return None, "The connection was closed before the answer was complete."
+    return None, error_message(error.get("message") or kind)
 
 
 class RecordFile:
@@ -59,9 +76,8 @@ class RecordFile:
             return None
         record = Record(meta["request_start_ns"], meta["request_end_ns"])
         if error:
-            code = error.get("code")
-            message = self._target.scrub(error_message(error.get("message") or error.get("type") or ""))[:300]
-            record.error = (code if isinstance(code, int) and 400 <= code <= 599 else None, message)
+            status, message = _error(error)
+            record.error = status, self._target.scrub(message)[:300]
             return record
 
         def value(name: str):
@@ -135,6 +151,7 @@ def metrics(records: list[Record]) -> dict:
 
 
 def _command(target: Target, requests_file: str, output: str, concurrency: int, requests: int, timeout: int) -> list:
+    workers = math.ceil(concurrency / CONCURRENCY_PER_WORKER)
     # -I: a Ray job can have a PYTHONPATH with other versions of the packages.
     return [
         *(os.environ.get("LLM_BENCH_AIPERF_PYTHON", AIPERF_PYTHON), "-I", aiperf_launch.__file__, "profile"),
@@ -143,7 +160,7 @@ def _command(target: Target, requests_file: str, output: str, concurrency: int, 
         *("--use-server-token-count", "--extra-inputs", "ignore_eos:true", "--use-legacy-max-tokens"),
         *("--input-file", requests_file, "--custom-dataset-type", "single_turn"),
         *("--dataset-sampling-strategy", "sequential", "--tokenizer", data_dir()),
-        *("--concurrency", str(concurrency), "--request-count", str(requests), "--workers-max", "1"),
+        *("--concurrency", str(concurrency), "--request-count", str(requests), "--workers-max", str(workers)),
         *("--benchmark-duration", str(timeout), "--benchmark-grace-period", "0"),
         *("--artifact-dir", output, "--export-level", "records", "--ui-type", "none"),
         *("--no-server-metrics", "--no-gpu-telemetry"),
@@ -180,6 +197,14 @@ def _kill(process: subprocess.Popen) -> int:
     return process.wait()
 
 
+def _check_access(records: list[Record]) -> None:
+    """The gateway accepted the key before, so a rejection means that the benchmark was ended from outside. All other
+    requests would be rejected too, at full speed."""
+    for record in records:
+        if record.error and record.error[0] in (401, 403):
+            raise BenchError(f"The gateway no longer accepts the key of this benchmark: HTTP {record.error[0]}.")
+
+
 def run_level(
     target: Target,
     requests_file: str,
@@ -194,7 +219,7 @@ def run_level(
     output, log_file = os.path.join(directory, "out"), os.path.join(directory, "aiperf.log")
     file = RecordFile(os.path.join(output, "profile_export.jsonl"), target, records)
     command = _command(target, requests_file, output, concurrency, requests, timeout)
-    start = time.monotonic()
+    start = last_progress = time.monotonic()
     with open(log_file, "wb") as out:
         process = subprocess.Popen(
             command, env=_environment(target, directory), stdout=out, stderr=out, start_new_session=True
@@ -208,10 +233,14 @@ def run_level(
                 process.wait(POLL_SECONDS)
             except subprocess.TimeoutExpired:
                 file.read_new()
-                on_progress()
+                _check_access(records)
+                if time.monotonic() - last_progress >= PROGRESS_SECONDS:
+                    last_progress = time.monotonic()
+                    on_progress()
     finally:
         code = _kill(process)
         file.read_new()
+    _check_access(records)
     if len(records) < requests and time.monotonic() - start < timeout:
         _log_errors(log_file, target)
         memory = " It may have run out of memory." if code == -signal.SIGKILL else ""

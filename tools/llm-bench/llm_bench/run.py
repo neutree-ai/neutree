@@ -199,7 +199,8 @@ def _failure(level: dict, timeout: int) -> str:
 def _run_levels(report: Report, params: dict, rows: list[Row], directory: str) -> None:
     target = Target(params["base_url"].rstrip("/"), params["api_key"], params["model"])
     timeout = params["level_timeout_seconds"]
-    fitting = _fitting_rows(report, rows, target.wait_until_ready())
+    # Some engines do not report the length, but the control plane can know it.
+    fitting = _fitting_rows(report, rows, target.wait_until_ready() or params.get("max_model_len"))
     log(f"the endpoint is ready; {len(rows) - len(fitting)} of {len(rows)} dataset requests are too long")
     for level in report.levels:
         if request_file_size(fitting, level["requests"]) > MAX_REQUEST_FILE_BYTES:
