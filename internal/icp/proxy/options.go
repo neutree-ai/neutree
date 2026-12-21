@@ -19,11 +19,16 @@ type Options struct {
 	MultipartModelTimeout                                     time.Duration
 	PGDSN                                                     string
 	Mode, Host, Namespace, Selector, ConfigFile, Kong, Vector string
-	Port, Connections                                         int
+	Port, Connections, VectorQueueSize                        int
 	Connect, Dial, First, Idle, Total, KeepAlive              time.Duration
 }
 
-func ParseOptions(args []string) (Options, error) {
+type OptionBinder interface {
+	BindFlags(*flag.FlagSet)
+	Validate() error
+}
+
+func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	var o Options
 	var sd string
 	var connect, dial, read, total, keepAlive, multipartTimeout float64
@@ -48,6 +53,13 @@ func ParseOptions(args []string) (Options, error) {
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
 	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration")
 	f.StringVar(&o.ConfigFile, "config", "", "optional route config JSON")
+	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 1024, "maximum queued audit records")
+
+	for _, extra := range extras {
+		if extra != nil {
+			extra.BindFlags(f)
+		}
+	}
 
 	if err := f.Parse(args); err != nil {
 		return o, err
@@ -83,6 +95,10 @@ func ParseOptions(args []string) (Options, error) {
 		return o, fmt.Errorf("port and connection limit must be in [0, 65535]")
 	}
 
+	if o.VectorQueueSize <= 0 {
+		return o, fmt.Errorf("audit queue limit must be positive")
+	}
+
 	if o.Mode == Front {
 		if !set["connect-timeout-seconds"] {
 			connect = 10
@@ -94,6 +110,14 @@ func ParseOptions(args []string) (Options, error) {
 
 		if !set["sse-keepalive-seconds"] {
 			keepAlive = 15
+		}
+	}
+
+	for _, extra := range extras {
+		if extra != nil {
+			if err := extra.Validate(); err != nil {
+				return o, err
+			}
 		}
 	}
 

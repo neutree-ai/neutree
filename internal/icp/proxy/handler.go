@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -262,7 +263,6 @@ func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
 	}
 
 	x.Envelope, x.Model = env, env.Model
-	x.Signals.HasPrefix, x.Signals.PrefixHash = env.HasPrefix, env.PrefixHash
 	x.replay, x.requestIR, x.encodedBody, x.encodedWire = raw, nil, nil, ""
 	x.Request.Header.Set(internal+"Model", x.Model)
 
