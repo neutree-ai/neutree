@@ -354,7 +354,7 @@ func failedContainer(pods []corev1.Pod) (int, string, bool) {
 	for i := range pods {
 		for _, cs := range pods[i].Status.ContainerStatuses {
 			if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
-				msg := strings.TrimSpace(t.Message)
+				msg := lastLine(t.Message)
 				if msg == "" {
 					msg = strings.TrimSpace(t.Reason)
 				}

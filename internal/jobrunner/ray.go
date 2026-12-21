@@ -28,6 +28,7 @@ const (
 	acceleratorCPU   = "cpu"
 	// Ray puts the last log lines in the failure message; the tail has the cause.
 	maxErrorMessageBytes = 2000
+	maxLastLineRunes     = 300
 )
 
 type rayRunner struct {
@@ -261,12 +262,14 @@ func statusFromRay(d *dashboard.JobDetails, job *v1.Job) *Status {
 		}
 	default: // FAILED, or a status this version does not know
 		st.Phase = v1.JobPhaseFAILED
-		st.ErrorMessage = tail(d.Message, maxErrorMessageBytes)
 
 		if d.ErrorType == dashboard.JobErrorTypeCommandError {
+			// Ray appends the log tail to the message; its last line is the cause.
+			st.ErrorMessage = lastLine(d.Message)
 			st.Reason = v1.JobReasonExitCode
 			st.ExitCode = d.DriverExitCode
 		} else {
+			st.ErrorMessage = tail(d.Message, maxErrorMessageBytes)
 			// RUNTIME_ENV_SETUP_FAILURE (image pull, image without Ray) and
 			// supervisor errors: the command did not get to report a result.
 			st.Reason = v1.JobReasonRuntimeSetup
@@ -284,6 +287,18 @@ func ranLongerThan(job *v1.Job, d time.Duration) bool {
 	start, err := time.Parse(time.RFC3339, job.Status.StartTime)
 
 	return err == nil && time.Since(start) >= d
+}
+
+// lastLine returns the last non-empty line of s, cut to maxLastLineRunes.
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	line := strings.TrimSpace(lines[len(lines)-1])
+
+	if r := []rune(line); len(r) > maxLastLineRunes {
+		return string(r[:maxLastLineRunes]) + "..."
+	}
+
+	return line
 }
 
 func tail(s string, max int) string {

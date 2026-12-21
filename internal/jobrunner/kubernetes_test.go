@@ -278,6 +278,16 @@ func TestGetStatusMapping(t *testing.T) {
 			},
 		},
 		{
+			name: "non-zero exit keeps the last log line",
+			status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
+				condition(batchv1.JobFailed, "BackoffLimitExceeded", "Job has reached the specified backoff limit", now)}},
+			pod: k8sPod(corev1.PodFailed, corev1.ContainerStatus{
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 11, Reason: "Error", Message: "step 1\nendpoint unreachable\n\n"}}}),
+			check: func(t *testing.T, st *Status) {
+				assert.Equal(t, "endpoint unreachable", st.ErrorMessage)
+			},
+		},
+		{
 			name: "failed and pod gone",
 			status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{
 				condition(batchv1.JobFailed, "BackoffLimitExceeded", "Job has reached the specified backoff limit", now)}},
