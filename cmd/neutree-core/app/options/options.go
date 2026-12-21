@@ -32,6 +32,7 @@ type NeutreeCoreOptions struct {
 	ModelRegistry *ModelRegistryOptions
 	LogSink       *LogSinkOptions
 	LeaderElect   *LeaderElectionOptions
+	API           *APIOptions
 }
 
 func NewOptions() *NeutreeCoreOptions {
@@ -46,6 +47,7 @@ func NewOptions() *NeutreeCoreOptions {
 		ModelRegistry: NewModelRegistryOptions(),
 		LogSink:       NewLogSinkOptions(),
 		LeaderElect:   NewLeaderElectionOptions(),
+		API:           NewAPIOptions(),
 	}
 }
 
@@ -60,6 +62,7 @@ func (o *NeutreeCoreOptions) AddFlags(fs *pflag.FlagSet) {
 	o.ModelRegistry.AddFlags(fs)
 	o.LogSink.AddFlags(fs)
 	o.LeaderElect.AddFlags(fs)
+	o.API.AddFlags(fs)
 }
 
 func (o *NeutreeCoreOptions) Validate() error {
@@ -91,6 +94,7 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 	// Currently, the following configurations need to be converted to external access URLs:
 	// 1. Gateway proxy URL, used for user access to inference endpoints
 	// 2. Metrics remote write URL, used for remote metric writing; the Neutree cluster may not be on the same Kubernetes cluster as the control plane.
+	// 3. API external URL, used by jobs on clusters to upload artifacts.
 	// Other URLs only require internal access.
 	o.Gateway.ProxyUrl, err = util.GetExternalAccessUrl(o.Gateway.ProxyUrl)
 	if err != nil {
@@ -105,6 +109,15 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 	}
 
 	klog.Infof("Transformed metrics remote write url: %s", o.Observability.MetricsRemoteWriteURL)
+
+	if o.API.ExternalURL != "" {
+		o.API.ExternalURL, err = util.GetExternalAccessUrl(o.API.ExternalURL)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to transform api external url")
+		}
+
+		klog.Infof("Transformed api external url: %s", o.API.ExternalURL)
+	}
 
 	s, err := storage.New(storage.Options{
 		AccessURL: o.Storage.AccessURL,
@@ -195,6 +208,10 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 
 	c.ControllerConfig = &config.ControllerConfig{
 		Workers: o.Controller.Workers,
+	}
+	c.JobControllerConfig = &config.JobControllerConfig{
+		JwtSecret:      o.Storage.JwtSecret,
+		APIExternalURL: o.API.ExternalURL,
 	}
 	c.ClusterControllerConfig = &config.ClusterControllerConfig{
 		DefaultClusterVersion: o.Cluster.DefaultClusterVersion,

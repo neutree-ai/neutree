@@ -37,6 +37,7 @@ const (
 	IDENTITY_SOURCE_TABLE     = "identity_sources"
 	LOG_SINK_TABLE            = "log_sinks"
 	JOB_TABLE                 = "jobs"
+	JOB_ARTIFACT_TABLE        = "job_artifacts"
 	ORG_UNIT_TABLE            = "org_units"
 	ORG_UNIT_MEMBER_TABLE     = "org_unit_members"
 	TEAM_TABLE                = "teams"

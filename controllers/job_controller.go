@@ -2,7 +2,10 @@ package controllers
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -10,15 +13,24 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator"
+	"github.com/neutree-ai/neutree/internal/auth"
 	"github.com/neutree-ai/neutree/internal/jobrunner"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
-const jobRuntimeTimeout = 30 * time.Second
+const (
+	jobRuntimeTimeout = 30 * time.Second
+
+	// Artifact token lifetime. Fixed rather than derived from timeout_seconds,
+	// which on Ray excludes queue time. Uploads stop once the job ends.
+	artifactTokenTTL = 7 * 24 * time.Hour
+)
 
 type JobController struct {
 	storage        storage.Storage
 	acceleratorMgr accelerator.Manager
+	jwtSecret      string
+	apiExternalURL string
 	newRunner      func(cluster *v1.Cluster) (jobrunner.Runner, error)
 	syncHandler    func(job *v1.Job) error
 }
@@ -26,10 +38,18 @@ type JobController struct {
 type JobControllerOption struct {
 	Storage        storage.Storage
 	AcceleratorMgr accelerator.Manager
+	// JwtSecret is the key that artifact upload tokens are derived from.
+	JwtSecret string
+	// APIExternalURL is where jobs reach neutree-api. Empty means jobs get no
+	// artifact upload env.
+	APIExternalURL string
 }
 
 func NewJobController(option *JobControllerOption) (*JobController, error) {
-	c := &JobController{storage: option.Storage, acceleratorMgr: option.AcceleratorMgr}
+	c := &JobController{
+		storage: option.Storage, acceleratorMgr: option.AcceleratorMgr,
+		jwtSecret: option.JwtSecret, apiExternalURL: strings.TrimSuffix(option.APIExternalURL, "/"),
+	}
 
 	c.newRunner = func(cluster *v1.Cluster) (jobrunner.Runner, error) {
 		return jobrunner.New(cluster, c.acceleratorMgr)
@@ -95,7 +115,12 @@ func (c *JobController) sync(job *v1.Job) error {
 	}
 
 	if ref == "" {
-		ref, err = runner.Submit(ctx, job, nil)
+		env, err := c.artifactEnv(job)
+		if err != nil {
+			return c.reportTransient(job, err)
+		}
+
+		ref, err = runner.Submit(ctx, job, env)
 		if err != nil {
 			if errors.Is(err, jobrunner.ErrInvalidInput) {
 				return c.fail(job, v1.JobReasonInvalidInput, err.Error())
@@ -119,6 +144,25 @@ func (c *JobController) sync(job *v1.Job) error {
 	}
 
 	return c.writeObserved(job, ref, observed)
+}
+
+// artifactEnv tells the job where and how to upload its artifacts. The values
+// stay out of the Job record; only the runtime object on the cluster has them.
+func (c *JobController) artifactEnv(job *v1.Job) (map[string]string, error) {
+	if c.apiExternalURL == "" {
+		return nil, nil
+	}
+
+	token, err := auth.SignJobArtifactToken(c.jwtSecret, job.ID, job.Metadata.Workspace, time.Now().Add(artifactTokenTTL))
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]string{
+		"CONTROL_PLANE_ARTIFACT_URL": fmt.Sprintf("%s/api/v1/jobs/%s/%s/artifacts", c.apiExternalURL,
+			url.PathEscape(job.Metadata.Workspace), url.PathEscape(job.Metadata.Name)),
+		"CONTROL_PLANE_ARTIFACT_TOKEN": token,
+	}, nil
 }
 
 // timeoutIsOurs is true where the runtime has no deadline of its own. Ray has

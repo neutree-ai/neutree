@@ -69,6 +69,17 @@ type JobStatus struct {
 	RuntimeRef string `json:"runtime_ref,omitempty"`
 }
 
+// JobArtifact describes a file a job uploaded. The content is downloaded
+// separately.
+type JobArtifact struct {
+	Name        string `json:"name"`
+	ContentType string `json:"content_type"`
+	Size        int64  `json:"size"`
+	SHA256      string `json:"sha256"`
+	CreatedAt   string `json:"created_at,omitempty"`
+	UpdatedAt   string `json:"updated_at,omitempty"`
+}
+
 // IsTerminal reports whether the phase is final for the run. Deleted is not
 // included: it belongs to the soft-delete flow, not to the run.
 func (p JobPhase) IsTerminal() bool {

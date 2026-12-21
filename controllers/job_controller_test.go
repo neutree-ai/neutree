@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/auth"
 	"github.com/neutree-ai/neutree/internal/jobrunner"
 	"github.com/neutree-ai/neutree/pkg/storage"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
@@ -25,10 +26,13 @@ type fakeRunner struct {
 	status    *jobrunner.Status
 
 	submitted, stopped, cleaned int
+	submittedEnv                map[string]string
 }
 
-func (f *fakeRunner) Submit(_ context.Context, job *v1.Job, _ map[string]string) (string, error) {
+func (f *fakeRunner) Submit(_ context.Context, job *v1.Job, env map[string]string) (string, error) {
 	f.submitted++
+	f.submittedEnv = env
+
 	return jobrunner.RuntimeName(job), f.submitErr
 }
 
@@ -136,6 +140,55 @@ func TestJobSync_SubmitAndObserve(t *testing.T) {
 			tt.check(t, st)
 		})
 	}
+}
+
+func TestJobSync_SubmitSetsArtifactEnv(t *testing.T) {
+	s := &storagemocks.MockStorage{}
+	expectCluster(s, true)
+	s.On("UpdateJob", "7", mock.Anything).Return(nil)
+
+	r := &fakeRunner{status: &jobrunner.Status{Phase: v1.JobPhasePENDING}}
+	c, _ := NewJobController(&JobControllerOption{Storage: s, JwtSecret: "secret", APIExternalURL: "https://cp.example.com/"})
+	c.newRunner = func(*v1.Cluster) (jobrunner.Runner, error) { return r, nil }
+
+	job := testJobObj("")
+	job.Spec.TimeoutSeconds = ptrInt(600)
+	require.NoError(t, c.sync(job))
+
+	assert.Equal(t, "https://cp.example.com/api/v1/jobs/default/train/artifacts", r.submittedEnv["CONTROL_PLANE_ARTIFACT_URL"])
+
+	claims, err := auth.VerifyJobArtifactToken("secret", r.submittedEnv["CONTROL_PLANE_ARTIFACT_TOKEN"])
+	require.NoError(t, err)
+	assert.Equal(t, 7, claims.JobID)
+	assert.Equal(t, "default", claims.Workspace)
+	assert.WithinDuration(t, time.Now().Add(7*24*time.Hour), claims.ExpiresAt.Time, time.Minute)
+
+	assert.Nil(t, job.Spec.Env, "the token must not be written to the job spec")
+	assert.Empty(t, capturedStatus(t, s).ErrorMessage)
+}
+
+func TestJobSync_ArtifactTokenFixedTTL(t *testing.T) {
+	c, _ := NewJobController(&JobControllerOption{JwtSecret: "secret", APIExternalURL: "http://api:3000"})
+
+	for _, timeout := range []*int{nil, ptrInt(60), ptrInt(30 * 24 * 3600)} {
+		job := testJobObj("")
+		job.Spec.TimeoutSeconds = timeout
+
+		env, err := c.artifactEnv(job)
+		require.NoError(t, err)
+
+		claims, err := auth.VerifyJobArtifactToken("secret", env["CONTROL_PLANE_ARTIFACT_TOKEN"])
+		require.NoError(t, err)
+		assert.WithinDuration(t, time.Now().Add(7*24*time.Hour), claims.ExpiresAt.Time, time.Minute)
+	}
+}
+
+func TestJobSync_NoArtifactEnvWithoutAPIURL(t *testing.T) {
+	c, _ := NewJobController(&JobControllerOption{JwtSecret: "secret"})
+
+	env, err := c.artifactEnv(testJobObj(""))
+	require.NoError(t, err)
+	assert.Nil(t, env)
 }
 
 func TestJobSync_KeepsStartTimeAndSkipsSubmit(t *testing.T) {

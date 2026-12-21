@@ -441,6 +441,10 @@ func NewJobControllerFactory() ControllerFactory {
 			Storage:        opts.config.Storage,
 			AcceleratorMgr: opts.config.AcceleratorManager,
 		}
+		if cfg := opts.config.JobControllerConfig; cfg != nil {
+			option.JwtSecret = cfg.JwtSecret
+			option.APIExternalURL = cfg.APIExternalURL
+		}
 
 		jobController, err := controllers.NewJobController(option)
 		if err != nil {
