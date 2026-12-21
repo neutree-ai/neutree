@@ -253,6 +253,7 @@
 /db/migrations/152_* @Yuyz0112
 /db/migrations/154_* @Yuyz0112
 /db/migrations/155_* @Yuyz0112
+/db/migrations/156_* @Yuyz0112
 
 # identity: Identity and tenancy: users, workspaces, roles, identity sources, org units, service accounts
 /api/v1/role_*.go @Yuyz0112
