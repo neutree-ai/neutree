@@ -729,6 +729,49 @@ func TestFinalizeModel_Success(t *testing.T) {
 	mockModelRegistry.AssertExpectations(t)
 }
 
+func TestFinalizeModel_MissingFilesIsNotFound(t *testing.T) {
+	mockStorage, mockModelRegistry := setupMocks(t)
+	deps := &Dependencies{Storage: mockStorage}
+	c, w := createFinalizeContext("default", "test-registry", "test-model", `{"version":"v1"}`)
+
+	modelRegistry := v1.ModelRegistry{
+		Spec: &v1.ModelRegistrySpec{Type: v1.BentoMLModelRegistryType},
+	}
+
+	mockStorage.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{modelRegistry}, nil)
+	mockModelRegistry.On("Connect").Return(nil)
+	mockModelRegistry.On("Disconnect").Return(nil)
+	mockModelRegistry.On("GetModelVersion", "test-model", "v1").
+		Return(nil, pkgerrors.Wrap(model_registry.ErrNotFound, "model test-model:v1"))
+
+	finalizeModel(deps)(c)
+
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	assert.Contains(t, w.Body.String(), "model files were not found in the registry")
+	assert.Contains(t, w.Body.String(), `"reason":"not_found"`)
+}
+
+func TestFinalizeModel_InternalErrorStaysInternal(t *testing.T) {
+	mockStorage, mockModelRegistry := setupMocks(t)
+	deps := &Dependencies{Storage: mockStorage}
+	c, w := createFinalizeContext("default", "test-registry", "test-model", `{"version":"v1"}`)
+
+	modelRegistry := v1.ModelRegistry{
+		Spec: &v1.ModelRegistrySpec{Type: v1.BentoMLModelRegistryType},
+	}
+
+	mockStorage.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{modelRegistry}, nil)
+	mockModelRegistry.On("Connect").Return(nil)
+	mockModelRegistry.On("Disconnect").Return(nil)
+	mockModelRegistry.On("GetModelVersion", "test-model", "v1").
+		Return(nil, errors.New("failed to unmarshal model.yaml"))
+
+	finalizeModel(deps)(c)
+
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Contains(t, w.Body.String(), "failed to unmarshal model.yaml")
+}
+
 func TestUploadModel_InvalidName(t *testing.T) {
 	mockStorage, mockModelRegistry := setupMocks(t)
 	deps := &Dependencies{

@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/pflag"
 	"k8s.io/klog/v2"
@@ -53,9 +55,9 @@ func main() {
 		klog.Fatalf("Failed to build application: %s", err.Error())
 	}
 
-	// Run application
-	// Create context with cancellation
-	ctx, cancel := context.WithCancel(context.Background())
+	// Run application. SIGTERM, as sent by Kubernetes and Docker, shuts the
+	// server down gracefully; without this the process would exit at once.
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	if err := application.Run(ctx); err != nil {

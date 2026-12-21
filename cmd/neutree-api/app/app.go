@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	// serverShutdownTimeout bounds how long Run waits for in-flight requests
-	// to drain after context cancellation before returning; the OS reclaims
-	// the listener once the server is shut down.
+	// serverShutdownTimeout bounds how long Run waits for in-flight requests,
+	// and for work registered with the config's Stopper, to end after context
+	// cancellation before returning; the OS reclaims the listener once the
+	// server is shut down.
 	serverShutdownTimeout = 5 * time.Second
 
 	// readHeaderTimeout bounds how long the server waits for a request header
@@ -66,8 +67,21 @@ func (a *App) Run(ctx context.Context) error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 		defer cancel()
 
+		// Stopped first, so long requests such as uploads end and let go of what
+		// they hold while the server drains, instead of being cut off at exit.
+		stopper := a.config.Stopper
+		if stopper != nil {
+			stopper.Stop()
+		}
+
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("shutdown API server: %w", err)
+		}
+
+		if stopper != nil {
+			if err := stopper.Wait(shutdownCtx); err != nil {
+				return fmt.Errorf("wait for background work: %w", err)
+			}
 		}
 
 		return <-errCh
