@@ -7,22 +7,17 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
-	"github.com/neutree-ai/neutree/internal/component"
-	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
 const (
 	datasetSourceURLEnv   = "CONTROL_PLANE_DATASET_SOURCE_URL"
 	datasetMaxRequestsEnv = "DATASET_MAX_REQUESTS"
-
-	datasetOwnerKindLabel = "neutree.ai/owner-kind"
 
 	datasetJobCPU            = "1"
 	datasetJobMemory         = "2"
@@ -73,40 +68,14 @@ func (c *DatasetController) startBuild(dataset *v1.Dataset, status *v1.DatasetSt
 		return c.fail(dataset, status, v1.DatasetReasonInvalidSource, problem)
 	}
 
-	job, err := c.findJob(dataset)
+	job, taken, err := datasetJob(dataset).claim(c.storage, want)
 	if err != nil {
 		return c.reportTransient(dataset, status, err)
 	}
 
-	if job == nil {
-		if err := c.storage.CreateJob(want); err != nil {
-			return c.reportTransient(dataset, status, errors.Wrap(err, "failed to create the build job"))
-		}
-
-		// Read it back for its ID.
-		if job, err = c.findJob(dataset); err != nil {
-			return c.reportTransient(dataset, status, err)
-		}
-
-		if job == nil {
-			return c.reportTransient(dataset, status, errors.New("the build job disappeared after creation"))
-		}
-	}
-
-	if job.Metadata.DeletionTimestamp != "" {
-		return c.reportTransient(dataset, status, errors.Errorf("waiting for the deletion of an older job %s", job.Metadata.Name))
-	}
-
-	// Any user with job:create can take the name first. Recording job_id gives
-	// a job access to the access log, so the job must be exactly ours.
-	same, _, err := util.JsonEqual(want.Spec, job.Spec)
-	if err != nil {
-		return err
-	}
-
-	if !same {
+	if taken {
 		return c.fail(dataset, status, v1.DatasetReasonJobFailed,
-			fmt.Sprintf("another job is already named %s; delete it and create the dataset again", job.Metadata.Name))
+			fmt.Sprintf("another job is already named %s; delete it and create the dataset again", want.Metadata.Name))
 	}
 
 	status.Phase = v1.DatasetPhaseBUILDING
@@ -129,33 +98,9 @@ func (c *DatasetController) buildJob(dataset *v1.Dataset) (job *v1.Job, problem 
 		return nil, problem, err
 	}
 
-	clusters, err := c.storage.ListCluster(byWorkspaceName(workspace, clusterName))
-	if err != nil {
-		return nil, "", errors.Wrap(err, "failed to get the cluster")
-	}
-
-	if len(clusters) == 0 || clusters[0].Spec == nil {
-		return nil, fmt.Sprintf("cluster %s not found", clusterName), nil
-	}
-
-	registryName := clusters[0].Spec.ImageRegistry
-
-	registries, err := c.storage.ListImageRegistry(byWorkspaceName(workspace, registryName))
-	if err != nil {
-		return nil, "", errors.Wrap(err, "failed to get the image registry")
-	}
-
-	if len(registries) == 0 || registries[0].Spec == nil {
-		return nil, fmt.Sprintf("image registry %s not found", registryName), nil
-	}
-
-	if registries[0].Status == nil || registries[0].Status.Phase != v1.ImageRegistryPhaseCONNECTED {
-		return nil, "", errors.Errorf("image registry %s is not connected", registryName)
-	}
-
-	prefix, err := util.GetImagePrefix(&registries[0])
-	if err != nil {
-		return nil, "", err
+	image, problem, err := llmBenchImage(c.storage, workspace, clusterName)
+	if err != nil || problem != "" {
+		return nil, problem, err
 	}
 
 	cpu, memory, timeout := datasetJobCPU, datasetJobMemory, datasetJobTimeoutSeconds
@@ -164,17 +109,17 @@ func (c *DatasetController) buildJob(dataset *v1.Dataset) (job *v1.Job, problem 
 		APIVersion: "v1",
 		Kind:       "Job",
 		Metadata: &v1.Metadata{
-			Name:      datasetJobName(dataset),
+			Name:      datasetJob(dataset).name,
 			Workspace: workspace,
 			// Hides the job in the UI's job list. It grants nothing.
-			Labels: map[string]string{datasetOwnerKindLabel: "Dataset"},
+			Labels: map[string]string{ownerKindLabel: "Dataset"},
 		},
 		Spec: &v1.JobSpec{
 			Cluster: clusterName,
-			Image:   util.RewriteImageRef(prefix, "neutree/llm-bench:"+component.LLMBench),
+			Image:   image,
 			Command: []string{"llm-bench", "dataset", "extract"},
 			Env: map[string]string{
-				datasetSourceURLEnv:   c.apiExternalURL + datasetSourcePath(dataset),
+				datasetSourceURLEnv:   c.apiExternalURL + datasetJob(dataset).urlPath,
 				datasetMaxRequestsEnv: strconv.Itoa(*source.MaxRequests),
 			},
 			Resources:      &v1.ResourceSpec{CPU: &cpu, Memory: &memory},
@@ -202,7 +147,7 @@ func (c *DatasetController) buildCluster(dataset *v1.Dataset) (name, problem str
 	}
 
 	// A job created before a crash keeps its cluster, so that it still matches.
-	job, err := c.findJob(dataset)
+	job, err := datasetJob(dataset).find(c.storage)
 	if err != nil {
 		return "", "", err
 	}
@@ -367,44 +312,7 @@ func (c *DatasetController) releaseJob(dataset *v1.Dataset, status *v1.DatasetSt
 		return nil
 	}
 
-	if status.JobID != 0 {
-		job, err := c.storage.GetJob(strconv.Itoa(status.JobID))
-		if errors.Is(err, storage.ErrResourceNotFound) {
-			return nil
-		}
-
-		if err != nil {
-			return errors.Wrap(err, "failed to get the build job")
-		}
-
-		return softDeleteJob(c.storage, job)
-	}
-
-	// The job was perhaps created just before a crash, without its ID being
-	// recorded. A job of somebody else with the same name is left alone.
-	job, err := c.findJob(dataset)
-	if err != nil {
-		return err
-	}
-
-	if job == nil || job.Spec == nil || !strings.HasSuffix(job.Spec.Env[datasetSourceURLEnv], datasetSourcePath(dataset)) {
-		return nil
-	}
-
-	return softDeleteJob(c.storage, job)
-}
-
-func (c *DatasetController) findJob(dataset *v1.Dataset) (*v1.Job, error) {
-	jobs, err := c.storage.ListJob(byWorkspaceName(dataset.Metadata.Workspace, datasetJobName(dataset)))
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to look for the build job")
-	}
-
-	if len(jobs) == 0 {
-		return nil, nil //nolint:nilnil
-	}
-
-	return &jobs[0], nil
+	return datasetJob(dataset).release(c.storage, status.JobID)
 }
 
 func (c *DatasetController) fail(dataset *v1.Dataset, status *v1.DatasetStatus, reason, message string) error {
@@ -415,20 +323,12 @@ func (c *DatasetController) fail(dataset *v1.Dataset, status *v1.DatasetStatus, 
 	return c.updateStatus(dataset, status)
 }
 
-func datasetJobName(dataset *v1.Dataset) string {
-	return "dataset-" + strconv.Itoa(dataset.ID)
-}
-
-func datasetSourcePath(dataset *v1.Dataset) string {
-	return fmt.Sprintf("/api/v1/datasets/%s/%s/source",
-		url.PathEscape(dataset.Metadata.Workspace), url.PathEscape(dataset.Metadata.Name))
-}
-
-func byWorkspaceName(workspace, name string) storage.ListOption {
-	return storage.ListOption{
-		Filters: []storage.Filter{
-			{Column: "metadata->workspace", Operator: "eq", Value: strconv.Quote(workspace)},
-			{Column: "metadata->name", Operator: "eq", Value: strconv.Quote(name)},
-		},
+func datasetJob(dataset *v1.Dataset) ownedJob {
+	return ownedJob{
+		workspace: dataset.Metadata.Workspace,
+		name:      "dataset-" + strconv.Itoa(dataset.ID),
+		urlEnv:    datasetSourceURLEnv,
+		urlPath: fmt.Sprintf("/api/v1/datasets/%s/%s/source",
+			url.PathEscape(dataset.Metadata.Workspace), url.PathEscape(dataset.Metadata.Name)),
 	}
 }
