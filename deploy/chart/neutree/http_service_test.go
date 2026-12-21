@@ -40,3 +40,11 @@ func TestAPIServiceHTTPPorts(t *testing.T) {
 		})
 	}
 }
+
+func TestCalloutServiceHTTPPort(t *testing.T) {
+	resources := renderChart(t, nil)
+	var service corev1.Service
+	renderedObject(t, resources, "Service", "neutree-callout-service", &service)
+	require.Equal(t, corev1.ServiceTypeClusterIP, service.Spec.Type)
+	require.Equal(t, []corev1.ServicePort{{Name: "http", Port: 8090, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromString("http")}}, service.Spec.Ports)
+}

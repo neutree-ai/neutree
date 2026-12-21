@@ -6,6 +6,7 @@ kong/kong:3.9
 migrate/migrate:v4.18.3
 neutree/jwt-cli:6.2.0
 neutree/neutree-api:latest
+neutree/neutree-callout:latest
 neutree/neutree-core:latest
 neutree/neutree-db-scripts:latest
 postgres:17.12

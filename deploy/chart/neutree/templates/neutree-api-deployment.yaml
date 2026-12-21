@@ -41,6 +41,7 @@ spec:
             - --static-dir=./public
             - --gin-mode=release
             - --auth-endpoint=http://{{ include "neutree.fullname" . }}-auth-service:9999
+            - --callout-builtin-base-url=http://{{ include "neutree.fullname" . }}-callout-service:8090
             {{- $grafanaURL := include "neutree.grafana.url" . }}
             {{- if $grafanaURL }}
             - --grafana-url={{ $grafanaURL }}

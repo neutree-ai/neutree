@@ -345,6 +345,40 @@ api:
                          #   - hosts: ["api.neutree.example.com"]
                          #     secretName: neutree-api-tls
 
+callout:
+  image:
+    registry: ""
+    repository: neutree/neutree-callout
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+  readinessProbe:
+    httpGet:
+      path: /healthz
+      port: http
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  livenessProbe:
+    httpGet:
+      path: /healthz
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
+  lifecycle:
+    preStop:
+      exec:
+        command: ["sleep", "5"]
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  service:
+    type: ClusterIP
+
 vmagent:
   # replicaCount: unset means 1, or 2 when ha.enabled. In HA mode every
   # replica scrapes every target and VictoriaMetrics deduplicates the samples

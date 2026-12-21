@@ -427,6 +427,7 @@ the component label their Deployment selects on.
 */}}
 {{- define "neutree.ha.components" -}}
 api: neutree-api
+callout: neutree-callout
 auth: neutree-auth
 postgrest: neutree-postgrest
 core: neutree-core

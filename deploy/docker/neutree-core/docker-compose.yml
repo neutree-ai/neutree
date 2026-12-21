@@ -218,6 +218,7 @@ services:
       - --static-dir=./public
       - --gin-mode=release
       - --auth-endpoint=http://auth:9999
+      - --callout-builtin-base-url=http://neutree-callout:8090
       - --grafana-url={{ .GrafanaURL }}
       - --ai-trace-store-url=http://victorialogs:9428
       - --metrics-url=${NEUTREE_METRICS_QUERY_URL:-{{ .MetricsQueryURL }}}
@@ -232,6 +233,20 @@ services:
         condition: service_started
       victorialogs:
         condition: service_started
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+  neutree-callout:
+    image: neutree/neutree-callout:{{ .NeutreeVersion }}
+    container_name: neutree-callout
+    command:
+      - --address=:8090
+    networks:
+      - neutree
+    restart: always
+    stop_grace_period: 10s
     logging:
       driver: "json-file"
       options:
