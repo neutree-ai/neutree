@@ -63,6 +63,20 @@ type AlertReceiverWebhookSpec struct {
 	// and a write without it keeps the stored one.
 	Secret         string `json:"secret,omitempty" api:"-"`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
+	// CACert is a PEM bundle trusted in addition to the system roots, for a
+	// receiver whose certificate is self-signed or issued by a private CA.
+	CACert string `json:"ca_cert,omitempty"`
+	// InsecureSkipVerify accepts any certificate the receiver presents.
+	InsecureSkipVerify bool `json:"insecure_skip_verify,omitempty"`
+}
+
+// ValidateCACert checks that a non-empty ca_cert holds parseable PEM certificates.
+func (in *AlertReceiverWebhookSpec) ValidateCACert() error {
+	if in == nil {
+		return nil
+	}
+
+	return validateCACert("spec.webhook.ca_cert", in.CACert)
 }
 
 // GetTimeoutSeconds returns the request timeout, or the default when unset.

@@ -162,6 +162,21 @@ BEGIN
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
+    -- neutree-api parses the certificates; this only rejects what cannot be PEM.
+    IF hook ? 'ca_cert' AND jsonb_typeof(hook->'ca_cert') <> 'null'
+       AND (jsonb_typeof(hook->'ca_cert') <> 'string'
+            OR (btrim(hook->>'ca_cert') <> '' AND position('-----BEGIN CERTIFICATE-----' IN hook->>'ca_cert') = 0)) THEN
+        RAISE sqlstate 'PGRST'
+            USING message = '{"code": "10365","message": "spec.webhook.ca_cert must hold PEM certificates","hint": "Paste the CA certificate(s) in PEM form"}',
+            detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
+    END IF;
+
+    IF hook ? 'insecure_skip_verify' AND jsonb_typeof(hook->'insecure_skip_verify') NOT IN ('boolean', 'null') THEN
+        RAISE sqlstate 'PGRST'
+            USING message = '{"code": "10366","message": "spec.webhook.insecure_skip_verify must be true or false"}',
+            detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
+    END IF;
+
     IF (NEW.spec).match_labels IS NOT NULL AND jsonb_typeof((NEW.spec).match_labels) <> 'null'
        AND (jsonb_typeof((NEW.spec).match_labels) <> 'object'
             OR EXISTS (SELECT 1 FROM jsonb_each((NEW.spec).match_labels) e WHERE jsonb_typeof(e.value) <> 'string')) THEN

@@ -2,7 +2,6 @@ package alert
 
 import (
 	"context"
-	"net/http"
 	"sync"
 	"time"
 
@@ -48,13 +47,13 @@ func RetryDelay(attempts int) time.Duration {
 // the claim lease keeps a crashed run's rows from being lost or duplicated.
 type Dispatcher struct {
 	rpc        cron.RPCCaller
-	client     *http.Client
+	clients    *WebhookClients
 	consoleURL string
 	now        func() time.Time
 }
 
 func NewDispatcher(rpc cron.RPCCaller, opts Options) *Dispatcher {
-	return &Dispatcher{rpc: rpc, client: NewWebhookClient(opts.AddressPolicy), consoleURL: opts.ConsoleURL, now: time.Now}
+	return &Dispatcher{rpc: rpc, clients: NewWebhookClients(opts.AddressPolicy), consoleURL: opts.ConsoleURL, now: time.Now}
 }
 
 // Start delivers due notifications every few seconds until ctx ends.
@@ -108,7 +107,13 @@ func (d *Dispatcher) RunOnce(ctx context.Context) (int, error) {
 }
 
 func (d *Dispatcher) deliver(ctx context.Context, n *Notification) error {
-	outcome, deliverErr := Deliver(ctx, d.client, n, d.consoleURL, d.now())
+	// A client error means an unusable ca_cert, which no retry can fix.
+	outcome := Dead
+
+	client, deliverErr := d.clients.For(n.Webhook)
+	if deliverErr == nil {
+		outcome, deliverErr = Deliver(ctx, client, n, d.consoleURL, d.now())
+	}
 
 	params := map[string]interface{}{"p_id": n.ID}
 

@@ -58,3 +58,30 @@ func TestAlertReceiverJSONRoundTrip(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out, &back))
 	assert.Equal(t, r, back)
 }
+
+func TestAlertReceiverWebhookValidateCACert(t *testing.T) {
+	var nilHook *AlertReceiverWebhookSpec
+	assert.NoError(t, nilHook.ValidateCACert())
+	assert.NoError(t, (&AlertReceiverWebhookSpec{}).ValidateCACert())
+	assert.NoError(t, (&AlertReceiverWebhookSpec{CACert: " \n"}).ValidateCACert())
+	assert.NoError(t, (&AlertReceiverWebhookSpec{CACert: testCACertPEM(t)}).ValidateCACert())
+
+	err := (&AlertReceiverWebhookSpec{CACert: "not a cert"}).ValidateCACert()
+	require.Error(t, err)
+	assert.Equal(t, "spec.webhook.ca_cert holds no PEM certificate", err.Error())
+
+	err = (&AlertReceiverWebhookSpec{CACert: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"}).ValidateCACert()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "spec.webhook.ca_cert holds an invalid certificate")
+}
+
+func TestAlertReceiverWebhookTLSFieldsRoundTrip(t *testing.T) {
+	var hook AlertReceiverWebhookSpec
+	require.NoError(t, json.Unmarshal([]byte(`{"url":"https://h","ca_cert":"PEM","insecure_skip_verify":true}`), &hook))
+	assert.Equal(t, "PEM", hook.CACert)
+	assert.True(t, hook.InsecureSkipVerify)
+
+	out, err := json.Marshal(&AlertReceiverWebhookSpec{URL: "https://h"})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"url":"https://h"}`, string(out))
+}

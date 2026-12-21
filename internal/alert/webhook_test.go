@@ -78,9 +78,13 @@ const pgPayload = `{
 	"generator_url": "http://vmalert/x"
 }`
 
-// loopbackClient reaches the httptest servers, which listen on loopback.
+// loopbackPolicy lets webhooks reach the httptest servers, which listen on loopback.
+func loopbackPolicy() *AddressPolicy {
+	return &AddressPolicy{Allow: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}
+}
+
 func loopbackClient() *http.Client {
-	return NewWebhookClient(&AddressPolicy{Allow: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
+	return NewWebhookClient(loopbackPolicy())
 }
 
 func testNotification(t *testing.T, event string) *Notification {
@@ -279,7 +283,7 @@ func TestDispatcherRunOnce(t *testing.T) {
 	}}
 
 	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
-	d := &Dispatcher{rpc: rpc, client: loopbackClient(), now: func() time.Time { return now }}
+	d := &Dispatcher{rpc: rpc, clients: NewWebhookClients(loopbackPolicy()), now: func() time.Time { return now }}
 
 	n, err := d.RunOnce(context.Background())
 	require.NoError(t, err)

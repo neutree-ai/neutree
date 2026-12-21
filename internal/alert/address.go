@@ -1,15 +1,21 @@
 package alert
 
 import (
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/pkg/errors"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
 // blockedAddressError is returned when a webhook connection would reach an
@@ -127,6 +133,10 @@ func (p *AddressPolicy) control(_, address string, _ syscall.RawConn) error {
 // checked against policy (nil means the default denials only). With a proxy
 // configured in the environment, the check applies to the proxy's address.
 func NewWebhookClient(policy *AddressPolicy) *http.Client {
+	return newWebhookClient(policy, nil)
+}
+
+func newWebhookClient(policy *AddressPolicy, tlsConfig *tls.Config) *http.Client {
 	if policy == nil {
 		policy = &AddressPolicy{}
 	}
@@ -139,6 +149,7 @@ func NewWebhookClient(policy *AddressPolicy) *http.Client {
 
 	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck
 	transport.DialContext = dialer.DialContext
+	transport.TLSClientConfig = tlsConfig
 
 	return &http.Client{
 		Transport: transport,
@@ -146,4 +157,85 @@ func NewWebhookClient(policy *AddressPolicy) *http.Client {
 			return http.ErrUseLastResponse
 		},
 	}
+}
+
+// maxWebhookClients bounds the cache; each edited ca_cert adds an entry.
+const maxWebhookClients = 64
+
+type webhookTLSKey struct {
+	caSum    [sha256.Size]byte
+	insecure bool
+}
+
+// WebhookClients hands out one client per distinct TLS setting of the
+// receivers, so receivers without TLS options share a connection pool.
+type WebhookClients struct {
+	policy *AddressPolicy
+
+	mu      sync.Mutex
+	clients map[webhookTLSKey]*http.Client
+}
+
+func NewWebhookClients(policy *AddressPolicy) *WebhookClients {
+	return &WebhookClients{policy: policy, clients: map[webhookTLSKey]*http.Client{}}
+}
+
+// For returns the client for hook's ca_cert and insecure_skip_verify.
+func (w *WebhookClients) For(hook *v1.AlertReceiverWebhookSpec) (*http.Client, error) {
+	var key webhookTLSKey
+
+	if hook != nil {
+		switch {
+		case hook.InsecureSkipVerify:
+			key.insecure = true
+		case strings.TrimSpace(hook.CACert) != "":
+			key.caSum = sha256.Sum256([]byte(hook.CACert))
+		}
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if client, ok := w.clients[key]; ok {
+		return client, nil
+	}
+
+	var tlsConfig *tls.Config
+
+	if key != (webhookTLSKey{}) {
+		var err error
+
+		if tlsConfig, err = webhookTLSConfig(hook, key.insecure); err != nil {
+			return nil, err
+		}
+	}
+
+	if len(w.clients) >= maxWebhookClients {
+		for k, c := range w.clients {
+			c.CloseIdleConnections()
+			delete(w.clients, k)
+		}
+	}
+
+	client := newWebhookClient(w.policy, tlsConfig)
+	w.clients[key] = client
+
+	return client, nil
+}
+
+func webhookTLSConfig(hook *v1.AlertReceiverWebhookSpec, insecure bool) (*tls.Config, error) {
+	if insecure {
+		return &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}, nil //nolint:gosec // the receiver asked for it
+	}
+
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		pool = x509.NewCertPool()
+	}
+
+	if !pool.AppendCertsFromPEM([]byte(hook.CACert)) {
+		return nil, errors.New("spec.webhook.ca_cert holds no PEM certificate")
+	}
+
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}, nil
 }

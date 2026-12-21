@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	stderrors "errors"
@@ -253,6 +255,18 @@ func Classify(statusCode int) Outcome {
 	}
 }
 
+func isCertificateError(err error) bool {
+	var (
+		verifyErr   *tls.CertificateVerificationError
+		unknownAuth x509.UnknownAuthorityError
+		hostname    x509.HostnameError
+		invalid     x509.CertificateInvalidError
+	)
+
+	return stderrors.As(err, &verifyErr) || stderrors.As(err, &unknownAuth) ||
+		stderrors.As(err, &hostname) || stderrors.As(err, &invalid)
+}
+
 // maxErrorBody bounds how much of a receiver's error response is kept.
 const maxErrorBody = 512
 
@@ -293,10 +307,15 @@ func Deliver(ctx context.Context, client *http.Client, n *Notification, consoleU
 
 	resp, err := client.Do(req)
 	if err != nil {
-		// Retrying cannot reach an address the policy denies.
+		// Retrying cannot reach an address the policy denies, nor change the
+		// certificate the receiver presents.
 		var blocked *blockedAddressError
 		if stderrors.As(err, &blocked) {
 			return Dead, blocked
+		}
+
+		if isCertificateError(err) {
+			return Dead, err
 		}
 
 		return Retry, err

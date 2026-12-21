@@ -67,6 +67,18 @@ func TestAlertReceiverController_Sync(t *testing.T) {
 			},
 		},
 		{
+			name: "ca_cert without a certificate fails",
+			receiver: func() *v1.AlertReceiver {
+				r := testAlertReceiver("https://hooks.example.com/a", true, nil)
+				r.Spec.Webhook.CACert = "not a cert"
+
+				return r
+			}(),
+			setup: func(s *storagemocks.MockStorage) {
+				expectAlertReceiverStatus(s, v1.AlertReceiverPhaseFAILED, "spec.webhook.ca_cert holds no PEM certificate")
+			},
+		},
+		{
 			name:     "unchanged status is not written",
 			receiver: testAlertReceiver("https://hooks.example.com/a", true, &v1.AlertReceiverStatus{Phase: v1.AlertReceiverPhaseREADY}),
 			setup:    func(*storagemocks.MockStorage) {},

@@ -693,6 +693,10 @@ func TestAlertReceiver_Validation(t *testing.T) {
 		{"secret not a string", map[string]any{"type": "webhook", "webhook": webhook(map[string]any{"secret": 1})}, "10343"},
 		{"secret without whsec_", map[string]any{"type": "webhook", "webhook": webhook(map[string]any{"secret": "s3cret"})}, "10343"},
 		{"secret not base64", map[string]any{"type": "webhook", "webhook": webhook(map[string]any{"secret": "whsec_a*b"})}, "10343"},
+		{"ca_cert not a string", map[string]any{"type": "webhook", "webhook": webhook(map[string]any{"ca_cert": 1})}, "10365"},
+		{"ca_cert not PEM", map[string]any{"type": "webhook", "webhook": webhook(map[string]any{"ca_cert": "not a cert"})}, "10365"},
+		{"insecure_skip_verify not a boolean", map[string]any{"type": "webhook",
+			"webhook": webhook(map[string]any{"insecure_skip_verify": "yes"})}, "10366"},
 		{"match_labels not strings", map[string]any{"type": "webhook", "webhook": webhook(nil),
 			"match_labels": map[string]any{"a": 1}}, "10344"},
 		{"loopback url", map[string]any{"type": "webhook", "webhook": map[string]any{"url": "http://127.0.0.1:8080/x"}}, "10363"},
@@ -723,6 +727,28 @@ func TestAlertReceiver_Validation(t *testing.T) {
 
 	if code != http.StatusCreated || !strings.Contains(raw, `"enabled":true`) {
 		t.Fatalf("valid receiver = HTTP %d %s, want 201 enabled by default", code, raw)
+	}
+
+	// The TLS options are not secret: reads return them.
+	tlsName := newAlertName("tls")
+	caPEM := "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+	code, raw = postgrestAs(t, token, http.MethodPost, "/alert_receivers", receiver(tlsName, map[string]any{"type": "webhook",
+		"webhook": webhook(map[string]any{"ca_cert": caPEM, "insecure_skip_verify": true})}))
+
+	_, _ = GetTestDB(t).Exec(`DELETE FROM api.alert_receivers WHERE (metadata).name = $1`, tlsName)
+
+	var created []struct {
+		Spec struct {
+			Webhook struct {
+				CACert             string `json:"ca_cert"`
+				InsecureSkipVerify bool   `json:"insecure_skip_verify"`
+			} `json:"webhook"`
+		} `json:"spec"`
+	}
+
+	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &created) != nil || len(created) != 1 ||
+		created[0].Spec.Webhook.CACert != caPEM || !created[0].Spec.Webhook.InsecureSkipVerify {
+		t.Errorf("receiver with TLS options = HTTP %d %s, want 201 returning ca_cert and insecure_skip_verify", code, raw)
 	}
 
 	// Private addresses are where on-premises receivers usually are.

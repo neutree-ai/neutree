@@ -77,7 +77,7 @@ func validateAlertReceiver(spec *v1.AlertReceiverSpec) error {
 		return errors.Wrap(err, "spec.webhook.url")
 	}
 
-	return nil
+	return spec.Webhook.ValidateCACert()
 }
 
 func (c *AlertReceiverController) updateStatus(obj *v1.AlertReceiver, phase v1.AlertReceiverPhase, err error) error {
