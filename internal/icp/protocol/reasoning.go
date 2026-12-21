@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -214,9 +213,7 @@ func applyAnthropicReasoning(fields, defaults map[string]json.RawMessage, r Reas
 		return err
 	}
 
-	if !maps.EqualFunc(before, output, func(a, b json.RawMessage) bool {
-		return bytes.Equal(a, b)
-	}) {
+	if !rawMapsEqual(before, output) {
 		fields[outputConfig], _ = json.Marshal(output)
 	}
 
@@ -294,11 +291,11 @@ func manualBudget(fields map[string]json.RawMessage, budget int) (json.RawMessag
 			return nil, err
 		}
 
-		if limit <= 1024 {
+		if limit <= minimumReasoningBudget {
 			return nil, &UnsupportedError{maxTokens}
 		}
 
-		budget = min(budget, max(1024, limit-1024))
+		budget = min(budget, max(minimumReasoningBudget, limit-minimumReasoningBudget))
 	} else {
 		fields[maxTokens] = json.RawMessage(strconv.Itoa(budget + reasoningBudgetSlack))
 	}
@@ -316,7 +313,7 @@ func (r Reasoning) writeAnthropic(fields map[string]json.RawMessage, manual bool
 		budget := reasoningBudgetForEffort(r.Effort)
 		if budget == 0 {
 			// A summary-only request uses the default high effort.
-			budget = 16384
+			budget = reasoningBudgetForEffort("high")
 		}
 
 		b, err := manualBudget(fields, budget)

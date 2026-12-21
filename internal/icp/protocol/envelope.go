@@ -69,6 +69,10 @@ func isNull(raw json.RawMessage) bool {
 	return len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
+func rawMapsEqual(a, b map[string]json.RawMessage) bool {
+	return maps.EqualFunc(a, b, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
+}
+
 func Inspect(raw []byte) (Envelope, error) {
 	e := Envelope{Raw: raw, Fields: map[string]json.RawMessage{}}
 	d := json.NewDecoder(bytes.NewReader(raw))
@@ -228,9 +232,7 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 		e.Fields["stream_options"], _ = json.Marshal(opts)
 	}
 
-	changed := !maps.EqualFunc(orig, e.Fields, func(a, b json.RawMessage) bool {
-		return bytes.Equal(a, b)
-	})
+	changed := !rawMapsEqual(orig, e.Fields)
 	if !changed {
 		return e.Raw, nil
 	}

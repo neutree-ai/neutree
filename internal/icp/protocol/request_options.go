@@ -41,9 +41,9 @@ func checkCrossOption(key string, raw json.RawMessage) error {
 	case "context_management", "container", "mcp_servers":
 		return requireEmptyOption(key, raw)
 	case "n":
-		return checkNOption(raw)
+		return checkIntOption(key, raw, 1)
 	case "top_logprobs":
-		return checkTopLogprobsOption(raw)
+		return checkIntOption(key, raw, 0)
 	case "logprobs":
 		var b bool
 		if err := json.Unmarshal(raw, &b); err != nil {
@@ -88,27 +88,14 @@ func checkIncludeOption(raw json.RawMessage) error {
 	return nil
 }
 
-func checkNOption(raw json.RawMessage) error {
+func checkIntOption(key string, raw json.RawMessage, want int) error {
 	var n int
 	if err := json.Unmarshal(raw, &n); err != nil {
 		return err
 	}
 
-	if n != 1 {
-		return &UnsupportedError{"n"}
-	}
-
-	return nil
-}
-
-func checkTopLogprobsOption(raw json.RawMessage) error {
-	var n int
-	if err := json.Unmarshal(raw, &n); err != nil {
-		return err
-	}
-
-	if n != 0 {
-		return &UnsupportedError{"top_logprobs"}
+	if n != want {
+		return &UnsupportedError{key}
 	}
 
 	return nil

@@ -189,9 +189,7 @@ func applyOpenAIFormat(wire ID, fields, defaults map[string]json.RawMessage, for
 		return err
 	}
 
-	if !maps.EqualFunc(before, text, func(a, b json.RawMessage) bool {
-		return bytes.Equal(a, b)
-	}) {
+	if !rawMapsEqual(before, text) {
 		fields[blockText], _ = json.Marshal(text)
 	}
 

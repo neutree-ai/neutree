@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -51,29 +52,23 @@ func toolOutput(wire ID, b Block) any {
 	if b.IsError && wire != AnthropicMessages {
 		parts = append([]Block{{Kind: blockText, Text: toolErrorPrefix}}, parts...)
 	}
-	var text strings.Builder
-	var out []wireObject
-	hasImage := false
 
-	for _, p := range parts {
-		if p.Kind == blockImage {
-			hasImage = true
-
-			if wire == OpenAIChat {
-				// The following user message carries these images on Chat.
-				continue
-			}
+	hasImage := slices.ContainsFunc(parts, func(p Block) bool { return p.Kind == blockImage })
+	if hasImage && wire != OpenAIChat {
+		out := make([]wireObject, 0, len(parts))
+		for _, p := range parts {
+			out = append(out, mediaPart(wire, p, roleUser))
 		}
 
-		out = append(out, mediaPart(wire, p, roleUser))
+		return out
+	}
 
+	var text strings.Builder
+
+	for _, p := range parts {
 		if p.Kind != blockImage {
 			text.WriteString(p.Text)
 		}
-	}
-
-	if hasImage && wire != OpenAIChat {
-		return out
 	}
 
 	return text.String()
