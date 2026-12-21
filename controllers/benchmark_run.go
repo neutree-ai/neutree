@@ -18,8 +18,12 @@ import (
 const (
 	benchmarkURLEnv = "CONTROL_PLANE_BENCHMARK_URL"
 
-	benchmarkJobCPU    = "2"
-	benchmarkJobMemory = "4"
+	// The load generator needs more CPU for a high concurrency; without it, its
+	// own delay shows up in the latencies.
+	benchmarkJobCPU             = "2"
+	benchmarkJobHighCPU         = "4"
+	benchmarkHighCPUConcurrency = 128 // the highest one that 2 CPUs serve
+	benchmarkJobMemory          = "4"
 
 	// The job timeout only stops a stuck tool, so it leaves room around the
 	// level timeouts: to end a level, and to prepare.
@@ -109,7 +113,7 @@ func (c *BenchmarkController) start(benchmark *v1.Benchmark, status *v1.Benchmar
 }
 
 func (c *BenchmarkController) job(benchmark *v1.Benchmark, cluster, image string) *v1.Job {
-	cpu, memory, timeout := benchmarkJobCPU, benchmarkJobMemory, benchmarkJobTimeoutSeconds(benchmark.Spec)
+	cpu, memory, timeout := benchmarkJobCPUs(benchmark.Spec), benchmarkJobMemory, benchmarkJobTimeoutSeconds(benchmark.Spec)
 	owned := benchmarkJob(benchmark)
 
 	return &v1.Job{
@@ -387,6 +391,16 @@ func benchmarkJob(benchmark *v1.Benchmark) ownedJob {
 		urlPath: fmt.Sprintf("/api/v1/benchmarks/%s/%s",
 			url.PathEscape(benchmark.Metadata.Workspace), url.PathEscape(benchmark.Metadata.Name)),
 	}
+}
+
+func benchmarkJobCPUs(spec *v1.BenchmarkSpec) string {
+	for _, level := range spec.Levels {
+		if level.Concurrency > benchmarkHighCPUConcurrency {
+			return benchmarkJobHighCPU
+		}
+	}
+
+	return benchmarkJobCPU
 }
 
 func benchmarkJobTimeoutSeconds(spec *v1.BenchmarkSpec) int {

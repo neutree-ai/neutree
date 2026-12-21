@@ -304,6 +304,13 @@ func TestBenchmarkControllerStart(t *testing.T) {
 	}, w.identity)
 }
 
+func TestBenchmarkJobCPUs(t *testing.T) {
+	for concurrency, want := range map[int]string{1: "2", 128: "2", 129: "4", 500: "4"} {
+		spec := &v1.BenchmarkSpec{Levels: []v1.BenchmarkLevel{{Concurrency: 1}, {Concurrency: concurrency}}}
+		assert.Equal(t, want, benchmarkJobCPUs(spec), concurrency)
+	}
+}
+
 func TestBenchmarkControllerStartProblems(t *testing.T) {
 	deleted := &v1.Metadata{Name: "x", Workspace: "default", DeletionTimestamp: "2026-12-22T00:00:00Z"}
 
