@@ -29,6 +29,8 @@ type Dependencies struct {
 	HTTPClient      util.HTTPClient
 	K8sClient       util.K8sClient
 	AITraceStoreURL string
+	// JwtSecret is the key that job tokens are derived from.
+	JwtSecret string
 }
 
 // LogSourcesResponse represents the response for log sources discovery
