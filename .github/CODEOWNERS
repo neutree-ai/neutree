@@ -118,7 +118,7 @@
 /docs/job-artifacts.md @Yuyz0112 @Levi080513
 /db/dbtest/job_*test.go @Yuyz0112 @Levi080513
 
-# dataset: Datasets: built-in and access log request sets, their build jobs and preview
+# dataset: Datasets: built-in and access log request sets, their build jobs and preview, and the llm-bench tool
 /api/v1/dataset_types*.go @Yuyz0112
 /controllers/dataset_*.go @Yuyz0112
 /controllers/workspace_dataset*.go @Yuyz0112
@@ -127,6 +127,7 @@
 /internal/routes/logs/dataset_*.go @Yuyz0112
 /internal/routes/proxies/dataset_*.go @Yuyz0112
 /db/dbtest/dataset_test.go @Yuyz0112
+/tools/llm-bench/ @Yuyz0112
 
 # model: Models and artifacts: model registry, catalog, recipe, alias, inbox, downloader
 /api/v1/model_*.go @Yuyz0112
