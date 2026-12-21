@@ -923,3 +923,78 @@ func TestEndpointModelNameAndVersionOptional(t *testing.T) {
 		}
 	})
 }
+
+func TestJobMetadataValidation(t *testing.T) {
+	db := GetTestDB(t)
+	ctx := context.Background()
+
+	insert := func(name, workspace string) error {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("failed to begin transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO api.jobs (api_version, kind, spec, metadata)
+			VALUES ('v1', 'Job',
+				ROW('c1', 'busybox', ARRAY['true'], NULL, NULL, NULL, FALSE)::api.job_spec,
+				ROW(NULLIF($1, ''), NULL, NULLIF($2, ''), NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '{}'::json, '{}'::json)::api.metadata)
+		`, name, workspace)
+
+		return err
+	}
+
+	cases := []struct {
+		name      string
+		jobName   string
+		workspace string
+		wantCode  string
+	}{
+		{"valid", "job-valid", "test-workspace", ""},
+		{"name missing", "", "test-workspace", "10001"},
+		{"workspace missing", "job-no-ws", "", "10002"},
+		{"name has uppercase", "Job-Upper", "test-workspace", "10003"},
+		{"workspace has uppercase", "job-bad-ws", "Test-Workspace", "10005"},
+		{"name too long", strings.Repeat("a", 64), "test-workspace", "10004"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := insert(tc.jobName, tc.workspace)
+
+			if tc.wantCode == "" {
+				if err != nil {
+					t.Fatalf("expected success, got %v", err)
+				}
+
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), tc.wantCode) {
+				t.Fatalf("expected error code %s, got %v", tc.wantCode, err)
+			}
+		})
+	}
+
+	t.Run("name is unique within a workspace only", func(t *testing.T) {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("failed to begin transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		createJob(t, tx, "job-unique", "job-uniq-a")
+		createJob(t, tx, "job-unique", "job-uniq-b")
+
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO api.jobs (api_version, kind, spec, metadata)
+			VALUES ('v1', 'Job',
+				ROW('c1', 'busybox', ARRAY['true'], NULL, NULL, NULL, FALSE)::api.job_spec,
+				ROW('job-unique', NULL, 'job-uniq-a', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '{}'::json, '{}'::json)::api.metadata)
+		`)
+		if err == nil || !strings.Contains(err.Error(), "jobs_name_workspace_unique_idx") {
+			t.Fatalf("expected unique violation, got %v", err)
+		}
+	})
+}

@@ -31,6 +31,29 @@ func createImageRegistry(t *testing.T, tx *sql.Tx, name, workspace string) int {
 	return registryID
 }
 
+// createJob inserts a job with a complete spec and returns its ID.
+func createJob(t *testing.T, tx *sql.Tx, name, workspace string) int {
+	t.Helper()
+
+	var jobID int
+
+	err := tx.QueryRowContext(context.Background(), `
+		INSERT INTO api.jobs (api_version, kind, spec, metadata)
+		VALUES (
+			'v1',
+			'Job',
+			ROW('c1', 'busybox', ARRAY['sh', '-c', 'echo hi'], '{"A": "1"}'::jsonb, NULL, 60, FALSE)::api.job_spec,
+			ROW($1, NULL, $2, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '{}'::json, '{}'::json)::api.metadata
+		)
+		RETURNING id
+	`, name, workspace).Scan(&jobID)
+	if err != nil {
+		t.Fatalf("failed to create job: %v", err)
+	}
+
+	return jobID
+}
+
 // createUserWithPermissions creates a user with specified permissions and returns user ID
 func createUserWithPermissions(t *testing.T, tx *sql.Tx, username, email string, permissions []string) string {
 	t.Helper()
@@ -410,4 +433,80 @@ func TestSoftDelete_AlreadyDeleted(t *testing.T) {
 		t.Fatalf("updating already deleted resource should succeed: %v", err)
 	}
 	t.Logf("updating already deleted resource succeeded (idempotent)")
+}
+
+func TestJobSoftDelete_RequiresDeletePermission(t *testing.T) {
+	adminDB := GetTestDB(t)
+	ctx := context.Background()
+
+	tx, err := adminDB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("failed to begin transaction: %v", err)
+	}
+
+	jobID := createJob(t, tx, "job-soft-delete", "job-ws-a")
+	updater := createUserWithPermissions(t, tx, "job-updater", "job-updater@example.com",
+		[]string{"job:read", "job:update"})
+	deleter := createUserWithPermissions(t, tx, "job-deleter", "job-deleter@example.com",
+		[]string{"job:read", "job:delete"})
+
+	if err = tx.Commit(); err != nil {
+		t.Fatalf("failed to commit: %v", err)
+	}
+
+	softDelete := `UPDATE api.jobs SET metadata.deletion_timestamp = now() WHERE id = $1`
+
+	// job:update alone cannot soft delete.
+	if err = executeAsUser(t, adminDB, updater, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, softDelete, jobID)
+		return err
+	}); err == nil {
+		t.Fatal("job:update must not allow soft delete")
+	}
+
+	if err = executeAsUser(t, adminDB, deleter, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, softDelete, jobID)
+		if err != nil {
+			return err
+		}
+
+		if rows, _ := result.RowsAffected(); rows != 1 {
+			t.Fatalf("expected 1 row affected, got %d", rows)
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("job:delete should soft delete: %v", err)
+	}
+}
+
+func TestJobSoftDelete_CannotModifySpec(t *testing.T) {
+	adminDB := GetTestDB(t)
+	ctx := context.Background()
+
+	tx, err := adminDB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("failed to begin transaction: %v", err)
+	}
+
+	jobID := createJob(t, tx, "job-soft-delete-spec", "job-ws-a")
+	deleter := createUserWithPermissions(t, tx, "job-deleter-spec", "job-deleter-spec@example.com",
+		[]string{"job:read", "job:delete"})
+
+	if err = tx.Commit(); err != nil {
+		t.Fatalf("failed to commit: %v", err)
+	}
+
+	err = executeAsUser(t, adminDB, deleter, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE api.jobs
+			SET metadata.deletion_timestamp = now(), spec.cancel = TRUE
+			WHERE id = $1
+		`, jobID)
+
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "Cannot modify spec during soft delete") {
+		t.Fatalf("expected the soft delete trigger to refuse a spec change, got: %v", err)
+	}
 }
