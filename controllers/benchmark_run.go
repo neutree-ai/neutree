@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/auth"
@@ -27,6 +28,9 @@ const (
 
 	// The gateway drops the key on its own after the job timeout and this.
 	benchmarkKeyMargin = time.Hour
+
+	// How long a cancelled or deleted benchmark waits for its job to stop.
+	benchmarkStopTimeout = time.Minute
 )
 
 // Exit codes of llm-bench run that have their own reason.
@@ -224,11 +228,23 @@ func (c *BenchmarkController) end(benchmark *v1.Benchmark, status *v1.BenchmarkS
 	return c.updateStatus(benchmark, status)
 }
 
-// stop ends a benchmark that the user cancelled or deleted. It does not wait
-// for the job: without the identity the gateway refuses its requests.
+// stop ends a benchmark that the user cancelled or deleted. The job stops
+// before the identity goes: the gateway logs requests without a valid identity
+// as failed calls of the endpoint.
 func (c *BenchmarkController) stop(benchmark *v1.Benchmark, status *v1.BenchmarkStatus, phase v1.BenchmarkPhase) error {
+	stopped, err := c.stopJob(benchmark, status.JobID)
+	if err != nil {
+		return c.reportTransient(benchmark, status, err)
+	}
+
 	if _, err := c.readResult(benchmark, status); err != nil {
 		return c.reportTransient(benchmark, status, err)
+	}
+
+	if !stopped {
+		status.ErrorMessage = ""
+
+		return c.updateStatus(benchmark, status)
 	}
 
 	if err := c.gw.DeleteBenchmarkIdentity(benchmark.ID); err != nil {
@@ -248,7 +264,49 @@ func (c *BenchmarkController) stop(benchmark *v1.Benchmark, status *v1.Benchmark
 		closeLevels(status)
 	}
 
-	return c.updateStatus(benchmark, status)
+	if err := c.updateStatus(benchmark, status); err != nil {
+		return err
+	}
+
+	c.stopping.Delete(benchmark.ID)
+
+	return nil
+}
+
+// stopJob cancels the job and reports whether it has stopped. After
+// benchmarkStopTimeout, for example when the cluster is unreachable, the answer
+// is yes. The wait starts again when neutree-core restarts.
+func (c *BenchmarkController) stopJob(benchmark *v1.Benchmark, jobID int) (bool, error) {
+	if jobID == 0 { // no identity exists before the job ID is stored
+		return true, nil
+	}
+
+	if err := c.cancelJob(jobID); err != nil {
+		return false, err
+	}
+
+	job, err := c.storage.GetJob(strconv.Itoa(jobID))
+	if errors.Is(err, storage.ErrResourceNotFound) {
+		return true, nil
+	}
+
+	if err != nil {
+		return false, errors.Wrap(err, "failed to get the benchmark job")
+	}
+
+	// The job controller writes these phases only after the runtime stopped.
+	if job.Status != nil && (job.Status.Phase.IsTerminal() || job.Status.Phase == v1.JobPhaseDELETED) {
+		return true, nil
+	}
+
+	since, _ := c.stopping.LoadOrStore(benchmark.ID, c.now())
+	if start, _ := since.(time.Time); c.now().Sub(start) < benchmarkStopTimeout {
+		return false, nil
+	}
+
+	klog.Warningf("Benchmark %s: its job did not stop within %s", benchmark.Metadata.WorkspaceName(), benchmarkStopTimeout)
+
+	return true, nil
 }
 
 // cleanUp removes the job of a successful benchmark. job_id is kept until

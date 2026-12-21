@@ -485,6 +485,14 @@ func TestBenchmarkFlowCancel(t *testing.T) {
 	code, _ := f.asJob(http.MethodGet, f.job().Spec.Env["CONTROL_PLANE_BENCHMARK_URL"]+"/run", "")
 	assert.Equal(t, http.StatusForbidden, code)
 
+	// The identity stays until the job has stopped.
+	require.NoError(t, f.sync())
+	assert.Equal(t, v1.BenchmarkPhaseRUNNING, f.get().Status.Phase)
+	assert.True(t, f.job().Spec.Cancel)
+	assert.Empty(t, f.job().GetDeletionTimestamp())
+	f.requireKey(true)
+
+	f.jobStatus(&v1.JobStatus{Phase: v1.JobPhaseCANCELLED})
 	require.NoError(t, f.sync())
 	status := f.requireEnd(v1.BenchmarkPhaseCANCELLED, v1.BenchmarkReasonCancelled, v1.BenchmarkLevelCOMPLETED, v1.BenchmarkLevelINCOMPLETE)
 	assert.Equal(t, 20, status.Levels[0].Succeeded)
@@ -533,6 +541,15 @@ func TestBenchmarkFlowDelete(t *testing.T) {
 	f := newBenchmarkFlow(t)
 	f.start()
 	f.remove()
+
+	// The identity stays until the job has stopped.
+	require.NoError(t, f.sync())
+	assert.Equal(t, v1.BenchmarkPhaseRUNNING, f.get().Status.Phase)
+	assert.True(t, f.job().Spec.Cancel)
+	assert.Empty(t, f.job().GetDeletionTimestamp())
+	f.requireKey(true)
+
+	f.jobStatus(&v1.JobStatus{Phase: v1.JobPhaseCANCELLED})
 	require.NoError(t, f.sync())
 	assert.Equal(t, v1.BenchmarkPhaseDELETED, f.get().Status.Phase)
 	f.requireKey(false)

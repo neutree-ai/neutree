@@ -41,6 +41,9 @@ type benchmarkWorld struct {
 	events   []string
 	// fail makes the named event fail.
 	fail map[string]error
+	// now is the clock of the controller, which survives between syncs.
+	now        time.Time
+	controller *BenchmarkController
 	// written is every status and job the controller stored.
 	written bytes.Buffer
 }
@@ -210,14 +213,19 @@ func newBenchmarkWorld(t *testing.T) *benchmarkWorld {
 func (w *benchmarkWorld) sync() error {
 	w.t.Helper()
 
-	c, err := NewBenchmarkController(&BenchmarkControllerOption{
-		Storage: w, Gw: benchmarkGateway{benchmarkWorld: w}, JwtSecret: "secret", APIExternalURL: "http://api.example.com/",
-	})
-	require.NoError(w.t, err)
+	if w.controller == nil {
+		c, err := NewBenchmarkController(&BenchmarkControllerOption{
+			Storage: w, Gw: benchmarkGateway{benchmarkWorld: w}, JwtSecret: "secret", APIExternalURL: "http://api.example.com/",
+		})
+		require.NoError(w.t, err)
+
+		c.now = func() time.Time { return w.now }
+		w.controller = c
+	}
 
 	w.events = nil
 
-	return c.Reconcile(w.benchmark)
+	return w.controller.Reconcile(w.benchmark)
 }
 
 // running is a world whose benchmark has started.
@@ -545,8 +553,20 @@ func TestBenchmarkControllerCancelAndDelete(t *testing.T) {
 
 	t.Run("cancel a running one", func(t *testing.T) {
 		w := runningBenchmarkWorld(t)
-		w.result = benchmarkResult("completed", "running")
+		w.job.Status = &v1.JobStatus{Phase: v1.JobPhaseRUNNING}
+		w.result = benchmarkResult("running", "waiting")
 		cancel(w)
+		require.NoError(t, w.sync())
+		assert.Equal(t, []string{"cancel job", "write Running"}, w.events)
+		assert.Equal(t, "c1", w.job.Spec.Cluster, "spec is sent as a whole")
+		assert.NotNil(t, w.identity, "requests without an identity end up in the access log")
+
+		require.NoError(t, w.sync())
+		assert.Empty(t, w.events)
+
+		// The tool uploads the last result while it stops.
+		w.result = benchmarkResult("completed", "running")
+		w.jobEnds(v1.JobPhaseCANCELLED, 0, "")
 		require.NoError(t, w.sync())
 		assert.Equal(t, []string{"delete identity", "delete job", "write Cancelled"}, w.events)
 
@@ -560,6 +580,10 @@ func TestBenchmarkControllerCancelAndDelete(t *testing.T) {
 	t.Run("delete a running one", func(t *testing.T) {
 		w := runningBenchmarkWorld(t)
 		remove(w)
+		require.NoError(t, w.sync())
+		assert.Equal(t, []string{"cancel job"}, w.events)
+
+		w.jobEnds(v1.JobPhaseCANCELLED, 0, "")
 		w.fail["delete identity"] = errors.New("the gateway does not answer")
 		require.Error(t, w.sync())
 		assert.NotNil(t, w.benchmark, "the row must stay while the key is alive")
@@ -570,6 +594,65 @@ func TestBenchmarkControllerCancelAndDelete(t *testing.T) {
 		require.NoError(t, w.sync())
 		assert.Equal(t, []string{"remove row"}, w.events)
 	})
+
+	for name, change := range map[string]func(w *benchmarkWorld){
+		"removed": func(w *benchmarkWorld) { w.job = nil },
+		"deleted": func(w *benchmarkWorld) {
+			w.job.Metadata.DeletionTimestamp = "2026-12-22T00:00:00Z"
+			w.job.Status = &v1.JobStatus{Phase: v1.JobPhaseDELETED}
+		},
+	} {
+		t.Run("cancel after the job was "+name, func(t *testing.T) {
+			w := runningBenchmarkWorld(t)
+			change(w)
+			cancel(w)
+			require.NoError(t, w.sync())
+			assert.Equal(t, []string{"delete identity", "write Cancelled"}, w.events)
+		})
+	}
+
+	t.Run("cancel while somebody deletes the job", func(t *testing.T) {
+		w := runningBenchmarkWorld(t)
+		w.job.Metadata.DeletionTimestamp = "2026-12-22T00:00:00Z"
+		w.job.Status = &v1.JobStatus{Phase: v1.JobPhaseRUNNING}
+		cancel(w)
+		require.NoError(t, w.sync())
+		assert.NotNil(t, w.identity)
+	})
+
+	for name, stop := range map[string]func(*benchmarkWorld){"Cancelled": cancel, "Deleted": remove} {
+		t.Run(name+" although the job does not stop", func(t *testing.T) {
+			w := runningBenchmarkWorld(t)
+			w.job.Status = &v1.JobStatus{Phase: v1.JobPhaseRUNNING}
+			stop(w)
+			require.NoError(t, w.sync())
+
+			w.now = w.now.Add(59 * time.Second)
+			require.NoError(t, w.sync())
+			assert.Empty(t, w.events)
+
+			// A failed write does not start the wait again.
+			w.now = w.now.Add(time.Second)
+			w.fail["write "+name] = errors.New("crash")
+			require.Error(t, w.sync())
+			delete(w.fail, "write "+name)
+			require.NoError(t, w.sync())
+			assert.Equal(t, []string{"delete identity", "write " + name}, w.events)
+			assert.Nil(t, w.identity)
+		})
+
+		t.Run(name+" across a restart", func(t *testing.T) {
+			w := runningBenchmarkWorld(t)
+			stop(w)
+			require.NoError(t, w.sync())
+			w.controller = nil
+			require.NoError(t, w.sync())
+			assert.NotNil(t, w.identity)
+			w.jobEnds(v1.JobPhaseCANCELLED, 0, "")
+			require.NoError(t, w.sync())
+			assert.Equal(t, []string{"delete identity", "delete job", "write " + name}, w.events)
+		})
+	}
 
 	t.Run("delete a failed one with its job", func(t *testing.T) {
 		w := runningBenchmarkWorld(t)
