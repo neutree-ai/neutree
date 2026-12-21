@@ -14,6 +14,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/routes/billing"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
+	"github.com/neutree-ai/neutree/internal/routes/datasets"
 	"github.com/neutree-ai/neutree/internal/routes/images"
 	"github.com/neutree-ai/neutree/internal/routes/jobs"
 	"github.com/neutree-ai/neutree/internal/routes/locales"
@@ -51,6 +52,7 @@ func NewBuilder() *Builder {
 		"endpoint-logs":   LogsRouteFactory(logs.RegisterEndpointLogsRoutes),
 		"job-logs":        LogsRouteFactory(logs.RegisterJobLogsRoutes),
 		"job-artifacts":   JobsRouteFactory(jobs.RegisterJobArtifactRoutes),
+		"dataset-preview": DatasetsRouteFactory(datasets.RegisterDatasetPreviewRoutes),
 		"ai-traces":       LogsRouteFactory(logs.RegisterAITraceRoutes),
 		"billing":         BillingRouteFactory(billing.RegisterBillingRoutes),
 		"system":          SystemRouteFactory(system.RegisterSystemRoutes),
@@ -133,6 +135,7 @@ func NewBuilder() *Builder {
 		"endpoint-logs":            {"auth"},
 		"job-logs":                 {"auth"},
 		"job-artifacts":            {"auth"},
+		"dataset-preview":          {"auth"},
 		"accelerator-observations": {"auth"},
 		"ai-traces":                {"auth"},
 		"billing":                  {"auth"},

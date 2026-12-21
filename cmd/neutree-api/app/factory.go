@@ -15,6 +15,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/routes/billing"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
+	"github.com/neutree-ai/neutree/internal/routes/datasets"
 	"github.com/neutree-ai/neutree/internal/routes/grafana"
 	"github.com/neutree-ai/neutree/internal/routes/images"
 	"github.com/neutree-ai/neutree/internal/routes/jobs"
@@ -209,6 +210,16 @@ func JobsRouteFactory(register JobsRegisterFunc) RouteFactory {
 			Storage:   deps.Config.Storage,
 			JwtSecret: deps.Config.AuthConfig.JwtSecret,
 		})
+
+		return nil
+	}
+}
+
+type DatasetsRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *datasets.Dependencies)
+
+func DatasetsRouteFactory(register DatasetsRegisterFunc) RouteFactory {
+	return func(deps *RouteOptions) error {
+		register(deps.Group, deps.Middlewares, &datasets.Dependencies{Storage: deps.Config.Storage})
 
 		return nil
 	}
