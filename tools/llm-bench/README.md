@@ -1,9 +1,11 @@
 # llm-bench
 
-The tool image of Neutree for LLM benchmarks. It builds datasets: files with the requests to send to a model.
+The tool image of Neutree for LLM benchmarks. It builds datasets, files with the requests to send to a model, and
+benchmarks endpoints with them. It talks to the control plane only through HTTP.
 
 | Command | Use |
 |---|---|
+| `llm-bench run` | Runs in a job. Benchmarks an endpoint at several concurrencies. |
 | `llm-bench dataset extract` | Runs in a job. Builds a dataset from the access log of an endpoint. |
 | `llm-bench dataset build-builtin` | Development only. Builds the datasets that ship with the control plane. |
 
@@ -60,6 +62,48 @@ readable shares nothing and is counted in `prefix_unknown_requests`.
 Requests with a `User-Agent` that starts with `llm-bench/` are skipped. That prefix is reserved for the benchmarks of the
 platform.
 
+## run
+
+| Variable | Value |
+|---|---|
+| `CONTROL_PLANE_BENCHMARK_URL` | Address of the benchmark. The tool reads `<url>/run` (parameters and key) and `<url>/content` (dataset). |
+| `CONTROL_PLANE_ARTIFACT_URL`, `CONTROL_PLANE_ARTIFACT_TOKEN` | Set by the job platform. The token is also used to read the parameters. |
+
+1. Read the parameters and the dataset.
+2. Wait until the gateway accepts the key: 10 successful requests in a row to `/v1/models`, then one chat request.
+3. Skip the dataset rows that are longer than `max_model_len` of the model.
+4. Run one [AIPerf](https://github.com/ai-dynamo/aiperf) process per level, from the first dataset row each time.
+
+Every request starts with a random marker line, `[<12 hex digits>]`. It is the same for all requests of one pass over the
+dataset, so the dataset keeps its shared prefixes. It is different for each level and each pass, so no request hits the
+cache of an earlier one.
+
+The artifact `result.json` is a JSON array with one object per level: progress and result in one. It is uploaded every 5
+seconds when it has changed, and at the end of each level. `metrics()` in [load.py](llm_bench/load.py) defines the
+metrics. All of them use successful requests only; percentiles use linear interpolation.
+
+| `state` | Meaning |
+|---|---|
+| `waiting`, `running` | Not finished. They are also the last state when the run stops early. |
+| `completed` | Every request has an answer, and at least one succeeded |
+| `timed_out` | The level reached its timeout. Requests in flight at that time are not counted. |
+| `failed` | Every request failed |
+
+A level without a successful request is the last one that runs.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | At least one level has a successful request |
+| 10 | No request fits in the context length of the model |
+| 11 | The endpoint cannot be reached with the key |
+| 12 | No request succeeded |
+| 13 | The dataset is gone |
+| 143 | Stopped by SIGTERM, after one attempt to upload the last result |
+| other | Any other failure |
+
+The key is never in the arguments of a process, in the log or in an upload. The files of AIPerf contain the requests and
+are deleted after each level.
+
 ## Builtin datasets
 
 ```sh
@@ -112,15 +156,30 @@ docker build --platform linux/amd64 -t llm-bench:dev .
 
 The build downloads ShareGPT and the tokenizer, checks their sha256, and puts about 9 MB of selected text into the
 image. The builtin datasets use other conversations. A large dataset repeats text, but two requests never start with the
-same text unless they share a prefix in the source. At run time the image needs only the control plane.
+same text unless they share a prefix in the source. At run time the image needs only the control plane and the
+endpoint under test.
 
 The base image is the one that the cluster nodes run, because a Ray job needs the Ray and Python versions of the cluster.
 Set `--build-arg BASE_IMAGE=` for another version, and `--build-arg HF_ENDPOINT=` for a Hugging Face mirror. See
 [NOTICE](NOTICE) for sources and licenses.
+
+AIPerf has its own venv with pinned packages. To change its version:
+
+```sh
+echo 'aiperf==<version>' | uv pip compile --python-version 3.12 --python-platform x86_64-manylinux_2_28 \
+  --no-header --no-annotate - -o aiperf-requirements.txt
+```
 
 ## Development
 
 ```sh
 uv venv -p 3.12 && uv pip install -e '.[dev]'
 .venv/bin/pytest && .venv/bin/ruff check . && .venv/bin/ruff format --check .
+```
+
+The tests of `run` use a stand-in for AIPerf. After a change of the AIPerf version, run them with the real one too:
+
+```sh
+LLM_BENCH_TEST_AIPERF_PYTHON=<venv with AIPerf>/bin/python LLM_BENCH_DATA_DIR=<directory with tokenizer.json> \
+  .venv/bin/pytest tests/test_run.py
 ```
