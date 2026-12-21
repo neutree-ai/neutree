@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -114,6 +115,33 @@ func TestRun(t *testing.T) {
 	store = storagemocks.NewMockStorage(t)
 	withEndpoint(store, "")
 	assert.Equal(t, http.StatusConflict, get(t, store, runningBenchmark(), "run", jobToken(t, testSecret, testJobID, "ws1", time.Hour)).Code)
+}
+
+func TestRunMaxModelLen(t *testing.T) {
+	for args, want := range map[string]any{
+		`{"max_model_len":8192}`:   8192.0,
+		`{"max_model_len":0}`:      nil,
+		`{"max_model_len":1.5}`:    nil,
+		`{"max_model_len":"8192"}`: nil,
+		`{"max-model-len":8192}`:   nil,
+		`{"dtype":"auto"}`:         nil,
+		`null`:                     nil,
+	} {
+		t.Run(args, func(t *testing.T) {
+			store := storagemocks.NewMockStorage(t)
+			withEndpoint(store, "http://gateway/workspace/ws1/endpoint/qwen")
+
+			benchmark := runningBenchmark()
+			require.NoError(t, json.Unmarshal([]byte(args), &benchmark.Status.Target.EngineArgs))
+
+			w := get(t, store, benchmark, "run", jobToken(t, testSecret, testJobID, "ws1", time.Hour))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, want, body["max_model_len"])
+		})
+	}
 }
 
 func TestJobAuthorization(t *testing.T) {

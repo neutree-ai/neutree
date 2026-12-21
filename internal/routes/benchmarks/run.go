@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 
@@ -34,6 +35,9 @@ type RunParameters struct {
 	Levels              []v1.BenchmarkLevel `json:"levels"`
 	LevelTimeoutSeconds int                 `json:"level_timeout_seconds"`
 	ContentSHA256       string              `json:"content_sha256"`
+	// MaxModelLen is a fallback for endpoints whose /v1/models does not report
+	// it, such as those behind the router of a Kubernetes cluster.
+	MaxModelLen int `json:"max_model_len,omitempty"`
 }
 
 // RegisterBenchmarkJobRoutes registers the routes for the job of a benchmark
@@ -81,6 +85,7 @@ func handleRun(deps *Dependencies) gin.HandlerFunc {
 			Model:         benchmark.Status.Target.ServedModel,
 			Levels:        benchmark.Spec.Levels,
 			ContentSHA256: benchmark.Status.Dataset.ContentSHA256,
+			MaxModelLen:   configuredMaxModelLen(benchmark.Status.Target.EngineArgs),
 		}
 		if benchmark.Spec.LevelTimeoutSeconds != nil {
 			params.LevelTimeoutSeconds = *benchmark.Spec.LevelTimeoutSeconds
@@ -88,6 +93,19 @@ func handleRun(deps *Dependencies) gin.HandlerFunc {
 
 		c.JSON(http.StatusOK, params)
 	}
+}
+
+// configuredMaxModelLen returns 0 unless the engine args set max_model_len to a
+// positive integer.
+func configuredMaxModelLen(engineArgs any) int {
+	args, _ := engineArgs.(map[string]any)
+
+	length, ok := args["max_model_len"].(float64)
+	if !ok || length < 1 || length != math.Trunc(length) {
+		return 0
+	}
+
+	return int(length)
 }
 
 func handleContent(deps *Dependencies) gin.HandlerFunc {
