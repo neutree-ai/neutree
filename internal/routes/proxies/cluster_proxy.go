@@ -40,6 +40,19 @@ func validateClusterDeletion(s storage.Storage) middleware.DeletionValidatorFunc
 			}
 		}
 
+		jobs, err := countActiveJobs(s, clusterEndpointReferenceFilters(workspace, name))
+		if err != nil {
+			return fmt.Errorf("failed to count jobs: %w", err)
+		}
+
+		if jobs > 0 {
+			return &middleware.DeletionError{
+				Code:    "10133",
+				Message: fmt.Sprintf("cannot delete cluster '%s/%s'", workspace, name),
+				Hint:    fmt.Sprintf("%d unfinished job(s) still run on this cluster", jobs),
+			}
+		}
+
 		return nil
 	}
 }
