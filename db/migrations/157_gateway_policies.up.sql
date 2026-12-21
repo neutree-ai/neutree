@@ -28,11 +28,14 @@ GRANT USAGE ON SEQUENCE api.gateway_policies_id_seq TO service_role;
 -- The single revision cursor requires all writers (including PGDeltaWriter)
 -- to commit in allocation order. Hold the same lock through commit.
 CREATE FUNCTION api.upsert_gateway_policy(
-    p_scope_type TEXT, p_workspace TEXT, p_target_kind TEXT, p_target_name TEXT, p_scope_key TEXT, p_chain JSONB
+    p_scope_type TEXT, p_workspace TEXT, p_target_kind TEXT, p_target_name TEXT, p_scope_key TEXT,
+    p_chain JSONB, p_compiled_chain JSONB
 ) RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE
     saved api.gateway_policies;
     revision BIGINT;
+    latest_op TEXT;
+    latest_payload JSONB;
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtext('neutree_icp_delta'));
     INSERT INTO api.gateway_policies AS p (scope_type, workspace, target_kind, target_name, chain)
@@ -42,16 +45,48 @@ BEGIN
     WHERE p.chain IS DISTINCT FROM EXCLUDED.chain
     RETURNING * INTO saved;
 
-    IF FOUND THEN
-        INSERT INTO neutree_gateway.config_deltas (resource, key, op, payload)
-        VALUES ('policy', p_scope_key, 'upsert', saved.chain) RETURNING rev INTO revision;
-        PERFORM pg_notify('neutree_icp_delta', revision::text);
-    ELSE
+    IF NOT FOUND THEN
         SELECT * INTO STRICT saved FROM api.gateway_policies
         WHERE scope_type = p_scope_type AND workspace IS NOT DISTINCT FROM p_workspace
           AND target_kind IS NOT DISTINCT FROM p_target_kind AND target_name IS NOT DISTINCT FROM p_target_name;
     END IF;
+    SELECT op, payload INTO latest_op, latest_payload FROM neutree_gateway.config_deltas
+    WHERE resource = 'policy' AND key = p_scope_key ORDER BY rev DESC LIMIT 1;
+    IF latest_op IS DISTINCT FROM 'upsert' OR latest_payload IS DISTINCT FROM p_compiled_chain THEN
+        INSERT INTO neutree_gateway.config_deltas (resource, key, op, payload)
+        VALUES ('policy', p_scope_key, 'upsert', p_compiled_chain) RETURNING rev INTO revision;
+        PERFORM pg_notify('neutree_icp_delta', revision::text);
+    END IF;
     RETURN to_jsonb(saved);
+END;
+$$;
+
+CREATE FUNCTION api.reconcile_gateway_policy(
+    p_scope_type TEXT, p_workspace TEXT, p_target_kind TEXT, p_target_name TEXT, p_scope_key TEXT,
+    p_expected_chain JSONB, p_compiled_chain JSONB
+) RETURNS BOOLEAN LANGUAGE plpgsql AS $$
+DECLARE
+    revision BIGINT;
+    latest_op TEXT;
+    latest_payload JSONB;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('neutree_icp_delta'));
+    IF NOT EXISTS (
+        SELECT 1 FROM api.gateway_policies
+        WHERE scope_type = p_scope_type AND workspace IS NOT DISTINCT FROM p_workspace
+          AND target_kind IS NOT DISTINCT FROM p_target_kind AND target_name IS NOT DISTINCT FROM p_target_name
+          AND chain IS NOT DISTINCT FROM p_expected_chain
+    ) THEN
+        RETURN FALSE;
+    END IF;
+    SELECT op, payload INTO latest_op, latest_payload FROM neutree_gateway.config_deltas
+    WHERE resource = 'policy' AND key = p_scope_key ORDER BY rev DESC LIMIT 1;
+    IF latest_op IS DISTINCT FROM 'upsert' OR latest_payload IS DISTINCT FROM p_compiled_chain THEN
+        INSERT INTO neutree_gateway.config_deltas (resource, key, op, payload)
+        VALUES ('policy', p_scope_key, 'upsert', p_compiled_chain) RETURNING rev INTO revision;
+        PERFORM pg_notify('neutree_icp_delta', revision::text);
+    END IF;
+    RETURN TRUE;
 END;
 $$;
 
@@ -74,7 +109,9 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION api.upsert_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB) FROM PUBLIC, api_user;
+REVOKE ALL ON FUNCTION api.upsert_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) FROM PUBLIC, api_user;
+REVOKE ALL ON FUNCTION api.reconcile_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) FROM PUBLIC, api_user;
 REVOKE ALL ON FUNCTION api.delete_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, api_user;
-GRANT EXECUTE ON FUNCTION api.upsert_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB) TO service_role;
+GRANT EXECUTE ON FUNCTION api.upsert_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) TO service_role;
+GRANT EXECUTE ON FUNCTION api.reconcile_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) TO service_role;
 GRANT EXECUTE ON FUNCTION api.delete_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT) TO service_role;

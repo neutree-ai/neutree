@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -11,7 +12,6 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/internal/gatewaypolicy"
-	"github.com/neutree-ai/neutree/internal/icp/state"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/routes/proxies"
 	"github.com/neutree-ai/neutree/pkg/storage"
@@ -23,12 +23,13 @@ const (
 )
 
 type handler struct {
-	store      storage.Storage
-	storageURL string
+	store          storage.Storage
+	storageURL     string
+	builtinBaseURL string
 }
 
-func Register(group *gin.RouterGroup, middlewares []gin.HandlerFunc, store storage.Storage, storageURL string) {
-	h := handler{store: store, storageURL: storageURL}
+func Register(group *gin.RouterGroup, middlewares []gin.HandlerFunc, store storage.Storage, storageURL, builtinBaseURL string) {
+	h := handler{store: store, storageURL: storageURL, builtinBaseURL: builtinBaseURL}
 	routes := group.Group("/gateway_policies", middlewares...)
 	routes.GET("", h.list)
 	routes.GET("/effective", h.effective)
@@ -38,6 +39,26 @@ func Register(group *gin.RouterGroup, middlewares []gin.HandlerFunc, store stora
 
 func fail(c *gin.Context, status int, code, message string) {
 	c.AbortWithStatusJSON(status, gin.H{"code": code, "message": message})
+}
+
+func decodeJSON(c *gin.Context, target any) error {
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("unexpected trailing JSON")
+		}
+
+		return err
+	}
+
+	return nil
 }
 
 func storageError(c *gin.Context, err error) {
@@ -141,7 +162,7 @@ func (h handler) put(c *gin.Context) {
 		Chain apiChain[inputItem] `json:"chain"`
 	}
 
-	if err := c.ShouldBindJSON(&input); err != nil {
+	if err := decodeJSON(c, &input); err != nil {
 		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_INVALID_BODY", err.Error())
 		return
 	}
@@ -166,14 +187,16 @@ func (h handler) put(c *gin.Context) {
 		return
 	}
 
-	var previous state.PolicyChain
+	var previous apiChain[intentItem]
 
 	if len(existing) > 0 {
 		previous = existing[0].Chain
 	}
 
 	chain := mergeCredentials(input.Chain, previous)
-	if err := state.ValidatePolicyScope(input.Key(), chain); err != nil {
+	normalized, compiled, err := NormalizeAndCompile(h.builtinBaseURL, chain)
+
+	if err != nil {
 		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_INVALID_CHAIN", err.Error())
 		return
 	}
@@ -187,7 +210,8 @@ func (h handler) put(c *gin.Context) {
 	}
 
 	params := input.Params()
-	params["p_chain"] = chain
+	params["p_chain"] = normalized
+	params["p_compiled_chain"] = compiled
 
 	var saved GatewayPolicy
 	if err := h.store.CallDatabaseFunction("upsert_gateway_policy", params, &saved); err != nil {

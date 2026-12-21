@@ -28,7 +28,7 @@ import (
 type Middleware gin.HandlerFunc
 
 func registerGatewayPolicies(opts *RouteOptions) error {
-	gatewaypolicies.Register(opts.Group, opts.Middlewares, opts.Config.Storage, opts.Config.StorageAccessURL)
+	gatewaypolicies.Register(opts.Group, opts.Middlewares, opts.Config.Storage, opts.Config.StorageAccessURL, opts.Config.CalloutBuiltinBaseURL)
 
 	return nil
 }

@@ -33,7 +33,7 @@ func api(t *testing.T, upstream http.HandlerFunc) func(string, string, string, b
 		if c.GetHeader("Authorization") == "sk_test" {
 			c.Set("postgrest_token", "key-jwt")
 		}
-	}}, store, db.URL)
+	}}, store, db.URL, "http://neutree-callout:8090")
 	return func(method, path, body string, key bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, "/api/v1/gateway_policies"+path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer user-jwt")
@@ -182,7 +182,7 @@ func TestCredentialEdits(t *testing.T) {
 	for _, tc := range []struct {
 		name, url, fields, want string
 	}{
-		{"preserve by stage and ID", "http://review", `,"has_credential":true,"credential":""`, "request-key"},
+		{"preserve by stage and ID", "http://review", `,"credential":""`, "request-key"},
 		{"new URL", "http://other", "", ""},
 		{"clear", "http://review", `,"clear_credential":true`, ""},
 		{"rotate", "http://review", `,"credential":"replacement"`, "replacement"},
@@ -200,7 +200,7 @@ func TestCredentialEdits(t *testing.T) {
 						Chain map[string][]map[string]any `json:"p_chain"`
 					}
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&params))
-					expected := map[string]any{"id": "p", "url": tc.url}
+			expected := map[string]any{"id": "p", "url": tc.url, "fail_mode": "close"}
 					if tc.want != "" {
 						expected["credential"] = tc.want
 					}

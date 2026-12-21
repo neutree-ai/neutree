@@ -1,4 +1,5 @@
-DROP FUNCTION api.upsert_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB);
+DROP FUNCTION api.reconcile_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB);
+DROP FUNCTION api.upsert_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB);
 DROP FUNCTION api.delete_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT);
 DROP TABLE api.gateway_policies;
 DELETE FROM neutree_gateway.config_deltas WHERE resource = 'policy';

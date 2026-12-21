@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/gatewaypolicy"
-	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 type policyMetadata struct {
@@ -16,35 +15,20 @@ type policyMetadata struct {
 
 type GatewayPolicy struct {
 	policyMetadata
-	Chain state.PolicyChain `json:"chain"`
+	Chain apiChain[intentItem] `json:"chain"`
 }
+
+type inputItem = intentItem
 
 type policyResponse struct {
 	policyMetadata
 	Chain apiChain[outputItem] `json:"chain"`
 }
 
-type inputItem struct {
-	state.PolicyItem
-	ClearCredential bool `json:"clear_credential,omitempty"`
-}
-
-type outputItem struct {
-	state.PolicyItem
-	HasCredential bool `json:"has_credential,omitempty"`
-}
-
-type apiChain[T any] struct {
-	Ingress        []T `json:"ingress,omitempty"`
-	Request        []T `json:"request,omitempty"`
-	Response       []T `json:"response,omitempty"`
-	ResponseStream []T `json:"response_stream,omitempty"`
-}
-
-func conflictingCredentials(c apiChain[inputItem]) bool {
-	for _, items := range [][]inputItem{c.Ingress, c.Request, c.Response, c.ResponseStream} {
+func conflictingCredentials(c apiChain[intentItem]) bool {
+	for _, items := range [][]intentItem{c.Ingress, c.Request, c.Response, c.ResponseStream} {
 		for _, item := range items {
-			if item.ClearCredential && item.Credential != "" {
+			if item.Builtin == "" && item.ClearCredential && item.Credential != "" {
 				return true
 			}
 		}
@@ -53,58 +37,52 @@ func conflictingCredentials(c apiChain[inputItem]) bool {
 	return false
 }
 
-// Credentials follow an item across reorders, but never across stages or URLs.
-func mergeCredentials(next apiChain[inputItem], previous state.PolicyChain) state.PolicyChain {
-	merge := func(items []inputItem, old []state.PolicyItem) []state.PolicyItem {
-		out := make([]state.PolicyItem, len(items))
+// Credentials follow an external item across reorders, but never across stages or URLs.
+//
+//nolint:wsl
+func mergeCredentials(next apiChain[intentItem], previous apiChain[intentItem]) apiChain[intentItem] {
+	merge := func(items, old []intentItem) []intentItem {
+		out := make([]intentItem, len(items))
+		for index, item := range items {
+			out[index] = item
 
-		for i, item := range items {
-			out[i] = item.PolicyItem
-
-			if item.ClearCredential || item.Credential != "" {
+			if item.Builtin != "" || item.ClearCredential || item.Credential != "" {
+				out[index].ClearCredential = false
 				continue
 			}
-
 			for _, stored := range old {
-				if stored.ID == item.ID && stored.URL == item.URL {
-					out[i].Credential = stored.Credential
-
+				if stored.Builtin == "" && stored.ID == item.ID && stored.URL == item.URL {
+					out[index].Credential = stored.Credential
 					break
 				}
 			}
 		}
-
 		return out
 	}
-
-	return state.PolicyChain{
-		Ingress:        merge(next.Ingress, previous.Ingress),
-		Request:        merge(next.Request, previous.Request),
-		Response:       merge(next.Response, previous.Response),
-		ResponseStream: merge(next.ResponseStream, previous.ResponseStream),
+	return apiChain[intentItem]{
+		Ingress: merge(next.Ingress, previous.Ingress), Request: merge(next.Request, previous.Request),
+		Response: merge(next.Response, previous.Response), ResponseStream: merge(next.ResponseStream, previous.ResponseStream),
 	}
 }
 
+//nolint:wsl
 func redact(p GatewayPolicy) policyResponse {
-	mask := func(items []state.PolicyItem) []outputItem {
+	mask := func(items []intentItem) []outputItem {
 		out := make([]outputItem, len(items))
+		for index, item := range items {
+			out[index] = outputItem(item)
 
-		for i, item := range items {
-			out[i].HasCredential = item.Credential != ""
-			item.Credential = ""
-			out[i].PolicyItem = item
+			out[index].HasCredential = item.Builtin == "" && item.Credential != ""
+			out[index].Credential = ""
+			out[index].ClearCredential = false
 		}
-
 		return out
 	}
-
 	return policyResponse{
 		policyMetadata: p.policyMetadata,
 		Chain: apiChain[outputItem]{
-			Ingress:        mask(p.Chain.Ingress),
-			Request:        mask(p.Chain.Request),
-			Response:       mask(p.Chain.Response),
-			ResponseStream: mask(p.Chain.ResponseStream),
+			Ingress: mask(normalizeEmpty(p.Chain.Ingress)), Request: mask(normalizeEmpty(p.Chain.Request)),
+			Response: mask(normalizeEmpty(p.Chain.Response)), ResponseStream: mask(normalizeEmpty(p.Chain.ResponseStream)),
 		},
 	}
 }
