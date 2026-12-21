@@ -16,6 +16,12 @@ def _build_builtin(args: argparse.Namespace) -> None:
     build(args.source_dir, args.out)
 
 
+def _extract(args: argparse.Namespace) -> None:
+    from llm_bench.extract import extract_from_env
+
+    extract_from_env()
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="llm-bench")
     p.add_argument("--version", action="version", version=__version__)
@@ -23,6 +29,8 @@ def parser() -> argparse.ArgumentParser:
 
     dataset = commands.add_parser("dataset", help="build request datasets")
     dataset_commands = dataset.add_subparsers(required=True, metavar="COMMAND")
+    extract = dataset_commands.add_parser("extract", help="build a dataset from the access log (runs in a job)")
+    extract.set_defaults(run=_extract)
     builtin = dataset_commands.add_parser("build-builtin", help="build the builtin datasets (development only)")
     builtin.add_argument("--source-dir", default=".cache", help="downloaded source files (default: %(default)s)")
     builtin.add_argument("--out", default="out/builtin", help="output directory (default: %(default)s)")
