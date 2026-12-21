@@ -71,7 +71,8 @@ platform.
 
 1. Read the parameters and the dataset.
 2. Wait until the gateway accepts the key: 10 successful requests in a row to `/v1/models`, then one chat request.
-3. Skip the dataset rows that are longer than `max_model_len` of the model.
+3. Skip the dataset rows whose input and output, plus 128 tokens for the marker and the chat template, are longer than
+   `max_model_len` of the model.
 4. Run one [AIPerf](https://github.com/ai-dynamo/aiperf) process per level, from the first dataset row each time.
 
 Every request starts with a random marker line, `[<12 hex digits>]`. It is the same for all requests of one pass over the
