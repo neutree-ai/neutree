@@ -1,4 +1,4 @@
-"""Command line. Each command is a group so that other groups (such as `run`) can be added next to `dataset`."""
+"""Command line."""
 
 from __future__ import annotations
 
@@ -22,11 +22,19 @@ def _extract(args: argparse.Namespace) -> None:
     extract_from_env()
 
 
+def _run(args: argparse.Namespace) -> None:
+    from llm_bench.run import run_from_env
+
+    run_from_env()
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="llm-bench")
     p.add_argument("--version", action="version", version=__version__)
     commands = p.add_subparsers(required=True, metavar="COMMAND")
 
+    run = commands.add_parser("run", help="benchmark an endpoint (runs in a job)")
+    run.set_defaults(run=_run)
     dataset = commands.add_parser("dataset", help="build request datasets")
     dataset_commands = dataset.add_subparsers(required=True, metavar="COMMAND")
     extract = dataset_commands.add_parser("extract", help="build a dataset from the access log (runs in a job)")
