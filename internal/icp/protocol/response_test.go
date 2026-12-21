@@ -69,7 +69,7 @@ func TestResponseConversions(t *testing.T) {
 						text += b.Text
 					case "thinking":
 						think += b.Text
-						if b.Signature != "" {
+						if b.Opaque.Data != "" {
 							t.Fatal("foreign signature crossed protocol", b)
 						}
 					}

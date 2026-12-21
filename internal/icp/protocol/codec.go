@@ -11,6 +11,13 @@ type Block struct {
 	IsError              bool
 }
 
+type Delta struct {
+	Kind, Text, ID, Name string
+	Data                 json.RawMessage
+	Source               ID
+	Signature            string
+}
+
 type Image struct {
 	URL, MediaType, Data string
 }
@@ -75,7 +82,8 @@ type Event struct {
 	ID, Model, FinishReason string
 	Kind                    string
 	Index                   int
-	Block                   Block
+	Delta                   Delta
+	Err                     string
 	Usage                   *Usage
 	Raw                     []byte // Complete native SSE frame when no codec is selected.
 	GeneratedBytes          int
