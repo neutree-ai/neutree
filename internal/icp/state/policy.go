@@ -1,6 +1,8 @@
 package state
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -37,28 +39,29 @@ type PolicyChain struct {
 }
 
 type PolicyItem struct {
-	ID                  string   `json:"id"`
-	URL                 string   `json:"url"`
-	Credential          string   `json:"credential,omitempty"`
-	CredentialHeader    string   `json:"credential_header,omitempty"`
-	RequiredRevision    string   `json:"required_revision,omitempty"`
-	RequiresPrincipal   bool     `json:"requires_principal,omitempty"`
-	Input               string   `json:"input,omitempty"`
-	InspectBlocks       []string `json:"inspect_blocks,omitempty"`
-	FailMode            string   `json:"fail_mode,omitempty"`
-	TimeoutMS           int      `json:"timeout_ms,omitempty"`
-	MaxInflight         int      `json:"max_inflight,omitempty"`
-	MaxRequestBytes     int      `json:"max_request_bytes,omitempty"`
-	OnOversize          string   `json:"on_oversize,omitempty"`
-	ForwardHeaders      []string `json:"forward_headers,omitempty"`
-	WriteHeaders        []string `json:"write_headers,omitempty"`
-	AllowMutations      []string `json:"allow_mutations,omitempty"`
-	AllowedAuditTagKeys []string `json:"allowed_audit_tag_keys,omitempty"`
-	WindowBytes         int      `json:"window_bytes,omitempty"`
-	HoldbackBytes       int      `json:"holdback_bytes,omitempty"`
-	ContextTailBytes    int      `json:"context_tail_bytes,omitempty"`
-	WindowMaxWaitMS     int      `json:"window_max_wait_ms,omitempty"`
-	MaxBufferBytes      int      `json:"max_buffer_bytes,omitempty"`
+	ID                  string          `json:"id"`
+	URL                 string          `json:"url"`
+	Credential          string          `json:"credential,omitempty"`
+	CredentialHeader    string          `json:"credential_header,omitempty"`
+	RequiredRevision    string          `json:"required_revision,omitempty"`
+	RequiresPrincipal   bool            `json:"requires_principal,omitempty"`
+	Input               string          `json:"input,omitempty"`
+	InspectBlocks       []string        `json:"inspect_blocks,omitempty"`
+	FailMode            string          `json:"fail_mode,omitempty"`
+	TimeoutMS           int             `json:"timeout_ms,omitempty"`
+	MaxInflight         int             `json:"max_inflight,omitempty"`
+	MaxRequestBytes     int             `json:"max_request_bytes,omitempty"`
+	OnOversize          string          `json:"on_oversize,omitempty"`
+	ForwardHeaders      []string        `json:"forward_headers,omitempty"`
+	WriteHeaders        []string        `json:"write_headers,omitempty"`
+	AllowMutations      []string        `json:"allow_mutations,omitempty"`
+	AllowedAuditTagKeys []string        `json:"allowed_audit_tag_keys,omitempty"`
+	WindowBytes         int             `json:"window_bytes,omitempty"`
+	HoldbackBytes       int             `json:"holdback_bytes,omitempty"`
+	ContextTailBytes    int             `json:"context_tail_bytes,omitempty"`
+	WindowMaxWaitMS     int             `json:"window_max_wait_ms,omitempty"`
+	MaxBufferBytes      int             `json:"max_buffer_bytes,omitempty"`
+	Params              json.RawMessage `json:"params,omitempty"`
 }
 
 func ValidatePolicyScope(scope string, chain PolicyChain) error {
@@ -223,7 +226,28 @@ func (p PolicyItem) Validate() error {
 	return nil
 }
 
+func validateParams(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+
+	if len(raw) > 16<<10 {
+		return errors.New("policy params exceed 16 KiB")
+	}
+
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil || object == nil {
+		return errors.New("policy params must be a JSON object")
+	}
+
+	return nil
+}
+
 func (p PolicyItem) validateLimits() error {
+	if err := validateParams(p.Params); err != nil {
+		return err
+	}
+
 	if p.TimeoutMS < 0 || p.TimeoutMS > 10000 || p.MaxInflight < 0 || p.MaxInflight > 128 || p.MaxRequestBytes < 0 || p.MaxRequestBytes > 256<<10 {
 		return errors.New("policy limits out of range")
 	}
@@ -262,6 +286,7 @@ func clonePolicies(in []PolicyItem) []PolicyItem {
 		out[i].WriteHeaders = slices.Clone(out[i].WriteHeaders)
 		out[i].AllowMutations = slices.Clone(out[i].AllowMutations)
 		out[i].AllowedAuditTagKeys = slices.Clone(out[i].AllowedAuditTagKeys)
+		out[i].Params = bytes.Clone(out[i].Params)
 	}
 
 	return out

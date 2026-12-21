@@ -1,7 +1,9 @@
 package callout
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -160,6 +162,69 @@ func TestResponseFailures(t *testing.T) {
 				t.Fatal(err, hits.Load(), c.gate.failures)
 			}
 		})
+	}
+}
+
+func TestCalloutResponseLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int
+		ok   bool
+	}{
+		{name: "over 64 KiB", size: 70 << 10, ok: true},
+		{name: "over 512 KiB", size: (512 << 10) + 1, ok: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := `{"decision":"allow","padding":"` + strings.Repeat("x", tc.size) + `"}`
+				io.WriteString(w, body)
+			}))
+			defer s.Close()
+
+			c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
+			_, err := c.Do(context.Background(), Request{}, nil)
+			if tc.ok && err != nil || !tc.ok && !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("Do() error = %v, want valid = %v", err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestCalloutParamsAreOmittedAndForwarded(t *testing.T) {
+	want := json.RawMessage(`{"tenant":"ws-a"}`)
+	received := make(chan json.RawMessage, 1)
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		received <- payload.Params
+		io.WriteString(w, `{"decision":"allow"}`)
+	}))
+	defer s.Close()
+
+	rt := NewRuntime(NetworkOptions{})
+	rt.http.Transport = s.Client().Transport
+	c, err := rt.Client("p", state.PolicyItem{ID: "p", URL: s.URL, Params: want})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Do(context.Background(), Request{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-received; !bytes.Equal(got, want) {
+		t.Fatalf("params = %s, want %s", got, want)
+	}
+
+	b, err := json.Marshal(Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte(`"params"`)) {
+		t.Fatalf("unset params was serialized: %s", b)
 	}
 }
 func TestNetworkRestrictions(t *testing.T) {

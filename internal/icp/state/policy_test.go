@@ -1,6 +1,8 @@
 package state
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -52,5 +54,44 @@ func TestPolicyValidation(t *testing.T) {
 	}
 	if err := (PolicyItem{ID: "p", URL: valid.URL, Credential: strings.Repeat("a", 8192)}).Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPolicyParamsValidationAndClone(t *testing.T) {
+	validObject := json.RawMessage(`{"rule":"strict"}`)
+	maxObject := json.RawMessage(`{"x":"` + strings.Repeat("a", 16376) + `"}`)
+
+	for _, tc := range []struct {
+		name string
+		raw  json.RawMessage
+		ok   bool
+	}{
+		{name: "unset", raw: nil, ok: true},
+		{name: "object", raw: validObject, ok: true},
+		{name: "empty object", raw: json.RawMessage(`{}`), ok: true},
+		{name: "maximum size", raw: maxObject, ok: true},
+		{name: "null", raw: json.RawMessage(`null`)},
+		{name: "array", raw: json.RawMessage(`[]`)},
+		{name: "string", raw: json.RawMessage(`"x"`)},
+		{name: "number", raw: json.RawMessage(`123`)},
+		{name: "boolean", raw: json.RawMessage(`true`)},
+		{name: "whitespace", raw: json.RawMessage(" \t\n")},
+		{name: "invalid JSON", raw: json.RawMessage(`{"x"`)},
+		{name: "too large", raw: json.RawMessage(`{"x":"` + strings.Repeat("a", 16377) + `"}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := PolicyItem{ID: "params", URL: "https://policy.example/check", Params: tc.raw}
+			err := item.Validate()
+			if tc.ok && err != nil || !tc.ok && err == nil {
+				t.Fatalf("Validate() error = %v, want valid = %v", err, tc.ok)
+			}
+		})
+	}
+
+	chain := PolicyChain{Request: []PolicyItem{{ID: "params", URL: "https://policy.example/check", Params: validObject}}}
+	clone := chain.Clone()
+	clone.Request[0].Params[len(clone.Request[0].Params)-2] = '2'
+	if bytes.Equal(chain.Request[0].Params, clone.Request[0].Params) {
+		t.Fatal("policy params share the clone's backing array")
 	}
 }

@@ -26,14 +26,15 @@ const DecisionDeny = "deny"
 // Request is the flattened v1 HTTP JSON envelope sent to an external policy.
 type Request struct {
 	// Common fields (all stages).
-	APIVersion string      `json:"api_version"`
-	Stage      string      `json:"stage"`
-	RequestID  string      `json:"request_id"`
-	PolicyID   string      `json:"policy_id"`
-	Timestamp  time.Time   `json:"timestamp"`
-	Principal  any         `json:"principal"`
-	Route      RouteInfo   `json:"route"`
-	Headers    http.Header `json:"headers"`
+	APIVersion string          `json:"api_version"`
+	Stage      string          `json:"stage"`
+	RequestID  string          `json:"request_id"`
+	PolicyID   string          `json:"policy_id"`
+	Timestamp  time.Time       `json:"timestamp"`
+	Principal  any             `json:"principal"`
+	Route      RouteInfo       `json:"route"`
+	Headers    http.Header     `json:"headers"`
+	Params     json.RawMessage `json:"params,omitempty"`
 
 	// Post-ingress stages (request, response, response_stream).
 	Model string `json:"model,omitempty"`
@@ -254,6 +255,7 @@ func (g *gate) leave(generation uint64, failed, cancelled bool) {
 
 func (c *Client) Do(parent context.Context, payload Request, apply func(Response) error) (out Response, err error) {
 	p := c.item
+	payload.Params = p.Params
 
 	b, err := json.Marshal(payload)
 	if err != nil || len(b) > 512<<10 {
@@ -309,8 +311,8 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 		return out, ErrUnavailable
 	}
 
-	body, err := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
-	if err != nil || len(body) > 64<<10 || !utf8.Valid(body) || json.Unmarshal(body, &out) != nil {
+	body, err := io.ReadAll(io.LimitReader(res.Body, (512<<10)+1))
+	if err != nil || len(body) > 512<<10 || !utf8.Valid(body) || json.Unmarshal(body, &out) != nil {
 		return out, ErrUnavailable
 	}
 
