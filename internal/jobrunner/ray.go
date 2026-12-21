@@ -1,0 +1,353 @@
+package jobrunner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	pkgerrors "github.com/pkg/errors"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/accelerator"
+	"github.com/neutree-ai/neutree/internal/accelerator/plugin"
+	"github.com/neutree-ai/neutree/internal/ray/dashboard"
+	accpkg "github.com/neutree-ai/neutree/pkg/accelerator"
+)
+
+const (
+	rayJobIDLabelKey = "neutree.ai/job-id"
+	acceleratorCPU   = "cpu"
+	// Ray puts the last log lines in the failure message; the tail has the cause.
+	maxErrorMessageBytes = 2000
+)
+
+type rayRunner struct {
+	dashboard      dashboard.DashboardService
+	cluster        *v1.Cluster
+	acceleratorMgr accelerator.Manager
+}
+
+func newRayFromCluster(c *v1.Cluster, mgr accelerator.Manager) (Runner, error) {
+	// Not ErrInvalidInput: the cluster may still be coming up.
+	if c.Status == nil || c.Status.Phase != v1.ClusterPhaseRunning || c.Status.DashboardURL == "" {
+		return nil, fmt.Errorf("cluster %s is not running or has no dashboard URL", c.Metadata.Name)
+	}
+
+	return newRay(dashboard.NewDashboardService(c.Status.DashboardURL), c, mgr), nil
+}
+
+func newRay(svc dashboard.DashboardService, c *v1.Cluster, mgr accelerator.Manager) *rayRunner {
+	return &rayRunner{dashboard: svc, cluster: c, acceleratorMgr: mgr}
+}
+
+func (r *rayRunner) Submit(_ context.Context, job *v1.Job, env map[string]string) (string, error) {
+	req, err := r.render(job, env)
+	if err != nil {
+		return "", err
+	}
+
+	if err := r.dashboard.SubmitJob(*req); err != nil && !isAlreadyExists(err) {
+		return "", err
+	}
+
+	return req.SubmissionID, nil
+}
+
+// Ray answers a duplicate submission_id with a 500 whose body is the Python
+// ValueError, not with a 4xx.
+func isAlreadyExists(err error) bool {
+	var reqErr *dashboard.RequestError
+	return errors.As(err, &reqErr) && strings.Contains(reqErr.Body, "already exists")
+}
+
+func isNotFound(err error) bool {
+	var reqErr *dashboard.RequestError
+	return errors.As(err, &reqErr) && reqErr.StatusCode == http.StatusNotFound
+}
+
+func (r *rayRunner) render(job *v1.Job, platformEnv map[string]string) (*dashboard.JobSubmitRequest, error) {
+	if job.Spec == nil || job.Metadata == nil {
+		return nil, pkgerrors.Wrap(ErrInvalidInput, "job has no spec")
+	}
+
+	if len(job.Spec.Command) == 0 {
+		return nil, pkgerrors.Wrap(ErrInvalidInput, "job has no command")
+	}
+
+	req := &dashboard.JobSubmitRequest{
+		SubmissionID: RuntimeName(job),
+		Entrypoint:   shellJoin(job.Spec.Command),
+	}
+
+	var runOptions []string
+
+	if spec := job.Spec.Resources; spec != nil {
+		res, err := r.convertResources(spec)
+		if err != nil {
+			return nil, pkgerrors.Wrap(ErrInvalidInput, err.Error())
+		}
+
+		req.EntrypointNumCPUs = res.NumCPUs
+		req.EntrypointNumGPUs = res.NumGPUs
+		req.EntrypointMemory = int64(res.Memory)
+		req.EntrypointResources = res.Resources
+
+		if accType := spec.GetAcceleratorType(); accType != "" && accType != acceleratorCPU {
+			// Same as the endpoint's engine container: without these the
+			// accelerator device is not visible inside the container.
+			runOptions, err = r.acceleratorMgr.GetEngineContainerRunOptions(accType)
+			if err != nil {
+				return nil, pkgerrors.Wrap(ErrInvalidInput, err.Error())
+			}
+		}
+	}
+
+	// Name and label make the container recognizable on the node; --rm keeps
+	// finished jobs from piling up there.
+	runOptions = append(runOptions, "--rm",
+		"--name", RuntimeName(job), "--label", fmt.Sprintf("%s=%d", rayJobIDLabelKey, job.ID))
+
+	runtimeEnv := map[string]interface{}{
+		"container": map[string]interface{}{"image": job.Spec.Image, "run_options": runOptions},
+	}
+	envVars := map[string]string{}
+	maps.Copy(envVars, job.Spec.Env)
+	maps.Copy(envVars, platformEnv)
+
+	if len(envVars) > 0 {
+		runtimeEnv["env_vars"] = envVars
+	}
+
+	req.RuntimeEnv = runtimeEnv
+
+	return req, nil
+}
+
+// convertResources mirrors the orchestrator's endpoint conversion, which is
+// not exported: CPU and memory first, then the accelerator plugin.
+func (r *rayRunner) convertResources(spec *v1.ResourceSpec) (*v1.RayResourceSpec, error) {
+	res := &v1.RayResourceSpec{Resources: map[string]float64{}}
+
+	if cpu := spec.GetCPUCount(); cpu > 0 {
+		res.NumCPUs = cpu
+	}
+
+	if mem := spec.GetMemoryInGB(); mem > 0 {
+		res.Memory = mem * plugin.BytesPerGiB
+	}
+
+	if accType := spec.GetAcceleratorType(); accType != "" {
+		converter, ok := r.acceleratorMgr.GetConverter(accType)
+		if !ok {
+			return nil, fmt.Errorf("no converter found for accelerator type: %s", accType)
+		}
+
+		out, err := converter.ConvertToRay(accpkg.ConvertInput{Cluster: r.cluster, Spec: spec})
+		if err != nil {
+			return nil, fmt.Errorf("conversion failed for %s: %w", accType, err)
+		}
+
+		if out != nil {
+			res.NumGPUs += out.NumGPUs
+			res.NumCPUs += out.NumCPUs
+			res.Memory += out.Memory
+			maps.Copy(res.Resources, out.Resources)
+		}
+	}
+
+	for key, v := range spec.GetCustomResources() {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid custom resource %s=%q: %w", key, v, err)
+		}
+
+		res.Resources[key] = f
+	}
+
+	return res, nil
+}
+
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shellJoin quotes each argument so Ray's shell passes it through unchanged.
+func shellJoin(args []string) string {
+	parts := make([]string, len(args))
+
+	for i, a := range args {
+		if shellSafe.MatchString(a) {
+			parts[i] = a
+		} else {
+			parts[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+		}
+	}
+
+	return strings.Join(parts, " ")
+}
+
+func (r *rayRunner) GetStatus(_ context.Context, job *v1.Job) (*Status, error) {
+	details, err := r.dashboard.GetJob(runtimeRef(job))
+	if err != nil {
+		if isNotFound(err) {
+			return nil, ErrNotFound
+		}
+
+		return nil, err
+	}
+
+	return statusFromRay(details, job), nil
+}
+
+// statusFromRay leaves StartTime empty while the job is not finished: Ray's
+// start_time is the submission time, and the controller counts the timeout
+// from the first observed Running. Ray has no field closer to the real start,
+// so it is only a fallback for jobs that finished between two syncs.
+func statusFromRay(d *dashboard.JobDetails, job *v1.Job) *Status {
+	st := &Status{}
+
+	if d.EndTime > 0 {
+		st.CompletionTime = time.UnixMilli(d.EndTime).UTC().Format(time.RFC3339)
+	}
+
+	if d.IsTerminal() && d.StartTime > 0 && (job.Status == nil || job.Status.StartTime == "") {
+		st.StartTime = time.UnixMilli(d.StartTime).UTC().Format(time.RFC3339)
+	}
+
+	switch d.Status {
+	case dashboard.JobStatusPending:
+		st.Phase = v1.JobPhasePENDING
+	case dashboard.JobStatusRunning:
+		st.Phase = v1.JobPhaseRUNNING
+	case dashboard.JobStatusSucceeded:
+		zero := 0
+		st.Phase = v1.JobPhaseSUCCEEDED
+		st.ExitCode = &zero
+	case dashboard.JobStatusStopped:
+		// Cancel never reaches here (the controller stops watching), so this
+		// is the controller's timeout stop or an outside stop. Telling them
+		// apart by run time survives a controller restart.
+		st.Phase = v1.JobPhaseFAILED
+
+		if t := job.Spec.TimeoutSeconds; t != nil && *t > 0 && ranLongerThan(job, time.Duration(*t)*time.Second) {
+			st.Reason = v1.JobReasonTimeout
+			st.ErrorMessage = fmt.Sprintf("the job exceeded its timeout of %d seconds", *t)
+		} else {
+			st.Reason = v1.JobReasonRuntimeSetup
+			st.ErrorMessage = "stopped outside the control plane"
+		}
+	default: // FAILED, or a status this version does not know
+		st.Phase = v1.JobPhaseFAILED
+		st.ErrorMessage = tail(d.Message, maxErrorMessageBytes)
+
+		if d.ErrorType == dashboard.JobErrorTypeCommandError {
+			st.Reason = v1.JobReasonExitCode
+			st.ExitCode = d.DriverExitCode
+		} else {
+			// RUNTIME_ENV_SETUP_FAILURE (image pull, image without Ray) and
+			// supervisor errors: the command did not get to report a result.
+			st.Reason = v1.JobReasonRuntimeSetup
+		}
+	}
+
+	return st
+}
+
+func ranLongerThan(job *v1.Job, d time.Duration) bool {
+	if job.Status == nil || job.Status.StartTime == "" {
+		return false
+	}
+
+	start, err := time.Parse(time.RFC3339, job.Status.StartTime)
+
+	return err == nil && time.Since(start) >= d
+}
+
+func tail(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= max {
+		return s
+	}
+
+	s = s[len(s)-max:]
+	for !utf8.RuneStart(s[0]) {
+		s = s[1:]
+	}
+
+	return "..." + s
+}
+
+// Stop asks Ray to stop the job. A running job returns ErrStopping until Ray
+// reports a terminal state. A pending job returns nil as soon as Ray accepts
+// the request: Ray remembers it and ends the job without finishing it once it
+// gets resources.
+func (r *rayRunner) Stop(_ context.Context, job *v1.Job) error {
+	details, err := r.requestStop(job)
+	if err != nil {
+		return err
+	}
+
+	if details != nil && details.Status == dashboard.JobStatusRunning {
+		return ErrStopping
+	}
+
+	return nil
+}
+
+// requestStop returns the job state after the request; nil means the job is
+// gone.
+func (r *rayRunner) requestStop(job *v1.Job) (*dashboard.JobDetails, error) {
+	id := runtimeRef(job)
+
+	details, err := r.dashboard.GetJob(id)
+	if err != nil {
+		if isNotFound(err) {
+			return nil, nil
+		}
+
+		return nil, err
+	}
+
+	if details.IsTerminal() {
+		return details, nil
+	}
+
+	if err := r.dashboard.StopJob(id); err != nil {
+		return nil, err
+	}
+
+	details, err = r.dashboard.GetJob(id)
+	if err != nil {
+		if isNotFound(err) {
+			return nil, nil
+		}
+
+		return nil, err
+	}
+
+	return details, nil
+}
+
+// Cleanup removes Ray's record. Ray refuses to delete a job that is not
+// terminal, so the job is stopped first and ErrStopping is returned until it is.
+func (r *rayRunner) Cleanup(_ context.Context, job *v1.Job) error {
+	details, err := r.requestStop(job)
+	if err != nil {
+		return err
+	}
+
+	if details != nil && !details.IsTerminal() {
+		return ErrStopping
+	}
+
+	if err := r.dashboard.DeleteJob(runtimeRef(job)); err != nil && !isNotFound(err) {
+		return err
+	}
+
+	return nil
+}

@@ -68,6 +68,8 @@ func New(cluster *v1.Cluster, acceleratorMgr accelerator.Manager) (Runner, error
 	switch cluster.Spec.Type {
 	case v1.KubernetesClusterType:
 		return newKubernetesFromCluster(cluster, acceleratorMgr)
+	case v1.SSHClusterType:
+		return newRayFromCluster(cluster, acceleratorMgr)
 	default:
 		return nil, errors.Wrapf(ErrInvalidInput, "jobs are not supported on %q clusters", cluster.Spec.Type)
 	}

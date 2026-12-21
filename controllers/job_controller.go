@@ -114,7 +114,41 @@ func (c *JobController) sync(job *v1.Job) error {
 		return c.reportTransient(job, err)
 	}
 
+	if observed.Phase == v1.JobPhaseRUNNING && c.timeoutIsOurs(cluster) && c.timedOut(job) {
+		return c.timeout(ctx, job, runner)
+	}
+
 	return c.writeObserved(job, ref, observed)
+}
+
+// timeoutIsOurs is true where the runtime has no deadline of its own. Ray has
+// none; Kubernetes enforces activeDeadlineSeconds.
+func (c *JobController) timeoutIsOurs(cluster *v1.Cluster) bool {
+	return cluster.Spec != nil && cluster.Spec.Type == v1.SSHClusterType
+}
+
+// timedOut counts from the first observed Running, so queueing is not counted.
+func (c *JobController) timedOut(job *v1.Job) bool {
+	if job.Spec.TimeoutSeconds == nil || *job.Spec.TimeoutSeconds <= 0 || job.Status == nil || job.Status.StartTime == "" {
+		return false
+	}
+
+	start, err := time.Parse(time.RFC3339, job.Status.StartTime)
+	if err != nil {
+		return false
+	}
+
+	return time.Since(start) >= time.Duration(*job.Spec.TimeoutSeconds)*time.Second
+}
+
+// timeout fails the job only after the runtime confirms it stopped, so a job
+// reported as timed out is not still using the cluster.
+func (c *JobController) timeout(ctx context.Context, job *v1.Job, runner jobrunner.Runner) error {
+	if err := runner.Stop(ctx, job); err != nil {
+		return c.reportTransient(job, errors.Wrap(err, "timeout reached"))
+	}
+
+	return c.fail(job, v1.JobReasonTimeout, "the job exceeded its timeout of "+strconv.Itoa(*job.Spec.TimeoutSeconds)+" seconds")
 }
 
 func (c *JobController) cancel(ctx context.Context, job *v1.Job, cluster *v1.Cluster) error {
@@ -161,6 +195,11 @@ func (c *JobController) writeObserved(job *v1.Job, ref string, o *jobrunner.Stat
 	// as the pod comes up, and the field should not flicker.
 	if status.StartTime == "" {
 		status.StartTime = o.StartTime
+	}
+
+	// Runtimes that cannot report when the job started (Ray) leave it empty.
+	if status.StartTime == "" && status.Phase == v1.JobPhaseRUNNING {
+		status.StartTime = FormatStatusTime()
 	}
 
 	if status.Phase.IsTerminal() && status.CompletionTime == "" {

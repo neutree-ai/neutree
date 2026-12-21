@@ -378,3 +378,10 @@ func (f fakeRuntimeDashboard) ListActors(filters []dashboard.ActorFilter, _ bool
 		},
 	}, nil
 }
+
+func (f fakeRuntimeDashboard) SubmitJob(dashboard.JobSubmitRequest) error { return nil }
+func (f fakeRuntimeDashboard) GetJob(string) (*dashboard.JobDetails, error) {
+	return nil, nil
+}
+func (f fakeRuntimeDashboard) StopJob(string) error   { return nil }
+func (f fakeRuntimeDashboard) DeleteJob(string) error { return nil }

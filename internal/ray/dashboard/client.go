@@ -25,6 +25,12 @@ type DashboardService interface {
 
 	// State API: actor listing with filters
 	ListActors(filters []ActorFilter, detail bool, limit int) (*ActorsResponse, error)
+
+	// Jobs API
+	SubmitJob(req JobSubmitRequest) error
+	GetJob(submissionID string) (*JobDetails, error)
+	StopJob(submissionID string) error
+	DeleteJob(submissionID string) error
 }
 
 type Client struct {
@@ -75,7 +81,11 @@ func (c *Client) doRequest(method, path string, body, result interface{}) error 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("API request failed: %s", resp.Status)
+		// The body carries the Python error, which is the only way to tell
+		// "already exists" from other 500s.
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+
+		return &RequestError{StatusCode: resp.StatusCode, Status: resp.Status, Body: string(errBody)}
 	}
 
 	if result != nil {
@@ -83,6 +93,17 @@ func (c *Client) doRequest(method, path string, body, result interface{}) error 
 	}
 
 	return nil
+}
+
+// RequestError is a non-200 response from the dashboard.
+type RequestError struct {
+	StatusCode int
+	Status     string
+	Body       string
+}
+
+func (e *RequestError) Error() string {
+	return fmt.Sprintf("API request failed: %s", e.Status)
 }
 
 type ClusterMetadataResponse struct {

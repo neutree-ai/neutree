@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
@@ -374,6 +375,75 @@ func TestWorkspaceSoftDeletesFinishedJobs(t *testing.T) {
 }
 
 func ptrInt(i int) *int { return &i }
+
+func timeoutJob(startedAgo time.Duration) *v1.Job {
+	j := testJobObj(v1.JobPhaseRUNNING)
+	j.Spec.TimeoutSeconds = ptrInt(10)
+	j.Status.StartTime = time.Now().Add(-startedAgo).UTC().Format(time.RFC3339)
+
+	return j
+}
+
+func TestJobSync_RayTimeout(t *testing.T) {
+	tests := []struct {
+		name        string
+		clusterType string
+		startedAgo  time.Duration
+		stopErr     error
+		wantStops   int
+		wantPhase   v1.JobPhase
+		wantReason  string
+	}{
+		{"within the limit", v1.SSHClusterType, 5 * time.Second, nil, 0, v1.JobPhaseRUNNING, ""},
+		{"past the limit", v1.SSHClusterType, 11 * time.Second, nil, 1, v1.JobPhaseFAILED, v1.JobReasonTimeout},
+		{"stop not confirmed keeps Running", v1.SSHClusterType, 11 * time.Second, jobrunner.ErrStopping, 1, v1.JobPhaseRUNNING, ""},
+		{"kubernetes enforces its own deadline", v1.KubernetesClusterType, 11 * time.Second, nil, 0, v1.JobPhaseRUNNING, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &storagemocks.MockStorage{}
+			expectClusterOfType(s, tt.clusterType)
+			s.On("UpdateJob", "7", mock.Anything).Return(nil)
+
+			r := &fakeRunner{stopErr: tt.stopErr, status: &jobrunner.Status{Phase: v1.JobPhaseRUNNING}}
+			err := newJobTestController(s, r, nil).sync(timeoutJob(tt.startedAgo))
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantStops, r.stopped)
+
+			if len(s.Calls) > 1 {
+				st := capturedStatus(t, s)
+				assert.Equal(t, tt.wantPhase, st.Phase)
+				assert.Equal(t, tt.wantReason, st.Reason)
+
+				if tt.stopErr != nil {
+					assert.Contains(t, st.ErrorMessage, "timeout reached")
+				}
+			}
+		})
+	}
+}
+
+// Time spent pending does not count: the clock starts at the first Running.
+func TestJobSync_RayStartTimeFromFirstRunning(t *testing.T) {
+	s := &storagemocks.MockStorage{}
+	expectClusterOfType(s, v1.SSHClusterType)
+	s.On("UpdateJob", "7", mock.Anything).Return(nil)
+
+	j := testJobObj(v1.JobPhasePENDING)
+	j.Status.StartTime = ""
+	j.Spec.TimeoutSeconds = ptrInt(10)
+
+	r := &fakeRunner{status: &jobrunner.Status{Phase: v1.JobPhaseRUNNING}}
+	require.NoError(t, newJobTestController(s, r, nil).sync(j))
+
+	assert.Equal(t, 0, r.stopped)
+
+	st := capturedStatus(t, s)
+	assert.Equal(t, v1.JobPhaseRUNNING, st.Phase)
+	assert.NotEmpty(t, st.StartTime)
+}
 
 // Cancelled is written only once the runtime confirms the stop.
 func TestJobSync_CancelWaitsForStop(t *testing.T) {
