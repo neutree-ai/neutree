@@ -424,3 +424,20 @@ func (c *JobController) getCluster(job *v1.Job) (*v1.Cluster, error) {
 
 	return &clusters[0], nil
 }
+
+// softDeleteJob hands a job to the job controller, which stops it and cleans up.
+func softDeleteJob(s storage.Storage, job *v1.Job) error {
+	if job.Metadata == nil || job.Metadata.DeletionTimestamp != "" {
+		return nil
+	}
+
+	// metadata is a composite column, so the whole of it is sent.
+	metadata := *job.Metadata
+	metadata.DeletionTimestamp = time.Now().UTC().Format(time.RFC3339)
+
+	if err := s.UpdateJob(strconv.Itoa(job.ID), &v1.Job{Metadata: &metadata}); err != nil {
+		return errors.Wrapf(err, "failed to soft delete job %s", job.Metadata.WorkspaceName())
+	}
+
+	return nil
+}

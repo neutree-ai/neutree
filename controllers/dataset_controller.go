@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"reflect"
+	"strings"
 
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
@@ -12,17 +13,20 @@ import (
 )
 
 type DatasetController struct {
-	storage     storage.Storage
-	syncHandler func(dataset *v1.Dataset) error
+	storage        storage.Storage
+	apiExternalURL string
+	syncHandler    func(dataset *v1.Dataset) error
 }
 
 type DatasetControllerOption struct {
 	Storage storage.Storage
+	// APIExternalURL is where build jobs reach neutree-api.
+	APIExternalURL string
 }
 
 func NewDatasetController(option *DatasetControllerOption) (*DatasetController, error) {
 	c := &DatasetController{
-		storage: option.Storage,
+		storage: option.Storage, apiExternalURL: strings.TrimSuffix(option.APIExternalURL, "/"),
 	}
 
 	c.syncHandler = c.sync
@@ -53,14 +57,14 @@ func (c *DatasetController) sync(dataset *v1.Dataset) error {
 	status := baseDatasetStatus(dataset)
 
 	if status.Phase.IsTerminal() {
-		return nil
+		return c.cleanUpBuild(dataset, status)
 	}
 
 	if dataset.Spec.SourceType == v1.DatasetSourceBuiltin {
 		return c.syncBuiltin(dataset, status)
 	}
 
-	return nil
+	return c.syncBuild(dataset, status)
 }
 
 func (c *DatasetController) syncBuiltin(dataset *v1.Dataset, status *v1.DatasetStatus) error {
@@ -98,6 +102,10 @@ func (c *DatasetController) handleDeletion(dataset *v1.Dataset) error {
 	}
 
 	klog.Infof("Deleting dataset %s", dataset.Metadata.WorkspaceName())
+
+	if err := c.releaseJob(dataset, status); err != nil {
+		return err
+	}
 
 	status.Phase = v1.DatasetPhaseDELETED
 

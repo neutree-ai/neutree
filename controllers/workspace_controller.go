@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"strconv"
-	"time"
 
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
@@ -309,17 +308,12 @@ func (c *WorkspaceController) softDeleteFinishedJobs(workspace *v1.Workspace) er
 
 	for i := range jobs {
 		job := &jobs[i]
-		if job.Metadata == nil || job.Metadata.DeletionTimestamp != "" ||
-			job.Status == nil || !job.Status.Phase.IsTerminal() {
+		if job.Status == nil || !job.Status.Phase.IsTerminal() {
 			continue
 		}
 
-		// metadata is a composite column, so the whole of it is sent.
-		metadata := *job.Metadata
-		metadata.DeletionTimestamp = time.Now().UTC().Format(time.RFC3339)
-
-		if err := c.storage.UpdateJob(strconv.Itoa(job.ID), &v1.Job{Metadata: &metadata}); err != nil {
-			return errors.Wrapf(err, "failed to soft delete job %s/%s", workspace.Metadata.Name, job.Metadata.Name)
+		if err := softDeleteJob(c.storage, job); err != nil {
+			return err
 		}
 	}
 

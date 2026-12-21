@@ -491,6 +491,9 @@ func NewDatasetControllerFactory() ControllerFactory {
 		option := &controllers.DatasetControllerOption{
 			Storage: opts.config.Storage,
 		}
+		if cfg := opts.config.JobControllerConfig; cfg != nil {
+			option.APIExternalURL = cfg.APIExternalURL
+		}
 
 		datasetController, err := controllers.NewDatasetController(option)
 		if err != nil {
