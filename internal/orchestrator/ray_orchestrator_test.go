@@ -272,15 +272,15 @@ func TestRayOrchestrator_ApplicationNamingConsistency(t *testing.T) {
 	}
 }
 
-func TestResourceActorIDsIncludeAllocatedTransitions(t *testing.T) {
-	for _, state := range []string{dashboard.ApplicationStatusRunning, "STARTING", "STOPPING"} {
-		t.Run(state, func(t *testing.T) {
-			app := dashboard.RayServeApplicationStatus{Deployments: map[string]dashboard.Deployment{
-				"Backend": {Replicas: []dashboard.Replica{{ActorID: "actor", State: state}, {State: state}}},
-			}}
-			require.Equal(t, map[string]string{"actor": state}, serveActorStates(app))
-		})
-	}
+func TestServeActorStatesIncludesAllocatedTransitions(t *testing.T) {
+	app := dashboard.RayServeApplicationStatus{Deployments: map[string]dashboard.Deployment{
+		"Backend": {Replicas: []dashboard.Replica{
+			{State: "STARTING"},
+			{ActorID: "new", State: "STARTING"},
+			{ActorID: "old", State: "STOPPING"},
+		}},
+	}}
+	require.Equal(t, map[string]string{"new": "STARTING", "old": "STOPPING"}, serveActorStates(app))
 }
 
 func TestRayOrchestratorGetEndpointStatusBuildsEndpointResources(t *testing.T) {

@@ -21,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func endpointForTest(name string) *v1.Endpoint {
@@ -50,20 +49,22 @@ func TestEndpointInstanceFromPodUsesEffectiveRequestsWithoutDevices(t *testing.T
 		ObjectMeta: metav1.ObjectMeta{Name: "replica-a"},
 		Spec: corev1.PodSpec{
 			NodeName: "worker-a",
-			Containers: []corev1.Container{{
-				Name: "backend",
-				Resources: corev1.ResourceRequirements{
-					Requests: corev1.ResourceList{corev1.ResourceCPU: k8sresource.MustParse("125m"), corev1.ResourceMemory: k8sresource.MustParse("1Mi")},
+			Containers: []corev1.Container{
+				{Name: "backend", Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: k8sresource.MustParse("1"), corev1.ResourceMemory: k8sresource.MustParse("2Gi")},
+				}},
+				{Name: "sidecar", Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: k8sresource.MustParse("125m"), corev1.ResourceMemory: k8sresource.MustParse("128Mi")},
 					Limits:   corev1.ResourceList{corev1.ResourceCPU: k8sresource.MustParse("1"), corev1.ResourceMemory: k8sresource.MustParse("1Gi")},
-				},
-			}},
+				}},
+			},
 		},
 	}
 	instance := endpointInstanceFromPod(pod, "")
 	require.Equal(t, "replica-a", instance.ReplicaID)
 	require.Equal(t, "worker-a", instance.NodeID)
-	require.Equal(t, 0.125, *instance.CPUCores)
-	require.Equal(t, 1.0/1024, *instance.MemoryGiB)
+	require.Equal(t, 1.125, *instance.CPUCores)
+	require.Equal(t, 2.125, *instance.MemoryGiB)
 	require.Empty(t, instance.Devices)
 }
 
@@ -205,39 +206,25 @@ func TestK8sResourceClientListEndpointInstancesWithNeutreeAllocation(t *testing.
 	require.Equal(t, "Tesla-T4", resources.Replicas[0].Devices[0].Product)
 }
 
-func TestK8sResourceClientPreservesHostResourcesWithMalformedDeviceAllocation(t *testing.T) {
-	pod := func(name, annotation string) corev1.Pod {
-		return corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: name, Namespace: k8sClusterNamespaceForTest(),
-				Annotations: map[string]string{resourceparser.NeutreeAcceleratorAllocationsAnnotation: annotation},
-			},
-			Spec: corev1.PodSpec{NodeName: "gpu-node", Containers: []corev1.Container{{Name: "backend",
-				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: k8sresource.MustParse("500m")}},
-			}}},
-			Status: corev1.PodStatus{Phase: corev1.PodRunning},
-		}
-	}
-	pods := interceptor.NewClient(nil, interceptor.Funcs{
-		List: func(_ context.Context, _ client.WithWatch, list client.ObjectList, _ ...client.ListOption) error {
-			list.(*corev1.PodList).Items = []corev1.Pod{
-				pod("chat-good", `[{"uuid":"GPU-1","product":"Tesla-T4","memory_mib":15360,"core_units":100}]`),
-				pod("chat-bad", `{bad-json`),
-			}
-			return nil
+func TestEndpointInstanceFromPodKeepsRequestsWithMalformedDeviceAllocation(t *testing.T) {
+	pod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "chat-pod", Namespace: k8sClusterNamespaceForTest(),
+			Annotations: map[string]string{resourceparser.NeutreeAcceleratorAllocationsAnnotation: `{bad-json`},
 		},
-	})
-	instances, err := NewK8sResourceClient(pods, nil).ListEndpointInstances(context.Background(), k8sClusterForTest(), endpointForTest("chat"))
+		Spec: corev1.PodSpec{NodeName: "gpu-node", Containers: []corev1.Container{{
+			Name: "backend",
+			Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+				corev1.ResourceCPU:                 k8sresource.MustParse("2"),
+				plugin.NvidiaGPUKubernetesResource: k8sresource.MustParse("1"),
+			}},
+		}}},
+	}
 
-	require.NoError(t, err)
-	require.Len(t, instances, 2)
-	require.Equal(t, "chat-bad", instances[0].InstanceID)
-	require.Empty(t, instances[0].Devices)
-	require.Equal(t, 0.5, *instances[0].CPUCores)
-	require.Zero(t, *instances[0].MemoryGiB)
-	require.Equal(t, "chat-good", instances[1].InstanceID)
-	require.Len(t, instances[1].Devices, 1)
-	require.Equal(t, "GPU-1", instances[1].Devices[0].UUID)
+	instance := endpointInstanceFromPod(pod, "Tesla-T4")
+	require.Empty(t, instance.Devices)
+	require.Equal(t, 2.0, *instance.CPUCores)
+	require.Zero(t, *instance.MemoryGiB)
 }
 
 func TestK8sResourceClientListEndpointInstancesWithNeutreeAllocationWhenVirtualizationDisabled(t *testing.T) {

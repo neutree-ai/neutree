@@ -542,8 +542,8 @@ func TestStaticNodeResourceClientRetriesStartupLogsAfterActorReplacement(t *test
 	})
 	endpoint := testEndpoint("chat", "NVIDIA-L20")
 	endpoint.Spec.Engine = &v1.EndpointEngineSpec{Engine: v1.EngineNameVLLM}
-	collect := func(id string) *EndpointInstanceResource {
-		instance := &EndpointInstanceResource{ReplicaID: "replica-a"}
+	collect := func(id, replicaID string) *EndpointInstanceResource {
+		instance := &EndpointInstanceResource{ReplicaID: replicaID}
 		client.populateEndpointStartupMemoryStats(context.Background(), endpoint, map[string]*EndpointInstanceResource{id: instance})
 		endpoint.Status = &v1.EndpointStatus{Resources: &v1.EndpointResourceStatus{Replicas: []v1.ReplicaDeviceAllocation{{
 			ReplicaID: instance.ReplicaID, ContainerID: instance.ContainerID,
@@ -554,7 +554,7 @@ func TestStaticNodeResourceClientRetriesStartupLogsAfterActorReplacement(t *test
 
 	dash.On("GetActorLogHead", mock.Anything, "actor-1", "out", startupLogLimitBytes).Return("starting up\n", nil).Once()
 	dash.On("GetActorLogHead", mock.Anything, "actor-1", "err", startupLogLimitBytes).Return("", nil).Once()
-	require.Equal(t, &EndpointInstanceResource{ReplicaID: "replica-a", ContainerID: "actor-1"}, collect("actor-1"))
+	require.Equal(t, &EndpointInstanceResource{ReplicaID: "replica-a", ContainerID: "actor-1"}, collect("actor-1", "replica-a"))
 
 	dash.On("GetActorLogHead", mock.Anything, "actor-2", "out", startupLogLimitBytes).Run(func(args mock.Arguments) {
 		ctx := args.Get(0).(context.Context)
@@ -562,16 +562,16 @@ func TestStaticNodeResourceClientRetriesStartupLogsAfterActorReplacement(t *test
 		require.True(t, ok)
 		require.LessOrEqual(t, time.Until(deadline), startupLogTimeout)
 	}).Return("", errors.New("dashboard unavailable")).Once()
-	require.Equal(t, &EndpointInstanceResource{ReplicaID: "replica-a"}, collect("actor-2"))
+	require.Equal(t, &EndpointInstanceResource{ReplicaID: "replica-b"}, collect("actor-2", "replica-b"))
 
 	dash.On("GetActorLogHead", mock.Anything, "actor-2", "out", startupLogLimitBytes).Return("Model loading took 6 GiB\n", nil).Twice()
 	dash.On("GetActorLogHead", mock.Anything, "actor-2", "err", startupLogLimitBytes).Return("", errors.New("stderr unavailable")).Once()
-	require.Equal(t, &EndpointInstanceResource{ReplicaID: "replica-a"}, collect("actor-2"))
+	require.Equal(t, &EndpointInstanceResource{ReplicaID: "replica-b"}, collect("actor-2", "replica-b"))
 
 	dash.On("GetActorLogHead", mock.Anything, "actor-2", "err", startupLogLimitBytes).Return("Available KV cache memory: 8 GiB\n", nil).Once()
 	require.Equal(t, &EndpointInstanceResource{
-		ReplicaID: "replica-a", ContainerID: "actor-2", ModelWeightsMiB: ptr.To(6144.0), KVCacheCapacityMiB: ptr.To(8192.0),
-	}, collect("actor-2"))
+		ReplicaID: "replica-b", ContainerID: "actor-2", ModelWeightsMiB: ptr.To(6144.0), KVCacheCapacityMiB: ptr.To(8192.0),
+	}, collect("actor-2", "replica-b"))
 }
 
 func TestStaticNodeResourceClientUsesBaseResourcesForCPUOnlySnapshots(t *testing.T) {
