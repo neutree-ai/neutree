@@ -84,15 +84,15 @@ func validateFileReference(wire ID, p fileReference) error {
 }
 
 func imageBlock(wire ID, p contentPart) (Block, error) {
-	var link string
+	var image Image
 
 	switch wire {
 	case AnthropicMessages:
 		switch p.Source.Type {
 		case "url":
-			link = p.Source.URL
+			image.URL = p.Source.URL
 		case "base64":
-			link = "data:" + p.Source.MediaType + ";base64," + p.Source.Data
+			image.MediaType, image.Data = p.Source.MediaType, p.Source.Data
 		}
 	case OpenAIChat:
 		var im struct{ URL string }
@@ -100,18 +100,28 @@ func imageBlock(wire ID, p contentPart) (Block, error) {
 			return Block{}, err
 		}
 
-		link = im.URL
+		image = parseImageURL(im.URL)
 	case OpenAIResponses:
+		var link string
 		if err := json.Unmarshal(p.ImageURL, &link); err != nil {
 			return Block{}, err
 		}
+		image = parseImageURL(link)
 	}
 
-	if err := validateImageLink(link); err != nil {
+	if err := validateImageLink(image.DataURL()); err != nil {
 		return Block{}, err
 	}
 
-	return Block{Kind: blockImage, Text: link}, nil
+	return Block{Kind: blockImage, Image: image}, nil
+}
+
+func parseImageURL(link string) Image {
+	if header, data, ok := strings.Cut(link, ","); ok && strings.HasPrefix(header, "data:image/") && strings.HasSuffix(header, ";base64") && data != "" {
+		return Image{MediaType: strings.TrimPrefix(strings.TrimSuffix(header, ";base64"), "data:"), Data: data}
+	}
+
+	return Image{URL: link}
 }
 
 func validateImageLink(link string) error {
@@ -160,7 +170,7 @@ func decodeParts(wire ID, raw json.RawMessage, nested bool) ([]Block, error) {
 			return nil, err
 		}
 
-		b := Block{Kind: p.Type, Source: wire}
+		b := Block{Kind: p.Type, Opaque: Opaque{Wire: wire}}
 
 		switch p.Type {
 		case blockText, "input_text", "output_text":
@@ -175,9 +185,9 @@ func decodeParts(wire ID, raw json.RawMessage, nested bool) ([]Block, error) {
 		case blockRefusal:
 			b.Text = p.Refusal
 		case blockThink:
-			b.Text, b.Signature = p.Thinking, p.Signature
+			b.Text, b.Opaque.Data = p.Thinking, p.Signature
 		case blockRedacted:
-			b.Signature = p.Data
+			b.Opaque.Data = p.Data
 		case blockCall:
 			b.ID, b.Name, b.Data = p.ID, p.Name, toolArguments(p.Input)
 		case blockResult:
@@ -234,7 +244,7 @@ func decodeMessage(wire ID, raw json.RawMessage) (Message, error) {
 				summary = append(summary, s.Text)
 			}
 
-			return Message{roleAssistant, []Block{{Kind: blockThink, Text: strings.Join(summary, "\n"), Source: wire, Signature: it.Encrypted}}}, nil
+			return Message{roleAssistant, []Block{{Kind: blockThink, Text: strings.Join(summary, "\n"), Opaque: Opaque{Wire: wire, Data: it.Encrypted}}}}, nil
 		default:
 			return Message{}, &UnsupportedError{it.Type}
 		}
@@ -260,7 +270,7 @@ func decodeMessage(wire ID, raw json.RawMessage) (Message, error) {
 	}
 
 	if it.Reasoning != "" {
-		parts = append([]Block{{Kind: blockThink, Text: it.Reasoning, Source: wire}}, parts...)
+		parts = append([]Block{{Kind: blockThink, Text: it.Reasoning, Opaque: Opaque{Wire: wire}}}, parts...)
 	}
 
 	if it.Refusal != "" {
