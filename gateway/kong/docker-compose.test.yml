@@ -1,0 +1,65 @@
+# Kong as deployed (deploy/docker/neutree-core/docker-compose.yml), for the Go
+# tests of internal/gateway that need a real one. Run: make gateway-kong-test
+name: neutree-gateway-kong-test
+
+x-kong-env: &kong-env
+  KONG_DATABASE: postgres
+  KONG_PG_HOST: postgres
+  KONG_PG_DATABASE: kong
+  KONG_PG_USER: kong
+  KONG_PG_PASSWORD: kong
+  # Tests do not report to Kong Inc.
+  KONG_ANONYMOUS_REPORTS: "off"
+
+services:
+  postgres:
+    image: postgres:17.12
+    environment:
+      POSTGRES_USER: kong
+      POSTGRES_PASSWORD: kong
+      POSTGRES_DB: kong
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U kong"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+
+  migrations:
+    image: &kong-image kong/kong:3.9
+    command: kong migrations bootstrap
+    environment: *kong-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  kong:
+    image: *kong-image
+    environment:
+      <<: *kong-env
+      KONG_NGINX_HTTP_LUA_SHARED_DICT: neutree_ai_gateway_inflight 10m
+      KONG_NGINX_WORKER_PROCESSES: 2
+      KONG_PLUGINS: bundled,neutree-metrics,neutree-ai-gateway,neutree-ai-statistics,neutree-ai-access,neutree-ai-quota
+      LUA_PATH: /neutree-kong-plugin/?.lua;;
+      KONG_PROXY_LISTEN: 0.0.0.0:8000
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+    volumes:
+      - ./plugins:/neutree-kong-plugin/kong/plugins:ro
+      - ./cluster_events/strategies:/neutree-kong-plugin/kong/cluster_events/strategies:ro
+    # The upstream and the log receiver run in the test process.
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - 127.0.0.1::8000
+      - 127.0.0.1::8001
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "kong", "health"]
+      interval: 2s
+      timeout: 10s
+      retries: 30

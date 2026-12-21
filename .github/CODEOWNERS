@@ -336,6 +336,7 @@
 /gateway/kong/plugins/neutree-ai-gateway/spec/Dockerfile @ZeroLiu2018 @Yuyz0112
 /gateway/kong/plugins/neutree-ai-gateway/spec/run.sh @ZeroLiu2018 @Yuyz0112
 /gateway/kong/cluster_events/ @ZeroLiu2018 @Yuyz0112
+/gateway/kong/docker-compose.test.yml @ZeroLiu2018 @Yuyz0112
 
 # fw-cli: CLI skeleton: command framework, generic resource commands, Go client
 /cmd/neutree-cli/neutree-cli.go @Levi080513 @Yuyz0112

@@ -234,6 +234,19 @@ gateway-lua-test: ## Run the Kong plugin Lua unit tests (LuaJIT + busted, in Doc
 	docker build --progress=plain -t $(GATEWAY_LUA_TEST_IMAGE) $(GATEWAY_PLUGIN_DIR)/spec
 	docker run --rm -v "$(CURDIR):/repo:ro" -w /repo/gateway/kong/plugins/neutree-ai-gateway $(GATEWAY_LUA_TEST_IMAGE) sh spec/run.sh
 
+KONG_TEST_COMPOSE := docker compose -f gateway/kong/docker-compose.test.yml
+
+.PHONY: gateway-kong-test
+gateway-kong-test: ## Run the gateway tests that need a real Kong; leaves it running
+	$(KONG_TEST_COMPOSE) up -d --wait kong
+	TEST_KONG_ADMIN_URL=http://$$($(KONG_TEST_COMPOSE) port kong 8001) \
+	TEST_KONG_PROXY_URL=http://$$($(KONG_TEST_COMPOSE) port kong 8000) \
+		go test -count=1 -v ./internal/gateway/ -run OnKong
+
+.PHONY: gateway-kong-test-clean
+gateway-kong-test-clean: ## Remove the Kong of gateway-kong-test
+	$(KONG_TEST_COMPOSE) down -v
+
 ##@ Database Testing
 
 .PHONY: db-test
