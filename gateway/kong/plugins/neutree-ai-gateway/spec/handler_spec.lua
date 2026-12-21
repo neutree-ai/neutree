@@ -70,9 +70,7 @@ describe("json_array()", function()
 end)
 
 describe("cjson array/object round-trip policy", function()
-    -- The handler enables decode_array_with_array_mt(true) at module load; this
-    -- is the mechanism access() relies on when it decodes and re-encodes the
-    -- client body on the model-mapping paths.
+    -- The handler enables decode_array_with_array_mt(true) at module load.
     it("preserves empty arrays and empty objects distinctly", function()
         local body = [[{"required":[],"enum":[],"properties":{}}]]
         local out = cjson.encode(cjson.decode(body))
@@ -82,14 +80,12 @@ describe("cjson array/object round-trip policy", function()
         assert.is_false(has(out, '"required":{}'))
     end)
 
-    it("simulates the OpenAI passthrough re-encode of a tool schema", function()
-        -- goose sends fully-optional tools with required:[]; access() decodes,
-        -- rewrites model, and re-encodes. The empty array must survive.
+    it("retains empty arrays in tool schemas across a cjson round trip", function()
         local body = [[{"model":"deepseek-v4-pro[1m]","tools":[{"type":"function",]]
             .. [["function":{"name":"create_browser","parameters":]]
             .. [[{"type":"object","properties":{},"required":[]}}}]}]]
         local req = cjson.decode(body)
-        req.model = "deepseek-v4-pro" -- the only mutation access() makes here
+        req.model = "deepseek-v4-pro"
         local out = cjson.encode(req)
         assert.is_true(has(out, '"required":[]'))
         assert.is_true(has(out, '"properties":{}'))
@@ -277,6 +273,98 @@ describe("routing counter errors at protocol boundaries", function()
     end
 end)
 
+describe("OpenAI request forwarding", function()
+    local previous_kong, previous_begin, previous_next, previous_cost
+    local routing = package.loaded["kong.plugins.neutree-ai-gateway.routing"]
+    local real = assert(loadfile(spec_dir .. "../routing.lua"))()
+    local shared = package.loaded["kong.llm.drivers.shared"]
+    local estimated
+
+    before_each(function()
+        previous_kong, previous_begin, previous_next, previous_cost = kong, routing.begin, routing.next, shared.calculate_cost
+        routing.begin, routing.next = real.begin, real.next
+        estimated = nil
+        shared.calculate_cost = function(request)
+            estimated = request
+            return 17
+        end
+    end)
+
+    after_each(function()
+        _G.kong, routing.begin, routing.next, shared.calculate_cost = previous_kong, previous_begin, previous_next, previous_cost
+    end)
+
+    local function forward(raw, upstream, legacy)
+        local sent, buffered
+        local function noop() end
+        _G.kong = {
+            ctx = { shared = {}, plugin = {} },
+            request = {
+                get_path = function() return "/v1/chat/completions" end,
+                get_method = function() return "POST" end,
+                get_header = function() return "application/json" end,
+                get_raw_body = function() return raw end,
+            },
+            service = { set_target = noop, request = {
+                clear_header = noop, set_path = noop, set_scheme = noop,
+                enable_buffering = function() buffered = true end,
+                set_raw_body = function(body) sent = body end,
+            } },
+        }
+        local entry = { name = "provider", host = "127.0.0.1", port = 8000, scheme = "http" }
+        local conf = { upstreams = { entry } }
+        if legacy then
+            entry.model_mapping = { chat = upstream }
+        else
+            conf.model_routes = { { model = "chat", targets = { { upstream = entry.name, upstream_model = upstream } } } }
+        end
+        handler:access(conf)
+        assert.are.equal("chat", kong.ctx.shared.neutree_request_model)
+        assert.are.equal(raw, kong.ctx.plugin.request_body_raw)
+        assert.are.equal(not kong.ctx.plugin.is_stream, buffered == true)
+        return sent
+    end
+
+    local tools = [=["tools":[{"type":"function","function":{"name":"lookup","parameters":{
+        "type":"object","properties":{"z":{},"model":{"type":"string"},"a":{}},"required":[]}}}]]=]
+
+    it("leaves the original request untouched for an identity mapping", function()
+        assert.is_nil(forward('{ "model":"chat", "messages":[], ' .. tools .. ' }', "chat"))
+    end)
+
+    it("replaces only the top-level model after nested keys and escaped prompt text", function()
+        local prefix = [=[ {
+          "messages":[{"role":"user","content":"say \"model\": \"chat\", } ] \\"},
+            {"role":"assistant","tool_calls":[{"id":"call_1","type":"function",
+             "function":{"name":"lookup","arguments":"{\"model\":\"chat\"}"}}]}],
+          "metadata":{"model":"chat","stop":[]}, ]=] .. tools .. [=[, "mo\u0064el" :  ]=]
+        local suffix = [=[  , "stop":["}"], "large":1234567890123456789 } ]=]
+        local raw = prefix .. '"ch\\u0061t"' .. suffix
+        local upstream = 'provider/model"v2\\path%1'
+        assert.are.equal(prefix .. cjson.encode(upstream) .. suffix, forward(raw, upstream))
+    end)
+
+    it("removes empty members around a legacy mapping and estimates the forwarded stream", function()
+        local raw = '{"tools":[],"model":"chat","stop":{}, "messages":[],"stream":true}'
+        local expected = '{"model":"other", "messages":[],"stream":true}'
+        assert.are.equal(expected, forward(raw, "other", true))
+        assert.are.same(cjson.decode(expected), estimated)
+        assert.are.equal(17, kong.ctx.plugin.prompt_tokens)
+    end)
+
+    it("retains tool bytes and the escaped model when only removing an empty stop", function()
+        local model = [=["model":"ch\u0061t"]=]
+        local expected = '{' .. model .. ',' .. tools .. '}'
+        for _, raw in ipairs({
+            '{"stop":[],' .. model .. ',' .. tools .. '}',
+            '{' .. model .. ',"stop":[],' .. tools .. '}',
+            '{' .. model .. ',' .. tools .. ',"stop":[]}',
+        }) do
+            assert.are.equal(expected, forward(raw, "chat"))
+        end
+    end)
+end)
+
 describe("unavailable model routes at protocol boundaries", function()
     for _, path in ipairs({ "/v1/chat/completions", "/anthropic/v1/messages" }) do
         for _, case in ipairs({ { model = "chat", status = 503 }, { model = "unknown", status = 400 } }) do
@@ -451,7 +539,7 @@ describe("trusted front proxy routing", function()
                     get_raw_body = function(limit)
                         assert.are.equal(16*1024*1024, limit)
                         reads = reads + 1
-                        return '{"model":"alias","tools":[]}'
+                        return '{"model":"alias", "tools":[], "metadata":{"z":1,"a":2}}'
                     end,
                 },
                 service = {set_target = function() end, request = {
@@ -468,12 +556,12 @@ describe("trusted front proxy routing", function()
             }} })
             assert.are.equal(tc.status, result)
             assert.are.equal(tc.path, path)
-            if encoded then
-                assert.is_truthy(encoded:find('"tools":[]', 1, true))
-                assert.are.equal("served", cjson.decode(encoded).model)
-            end
             assert.are.equal(tc.target == "served" and not tc.status and 1 or 0, reads)
-            if tc.target == "served" and not tc.status then assert.is_truthy(encoded) end
+            if tc.target == "served" and not tc.status then
+                assert.are.equal('{"model":"served", "tools":[], "metadata":{"z":1,"a":2}}', encoded)
+            else
+                assert.is_nil(encoded)
+            end
             if not tc.status then
                 assert.are.equal(not tc.internal, cleared["X-Neutree-Internal-Session"] == true)
             end
