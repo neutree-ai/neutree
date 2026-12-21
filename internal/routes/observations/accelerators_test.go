@@ -191,36 +191,40 @@ func TestEndpointOnlyReaderGetsAssignedHardware(t *testing.T) {
 		*args.Get(2).(*bool) = args.Get(1).(map[string]interface{})["required_permission"] == "endpoint:read"
 	}).Return(nil)
 	s.On("ListEndpoint", resourceFilter("tenant", "model")).Return([]v1.Endpoint{{Spec: &v1.EndpointSpec{Cluster: "cluster"}, Status: &v1.EndpointStatus{Resources: &v1.EndpointResourceStatus{Replicas: []v1.ReplicaDeviceAllocation{
-		{NodeID: "node-a", Devices: []v1.DeviceAllocation{{UUID: "gpu.1"}, {UUID: "gpu.1"}}},
-		{NodeID: "node-b", Devices: []v1.DeviceAllocation{{UUID: "gpu-2"}}},
+		{InstanceID: "pod-a", NodeID: "node-a", Devices: []v1.DeviceAllocation{{UUID: "gpu.1"}}},
+		{InstanceID: "pod-b", NodeID: "node-a", Devices: []v1.DeviceAllocation{{UUID: "gpu.1"}}},
+		{InstanceID: "pod-c", NodeID: "node-b", Devices: []v1.DeviceAllocation{{UUID: "gpu-2"}}},
 	}}}}}, nil)
-	queries := []string{}
+	var scopes []string
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		q := r.URL.Query().Get("query")
-		queries = append(queries, q)
 		require.Contains(t, q, `workspace="tenant"`)
 		require.Contains(t, q, `neutree_cluster="cluster"`)
 		require.Contains(t, q, "[90s]")
 		require.NotContains(t, q, "[90s:]")
-		if len(queries) == 1 {
-			require.Contains(t, q, `endpoint="model"`)
+		if strings.Contains(q, `endpoint="model"`) {
+			scopes = append(scopes, "model")
 			require.Contains(t, q, runtimeCPUCounter)
 			require.Contains(t, q, runtimeMemoryWorkingSet)
-		} else {
-			require.NotContains(t, q, `endpoint=`)
-			require.NotContains(t, q, "neutree_accelerator_memory_used_bytes")
-			require.NotContains(t, q, "neutree_accelerator_utilization_ratio")
-			require.Contains(t, q, "neutree_node_accelerator_example_info")
-			require.Contains(t, q, "neutree_node_accelerator_other_info")
-			if strings.Contains(q, `node="node-a"`) {
-				require.Contains(t, q, `accelerator_uuid=~"gpu\\.1"`)
-				require.NotContains(t, q, "gpu-2")
-			} else {
-				require.Contains(t, q, `node="node-b"`)
-				require.Contains(t, q, `accelerator_uuid=~"gpu-2"`)
-				require.NotContains(t, q, "gpu.1")
-			}
+			return emptyMonitoringResponse(), nil
 		}
+
+		require.NotContains(t, q, `endpoint=`)
+		require.NotContains(t, q, "neutree_accelerator_memory_used_bytes")
+		require.NotContains(t, q, "neutree_accelerator_utilization_ratio")
+		require.Contains(t, q, "neutree_node_accelerator_example_info")
+		require.Contains(t, q, "neutree_node_accelerator_other_info")
+		if strings.Contains(q, `node="node-b"`) {
+			scopes = append(scopes, "node-b")
+			require.Contains(t, q, `accelerator_uuid=~"gpu-2"`)
+			require.NotContains(t, q, "gpu.1")
+			return emptyMonitoringResponse(), nil
+		}
+
+		scopes = append(scopes, "node-a")
+		require.Contains(t, q, `node="node-a"`)
+		require.Contains(t, q, `accelerator_uuid=~"gpu\\.1"`)
+		require.NotContains(t, q, "gpu-2")
 		body := fmt.Sprintf(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"neutree_node_accelerator_example_info","node":"node-a","accelerator_uuid":"gpu.1","driver_version":"24.1","example_capable":"1","private":"hidden"},"values":[[%d,"1"]]}]}}`, now.Unix()-20)
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
@@ -231,7 +235,7 @@ func TestEndpointOnlyReaderGetsAssignedHardware(t *testing.T) {
 		ExtraAcceleratorLabels:  []string{"example_capable"},
 	}, true).ServeHTTP(w, httptest.NewRequest("GET", "/endpoints/tenant/model/accelerator-observations", nil))
 	require.Equal(t, 200, w.Code, w.Body.String())
-	require.Len(t, queries, 3)
+	require.ElementsMatch(t, []string{"model", "node-a", "node-b"}, scopes)
 	require.Contains(t, w.Body.String(), `"example_capable":"1"`)
 	require.NotContains(t, w.Body.String(), "hidden")
 }
@@ -343,9 +347,9 @@ func TestRuntimeSamplesWithoutAcceleratorUUID(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	latestAt := now.Unix() - 15
 	body := fmt.Sprintf(`{"status":"success","data":{"resultType":"matrix","result":[
-		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-a","container":"Backend","container_id":"container-a","workload_role":"backend","private":"hidden"},
+		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-a","instance_id":"actor-a","container":"Backend","container_id":"container-a","workload_role":"backend","private":"hidden"},
 		 "values":[[%[2]d,"10"],[%[3]d,"13"]]},
-		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-b","container":"Backend","container_id":"container-b","workload_role":"backend"},
+		{"metric":{"__name__":"%[1]s","node":"worker","replica":"replica-b","instance_id":"actor-b","container":"Backend","container_id":"container-b","workload_role":"backend"},
 		 "values":[[%[3]d,"1"]]}
 	]}}`, runtimeCPUCounter, latestAt-15, latestAt)
 	samples, err := decodeSamples([]byte(body), now)
@@ -353,7 +357,10 @@ func TestRuntimeSamplesWithoutAcceleratorUUID(t *testing.T) {
 	require.Len(t, samples, 3)
 	require.Equal(t, runtimeCPUCounter, samples[0].Metric)
 	require.Equal(t, 13.0, samples[0].Value)
-	require.Equal(t, "container-a", samples[0].Labels["container_id"])
+	require.Subset(t, samples[0].Labels, map[string]string{
+		"node": "worker", "replica": "replica-a", "instance_id": "actor-a",
+		"container": "Backend", "container_id": "container-a", "workload_role": "backend",
+	})
 	require.NotContains(t, samples[0].Labels, "private")
 	require.Equal(t, Sample{Metric: runtimeCPUCores, Labels: samples[0].Labels, Value: 0.2, ObservedAt: float64(latestAt)}, samples[1])
 	require.Equal(t, runtimeCPUCounter, samples[2].Metric)
