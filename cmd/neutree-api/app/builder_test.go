@@ -1,19 +1,25 @@
 package app
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v4"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
 	"github.com/neutree-ai/neutree/internal/middleware"
+	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
 
-func TestGrafanaProxyDoesNotRequireNeutreeAuthentication(t *testing.T) {
+func TestGrafanaProxyAccessAndSystemInfo(t *testing.T) {
+	const secret = "test-secret"
+	store := storagemocks.NewMockStorage(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -21,7 +27,8 @@ func TestGrafanaProxyDoesNotRequireNeutreeAuthentication(t *testing.T) {
 	router := gin.New()
 	_, err := NewBuilder().WithConfig(&config.APIConfig{
 		GinEngine:    router,
-		AuthConfig:   middleware.AuthConfig{JwtSecret: "test-secret"},
+		AuthConfig:   middleware.AuthConfig{JwtSecret: secret},
+		Storage:      store,
 		StaticConfig: &config.StaticConfig{Dir: t.TempDir()},
 		AuthEndpoint: "http://auth:9999",
 		GrafanaURL:   upstream.URL,
@@ -35,6 +42,19 @@ func TestGrafanaProxyDoesNotRequireNeutreeAuthentication(t *testing.T) {
 		router.ServeHTTP(res, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		assert.Equal(t, want, res.Code, path)
 	}
+
+	claims := middleware.Claims{UserID: uuid.NewString(), SessionID: uuid.NewString()}
+	store.EXPECT().IsSessionActive(claims.SessionID, claims.UserID).Return(true, nil)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+	require.NoError(t, err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/system/info", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	require.Equal(t, http.StatusOK, res.Code)
+	var info map[string]any
+	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &info))
+	assert.Equal(t, "/api/v1/grafana", info["grafana_url"])
 }
 
 func TestNewBuilder(t *testing.T) {

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -112,7 +111,7 @@ func TestProxyDashboardQuery(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "https://"+req.Host)
 	req.Header.Set("X-Forwarded-Proto", "https")
-	req.Header.Set("Cookie", "neutree_oidc_state=secret; grafana_session=grafana-token")
+	req.Header.Set("Cookie", "gateway_session=secret; grafana_session=grafana-token")
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
 	assert.Equal(t, http.StatusServiceUnavailable, res.Code)
@@ -148,7 +147,7 @@ func TestProxyOAuthCookies(t *testing.T) {
 }
 
 func TestProxyLocation(t *testing.T) {
-	target, err := url.Parse("https://grafana.example.com/metrics")
+	proxy, err := NewProxy("https://grafana.example.com/metrics")
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name     string
@@ -161,9 +160,9 @@ func TestProxyLocation(t *testing.T) {
 		{"absolute upstream", "https://grafana.example.com/metrics/login", ProxyPath + "/login"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := proxyLocation(tc.location, target)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
+			res := &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {tc.location}}}
+			require.NoError(t, proxy.ModifyResponse(res))
+			assert.Equal(t, tc.want, res.Header.Get("Location"))
 		})
 	}
 }
