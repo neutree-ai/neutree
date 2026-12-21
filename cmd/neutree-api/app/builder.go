@@ -11,6 +11,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/routes/alerts"
 	"github.com/neutree-ai/neutree/internal/routes/auth"
+	"github.com/neutree-ai/neutree/internal/routes/benchmarks"
 	"github.com/neutree-ai/neutree/internal/routes/billing"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
@@ -54,6 +55,7 @@ func NewBuilder() *Builder {
 		"job-artifacts":   JobsRouteFactory(jobs.RegisterJobArtifactRoutes),
 		"dataset-preview": DatasetsRouteFactory(datasets.RegisterDatasetPreviewRoutes),
 		"dataset-source":  LogsRouteFactory(logs.RegisterDatasetSourceRoutes),
+		"benchmark-job":   BenchmarksRouteFactory(benchmarks.RegisterBenchmarkJobRoutes),
 		"ai-traces":       LogsRouteFactory(logs.RegisterAITraceRoutes),
 		"billing":         BillingRouteFactory(billing.RegisterBillingRoutes),
 		"system":          SystemRouteFactory(system.RegisterSystemRoutes),
