@@ -106,6 +106,7 @@ func imageBlock(wire ID, p contentPart) (Block, error) {
 		if err := json.Unmarshal(p.ImageURL, &link); err != nil {
 			return Block{}, err
 		}
+
 		image = parseImageURL(link)
 	}
 
