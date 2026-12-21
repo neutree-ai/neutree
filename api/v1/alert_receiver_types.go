@@ -39,7 +39,10 @@ type AlertReceiver struct {
 }
 
 type AlertReceiverSpec struct {
-	Type    string                    `json:"type"`
+	Type string `json:"type"`
+	// Locale is the BCP 47 tag of the language the notification text is
+	// rendered in. It must be one of the locales GET /api/v1/locales lists.
+	Locale  string                    `json:"locale"`
 	Enabled *bool                     `json:"enabled,omitempty"`
 	Webhook *AlertReceiverWebhookSpec `json:"webhook,omitempty"`
 	// MatchLabels limits the receiver to alerts carrying every one of these

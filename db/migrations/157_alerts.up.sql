@@ -16,13 +16,16 @@ SELECT api.update_admin_permissions();
 -- Global, like LogSink: metadata.workspace is always NULL, and access is by
 -- the alert_receiver:* permissions with a NULL workspace. A receiver limits
 -- itself to a workspace with spec.match_labels.workspace. Type-specific
--- settings live in a JSONB field named after the type.
+-- settings live in a JSONB field named after the type. spec.locale is the
+-- language of the notification text; neutree-api checks it against the
+-- locales it has, so this only checks the tag's form.
 
 CREATE TYPE api.alert_receiver_spec AS (
     type TEXT,
     enabled BOOLEAN,
     webhook JSONB,
-    match_labels JSONB
+    match_labels JSONB,
+    locale TEXT
 );
 
 CREATE TYPE api.alert_receiver_status AS (
@@ -182,6 +185,12 @@ BEGIN
             OR EXISTS (SELECT 1 FROM jsonb_each((NEW.spec).match_labels) e WHERE jsonb_typeof(e.value) <> 'string')) THEN
         RAISE sqlstate 'PGRST'
             USING message = '{"code": "10344","message": "spec.match_labels must map label names to string values"}',
+            detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
+    END IF;
+
+    IF COALESCE((NEW.spec).locale, '') !~ '^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$' THEN
+        RAISE sqlstate 'PGRST'
+            USING message = '{"code": "10368","message": "spec.locale must be a BCP 47 language tag","hint": "e.g. en-US"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
@@ -574,6 +583,7 @@ RETURNS TABLE (
     attempts INTEGER,
     receiver_id INTEGER,
     receiver_name TEXT,
+    locale TEXT,
     webhook JSONB
 )
 LANGUAGE plpgsql
@@ -619,6 +629,7 @@ BEGIN
         -- Decrypt once per receiver, not once per claimed row.
         SELECT r.id AS rid,
                (r.metadata).name AS rname,
+               (r.spec).locale AS rlocale,
                CASE WHEN s.webhook_secret IS NULL THEN (r.spec).webhook
                     ELSE (r.spec).webhook || jsonb_build_object('secret', pgp_sym_decrypt(s.webhook_secret, v_key))
                END AS rwebhook
@@ -626,7 +637,7 @@ BEGIN
         LEFT JOIN api.alert_receiver_secrets s ON s.receiver_id = r.id
         WHERE r.id IN (SELECT c.receiver_id FROM claimed c)
     )
-    SELECT c.id, c.alert_id, c.event, c.payload, c.attempts, c.receiver_id, rc.rname, rc.rwebhook
+    SELECT c.id, c.alert_id, c.event, c.payload, c.attempts, c.receiver_id, rc.rname, rc.rlocale, rc.rwebhook
     FROM claimed c
     JOIN receivers rc ON rc.rid = c.receiver_id
     ORDER BY c.id;

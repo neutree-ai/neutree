@@ -46,17 +46,33 @@ func alertReceiverTestCA(t *testing.T) string {
 func alertReceiverBody(t *testing.T, webhook map[string]any) string {
 	t.Helper()
 
+	return alertReceiverBodyIn(t, "en-US", webhook)
+}
+
+func alertReceiverBodyIn(t *testing.T, locale string, webhook map[string]any) string {
+	t.Helper()
+
+	spec := map[string]any{"type": "webhook", "webhook": webhook}
+	if locale != "" {
+		spec["locale"] = locale
+	}
+
 	b, err := json.Marshal(map[string]any{
 		"metadata": map[string]any{"name": "ops"},
-		"spec":     map[string]any{"type": "webhook", "webhook": webhook},
+		"spec":     spec,
 	})
 	require.NoError(t, err)
 
 	return string(b)
 }
 
-func TestAlertReceiverCACertValidation(t *testing.T) {
+func TestAlertReceiverValidation(t *testing.T) {
 	ca := alertReceiverTestCA(t)
+
+	const (
+		caMessage     = `"code":"10365","message":"spec.webhook.ca_cert must hold PEM certificates"`
+		localeMessage = `"code":"10367","message":"spec.locale must be one of the available locales"`
+	)
 
 	tests := []struct {
 		name     string
@@ -64,15 +80,18 @@ func TestAlertReceiverCACertValidation(t *testing.T) {
 		body     string
 		wantHint string
 	}{
+		{"no locale is left for the database", http.MethodPost, alertReceiverBodyIn(t, "", map[string]any{"url": "https://h"}), ""},
+		{"unknown locale", http.MethodPost, alertReceiverBodyIn(t, "xx-NONE", map[string]any{"url": "https://h"}), localeMessage},
+		{"malformed locale on patch", http.MethodPatch, alertReceiverBodyIn(t, "not a tag", map[string]any{"url": "https://h"}), localeMessage},
 		{"valid CA", http.MethodPost, alertReceiverBody(t, map[string]any{"url": "https://h", "ca_cert": ca}), ""},
 		{"empty CA", http.MethodPost, alertReceiverBody(t, map[string]any{"url": "https://h", "ca_cert": ""}), ""},
 		{"skip verify only", http.MethodPost, alertReceiverBody(t, map[string]any{"url": "https://h", "insecure_skip_verify": true}), ""},
 		{"status-only patch", http.MethodPatch, `{"status":{"phase":"Ready"}}`, ""},
 		{"not PEM", http.MethodPost, alertReceiverBody(t, map[string]any{"url": "https://h", "ca_cert": "not a cert"}),
-			"spec.webhook.ca_cert holds no PEM certificate"},
+			caMessage + `,"hint":"spec.webhook.ca_cert holds no PEM certificate`},
 		{"bad certificate on patch", http.MethodPatch,
 			alertReceiverBody(t, map[string]any{"url": "https://h", "ca_cert": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"}),
-			"spec.webhook.ca_cert holds an invalid certificate"},
+			caMessage + `,"hint":"spec.webhook.ca_cert holds an invalid certificate`},
 	}
 
 	for _, tt := range tests {
@@ -103,8 +122,6 @@ func TestAlertReceiverCACertValidation(t *testing.T) {
 			}
 
 			assert.Equal(t, http.StatusBadRequest, rec.ResponseRecorder.Code)
-			assert.Contains(t, rec.ResponseRecorder.Body.String(), `"code":"10365"`)
-			assert.Contains(t, rec.ResponseRecorder.Body.String(), `"message":"spec.webhook.ca_cert must hold PEM certificates"`)
 			assert.Contains(t, rec.ResponseRecorder.Body.String(), tt.wantHint)
 			assert.False(t, called.Load(), "an invalid receiver must not reach PostgREST")
 		})

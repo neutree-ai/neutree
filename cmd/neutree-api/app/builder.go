@@ -15,6 +15,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
 	"github.com/neutree-ai/neutree/internal/routes/images"
+	"github.com/neutree-ai/neutree/internal/routes/locales"
 	"github.com/neutree-ai/neutree/internal/routes/logs"
 	"github.com/neutree-ai/neutree/internal/routes/models"
 	"github.com/neutree-ai/neutree/internal/routes/observations"
@@ -50,6 +51,10 @@ func NewBuilder() *Builder {
 		"ai-traces":       LogsRouteFactory(logs.RegisterAITraceRoutes),
 		"billing":         BillingRouteFactory(billing.RegisterBillingRoutes),
 		"system":          SystemRouteFactory(system.RegisterSystemRoutes),
+		"locales": func(deps *RouteOptions) error {
+			locales.RegisterLocaleRoutes(deps.Group, deps.Middlewares)
+			return nil
+		},
 		"accelerator-observations": func(deps *RouteOptions) error {
 			observations.RegisterRoutes(deps.Group, deps.Middlewares, &observations.Dependencies{
 				ClusterCacheProviders:   deps.Config.ClusterCacheProviders,
@@ -119,6 +124,7 @@ func NewBuilder() *Builder {
 		"serve-proxy":              {"auth"},
 		"k8s-proxy":                {"auth"},
 		"system":                   {"auth"},
+		"locales":                  {"auth"},
 		"endpoint-logs":            {"auth"},
 		"accelerator-observations": {"auth"},
 		"ai-traces":                {"auth"},

@@ -15,11 +15,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/lib/pq"
 
 	"github.com/neutree-ai/neutree/internal/alert"
+	"github.com/neutree-ai/neutree/pkg/i18n"
 )
 
 // These tests cover the alert tables of migration 157: ingest semantics
@@ -133,6 +135,12 @@ const testWebhookSecret = "whsec_dGVzdC1zZWNyZXQta2V5LTAxMjM0NTY3ODk="
 func createReceiver(t *testing.T, url string, matchLabels map[string]string, cleanupAlertname string) int {
 	t.Helper()
 
+	return createReceiverIn(t, i18n.Fallback, url, matchLabels, cleanupAlertname)
+}
+
+func createReceiverIn(t *testing.T, locale, url string, matchLabels map[string]string, cleanupAlertname string) int {
+	t.Helper()
+
 	db := GetTestDB(t)
 
 	var id int
@@ -142,10 +150,10 @@ func createReceiver(t *testing.T, url string, matchLabels map[string]string, cle
 		INSERT INTO api.alert_receivers (api_version, kind, metadata, spec)
 		VALUES ('v1', 'AlertReceiver',
 			ROW($1, NULL, NULL, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '{}'::json, '{}'::json)::api.metadata,
-			ROW('webhook', TRUE, $2::jsonb, $3::jsonb)::api.alert_receiver_spec)
+			ROW('webhook', TRUE, $2::jsonb, $3::jsonb, $4)::api.alert_receiver_spec)
 		RETURNING id`,
 			newAlertName("recv"), mustJSON(map[string]any{"url": url, "secret": testWebhookSecret}),
-			mustJSON(matchLabels)).Scan(&id)
+			mustJSON(matchLabels), locale).Scan(&id)
 	}); err != nil {
 		t.Fatalf("create receiver: %v", err)
 	}
@@ -492,7 +500,16 @@ func TestAlertOutbox_DeliveryThroughService(t *testing.T) {
 	}))
 	defer hook.Close()
 
-	ok := createReceiver(t, hook.URL, map[string]string{"alertname": name, "workspace": "default"}, name)
+	// A test locale shows that delivery renders in the receiver's locale.
+	if err := i18n.Register(fstest.MapFS{"xx-TEST.json": {Data: []byte(`{"nativeName": "Test", "alert": {
+		"reason": {
+			"probe_failed": {"summary": "T {{workspace}}/{{endpoint}}", "description": "T {{failures}} {{last_error}}"},
+			"gateway_unreachable": {"summary": "T", "description": "T {{failures}} {{last_error}}"}},
+		"stale": "T {{ends_at}}"}}`)}}); err != nil {
+		t.Fatalf("register the test locale: %v", err)
+	}
+
+	ok := createReceiverIn(t, "xx-TEST", hook.URL, map[string]string{"alertname": name, "workspace": "default"}, name)
 	disabled := createReceiver(t, hook.URL, map[string]string{"alertname": name}, name)
 
 	res, err := alert.Ingest(svc, []alert.PostableAlert{{
@@ -585,8 +602,8 @@ func TestAlertOutbox_DeliveryThroughService(t *testing.T) {
 		t.Errorf("webhook links = %q, %q; want the console and the alert's detail", msg.ExternalURL, msg.Alerts[0].GeneratorURL)
 	}
 
-	if msg.Status != "firing" || len(msg.Alerts) != 1 || msg.Alerts[0].Labels["endpoint"] != "qwen" ||
-		msg.Alerts[0].Annotations["summary"] != "Endpoint default/qwen is unavailable" || msg.Alerts[0].StartsAt.IsZero() {
+	if msg.Status != "firing" || msg.Locale != "xx-TEST" || len(msg.Alerts) != 1 || msg.Alerts[0].Labels["endpoint"] != "qwen" ||
+		msg.Alerts[0].Annotations["summary"] != "T default/qwen" || msg.Alerts[0].StartsAt.IsZero() {
 		t.Errorf("webhook message = %+v", msg)
 	}
 
@@ -659,7 +676,12 @@ func TestAlertCleanup_KeepsActiveAlerts(t *testing.T) {
 func TestAlertReceiver_Validation(t *testing.T) {
 	token := adminToken(t)
 
+	// Every spec gets a valid locale unless the case sets its own.
 	receiverIn := func(workspace, name string, spec map[string]any) string {
+		if _, ok := spec["locale"]; !ok {
+			spec["locale"] = i18n.Fallback
+		}
+
 		meta := map[string]any{"name": name}
 		if workspace != "" {
 			meta["workspace"] = workspace
@@ -687,6 +709,9 @@ func TestAlertReceiver_Validation(t *testing.T) {
 		code string
 	}{
 		{"unknown type", map[string]any{"type": "email", "webhook": webhook(nil)}, "10339"},
+		{"no locale", map[string]any{"type": "webhook", "webhook": webhook(nil), "locale": nil}, "10368"},
+		{"empty locale", map[string]any{"type": "webhook", "webhook": webhook(nil), "locale": ""}, "10368"},
+		{"malformed locale", map[string]any{"type": "webhook", "webhook": webhook(nil), "locale": "en_US"}, "10368"},
 		{"no url", map[string]any{"type": "webhook", "webhook": map[string]any{}}, "10340"},
 		{"bad url", map[string]any{"type": "webhook", "webhook": map[string]any{"url": "ftp://x"}}, "10341"},
 		{"timeout too long", map[string]any{"type": "webhook", "webhook": webhook(map[string]any{"timeout_seconds": 61})}, "10342"},
@@ -725,8 +750,8 @@ func TestAlertReceiver_Validation(t *testing.T) {
 		_, _ = GetTestDB(t).Exec(`DELETE FROM api.alert_receivers WHERE (metadata).name = $1`, name)
 	})
 
-	if code != http.StatusCreated || !strings.Contains(raw, `"enabled":true`) {
-		t.Fatalf("valid receiver = HTTP %d %s, want 201 enabled by default", code, raw)
+	if code != http.StatusCreated || !strings.Contains(raw, `"enabled":true`) || !strings.Contains(raw, `"locale":"en-US"`) {
+		t.Fatalf("valid receiver = HTTP %d %s, want 201 enabled by default with its locale", code, raw)
 	}
 
 	// The TLS options are not secret: reads return them.
@@ -765,7 +790,8 @@ func TestAlertReceiver_Validation(t *testing.T) {
 	}
 
 	if code, raw := postgrestAs(t, token, http.MethodPatch, "/alert_receivers?metadata->>name=eq."+name,
-		mustJSON(map[string]any{"spec": map[string]any{"type": "webhook", "webhook": map[string]any{"url": "http://localhost:9/x"}}})); code != http.StatusBadRequest ||
+		mustJSON(map[string]any{"spec": map[string]any{"type": "webhook", "locale": i18n.Fallback,
+			"webhook": map[string]any{"url": "http://localhost:9/x"}}})); code != http.StatusBadRequest ||
 		!strings.Contains(raw, `"code":"10363"`) {
 		t.Errorf("update to a loopback url = HTTP %d %s, want 400 with code 10363", code, raw)
 	}
@@ -811,7 +837,7 @@ func TestAlertReceiver_SecretEncrypted(t *testing.T) {
 			hook["secret"] = secret
 		}
 
-		return map[string]any{"type": "webhook", "webhook": hook}
+		return map[string]any{"type": "webhook", "locale": i18n.Fallback, "webhook": hook}
 	}
 
 	code, raw := postgrestAs(t, token, http.MethodPost, "/alert_receivers", mustJSON(map[string]any{

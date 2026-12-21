@@ -12,12 +12,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/pkg/i18n"
 )
 
 const testSecret = "whsec_dGVzdC1zZWNyZXQta2V5LTAxMjM0NTY3ODk="
@@ -102,6 +104,7 @@ func TestBuildMessage(t *testing.T) {
 	assert.Equal(t, "firing", firing.Status)
 	assert.Equal(t, "firing", firing.State)
 	assert.Equal(t, "ops", firing.Receiver)
+	assert.Equal(t, i18n.Fallback, firing.Locale, "no locale renders in the fallback")
 	assert.Equal(t, "0123456789abcdef", firing.GroupKey)
 	require.Len(t, firing.Alerts, 1)
 	assert.True(t, firing.Alerts[0].EndsAt.IsZero(), "an open alert has a zero endsAt, as in Alertmanager")
@@ -152,6 +155,40 @@ func TestBuildMessageRendersReasonText(t *testing.T) {
 	n = testNotification(t, EventFiring)
 	n.Payload.Annotations = map[string]string{"reason": "unknown"}
 	assert.Equal(t, map[string]string{"reason": "unknown"}, BuildMessage(n, "").Alerts[0].Annotations)
+}
+
+func TestBuildMessageLocale(t *testing.T) {
+	require.NoError(t, i18n.Register(fstest.MapFS{"xx-TEST.json": {Data: []byte(`{
+		"nativeName": "Test",
+		"alert": {
+			"reason": {
+				"probe_failed": {"summary": "T {{workspace}} {{endpoint}}", "description": "T {{failures}} {{last_error}}"},
+				"gateway_unreachable": {"summary": "T", "description": "T {{failures}} {{last_error}}"}
+			},
+			"stale": "T {{ends_at}}"
+		}
+	}`)}}))
+
+	n := testNotification(t, EventStale)
+	n.Locale = "xx-TEST"
+	n.Payload.Labels = map[string]string{"workspace": "default", "endpoint": "qwen"}
+	n.Payload.Annotations = map[string]string{"reason": ReasonProbeFailed, "failures": "3", "last_error": "busy"}
+
+	msg := BuildMessage(n, "")
+	assert.Equal(t, "xx-TEST", msg.Locale)
+	assert.Equal(t, "T default qwen", msg.Alerts[0].Annotations["summary"])
+	assert.Equal(t, "T 3 busy", msg.Alerts[0].Annotations["description"])
+	assert.Equal(t, "T 2026-12-14T08:05:00Z", msg.Alerts[0].Annotations[StaleAnnotation])
+
+	// A locale that is no longer available renders in the fallback.
+	n.Locale = "yy-GONE"
+	msg = BuildMessage(n, "")
+	assert.Equal(t, i18n.Fallback, msg.Locale)
+	assert.Equal(t, "Endpoint default/qwen is unavailable", msg.Alerts[0].Annotations["summary"])
+
+	body, err := json.Marshal(msg)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"state":"stale","locale":"en-US"`)
 }
 
 type receivedRequest struct {

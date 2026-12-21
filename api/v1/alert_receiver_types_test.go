@@ -32,6 +32,7 @@ func TestAlertReceiverJSONRoundTrip(t *testing.T) {
 		"metadata": {"name": "ops"},
 		"spec": {
 			"type": "webhook",
+			"locale": "en-US",
 			"enabled": false,
 			"webhook": {"url": "https://hooks.example.com/a", "secret": "s", "timeout_seconds": 5},
 			"match_labels": {"workspace": "default", "severity": "critical"}
@@ -45,6 +46,7 @@ func TestAlertReceiverJSONRoundTrip(t *testing.T) {
 	assert.Equal(t, "ops", r.GetName())
 	assert.Empty(t, r.GetWorkspace())
 	assert.Equal(t, AlertReceiverTypeWebhook, r.Spec.Type)
+	assert.Equal(t, "en-US", r.Spec.Locale)
 	assert.False(t, r.Spec.IsEnabled())
 	assert.Equal(t, "s", r.Spec.Webhook.Secret)
 	assert.Equal(t, 5, r.Spec.Webhook.GetTimeoutSeconds())

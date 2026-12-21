@@ -10,7 +10,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	stderrors "errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -21,6 +20,7 @@ import (
 	"github.com/pkg/errors"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/pkg/i18n"
 )
 
 // Notification events. A stale alert is still open, so its webhook status is
@@ -51,6 +51,7 @@ type Notification struct {
 	Attempts     int                          `json:"attempts"`
 	ReceiverID   int                          `json:"receiver_id"`
 	ReceiverName string                       `json:"receiver_name"`
+	Locale       string                       `json:"locale"`
 	Webhook      *v1.AlertReceiverWebhookSpec `json:"webhook"`
 }
 
@@ -70,13 +71,15 @@ type NotificationAlert struct {
 
 // WebhookMessage follows Alertmanager's webhook payload (version 4), one alert
 // per message, so existing Alertmanager webhook adapters can receive it.
-// State is an addition that also distinguishes stale.
+// State, which also distinguishes stale, and Locale, the language of the
+// rendered text, are additions.
 type WebhookMessage struct {
 	Version           string            `json:"version"`
 	GroupKey          string            `json:"groupKey"`
 	TruncatedAlerts   int               `json:"truncatedAlerts"`
 	Status            string            `json:"status"`
 	State             string            `json:"state"`
+	Locale            string            `json:"locale"`
 	Receiver          string            `json:"receiver"`
 	GroupLabels       map[string]string `json:"groupLabels"`
 	CommonLabels      map[string]string `json:"commonLabels"`
@@ -116,16 +119,16 @@ func BuildMessage(n *Notification, consoleURL string) *WebhookMessage {
 		annotations[k] = v
 	}
 
-	addReasonText(annotations, labels)
+	locale := i18n.Resolve(n.Locale)
+	addReasonText(locale, annotations, labels)
 
 	switch n.Event {
 	case EventResolved:
 		status = "resolved"
 		endsAt = a.EndsAt
 	case EventStale:
-		annotations[StaleAnnotation] = fmt.Sprintf(
-			"No update was received before %s. The source may have stopped reporting, so the current state is unknown.",
-			a.EndsAt.UTC().Format(time.RFC3339))
+		annotations[StaleAnnotation], _ = i18n.Lookup(locale, "alert.stale",
+			map[string]string{"ends_at": a.EndsAt.UTC().Format(time.RFC3339)})
 	}
 
 	wa := WebhookAlert{
@@ -148,6 +151,7 @@ func BuildMessage(n *Notification, consoleURL string) *WebhookMessage {
 		GroupKey:          a.Fingerprint,
 		Status:            status,
 		State:             n.Event,
+		Locale:            locale,
 		Receiver:          n.ReceiverName,
 		GroupLabels:       map[string]string{},
 		CommonLabels:      wa.Labels,
@@ -171,43 +175,32 @@ func AlertDetailURL(consoleURL, workspace string, id int64) string {
 	return consoleURL + "/" + url.PathEscape(workspace) + "/alerts?alert=" + strconv.FormatInt(id, 10)
 }
 
-// reasonText renders English summary and description annotations from the
-// structured fields of a built-in rule's alert. The text exists only in the
-// outgoing message, for receivers that display annotations as they are.
-var reasonText = map[string]func(labels, annotations map[string]string) (summary, description string){
-	ReasonProbeFailed: func(l, a map[string]string) (string, string) {
-		return fmt.Sprintf("Endpoint %s/%s is unavailable", l[LabelWorkspace], l[LabelEndpoint]),
-			failureText(a, "consecutive inference requests through the gateway failed.")
-	},
-	ReasonGatewayUnreachable: func(_, a map[string]string) (string, string) {
-		return "The inference gateway is unreachable",
-			failureText(a, "consecutive gateway checks failed. Endpoint probes are paused until the gateway answers again.")
-	},
-}
-
-func failureText(a map[string]string, what string) string {
-	if a[AnnotationFailures] == "" {
-		return ""
+// addReasonText fills summary and description from the catalog text of the
+// alert's reason unless the alert already has them. The text exists only in
+// the outgoing message, for receivers that display annotations as they are.
+func addReasonText(locale string, annotations, labels map[string]string) {
+	key := "alert.reason." + annotations[AnnotationReason]
+	vars := map[string]string{
+		"workspace":  labels[LabelWorkspace],
+		"endpoint":   labels[LabelEndpoint],
+		"failures":   annotations[AnnotationFailures],
+		"last_error": annotations[AnnotationLastError],
 	}
 
-	return fmt.Sprintf("%s %s Last error: %s", a[AnnotationFailures], what, a[AnnotationLastError])
-}
-
-// addReasonText fills summary and description from reason unless the alert
-// already has them.
-func addReasonText(annotations, labels map[string]string) {
-	render, ok := reasonText[annotations[AnnotationReason]]
+	summary, ok := i18n.Lookup(locale, key+".summary", vars)
 	if !ok {
 		return
 	}
-
-	summary, description := render(labels, annotations)
 
 	if _, ok := annotations["summary"]; !ok {
 		annotations["summary"] = summary
 	}
 
-	if _, ok := annotations["description"]; !ok && description != "" {
+	if _, ok := annotations["description"]; ok || vars["failures"] == "" {
+		return
+	}
+
+	if description, ok := i18n.Lookup(locale, key+".description", vars); ok {
 		annotations["description"] = description
 	}
 }
