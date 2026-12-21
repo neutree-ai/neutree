@@ -92,7 +92,7 @@ func (e *streamEncoder) Push(ev Event, emit func(Frame) error) error {
 	}
 
 	if ev.Kind == evError {
-		return emit(Frame{Raw: ErrorFrame(e.wire, e.seq, ev.Block.Text)})
+		return emit(Frame{Raw: ErrorFrame(e.wire, e.seq, ev.Err)})
 	}
 
 	w := frameWriter{streamEncoder: e, emit: emit}
@@ -139,7 +139,7 @@ func (w *frameWriter) chat(delta wireObject, finish any, generated int) {
 }
 
 func (w *frameWriter) chunk(ev Event) {
-	d := ev.Block
+	d := ev.Delta
 	if d.Kind == blockRedacted && w.wire != AnthropicMessages {
 		return
 	}
@@ -305,7 +305,7 @@ func (w *frameWriter) closeBlock(b *streamBlock) {
 
 func (w *frameWriter) finishStream() {
 	if w.wire == AnthropicMessages && len(w.order) == 0 {
-		w.chunk(Event{Block: Block{Kind: blockText}})
+		w.chunk(Event{Delta: Delta{Kind: blockText}})
 	}
 
 	for _, b := range w.order {
