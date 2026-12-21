@@ -12,6 +12,7 @@ type wireObject = map[string]any
 func mediaPart(wire ID, b Block, role string) wireObject {
 	if b.Kind == blockImage {
 		link := b.Image.DataURL()
+
 		switch wire {
 		case AnthropicMessages:
 			source := wireObject{"type": "url", "url": link}
