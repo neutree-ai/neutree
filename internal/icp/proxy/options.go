@@ -14,13 +14,13 @@ const (
 )
 
 type Options struct {
-	MultipartPrefixLimit                                                  int64
-	MultipartSpillSlots                                                   int
-	MultipartModelTimeout                                                 time.Duration
-	PGDSN                                                                 string
+	MultipartPrefixLimit                                      int64
+	MultipartSpillSlots                                       int
+	MultipartModelTimeout                                     time.Duration
+	PGDSN                                                     string
 	Mode, Host, Namespace, Selector, ConfigFile, Kong, Vector string
-	Port, Connections, VectorQueueSize                                    int
-	Connect, Dial, First, Idle, Total, KeepAlive                          time.Duration
+	Port, Connections, VectorQueueSize                        int
+	Connect, Dial, First, Idle, Total, KeepAlive              time.Duration
 }
 
 type OptionBinder interface {
