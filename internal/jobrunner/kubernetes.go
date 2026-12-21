@@ -35,6 +35,10 @@ const (
 	containerName = "job"
 	// Terminal Jobs are garbage-collected by Kubernetes after this long.
 	finishedTTLSeconds int32 = 3600
+
+	// The kubelet of a lost node never confirms that a pod ended. Stop gives up
+	// on such a pod this long after its grace period.
+	lostPodTimeout = time.Minute
 )
 
 type kubernetesRunner struct {
@@ -245,13 +249,22 @@ func (k *kubernetesRunner) GetStatus(ctx context.Context, job *v1.Job) (*Status,
 		return nil, errors.Wrap(err, "failed to get job")
 	}
 
+	pods, err := k.listPods(ctx, job)
+	if err != nil {
+		return nil, err
+	}
+
+	return statusFromObjects(obj, pods), nil
+}
+
+func (k *kubernetesRunner) listPods(ctx context.Context, job *v1.Job) ([]corev1.Pod, error) {
 	pods := &corev1.PodList{}
 	if err := k.client.List(ctx, pods, client.InNamespace(k.namespace),
-		client.MatchingLabels{"job-name": obj.Name}); err != nil {
+		client.MatchingLabels{"job-name": runtimeRef(job)}); err != nil {
 		return nil, errors.Wrap(err, "failed to list job pods")
 	}
 
-	return statusFromObjects(obj, pods.Items), nil
+	return pods.Items, nil
 }
 
 func statusFromObjects(obj *batchv1.Job, pods []corev1.Pod) *Status {
@@ -386,7 +399,31 @@ func formatTime(t *metav1.Time) string {
 }
 
 func (k *kubernetesRunner) Stop(ctx context.Context, job *v1.Job) error {
-	return k.delete(ctx, job)
+	if err := k.delete(ctx, job); err != nil {
+		return err
+	}
+
+	pods, err := k.listPods(ctx, job)
+	if err != nil {
+		return err
+	}
+
+	for i := range pods {
+		if !podEnded(&pods[i]) {
+			return ErrStopping
+		}
+	}
+
+	return nil
+}
+
+func podEnded(pod *corev1.Pod) bool {
+	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		return true
+	}
+
+	// deletionTimestamp is when the grace period ends, not when it began.
+	return pod.DeletionTimestamp != nil && time.Since(pod.DeletionTimestamp.Time) > lostPodTimeout
 }
 
 func (k *kubernetesRunner) Cleanup(ctx context.Context, job *v1.Job) error {

@@ -22,6 +22,7 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator/mocks"
 	"github.com/neutree-ai/neutree/internal/accelerator/plugin"
+	"github.com/neutree-ai/neutree/internal/util"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -338,6 +339,50 @@ func TestStopAndCleanupAreIdempotent(t *testing.T) {
 
 	assert.NoError(t, r.Stop(context.Background(), testJob()))
 	assert.NoError(t, r.Cleanup(context.Background(), testJob()))
+}
+
+func TestStopWaitsForThePods(t *testing.T) {
+	for name, tt := range map[string]struct {
+		phase    corev1.PodPhase
+		job      string
+		graceEnd time.Duration // relative to now; 0 means the pod is not being deleted
+		want     error
+	}{
+		"running":                  {corev1.PodRunning, "job-42", 0, ErrStopping},
+		"terminating":              {corev1.PodRunning, "job-42", 30 * time.Second, ErrStopping},
+		"grace period just over":   {corev1.PodRunning, "job-42", -30 * time.Second, ErrStopping},
+		"on a lost node":           {corev1.PodRunning, "job-42", -61 * time.Second, nil},
+		"succeeded":                {corev1.PodSucceeded, "job-42", 0, nil},
+		"failed while terminating": {corev1.PodFailed, "job-42", 30 * time.Second, nil},
+		"pod of another job":       {corev1.PodRunning, "job-43", 0, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "p", Namespace: util.ClusterNamespace(testCluster()), Labels: map[string]string{"job-name": tt.job},
+				},
+				Status: corev1.PodStatus{Phase: tt.phase},
+			}
+
+			if tt.graceEnd != 0 {
+				pod.DeletionTimestamp = &metav1.Time{Time: time.Now().Add(tt.graceEnd)}
+				pod.Finalizers = []string{"test/keep"} // the fake client refuses a deleted pod without one
+			}
+
+			r, cli := newTestRunner(t, nil, pod)
+			ref, err := r.Submit(context.Background(), testJob(), nil)
+			require.NoError(t, err)
+
+			// The second call finds the Job gone and still looks at the pods.
+			for range 2 {
+				assert.ErrorIs(t, r.Stop(context.Background(), testJob()), tt.want)
+			}
+
+			err = cli.Get(context.Background(), client.ObjectKey{Namespace: r.namespace, Name: ref}, &batchv1.Job{})
+			assert.True(t, apierrors.IsNotFound(err))
+			assert.NoError(t, r.Cleanup(context.Background(), testJob()), "cleanup does not wait")
+		})
+	}
 }
 
 func jobPod(name string, created time.Time, recordID string) *corev1.Pod {
