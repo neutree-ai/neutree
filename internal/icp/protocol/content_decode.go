@@ -110,7 +110,11 @@ func imageBlock(wire ID, p contentPart) (Block, error) {
 		image = parseImageURL(link)
 	}
 
-	if err := validateImageLink(image.DataURL()); err != nil {
+	if image.Data != "" {
+		if !strings.HasPrefix(image.MediaType, "image/") || strings.Contains(image.MediaType, ",") {
+			return Block{}, errors.New("image must use http(s) or a base64 image data URL")
+		}
+	} else if err := validateImageLink(image.URL); err != nil {
 		return Block{}, err
 	}
 
