@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"io"
 	"strconv"
 	"testing"
 	"time"
@@ -37,6 +38,10 @@ func (f *fakeRunner) GetStatus(context.Context, *v1.Job) (*jobrunner.Status, err
 
 func (f *fakeRunner) Stop(context.Context, *v1.Job) error    { f.stopped++; return f.stopErr }
 func (f *fakeRunner) Cleanup(context.Context, *v1.Job) error { f.cleaned++; return nil }
+
+func (f *fakeRunner) Logs(context.Context, *v1.Job, jobrunner.LogOptions) (io.ReadCloser, error) {
+	return nil, jobrunner.ErrNotFound
+}
 
 func newJobTestController(s *storagemocks.MockStorage, r jobrunner.Runner, runnerErr error) *JobController {
 	c, _ := NewJobController(&JobControllerOption{Storage: s})

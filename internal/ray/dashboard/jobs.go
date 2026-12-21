@@ -1,6 +1,9 @@
 package dashboard
 
 import (
+	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 
@@ -86,4 +89,37 @@ func (c *Client) DeleteJob(submissionID string) error {
 	}
 
 	return nil
+}
+
+type jobLogsResponse struct {
+	Logs string `json:"logs"`
+}
+
+// GetJobLogs returns the whole driver output; Ray has no tail parameter.
+// It returns a *RequestError with status 404 if the job is unknown.
+func (c *Client) GetJobLogs(ctx context.Context, submissionID string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.dashboardURL+jobPath(submissionID)+"/logs", nil)
+	if err != nil {
+		return "", err
+	}
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to get logs of job %s", submissionID)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+
+		return "", errors.Wrapf(&RequestError{StatusCode: resp.StatusCode, Status: resp.Status, Body: string(errBody)},
+			"failed to get logs of job %s", submissionID)
+	}
+
+	var out jobLogsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", errors.Wrapf(err, "failed to decode logs of job %s", submissionID)
+	}
+
+	return out.Logs, nil
 }

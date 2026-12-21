@@ -2,6 +2,7 @@ package jobrunner
 
 import (
 	"context"
+	"io"
 	"testing"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -325,4 +328,56 @@ func TestStopAndCleanupAreIdempotent(t *testing.T) {
 
 	assert.NoError(t, r.Stop(context.Background(), testJob()))
 	assert.NoError(t, r.Cleanup(context.Background(), testJob()))
+}
+
+func jobPod(name string, created time.Time, recordID string) *corev1.Pod {
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: name, Namespace: "ns", CreationTimestamp: metav1.NewTime(created),
+		Labels: map[string]string{recordIDLabelKey: recordID},
+	}}
+}
+
+func TestLogsReadsNewestPod(t *testing.T) {
+	now := time.Now()
+	cs := k8sfake.NewSimpleClientset(
+		jobPod("job-42-old", now.Add(-time.Minute), "42"),
+		jobPod("job-42-new", now, "42"),
+		jobPod("job-7", now.Add(time.Minute), "7"),
+	)
+	r := &kubernetesRunner{clientset: cs, namespace: "ns"}
+
+	rc, err := r.Logs(context.Background(), testJob(), LogOptions{TailLines: ptr(int64(5))})
+	require.NoError(t, err)
+	defer rc.Close()
+
+	got, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	assert.Equal(t, "fake logs", string(got))
+
+	var opts *corev1.PodLogOptions
+
+	for _, a := range cs.Actions() {
+		if ga, ok := a.(k8stesting.GenericAction); ok && a.GetSubresource() == "log" {
+			opts, _ = ga.GetValue().(*corev1.PodLogOptions)
+		}
+	}
+
+	require.NotNil(t, opts)
+	assert.Equal(t, "job", opts.Container)
+	assert.Equal(t, int64(5), *opts.TailLines)
+}
+
+func TestNewestPod(t *testing.T) {
+	now := time.Now()
+	pods := []corev1.Pod{*jobPod("a", now.Add(-time.Minute), "42"), *jobPod("b", now, "42"), *jobPod("c", now.Add(-time.Hour), "42")}
+
+	assert.Equal(t, "b", newestPod(pods).Name)
+}
+
+func TestLogsNoPod(t *testing.T) {
+	cs := k8sfake.NewSimpleClientset(jobPod("job-7", time.Now(), "7"))
+	r := &kubernetesRunner{clientset: cs, namespace: "ns"}
+
+	_, err := r.Logs(context.Background(), testJob(), LogOptions{})
+	assert.ErrorIs(t, err, ErrNotFound)
 }

@@ -357,6 +357,63 @@ func (_c *MockDashboardService_GetJob_Call) RunAndReturn(run func(string) (*dash
 	return _c
 }
 
+// GetJobLogs provides a mock function with given fields: ctx, submissionID
+func (_m *MockDashboardService) GetJobLogs(ctx context.Context, submissionID string) (string, error) {
+	ret := _m.Called(ctx, submissionID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetJobLogs")
+	}
+
+	var r0 string
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string) (string, error)); ok {
+		return rf(ctx, submissionID)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string) string); ok {
+		r0 = rf(ctx, submissionID)
+	} else {
+		r0 = ret.Get(0).(string)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = rf(ctx, submissionID)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockDashboardService_GetJobLogs_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetJobLogs'
+type MockDashboardService_GetJobLogs_Call struct {
+	*mock.Call
+}
+
+// GetJobLogs is a helper method to define mock.On call
+//   - ctx context.Context
+//   - submissionID string
+func (_e *MockDashboardService_Expecter) GetJobLogs(ctx interface{}, submissionID interface{}) *MockDashboardService_GetJobLogs_Call {
+	return &MockDashboardService_GetJobLogs_Call{Call: _e.mock.On("GetJobLogs", ctx, submissionID)}
+}
+
+func (_c *MockDashboardService_GetJobLogs_Call) Run(run func(ctx context.Context, submissionID string)) *MockDashboardService_GetJobLogs_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *MockDashboardService_GetJobLogs_Call) Return(_a0 string, _a1 error) *MockDashboardService_GetJobLogs_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockDashboardService_GetJobLogs_Call) RunAndReturn(run func(context.Context, string) (string, error)) *MockDashboardService_GetJobLogs_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetServeApplications provides a mock function with no fields
 func (_m *MockDashboardService) GetServeApplications() (*dashboard.RayServeApplicationsResponse, error) {
 	ret := _m.Called()

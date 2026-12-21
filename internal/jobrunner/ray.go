@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"regexp"
@@ -350,4 +351,38 @@ func (r *rayRunner) Cleanup(_ context.Context, job *v1.Job) error {
 	}
 
 	return nil
+}
+
+func (r *rayRunner) Logs(ctx context.Context, job *v1.Job, opts LogOptions) (io.ReadCloser, error) {
+	logs, err := r.dashboard.GetJobLogs(ctx, runtimeRef(job))
+	if err != nil {
+		if isNotFound(err) {
+			return nil, ErrNotFound
+		}
+
+		return nil, err
+	}
+
+	if opts.TailLines != nil {
+		logs = lastLines(logs, *opts.TailLines)
+	}
+
+	return io.NopCloser(strings.NewReader(logs)), nil
+}
+
+func lastLines(s string, n int64) string {
+	if n <= 0 {
+		return ""
+	}
+
+	// A trailing newline ends the last line; it does not start another one.
+	i := len(strings.TrimSuffix(s, "\n"))
+	for ; n > 0; n-- {
+		i = strings.LastIndexByte(s[:i], '\n')
+		if i < 0 {
+			return s
+		}
+	}
+
+	return s[i+1:]
 }

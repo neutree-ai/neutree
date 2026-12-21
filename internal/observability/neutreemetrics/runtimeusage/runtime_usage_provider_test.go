@@ -385,3 +385,6 @@ func (f fakeRuntimeDashboard) GetJob(string) (*dashboard.JobDetails, error) {
 }
 func (f fakeRuntimeDashboard) StopJob(string) error   { return nil }
 func (f fakeRuntimeDashboard) DeleteJob(string) error { return nil }
+func (f fakeRuntimeDashboard) GetJobLogs(context.Context, string) (string, error) {
+	return "", nil
+}

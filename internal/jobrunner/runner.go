@@ -5,6 +5,7 @@ package jobrunner
 import (
 	"context"
 	"fmt"
+	"io"
 
 	"github.com/pkg/errors"
 
@@ -33,6 +34,12 @@ type Status struct {
 	ExitCode       *int
 }
 
+// LogOptions selects the part of the job output to read.
+type LogOptions struct {
+	// TailLines limits the output to the last N lines; nil reads it all.
+	TailLines *int64
+}
+
 type Runner interface {
 	// Submit creates the runtime object and returns its name. It is idempotent.
 	// env is set in the job container on top of the job's own env.
@@ -44,6 +51,9 @@ type Runner interface {
 	Stop(ctx context.Context, job *v1.Job) error
 	// Cleanup removes the runtime object. A missing object is not an error.
 	Cleanup(ctx context.Context, job *v1.Job) error
+	// Logs returns the job's output. It returns ErrNotFound if the cluster no
+	// longer has it.
+	Logs(ctx context.Context, job *v1.Job, opts LogOptions) (io.ReadCloser, error)
 }
 
 // RuntimeName names the object a new job gets on the cluster. It is derived

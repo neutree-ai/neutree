@@ -285,3 +285,6 @@ func (f *fakeRayDashboardService) GetJob(string) (*dashboard.JobDetails, error) 
 }
 func (f *fakeRayDashboardService) StopJob(string) error   { return nil }
 func (f *fakeRayDashboardService) DeleteJob(string) error { return nil }
+func (f *fakeRayDashboardService) GetJobLogs(context.Context, string) (string, error) {
+	return "", nil
+}

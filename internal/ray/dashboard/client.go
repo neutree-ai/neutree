@@ -31,6 +31,7 @@ type DashboardService interface {
 	GetJob(submissionID string) (*JobDetails, error)
 	StopJob(submissionID string) error
 	DeleteJob(submissionID string) error
+	GetJobLogs(ctx context.Context, submissionID string) (string, error)
 }
 
 type Client struct {

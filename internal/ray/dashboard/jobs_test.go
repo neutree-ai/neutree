@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -93,4 +94,31 @@ func TestClient_StopAndDeleteJob(t *testing.T) {
 	require.NoError(t, c.StopJob("j1"))
 	require.NoError(t, c.DeleteJob("j1"))
 	assert.Equal(t, []string{"POST /api/jobs/j1/stop", "DELETE /api/jobs/j1"}, calls)
+}
+
+func TestClient_GetJobLogs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+
+		switch r.URL.Path {
+		case "/api/jobs/j1/logs":
+			_, _ = w.Write([]byte(`{"logs":"line1\nline2\n"}`))
+		default:
+			http.Error(w, "Job does not exist", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := &Client{dashboardURL: srv.URL, client: &http.Client{}}
+
+	got, err := c.GetJobLogs(context.Background(), "j1")
+	require.NoError(t, err)
+	assert.Equal(t, "line1\nline2\n", got)
+
+	_, err = c.GetJobLogs(context.Background(), "missing")
+
+	var reqErr *RequestError
+
+	require.True(t, errors.As(err, &reqErr))
+	assert.Equal(t, http.StatusNotFound, reqErr.StatusCode)
 }

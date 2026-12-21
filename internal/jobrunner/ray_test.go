@@ -3,6 +3,9 @@ package jobrunner
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -380,4 +383,41 @@ func TestRayStartTimeFallback(t *testing.T) {
 			assert.Equal(t, tt.want, got.StartTime)
 		})
 	}
+}
+
+func TestLastLines(t *testing.T) {
+	assert.Equal(t, "b\nc\n", lastLines("a\nb\nc\n", 2))
+	assert.Equal(t, "b\nc", lastLines("a\nb\nc", 2))
+	assert.Equal(t, "a\nb\nc\n", lastLines("a\nb\nc\n", 5))
+	assert.Equal(t, "", lastLines("a\nb\n", 0))
+	assert.Equal(t, "", lastLines("", 3))
+}
+
+func TestRayLogs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/jobs/job-42/logs" {
+			http.Error(w, "Job does not exist", http.StatusNotFound)
+			return
+		}
+
+		_, _ = w.Write([]byte(`{"logs":"one\ntwo\nthree\n"}`))
+	}))
+	defer srv.Close()
+
+	r := newRay(dashboard.NewDashboardService(srv.URL), rayCluster(), nil)
+
+	rc, err := r.Logs(context.Background(), testJob(), LogOptions{})
+	require.NoError(t, err)
+	got, _ := io.ReadAll(rc)
+	assert.Equal(t, "one\ntwo\nthree\n", string(got))
+
+	rc, err = r.Logs(context.Background(), testJob(), LogOptions{TailLines: ptr(int64(1))})
+	require.NoError(t, err)
+	got, _ = io.ReadAll(rc)
+	assert.Equal(t, "three\n", string(got))
+
+	other := testJob()
+	other.ID = 7
+	_, err = r.Logs(context.Background(), other, LogOptions{})
+	assert.ErrorIs(t, err, ErrNotFound)
 }

@@ -3,6 +3,7 @@ package jobrunner
 import (
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"sort"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -40,6 +42,8 @@ type kubernetesRunner struct {
 	cluster        *v1.Cluster
 	namespace      string
 	acceleratorMgr accelerator.Manager
+	// clientset is built on first use: only Logs needs the typed client.
+	clientset kubernetes.Interface
 }
 
 func newKubernetesFromCluster(c *v1.Cluster, mgr accelerator.Manager) (Runner, error) {
@@ -396,4 +400,54 @@ func (k *kubernetesRunner) delete(ctx context.Context, job *v1.Job) error {
 	}
 
 	return nil
+}
+
+// Logs reads the newest pod of the job. Pods go away with the Job, at the
+// latest finishedTTLSeconds after it ends.
+func (k *kubernetesRunner) Logs(ctx context.Context, job *v1.Job, opts LogOptions) (io.ReadCloser, error) {
+	if k.clientset == nil {
+		cs, err := util.GetClientSetFromCluster(k.cluster)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to get kubernetes clientset")
+		}
+
+		k.clientset = cs
+	}
+
+	pods, err := k.clientset.CoreV1().Pods(k.namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: fmt.Sprintf("%s=%d", recordIDLabelKey, job.ID),
+	})
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to list job pods")
+	}
+
+	if len(pods.Items) == 0 {
+		return nil, ErrNotFound
+	}
+
+	newest := newestPod(pods.Items)
+
+	stream, err := k.clientset.CoreV1().Pods(k.namespace).GetLogs(newest.Name, &corev1.PodLogOptions{
+		Container: containerName, TailLines: opts.TailLines,
+	}).Stream(ctx)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, ErrNotFound
+		}
+
+		return nil, errors.Wrapf(err, "failed to read logs of pod %s", newest.Name)
+	}
+
+	return stream, nil
+}
+
+func newestPod(pods []corev1.Pod) *corev1.Pod {
+	newest := &pods[0]
+	for i := range pods {
+		if newest.CreationTimestamp.Before(&pods[i].CreationTimestamp) {
+			newest = &pods[i]
+		}
+	}
+
+	return newest
 }
