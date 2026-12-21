@@ -8,6 +8,7 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/dataset/builtin"
 	"github.com/neutree-ai/neutree/internal/engine"
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/util"
@@ -22,6 +23,8 @@ type WorkspaceController struct {
 	builtinEngines func() ([]*v1.Engine, error)
 	// builtinRegistries is what this deployment provisions into every workspace.
 	builtinRegistries model_registry.BuiltinConfig
+	// builtinDatasets returns the datasets provisioned into every workspace.
+	builtinDatasets func() ([]builtin.Dataset, error)
 }
 
 type WorkspaceControllerOption struct {
@@ -31,6 +34,8 @@ type WorkspaceControllerOption struct {
 	// BuiltinRegistries configures the built-in model registries. The zero value
 	// provisions none, which is what an offline deployment wants.
 	BuiltinRegistries model_registry.BuiltinConfig
+	// BuiltinDatasets overrides the dataset catalog; nil means builtin.List.
+	BuiltinDatasets func() ([]builtin.Dataset, error)
 }
 
 func NewWorkspaceController(option *WorkspaceControllerOption) (*WorkspaceController, error) {
@@ -38,10 +43,15 @@ func NewWorkspaceController(option *WorkspaceControllerOption) (*WorkspaceContro
 		storage:           option.Storage,
 		builtinEngines:    option.BuiltinEngines,
 		builtinRegistries: option.BuiltinRegistries,
+		builtinDatasets:   option.BuiltinDatasets,
 	}
 
 	if c.builtinEngines == nil {
 		c.builtinEngines = engine.GetBuiltinEngines
+	}
+
+	if c.builtinDatasets == nil {
+		c.builtinDatasets = builtin.List
 	}
 
 	c.syncHandler = c.sync
@@ -94,6 +104,10 @@ func (c *WorkspaceController) sync(obj *v1.Workspace) error {
 			deleteErr = c.softDeleteFinishedJobs(obj)
 		}
 
+		if deleteErr == nil {
+			deleteErr = c.deleteBuiltinDatasets(obj)
+		}
+
 		// For non-force delete, return error immediately without updating status
 		if deleteErr != nil && !isForceDelete {
 			return deleteErr
@@ -133,6 +147,11 @@ func (c *WorkspaceController) sync(obj *v1.Workspace) error {
 		err = c.syncWorkspaceModelRegistry(*obj)
 		if err != nil {
 			return errors.Wrapf(err, "failed to sync workspace %s model registry", obj.Metadata.Name)
+		}
+
+		err = c.syncWorkspaceDatasets(obj)
+		if err != nil {
+			return errors.Wrapf(err, "failed to sync workspace %s datasets", obj.Metadata.Name)
 		}
 	}
 
