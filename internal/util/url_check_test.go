@@ -35,7 +35,7 @@ func TestParseHTTPURL(t *testing.T) {
 		}
 	}
 
-	for _, s := range []string{"", "ftp://example.com", "http://", "example.com", "http://a b/%zz"} {
+	for _, s := range []string{"", "ftp://example.com", "http://", "http://:80", "example.com", "http://a b/%zz"} {
 		if _, err := ParseHTTPURL(s); err == nil {
 			t.Errorf("ParseHTTPURL(%q) succeeded", s)
 		}

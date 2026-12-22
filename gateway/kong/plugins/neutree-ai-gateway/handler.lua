@@ -1816,7 +1816,6 @@ end
 -- Internal helpers exposed for unit tests only (spec/handler_spec.lua). Not part
 -- of the plugin's runtime contract; do not use from other modules.
 AIGatewayHandler._TEST = {
-    is_unmetered_consumer = is_unmetered_consumer,
     json_array = json_array,
     is_empty_table = is_empty_table,
     convert_tool_choice = convert_tool_choice,

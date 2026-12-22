@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/json"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
 	"sort"
@@ -173,7 +174,7 @@ func sameShape(reference, e *entry) error {
 			return errors.Errorf("locale %s: missing %s", e.locale.Code, key)
 		}
 
-		if !sameSet(placeholders(text), placeholders(other)) {
+		if !maps.Equal(placeholders(text), placeholders(other)) {
 			return errors.Errorf("locale %s: %s must use the placeholders of %s", e.locale.Code, key, Fallback)
 		}
 	}
@@ -194,20 +195,6 @@ func placeholders(text string) map[string]bool {
 	}
 
 	return set
-}
-
-func sameSet(a, b map[string]bool) bool {
-	if len(a) != len(b) {
-		return false
-	}
-
-	for k := range a {
-		if !b[k] {
-			return false
-		}
-	}
-
-	return true
 }
 
 // Has reports whether code is a registered locale.

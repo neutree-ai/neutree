@@ -20,7 +20,8 @@ const (
 	ProbeACLGroup = "neutree-alert-probe"
 	// UnmeteredConsumerTag makes the neutree plugins leave a consumer's
 	// requests out of usage records, billing and AI traces. Must match
-	// UNMETERED_TAG in the neutree-ai-gateway and neutree-ai-statistics plugins.
+	// UNMETERED_TAG in the neutree-ai-gateway plugin, which sets the shared flag
+	// neutree-ai-statistics reads.
 	UnmeteredConsumerTag = "neutree-unmetered"
 )
 

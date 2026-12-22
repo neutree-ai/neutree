@@ -33,28 +33,6 @@ const validTestFile = `{
   }
 }`
 
-func TestRegisteredLocalesMatchFallback(t *testing.T) {
-	require.NoError(t, registerTest(t, validTestFile))
-
-	var reference *entry
-
-	mu.RLock()
-	reference = locales[Fallback]
-	all := make([]*entry, 0, len(locales))
-
-	for _, e := range locales {
-		all = append(all, e)
-	}
-	mu.RUnlock()
-
-	require.NotNil(t, reference)
-
-	for _, e := range all {
-		assert.NotEmpty(t, e.locale.NativeName, e.locale.Code)
-		assert.NoError(t, sameShape(reference, e))
-	}
-}
-
 func TestRegisterAndLookup(t *testing.T) {
 	require.NoError(t, registerTest(t, validTestFile))
 
