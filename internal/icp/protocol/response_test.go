@@ -139,6 +139,32 @@ func TestInclusiveUsageDetails(t *testing.T) {
 	}
 }
 
+func TestAnthropicUsageMergesCostAndMeasures(t *testing.T) {
+	priorCost := 1.25
+	prior := &Usage{
+		Prompt: 4, Completion: 2, Total: 6, Cost: &priorCost,
+		Measures: make([]Measure, 1, 2),
+	}
+	prior.Measures[0] = Measure{Metric: "prior", Unit: "requests", Value: 1}
+
+	currentCost := 2.5
+	got, _, err := decodeUsage(AnthropicMessages, []byte(`{"input_tokens":4,"output_tokens":3,"cost":2.5,"type":"duration","seconds":1.5}`), prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Cost == nil || *got.Cost != currentCost || got.Total != 7 || len(got.Measures) != 2 {
+		t.Fatalf("merged usage: %+v", got)
+	}
+	if got.Measures[0].Metric != "prior" || got.Measures[1].Metric != "audio_duration" {
+		t.Fatalf("merged measures: %+v", got.Measures)
+	}
+
+	got.Measures[0].Metric = "changed"
+	if prior.Measures[0].Metric != "prior" {
+		t.Fatal("usage merge aliases prior measures")
+	}
+}
+
 func TestObserveNativeConversationMetadata(t *testing.T) {
 	for wire, raw := range map[ID]string{
 		AnthropicMessages: `{"id":"up","model":"served","content":[{"type":"vendor_custom"}],"stop_reason":"max_tokens","usage":{"input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":4}}`,

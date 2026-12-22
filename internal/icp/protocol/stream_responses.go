@@ -17,7 +17,7 @@ func (e *streamEncoder) response(status string) wireObject {
 
 func responsePart(b *streamBlock) wireObject {
 	switch b.kind {
-	case blockThink, blockRedacted:
+	case blockThink:
 		return wireObject{"type": "summary_text", blockText: b.text.String()}
 	case blockRefusal:
 		return wireObject{"type": blockRefusal, blockRefusal: b.text.String()}
@@ -43,7 +43,7 @@ func (e *streamEncoder) responseItem(b *streamBlock, complete bool) wireObject {
 		item["name"] = b.name
 		item["call_id"] = b.callID
 		item["arguments"] = b.text.String()
-	case blockThink, blockRedacted:
+	case blockThink:
 		item["type"] = itemReason
 		item["summary"] = parts
 
@@ -63,7 +63,7 @@ func (e *streamEncoder) coords(b *streamBlock) wireObject {
 	a := wireObject{"output_index": b.position, "item_id": itemID(b.kind, e.id, b.position)}
 
 	switch b.kind {
-	case blockThink, blockRedacted:
+	case blockThink:
 		a["summary_index"] = 0
 	case blockText, blockRefusal:
 		a["content_index"] = 0
@@ -82,7 +82,7 @@ func (w *frameWriter) responseOpen(b *streamBlock) {
 	args := w.coords(b)
 	args["part"] = responsePart(b)
 
-	if b.kind == blockThink || b.kind == blockRedacted {
+	if b.kind == blockThink {
 		w.send("response.reasoning_summary_part.added", args)
 	} else {
 		w.send("response.content_part.added", args)
@@ -93,7 +93,7 @@ func responseDeltaName(kind string) string {
 	switch kind {
 	case blockCall:
 		return "response.function_call_arguments"
-	case blockThink, blockRedacted:
+	case blockThink:
 		return "response.reasoning_summary_text"
 	case blockRefusal:
 		return "response.refusal"
@@ -127,7 +127,7 @@ func (w *frameWriter) responseClose(b *streamBlock) {
 		args = w.coords(b)
 		args["part"] = responsePart(b)
 
-		if b.kind == blockThink || b.kind == blockRedacted {
+		if b.kind == blockThink {
 			w.send("response.reasoning_summary_part.done", args)
 		} else {
 			w.send("response.content_part.done", args)

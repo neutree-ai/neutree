@@ -30,7 +30,7 @@ func (f Frame) Failed() bool {
 		Error json.RawMessage
 	}
 
-	return json.Unmarshal(f.Data, &body) == nil && (body.Type == streamError || body.Type == responseFailed || hasValue(body.Error))
+	return json.Unmarshal(f.Data, &body) == nil && (body.Type == streamError || body.Type == responseFailed || !isNull(body.Error))
 }
 
 // FrameReader owns the read-ahead buffer. After Next, Reader starts immediately

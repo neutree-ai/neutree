@@ -231,3 +231,69 @@ func TestForeignPrivateThinkingIsOmitted(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsesEncryptedContentOnItemDone(t *testing.T) {
+	for _, tc := range []struct {
+		name, summary string
+		frames        []string
+		wantText      int
+	}{
+		{
+			name:    "after summary",
+			summary: "why",
+			frames: []string{
+				`{"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"why"}`,
+				`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","encrypted_content":"secret"}}`,
+				`{"type":"response.completed"}`,
+			},
+			wantText: 1,
+		},
+		{
+			name: "without summary",
+			frames: []string{
+				`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","encrypted_content":"secret"}}`,
+				`{"type":"response.completed"}`,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := wireCodec(OpenAIResponses).NewStreamDecoder()
+			enc := wireCodec(OpenAIResponses).NewStreamEncoder(EncodeOpts{ID: "r", Model: "m"})
+			var signatureEvents, textEvents, blockEnds int
+			var output bytes.Buffer
+			emit := func(ev Event) error {
+				if ev.Kind == evBlock {
+					if ev.Delta.Signature == "secret" {
+						signatureEvents++
+					}
+					if tc.summary != "" && ev.Delta.Text == tc.summary {
+						textEvents++
+					}
+				}
+				if ev.Kind == evBlockEnd {
+					blockEnds++
+				}
+
+				return enc.Push(ev, func(f Frame) error {
+					_, err := output.Write(f.Raw)
+					return err
+				})
+			}
+
+			for _, data := range tc.frames {
+				if err := dec.Push(Frame{HasData: true, Data: []byte(data)}, emit); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := dec.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			if signatureEvents != 1 || textEvents != tc.wantText || blockEnds != 1 {
+				t.Fatalf("signature=%d text=%d block_ends=%d", signatureEvents, textEvents, blockEnds)
+			}
+			if !bytes.Contains(output.Bytes(), []byte(`"encrypted_content":"secret"`)) {
+				t.Fatalf("missing encrypted content: %s", output.Bytes())
+			}
+		})
+	}
+}

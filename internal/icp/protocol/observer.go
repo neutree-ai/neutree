@@ -91,12 +91,6 @@ func (openAIObserver) ObserveResponse(b []byte) (Response, error) {
 		r.FinishReason = v.Choices[0].Finish
 	}
 
-	for _, c := range v.Choices {
-		if len(c.Message.Content) > 0 {
-			r.Blocks = append(r.Blocks, Block{Kind: "message", Data: c.Message.Content})
-		}
-	}
-
 	return r, nil
 }
 
@@ -148,7 +142,7 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 
 		var hasOutput bool
 
-		if hasValue(chunk.Usage) {
+		if !isNull(chunk.Usage) {
 			var u Usage
 
 			var err error
@@ -182,7 +176,7 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 
 		ev.UsageFinal = hasOutput && finished
 
-		if chunk.Type == streamError || chunk.Type == responseFailed || hasValue(chunk.Error) {
+		if chunk.Type == streamError || chunk.Type == responseFailed || !isNull(chunk.Error) {
 			ev.Kind = streamError
 		}
 
@@ -200,5 +194,3 @@ func (s *nativeStream) Finish() error {
 
 	return nil
 }
-
-func hasValue(v json.RawMessage) bool { return len(v) != 0 && string(v) != "null" }

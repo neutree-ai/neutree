@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -39,5 +40,16 @@ func TestSSELimits(t *testing.T) {
 	err = ScanSSE(strings.NewReader("x"+one), func(Frame) error { t.Fatal("oversize frame delivered"); return nil })
 	if err == nil || !strings.Contains(err.Error(), "4 MiB") {
 		t.Fatal(err)
+	}
+}
+
+func TestWhitespaceNullIsEmpty(t *testing.T) {
+	for _, raw := range []json.RawMessage{nil, []byte(" null "), []byte("\nnull\t")} {
+		if !isNull(raw) {
+			t.Fatalf("raw %q is not null", raw)
+		}
+	}
+	if (Frame{HasData: true, Data: []byte("{\"error\": \n null}")}).Failed() {
+		t.Fatal("whitespace null error was treated as a failure")
 	}
 }

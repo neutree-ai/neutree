@@ -14,7 +14,7 @@ func TestObserveNativeResponse(t *testing.T) {
 		raw  string
 		want Response
 	}{
-		{"chat", OpenAIChat, `{"id":"chat","model":"served","choices":[{"finish_reason":"stop","message":{"content":[{"type":"vendor"}]}}],"usage":{"prompt_tokens":4,"completion_tokens":2}}`, Response{ID: "chat", Model: "served", FinishReason: "stop", Blocks: []Block{{Kind: "message", Data: []byte(`[{"type":"vendor"}]`)}}, Usage: &Usage{Prompt: 4, Completion: 2, Total: 6}}},
+		{"chat", OpenAIChat, `{"id":"chat","model":"served","choices":[{"finish_reason":"stop","message":{"content":[{"type":"vendor"}]}}],"usage":{"prompt_tokens":4,"completion_tokens":2}}`, Response{ID: "chat", Model: "served", FinishReason: "stop", Usage: &Usage{Prompt: 4, Completion: 2, Total: 6}}},
 		{"completions", OpenAICompletions, `{"choices":[{"finish_reason":"length","text":"partial"}]}`, Response{FinishReason: "length"}},
 		{"embeddings", OpenAIEmbeddings, `{"usage":{"prompt_tokens":3,"total_tokens":3},"data":[{"embedding":[1]}]}`, Response{Usage: &Usage{Prompt: 3, Total: 3}}},
 		{"rerank", OpenAIRerank, `{"usage":{"total_tokens":12}}`, Response{Usage: &Usage{Total: 12}}},

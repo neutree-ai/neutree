@@ -140,7 +140,8 @@ func (w *frameWriter) chat(delta wireObject, finish any, generated int) {
 
 func (w *frameWriter) chunk(ev Event) {
 	d := ev.Delta
-	if d.Kind == blockRedacted && w.wire != AnthropicMessages {
+	if (d.Kind == blockRedacted && w.wire != AnthropicMessages) ||
+		(d.Kind == blockThink && d.Text == "" && d.Signature != "" && d.Source != w.wire) {
 		return
 	}
 

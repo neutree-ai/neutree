@@ -1,9 +1,6 @@
 package protocol
 
-import (
-	"bytes"
-	"encoding/json"
-)
+import "encoding/json"
 
 type tokenDetails struct {
 	Cached    *int64 `json:"cached_tokens"`
@@ -48,7 +45,7 @@ func (u *Usage) decode(b []byte) (bool, error) {
 // Anthropic updates individual cumulative counters in message_delta. Retain each
 // missing counter, including the uncached input from the initial message_start.
 func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, bool, error) {
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+	if isNull(raw) {
 		return prior, false, nil
 	}
 	var v struct {
@@ -88,7 +85,12 @@ func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, bool, erro
 	switch wire {
 	case AnthropicMessages:
 		if prior != nil {
+			measures := u.Measures
 			u = *prior
+			u.Measures = append(append([]Measure(nil), prior.Measures...), measures...)
+			if v.Cost != nil {
+				u.Cost = v.Cost
+			}
 		}
 
 		uncached := u.Prompt - count(u.CacheRead) - count(u.CacheWrite)
