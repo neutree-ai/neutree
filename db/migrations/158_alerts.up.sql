@@ -91,6 +91,7 @@ DECLARE
     v_key TEXT;
 BEGIN
     meta := NEW.metadata;
+    spec := NEW.spec;
 
     IF COALESCE(meta.workspace, '') <> '' THEN
         RAISE sqlstate 'PGRST'
@@ -101,13 +102,13 @@ BEGIN
     meta.workspace := NULL;
     NEW.metadata := meta;
 
-    IF (NEW.spec).type IS DISTINCT FROM 'webhook' THEN
+    IF spec.type IS DISTINCT FROM 'webhook' THEN
         RAISE sqlstate 'PGRST'
             USING message = '{"code": "10339","message": "spec.type is invalid","hint": "Supported alert receiver types: webhook"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
-    hook := (NEW.spec).webhook;
+    hook := spec.webhook;
 
     IF hook IS NULL OR jsonb_typeof(hook) <> 'object'
        OR jsonb_typeof(hook->'url') IS DISTINCT FROM 'string' OR trim(hook->>'url') = '' THEN
@@ -180,21 +181,20 @@ BEGIN
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
-    IF (NEW.spec).match_labels IS NOT NULL AND jsonb_typeof((NEW.spec).match_labels) <> 'null'
-       AND (jsonb_typeof((NEW.spec).match_labels) <> 'object'
-            OR EXISTS (SELECT 1 FROM jsonb_each((NEW.spec).match_labels) e WHERE jsonb_typeof(e.value) <> 'string')) THEN
+    IF spec.match_labels IS NOT NULL AND jsonb_typeof(spec.match_labels) <> 'null'
+       AND (jsonb_typeof(spec.match_labels) <> 'object'
+            OR EXISTS (SELECT 1 FROM jsonb_each(spec.match_labels) e WHERE jsonb_typeof(e.value) <> 'string')) THEN
         RAISE sqlstate 'PGRST'
             USING message = '{"code": "10344","message": "spec.match_labels must map label names to string values"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
-    IF COALESCE((NEW.spec).locale, '') !~ '^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$' THEN
+    IF COALESCE(spec.locale, '') !~ '^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$' THEN
         RAISE sqlstate 'PGRST'
             USING message = '{"code": "10368","message": "spec.locale must be a BCP 47 language tag","hint": "e.g. en-US"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
-    spec := NEW.spec;
     spec.enabled := COALESCE(spec.enabled, true);
     IF jsonb_typeof(spec.match_labels) = 'null' THEN
         spec.match_labels := NULL;
@@ -321,21 +321,52 @@ COMMENT ON TABLE api.alerts IS
 -- One active row per fingerprint; a resolved alert that fires again gets a new row.
 CREATE UNIQUE INDEX alerts_active_fingerprint_idx ON api.alerts (fingerprint) WHERE state IN ('firing', 'stale');
 CREATE INDEX alerts_workspace_state_starts_at_idx ON api.alerts (workspace, state, starts_at DESC);
--- Lists across workspaces, and the open alerts of an endpoint, which its page polls.
+-- Lists across workspaces, and the open alerts of an endpoint: a filter on
+-- labels is not leakproof, so under RLS an index on it would not be used.
 CREATE INDEX alerts_state_starts_at_idx ON api.alerts (state, starts_at DESC);
-CREATE INDEX alerts_active_endpoint_idx ON api.alerts ((labels->>'endpoint')) WHERE state IN ('firing', 'stale');
 CREATE INDEX alerts_firing_ends_at_idx ON api.alerts (ends_at) WHERE state = 'firing';
 CREATE INDEX alerts_resolved_at_idx ON api.alerts (resolved_at) WHERE state = 'resolved';
 
 ALTER TABLE api.alerts ENABLE ROW LEVEL SECURITY;
 
+-- The workspaces with alerts whose alerts the caller may read. It steps
+-- through the index from one workspace to the next, so the policy below checks
+-- the permission once per workspace, not once per row.
+CREATE OR REPLACE FUNCTION api.readable_alert_workspaces()
+RETURNS SETOF TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+    WITH RECURSIVE ws AS (
+        SELECT min(a.workspace) AS name FROM api.alerts a
+        UNION ALL
+        SELECT (SELECT min(a.workspace) FROM api.alerts a WHERE a.workspace > ws.name)
+        FROM ws
+        WHERE ws.name IS NOT NULL
+    )
+    SELECT ws.name
+    FROM ws
+    WHERE ws.name IS NOT NULL
+      AND api.has_permission(auth.uid(), 'alert:read', ws.name);
+$$;
+
+REVOKE ALL ON FUNCTION api.readable_alert_workspaces() FROM PUBLIC, anonymous;
+GRANT EXECUTE ON FUNCTION api.readable_alert_workspaces() TO api_user;
+
+-- The NULL check decides only for global alerts: it can hold for a caller who
+-- may read a single workspace, so it must not open the others.
 CREATE POLICY "alert read policy" ON api.alerts
     FOR SELECT
     USING (
-        api.has_permission(auth.uid(), 'alert:read', workspace)
+        CASE
+            WHEN workspace IS NULL THEN (SELECT api.has_permission(auth.uid(), 'alert:read', NULL))
+            ELSE workspace IN (SELECT api.readable_alert_workspaces())
+        END
     );
 
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON api.alerts FROM api_user, anonymous;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON api.alerts FROM api_user;
 REVOKE ALL ON api.alerts FROM anonymous;
 
 -- ----------------------

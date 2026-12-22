@@ -8,6 +8,7 @@ DROP FUNCTION IF EXISTS api.enqueue_alert_notifications(api.alerts, TEXT);
 
 DROP TABLE IF EXISTS api.alert_notifications;
 DROP TABLE IF EXISTS api.alerts;
+DROP FUNCTION IF EXISTS api.readable_alert_workspaces();
 
 DROP TABLE IF EXISTS api.alert_receivers;
 DROP TABLE IF EXISTS api.alert_receiver_secrets;

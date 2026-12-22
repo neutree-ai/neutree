@@ -441,6 +441,72 @@ func TestAlertRead_RLS(t *testing.T) {
 	}
 }
 
+// Permission checks that depend on the workspace: a NULL workspace may pass for
+// a caller who is limited to one, and must not open the others.
+func TestAlertRead_RLSPerWorkspace(t *testing.T) {
+	db := GetTestDB(t)
+	name := newAlertName("rls-ws")
+
+	for _, tc := range []struct {
+		name  string
+		allow string // body of check_role_binding
+		want  string
+	}{
+		{"one workspace and the NULL check", "workspace IS NULL OR workspace = 'ws-b'", "<global>,ws-b"},
+		{"one workspace only", "workspace IS NOT DISTINCT FROM 'ws-b'", "ws-b"},
+		{"first and last workspace", "workspace IN ('ws-a', 'ws-c')", "ws-a,ws-c"},
+		{"NULL check only", "workspace IS NULL", "<global>"},
+		{"every workspace", "TRUE", "<global>,ws-a,ws-b,ws-c"},
+		{"nothing", "FALSE", ""},
+		{"another permission", "required_permission <> 'alert:read'", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := db.Begin()
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			// Also restores check_role_binding.
+			defer func() { _ = tx.Rollback() }()
+
+			for _, stmt := range []string{
+				`INSERT INTO api.alerts (fingerprint, workspace, alertname, labels, state, starts_at, ends_at, last_received_at, source)
+				SELECT md5(ws || n), NULLIF(ws, ''), '` + name + `', '{}', 'resolved', now(), now(), now(), 'core:test'
+				FROM unnest(ARRAY['', 'ws-a', 'ws-b', 'ws-c']) ws, generate_series(1, 2) n`,
+				`CREATE OR REPLACE FUNCTION api.check_role_binding(
+					user_uuid UUID, required_permission api.permission_action, workspace TEXT DEFAULT NULL)
+				RETURNS BOOLEAN AS $$ BEGIN RETURN ` + tc.allow + `; END; $$ LANGUAGE plpgsql SECURITY DEFINER`,
+				`SET LOCAL ROLE api_user`,
+				`SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001'`,
+			} {
+				if _, err := tx.Exec(stmt); err != nil {
+					t.Fatalf("%s: %v", stmt, err)
+				}
+			}
+
+			var (
+				got  string
+				rows int
+			)
+
+			if err := tx.QueryRow(`
+				SELECT COALESCE(string_agg(DISTINCT COALESCE(workspace, '<global>'), ',' ORDER BY COALESCE(workspace, '<global>')), ''),
+					count(*)
+				FROM api.alerts WHERE alertname = $1`, name).Scan(&got, &rows); err != nil {
+				t.Fatalf("read alerts: %v", err)
+			}
+
+			want := 0
+			if tc.want != "" {
+				want = 2 * (strings.Count(tc.want, ",") + 1)
+			}
+
+			if got != tc.want || rows != want {
+				t.Errorf("sees %d alerts of %q, want %d of %q", rows, got, want, tc.want)
+			}
+		})
+	}
+}
+
 func TestAlertServiceRPCs_DeniedToUsers(t *testing.T) {
 	admin := adminToken(t)
 
