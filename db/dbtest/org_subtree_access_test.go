@@ -3,6 +3,7 @@ package dbtest
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -1054,4 +1055,191 @@ func TestUsageByGroup_Direct(t *testing.T) {
 		_, err := totals(dadmin, "User", nil)
 		wantErr(t, "dadmin unassigned", err, "global workspace:usage-read is required")
 	})
+}
+
+// p_direct without p_org_unit narrows get_usage_by_dimension to the keys of
+// the users' usage recorded under no OrgUnit or under a deleted one, with the
+// totals get_usage_by_group gives by User.
+func TestUsageByDimension_Unassigned(t *testing.T) {
+	db := GetTestDB(t)
+	o := setupOrgTree(t, db)
+	ws := "ud-unassigned-ws-" + o.suffix
+
+	keys := map[string]string{}
+	for _, u := range []string{"ua", "ux", "nobody"} {
+		keys[u] = createTestAPIKey(t, o.users[u], ws, 0)
+	}
+
+	const saKey = "00000000-0000-0000-0000-00000000a001"
+
+	usage := func(tx *sql.Tx) {
+		insert := func(user, unit any, tokens int, key string) {
+			mustTxExec(t, tx, `
+				INSERT INTO api.group_daily_usage (usage_date, user_id, org_unit_id, workspace,
+				    endpoint_type, endpoint_name, model_name, requests, total_tokens, api_key_id)
+				VALUES (CURRENT_DATE, $1, $2, $3, 'endpoint', 'ep', 'm', 1, $4, $5)`,
+				user, unit, ws, tokens, key)
+		}
+
+		insert(o.users["ua"], o.units["a"], 10, keys["ua"])
+		insert(o.users["nobody"], nil, 7, keys["nobody"])
+
+		// ux's 3 tokens were recorded under a leaf OrgUnit deleted since.
+		var gone int
+		if err := tx.QueryRow(`
+			INSERT INTO api.org_units (api_version, kind, metadata, spec, path)
+			VALUES ('v1', 'OrgUnit', ROW($1, NULL, NULL, NULL, NULL, NULL, NULL, NULL)::api.metadata,
+			        ROW($2, $3, $4)::api.org_unit_spec, '/0/')
+			RETURNING id`, o.unit("gone"), o.source, "ext-"+o.unit("gone"), o.unit("b")).Scan(&gone); err != nil {
+			t.Fatal(err)
+		}
+		insert(o.users["ux"], gone, 3, keys["ux"])
+		mustTxExec(t, tx, `DELETE FROM api.org_units WHERE id = $1`, gone)
+
+		// Application usage is under no OrgUnit either, and is not a user's.
+		mustTxExec(t, tx, `
+			INSERT INTO api.group_daily_usage (usage_date, service_account_id, workspace,
+			    endpoint_type, endpoint_name, model_name, requests, total_tokens, api_key_id)
+			VALUES (CURRENT_DATE, gen_random_uuid(), $1, 'endpoint', 'ep', 'm', 1, 100, $2)`, ws, saKey)
+	}
+
+	var admin string
+	if err := db.QueryRow(`SELECT (spec).user_id FROM api.role_assignments WHERE (metadata).name = 'admin-global-role-assignment'`).Scan(&admin); err != nil {
+		t.Fatal(err)
+	}
+
+	unassigned := dimFilter{workspace: ws, direct: true}
+
+	t.Run("global admin: the users' keys under no OrgUnit or a deleted one", func(t *testing.T) {
+		got := dimensionUsage(t, db, admin, usage, unassigned)
+		if len(got) != 2 || got[keys["nobody"]] != 7 || got[keys["ux"]] != 3 {
+			t.Errorf("got %v, want nobody's key with 7 and ux's with 3", got)
+		}
+
+		var byGroup int64
+		if err := asUser(t, db, admin, usage, func(tx *sql.Tx) error {
+			return tx.QueryRow(`SELECT COALESCE(SUM(usage), 0) FROM api.get_usage_by_group(
+			    p_start_date => '1970-01-01', p_end_date => '2999-12-31', p_kind => 'User',
+			    p_workspace => $1, p_direct => TRUE)`, ws).Scan(&byGroup)
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if byGroup != 10 {
+			t.Errorf("usage by group under no OrgUnit %d, want 10 as by key", byGroup)
+		}
+	})
+
+	t.Run("global admin without the filter reads the application's key", func(t *testing.T) {
+		if got := dimensionUsage(t, db, admin, usage, dimFilter{workspace: ws}); got[saKey] != 100 {
+			t.Errorf("got %v, want the application's key with 100", got)
+		}
+	})
+
+	t.Run("global admin, one user's keys", func(t *testing.T) {
+		got := dimensionUsage(t, db, admin, usage, dimFilter{workspace: ws, direct: true, user: o.users["nobody"]})
+		if len(got) != 1 || got[keys["nobody"]] != 7 {
+			t.Errorf("got %v, want nobody's key with 7", got)
+		}
+	})
+
+	t.Run("an owner reads only its own key", func(t *testing.T) {
+		got := dimensionUsage(t, db, o.users["nobody"], usage, unassigned)
+		if len(got) != 1 || got[keys["nobody"]] != 7 {
+			t.Errorf("got %v, want nobody's key with 7", got)
+		}
+	})
+
+	t.Run("an owner whose usage is under an OrgUnit reads nothing", func(t *testing.T) {
+		if got := dimensionUsage(t, db, o.users["ua"], usage, unassigned); len(got) != 0 {
+			t.Errorf("got %v, want nothing", got)
+		}
+	})
+
+	t.Run("department admin reads nothing", func(t *testing.T) {
+		if got := dimensionUsage(t, db, o.users["dadmin"], usage, unassigned); len(got) != 0 {
+			t.Errorf("got %v, want nothing", got)
+		}
+	})
+}
+
+// get_readable_usage_org_units lists the OrgUnits the caller may open as a
+// usage scope: every OrgUnit for a global workspace:usage-read, the bound
+// subtree for org_unit:usage-read, none otherwise. The org_units table stays
+// hidden from a usage reader without org_unit:read.
+func TestReadableUsageOrgUnits(t *testing.T) {
+	db := GetTestDB(t)
+	o := setupOrgTree(t, db)
+
+	usageReader := rawUser(t, db, "ru-usage-reader")
+	bindGlobal(t, db, usageReader, customRole(t, db, "workspace:usage-read"))
+
+	var admin string
+	if err := db.QueryRow(`SELECT (spec).user_id FROM api.role_assignments WHERE (metadata).name = 'admin-global-role-assignment'`).Scan(&admin); err != nil {
+		t.Fatalf("reading the admin user failed: %v", err)
+	}
+
+	// Only this tree's OrgUnits: other tests share the database.
+	treeIDs := map[int]string{}
+	for short, id := range o.units {
+		treeIDs[id] = short
+	}
+
+	readable := func(who string, prelude func(tx *sql.Tx), query string) string {
+		t.Helper()
+
+		got := []string{}
+		if err := asUser(t, db, who, prelude, func(tx *sql.Tx) error {
+			rows, err := tx.Query(query)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+
+			for rows.Next() {
+				var id int
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				if short, ok := treeIDs[id]; ok {
+					got = append(got, short)
+				}
+			}
+
+			return rows.Err()
+		}); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+
+		sort.Strings(got)
+
+		return strings.Join(got, ",")
+	}
+
+	const rpc = `SELECT id FROM api.get_readable_usage_org_units()`
+
+	for _, c := range []struct {
+		name, who, want string
+	}{
+		{"global workspace:usage-read", usageReader, "a,a1,b,root,x"},
+		{"admin", admin, "a,a1,b,root,x"},
+		// An Inactive OrgUnit (x) grants nothing through a scoped binding.
+		{"org_unit:usage-read on a", o.users["dadmin"], "a,a1"},
+		{"neither", o.users["nobody"], ""},
+	} {
+		if got := readable(c.who, nil, rpc); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+
+	softDeleteB := func(tx *sql.Tx) {
+		mustTxExec(t, tx, `UPDATE api.org_units SET metadata.deletion_timestamp = now() WHERE id = $1`, o.units["b"])
+	}
+	if got := readable(usageReader, softDeleteB, rpc); got != "a,a1,root,x" {
+		t.Errorf("soft-deleted b: %q, want it left out", got)
+	}
+
+	if got := readable(usageReader, nil, `SELECT id FROM api.org_units`); got != "" {
+		t.Errorf("org_units table as a usage reader: %q, want none", got)
+	}
 }

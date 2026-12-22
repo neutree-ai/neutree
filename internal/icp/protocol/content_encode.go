@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 )
 
 type wireObject = map[string]any
+
+const toolErrorPrefix = "Tool error: "
 
 func mediaPart(wire ID, b Block, role string) wireObject {
 	if b.Kind == blockImage {
@@ -21,9 +24,19 @@ func mediaPart(wire ID, b Block, role string) wireObject {
 
 			return wireObject{"type": blockImage, "source": wireObject{"type": "url", "url": b.Image.URL}}
 		case OpenAIResponses:
-			return wireObject{"type": inputImage, "image_url": b.Image.DataURL()}
+			part := wireObject{"type": inputImage, "image_url": b.Image.DataURL()}
+			if b.Image.Detail != "" {
+				part["detail"] = b.Image.Detail
+			}
+
+			return part
 		default:
-			return wireObject{"type": "image_url", "image_url": wireObject{"url": b.Image.DataURL()}}
+			image := wireObject{"url": b.Image.DataURL()}
+			if b.Image.Detail != "" {
+				image["detail"] = b.Image.Detail
+			}
+
+			return wireObject{"type": "image_url", "image_url": image}
 		}
 	}
 
@@ -47,27 +60,23 @@ func toolOutput(wire ID, b Block) any {
 	parts := b.Content
 	// Chat and Responses have no is_error field. Keep failure visible in their tool output.
 	if b.IsError && wire != AnthropicMessages {
-		parts = append([]Block{{Kind: blockText, Text: "Tool error: "}}, parts...)
+		parts = append([]Block{{Kind: blockText, Text: toolErrorPrefix}}, parts...)
 	}
-	var text strings.Builder
-	var out []wireObject
 
-	for _, p := range parts {
-		if p.Kind == blockImage && wire == OpenAIChat {
-			// The following user message carries these images on Chat.
-			continue
+	hasImage := slices.ContainsFunc(parts, func(p Block) bool { return p.Kind == blockImage })
+	if hasImage && wire != OpenAIChat {
+		out := make([]wireObject, 0, len(parts))
+		for _, p := range parts {
+			out = append(out, mediaPart(wire, p, roleUser))
 		}
 
-		out = append(out, mediaPart(wire, p, roleUser))
+		return out
+	}
 
+	var text strings.Builder
+	for _, p := range parts {
 		if p.Kind != blockImage {
 			text.WriteString(p.Text)
-		}
-	}
-
-	for _, p := range parts {
-		if p.Kind == blockImage && wire != OpenAIChat {
-			return out
 		}
 	}
 

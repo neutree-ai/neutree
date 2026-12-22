@@ -10,6 +10,7 @@ import (
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/routes/auth"
+	"github.com/neutree-ai/neutree/internal/routes/billing"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
 	"github.com/neutree-ai/neutree/internal/routes/images"
@@ -46,6 +47,7 @@ func NewBuilder() *Builder {
 		"k8s-proxy":       ProxiesRouteFactory(proxies.RegisterKubernetesProxyRoutes),
 		"endpoint-logs":   LogsRouteFactory(logs.RegisterEndpointLogsRoutes),
 		"ai-traces":       LogsRouteFactory(logs.RegisterAITraceRoutes),
+		"billing":         BillingRouteFactory(billing.RegisterBillingRoutes),
 		"system":          SystemRouteFactory(system.RegisterSystemRoutes),
 		"accelerator-observations": func(deps *RouteOptions) error {
 			observations.RegisterRoutes(deps.Group, deps.Middlewares, &observations.Dependencies{
@@ -116,6 +118,7 @@ func NewBuilder() *Builder {
 		"endpoint-logs":            {"auth"},
 		"accelerator-observations": {"auth"},
 		"ai-traces":                {"auth"},
+		"billing":                  {"auth"},
 		// PostgREST proxy routes now require auth middleware to:
 		// 1. Validate JWT tokens (pass-through to PostgREST)
 		// 2. Convert API keys to PostgREST-compatible JWT tokens

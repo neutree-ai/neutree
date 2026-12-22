@@ -1,0 +1,56 @@
+name: Code owners comment
+
+# Posts one comment per PR that names the ownership units and owners of the
+# changed files, so reviewers can trace a CODEOWNERS request back to
+# .github/ownership.toml. The comment is updated in place on every push.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ownership-comment-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  comment:
+    # Fork and Dependabot PRs get a read-only token and cannot comment.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Render comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          # GitHub reads CODEOWNERS from the base branch, so use its rules too.
+          rules=.github/ownership.toml
+          if git show "origin/${BASE}:.github/ownership.toml" > "$RUNNER_TEMP/base.toml" 2>/dev/null; then
+            rules="$RUNNER_TEMP/base.toml"
+          fi
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" --jq '.[].filename' \
+            | python3 scripts/codeowner/ownership.py --rules "$rules" pr-comment > "$RUNNER_TEMP/comment.md"
+      - name: Post or update comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          id=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
+            --jq '.[] | select(.body | startswith("<!-- code-ownership -->")) | .id' | head -n1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
+          fi

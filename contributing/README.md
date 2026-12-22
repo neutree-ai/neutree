@@ -11,7 +11,7 @@ make install-hooks
 make prepare-build-cli
 ```
 
-`make install-hooks` enables the pre-commit gate (`gofmt` / `go vet` / architecture boundaries / migration-pair check / full lint / short tests on affected packages).
+`make install-hooks` enables the pre-commit gate (`gofmt` / `go vet` / architecture boundaries / migration-pair check / full lint / short tests on affected packages / code ownership).
 
 `make prepare-build-cli` packs `deploy/docker/` into `cmd/neutree-cli/app/cmd/launch/manifests/neutree-core.tar` and `obs-stack.tar`. Those archives are `//go:embed`-ed by the launch manifests but are git-ignored build artifacts, so a fresh clone does not have them. Until you generate them, **any** build of the module fails:
 
@@ -69,3 +69,4 @@ If the component differs between Compose and Helm, document the reason in the PR
 | [`coding-standards.md`](coding-standards.md) | golangci-lint rules, import organization, commit convention, lint fix cheatsheet |
 | [`database.md`](database.md) | PostgREST + RLS model, migration rules (pairing + unique numbering), auth token layers, common errors |
 | [`playbooks.md`](playbooks.md) | Step-by-step checklists — new engine version, new resource type |
+| [`code-ownership.md`](code-ownership.md) | Domain and framework owner units, how files resolve to one owner, maintaining `.github/ownership.toml` and the generated `CODEOWNERS` |

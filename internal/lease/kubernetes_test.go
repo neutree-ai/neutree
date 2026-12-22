@@ -3,6 +3,7 @@ package lease
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,9 +13,11 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
@@ -51,6 +54,54 @@ func TestKubernetesLeaseObject(t *testing.T) {
 	assert.Equal(t, "model/a b", l.Annotations[annotationKey])
 	assert.Equal(t, "a", *l.Spec.HolderIdentity)
 	assert.Equal(t, int32(2), *l.Spec.LeaseDurationSeconds, "sub-second TTLs round up")
+}
+
+// ListHeld is one consistent List, whatever the group's size, and finds a
+// Lease written before the group label existed once it is acquired again.
+func TestKubernetesListHeld(t *testing.T) {
+	ctx := context.Background()
+	cs := leasetest.NewCASClientset()
+	k := NewKubernetes(cs, "ns")
+
+	for i := range 50 {
+		_, err := k.Acquire(ctx, "up/s/"+strconv.Itoa(i), "a", time.Minute)
+		require.NoError(t, err)
+	}
+
+	var lists []metav1.ListOptions
+
+	cs.PrependReactor("list", "leases", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if a, ok := action.(k8stesting.ListActionImpl); ok {
+			lists = append(lists, a.ListOptions)
+		}
+
+		return false, nil, nil
+	})
+
+	held, err := k.ListHeld(ctx, "up/s")
+	require.NoError(t, err)
+	assert.Len(t, held, 50)
+	require.Len(t, lists, 1)
+	assert.Empty(t, lists[0].ResourceVersion, "a quorum read, not the watch cache")
+
+	// An object from before the label: invisible until its next acquire.
+	name := ObjectName("up/s/0")
+	l, err := cs.CoordinationV1().Leases("ns").Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, err)
+	delete(l.Labels, labelGroup)
+	_, err = cs.CoordinationV1().Leases("ns").Update(ctx, l, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	held, err = k.ListHeld(ctx, "up/s")
+	require.NoError(t, err)
+	assert.Len(t, held, 49)
+
+	_, err = k.Acquire(ctx, "up/s/0", "a", time.Minute)
+	require.NoError(t, err)
+
+	held, err = k.ListHeld(ctx, "up/s")
+	require.NoError(t, err)
+	assert.Len(t, held, 50)
 }
 
 func TestKubernetesRejectsHashCollision(t *testing.T) {

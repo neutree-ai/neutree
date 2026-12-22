@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/neutree-ai/neutree/pkg/callerlookup"
 	"github.com/neutree-ai/neutree/pkg/kvcache"
 
 	"github.com/gin-gonic/gin"
@@ -141,7 +142,7 @@ func handleServeProxy(deps *Dependencies) gin.HandlerFunc {
 		})
 		if err != nil {
 			errS := fmt.Sprintf("Failed to list endpoints: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": errS,
@@ -176,7 +177,7 @@ func handleServeProxy(deps *Dependencies) gin.HandlerFunc {
 
 		if err != nil {
 			errS := fmt.Sprintf("Failed to list clusters: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error": errS,
 			})
@@ -203,7 +204,7 @@ func handleServeProxy(deps *Dependencies) gin.HandlerFunc {
 		serviceURL, err := utils.FormatServiceURL(&clusters[0], &endpoints[0])
 		if err != nil {
 			errS := fmt.Sprintf("Failed to get cluster serve address: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error": errS,
 			})
@@ -284,7 +285,7 @@ func handleRayDashboardProxy(deps *Dependencies) gin.HandlerFunc {
 
 		if err != nil {
 			errS := fmt.Sprintf("Failed to list clusters: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": errS,
@@ -321,23 +322,9 @@ func handleRayDashboardProxy(deps *Dependencies) gin.HandlerFunc {
 }
 
 // CreatePostgrestAuthModifier sets the Authorization PostgREST sees for the
-// caller: the token minted for an API key, otherwise the caller's own bearer
-// token as received. Requests built from scratch need it as much as proxied ones.
+// caller. See callerlookup.AuthModifier.
 func CreatePostgrestAuthModifier(c *gin.Context) func(*http.Request) {
-	return func(req *http.Request) {
-		if postgrestToken, exists := middleware.GetPostgrestToken(c); exists && postgrestToken != "" {
-			req.Header.Set("Authorization", "Bearer "+postgrestToken)
-			return
-		}
-
-		if c.Request == nil {
-			return
-		}
-
-		if auth := c.Request.Header.Get("Authorization"); auth != "" {
-			req.Header.Set("Authorization", auth)
-		}
-	}
+	return callerlookup.AuthModifier(c)
 }
 
 func handlePostgrestRPCProxy(deps *Dependencies) gin.HandlerFunc {
@@ -402,7 +389,7 @@ func handleKubernetesProxy(deps *Dependencies) gin.HandlerFunc {
 
 		if err != nil {
 			errS := fmt.Sprintf("Failed to list clusters: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": errS,
@@ -424,7 +411,7 @@ func handleKubernetesProxy(deps *Dependencies) gin.HandlerFunc {
 		kubeconfig, err := util.GetKubeConfigFromCluster(&cluster)
 		if err != nil {
 			errS := fmt.Sprintf("Failed to get kubeconfig: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error": errS,
@@ -436,7 +423,7 @@ func handleKubernetesProxy(deps *Dependencies) gin.HandlerFunc {
 		apiServerURL, err := util.GetApiServerUrlFromDecodedKubeConfig(kubeconfig)
 		if err != nil {
 			errS := fmt.Sprintf("Failed to get API server URL: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error": errS,
@@ -449,7 +436,7 @@ func handleKubernetesProxy(deps *Dependencies) gin.HandlerFunc {
 		transport, err := util.GetTransportFromDecodedKubeConfig(kubeconfig)
 		if err != nil {
 			errS := fmt.Sprintf("Failed to create authenticated transport: %v", err)
-			klog.Errorf(errS)
+			klog.Error(errS)
 
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error": errS,
