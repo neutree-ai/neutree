@@ -581,22 +581,11 @@ func encodeRequestOptions(wire ID, fields, defaults map[string]json.RawMessage, 
 			}
 
 			text := map[string]json.RawMessage{}
-			if existing := fields[blockText]; !isNull(existing) {
-				if err := json.Unmarshal(existing, &text); err != nil {
-					return false, false, err
-				}
-			}
-
 			text["format"] = raw
 			fields[blockText], _ = json.Marshal(text)
 		}
 	case AnthropicMessages:
 		output := map[string]json.RawMessage{}
-		if existing := fields[outputConfig]; !isNull(existing) {
-			if err := json.Unmarshal(existing, &output); err != nil {
-				return false, false, err
-			}
-		}
 
 		if format.Type == blockText {
 			skipDefaultFormat = true
@@ -615,12 +604,12 @@ func encodeRequestOptions(wire ID, fields, defaults map[string]json.RawMessage, 
 				return false, false, err
 			}
 
-			if len(output) > 0 {
-				fields[outputConfig], _ = json.Marshal(output)
-			}
-
 			if err := reasoning.writeAnthropic(fields, manual, output); err != nil {
 				return false, false, err
+			}
+
+			if len(output) > 0 && isNull(fields[outputConfig]) {
+				fields[outputConfig], _ = json.Marshal(output)
 			}
 		} else if len(output) > 0 {
 			fields[outputConfig], _ = json.Marshal(output)

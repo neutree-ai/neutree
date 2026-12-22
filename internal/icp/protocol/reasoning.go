@@ -42,17 +42,15 @@ func anthropicManualDefault(raw json.RawMessage) (bool, error) {
 		return false, nil
 	}
 
-	thinking, err := optionObject(raw, blockThink, "type", "budget_tokens", "display")
-	if err != nil {
+	var thinking struct {
+		Type string `json:"type"`
+	}
+
+	if err := json.Unmarshal(raw, &thinking); err != nil {
 		return false, err
 	}
 
-	mode, err := enumOption(thinking["type"], "thinking.type", enabled, disabled, adaptive)
-	if err != nil {
-		return false, err
-	}
-
-	return mode == enabled, nil
+	return thinking.Type == enabled, nil
 }
 
 func (req *Request) readOutputOptions(wire ID, fields map[string]json.RawMessage) error {
@@ -208,6 +206,10 @@ func applyOpenAIReasoning(wire ID, fields, defaults map[string]json.RawMessage, 
 }
 
 func applyAnthropicReasoning(fields, defaults map[string]json.RawMessage, skipDefaultFormat bool) error {
+	if isNull(defaults[blockThink]) && isNull(defaults[effortKey]) && isNull(defaults[outputConfig]) {
+		return nil
+	}
+
 	output := make(map[string]json.RawMessage)
 	if raw := fields[outputConfig]; !isNull(raw) {
 		if err := json.Unmarshal(raw, &output); err != nil {
