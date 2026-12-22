@@ -24,7 +24,7 @@ import (
 	"github.com/neutree-ai/neutree/pkg/i18n"
 )
 
-// These tests cover the alert tables of migration 157: ingest semantics
+// These tests cover the alert tables of migration 158: ingest semantics
 // (dedupe, refresh, stale, resolve), the notification outbox, RLS on alerts
 // and receivers, and the service-role-only RPCs.
 
