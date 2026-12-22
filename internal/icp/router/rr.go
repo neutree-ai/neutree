@@ -11,7 +11,7 @@ type RRPicker struct {
 	next atomic.Uint64
 }
 
-func (p *RRPicker) Pick(ctx PickContext, v state.RuntimeView) (state.PodTarget, error) {
+func (p *RRPicker) Pick(ctx PickContext, v state.BackendView) (state.PodTarget, error) {
 	n := len(v.Pods)
 	if n == 0 {
 		return state.PodTarget{}, ErrNoBackend

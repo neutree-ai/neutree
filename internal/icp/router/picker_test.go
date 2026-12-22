@@ -12,9 +12,9 @@ type testPickContext struct{ excludeUID string }
 func (c testPickContext) ExcludeUID() string { return c.excludeUID }
 
 func TestRRPicker(t *testing.T) {
-	rt := state.NewRuntime(0)
+	rt := state.NewBackend(0)
 	rt.Apply(state.EndpointTargetsEvent("ep", []state.PodTarget{{UID: "a", URL: "a"}, {UID: "b", URL: "b"}}))
-	v := rt.View("ep", time.Now())
+	v := rt.View("ep")
 	r := NewRegistry()
 
 	first, err := r.Resolve("roundrobin").Pick(testPickContext{}, v)
@@ -37,7 +37,7 @@ func TestRRPicker(t *testing.T) {
 		t.Fatalf("expected ErrNoBackend when all pods ineligible, got %v", err)
 	}
 
-	if _, err := (Registry{}).Resolve("rr").Pick(testPickContext{}, state.RuntimeView{}); err != ErrNoBackend {
+	if _, err := (Registry{}).Resolve("rr").Pick(testPickContext{}, state.BackendView{}); err != ErrNoBackend {
 		t.Fatalf("expected ErrNoBackend on empty pods, got %v", err)
 	}
 }

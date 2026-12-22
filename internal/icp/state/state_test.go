@@ -21,38 +21,29 @@ func TestSnapshotPublication(t *testing.T) {
 	}
 }
 
-func TestRuntimeMembershipAndResidency(t *testing.T) {
+func TestBackendMembershipAndLoad(t *testing.T) {
 	now := time.Now()
-	rt := NewRuntime(1)
+	backends := NewBackend(1)
 	pods := func(ids ...string) {
 		var ps []PodTarget
 		for _, uid := range ids {
 			ps = append(ps, PodTarget{UID: uid})
 		}
-		rt.Apply(EndpointTargetsEvent("ep", ps))
+		backends.Apply(EndpointTargetsEvent("ep", ps))
 	}
 	pods("a", "b")
-	for _, id := range []string{"a", "b"} {
-		rt.Apply((KVHint{Endpoint: "ep", Hash: 3, PodUID: id}).Event(now.Add(time.Second)))
-	}
-	v := rt.View("ep", now)
+	v := backends.View("ep")
 	load := v.Pods[0].Load
 	if err := load.Acquire(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	pods("a", "b")
-	if rt.View("ep", now).Pods[0].Load != load {
+	if backends.View("ep").Pods[0].Load != load {
 		t.Fatal("lost inflight on renewal")
 	}
-	if score := v.LookupKVHints([]uint64{3}); score["a"] != 1 || score["b"] != 1 {
-		t.Fatal(score)
-	}
 	pods("b")
-	if score := rt.View("ep", now).LookupKVHints([]uint64{3}); len(score) != 1 || score["b"] != 1 {
-		t.Fatal(score)
-	}
-	if score := rt.View("ep", now.Add(time.Second)).LookupKVHints([]uint64{3}); len(score) != 0 {
-		t.Fatal(score)
+	if len(backends.View("ep").Pods) != 1 || backends.View("ep").Pods[0].UID != "b" {
+		t.Fatal(backends.View("ep").Pods)
 	}
 	load.Release()
 	load.Arrive(now)
@@ -65,21 +56,20 @@ func TestRuntimeMembershipAndResidency(t *testing.T) {
 	}
 }
 
-func TestRuntimeMembershipExpiry(t *testing.T) {
+func TestKVResidency(t *testing.T) {
 	now := time.Now()
-	rt := NewRuntime(1)
-	for ep, expiry := range map[string]time.Time{"watch": {}, "temporary": now.Add(time.Minute)} {
-		e := EndpointTargetsEvent(ep, []PodTarget{{UID: "pod"}})
-		e.ExpiresAt = expiry
-		rt.Apply(e)
+	backends := NewBackend(0)
+	backends.Apply(EndpointTargetsEvent("ep", []PodTarget{{UID: "a"}, {UID: "b"}}))
+	kv := NewKVTable()
+	for _, id := range []string{"a", "b"} {
+		kv.Apply((KVHint{Endpoint: "ep", Hash: 3, PodUID: id}).Event(now.Add(time.Second)))
 	}
-	later := now.Add(time.Hour)
-	if len(rt.View("temporary", later).Pods) != 0 {
-		t.Fatal("expired endpoint visible before sweep")
+	if score := kv.Lookup(backends.View("ep"), []uint64{3}, now); score["a"] != 1 || score["b"] != 1 {
+		t.Fatal(score)
 	}
-	rt.Expire(later)
-	if len(rt.View("watch", later).Pods) != 1 || len(rt.Endpoints()) != 1 {
-		t.Fatal("incorrect members after sweep", rt.Endpoints())
+	kv.Expire(now.Add(time.Second))
+	if score := kv.Lookup(backends.View("ep"), []uint64{3}, now.Add(time.Second)); len(score) != 0 {
+		t.Fatal(score)
 	}
 }
 
