@@ -527,7 +527,16 @@ func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 		fields[k] = v
 	}
 
-	if err := applyModelDefaults(wire, fields, opts.Defaults, r.Reasoning, r.OutputFormat); err != nil {
+	if err := applyScalarDefaults(wire, fields, opts.Defaults); err != nil {
+		return nil, err
+	}
+
+	skipDefaultFormat, skipDefaultReasoning, err := encodeRequestOptions(wire, fields, opts.Defaults, r.Reasoning, r.OutputFormat)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := applyOutputDefaults(wire, fields, opts.Defaults, skipDefaultFormat, skipDefaultReasoning); err != nil {
 		return nil, err
 	}
 
@@ -538,6 +547,87 @@ func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 	}
 
 	return json.Marshal(out)
+}
+
+func encodeRequestOptions(wire ID, fields, defaults map[string]json.RawMessage, reasoning Reasoning, format OutputFormat) (bool, bool, error) {
+	skipDefaultFormat := false
+	skipDefaultReasoning := false
+
+	switch wire {
+	case OpenAIChat:
+		if reasoning.Effort != "" {
+			fields[effortKey], _ = json.Marshal(reasoning.Effort)
+		} else if reasoning != (Reasoning{}) {
+			skipDefaultReasoning = true
+		}
+
+		if format.Type != "" {
+			raw, err := format.marshal(wire)
+			if err != nil {
+				return false, false, err
+			}
+
+			fields[responseFormat] = raw
+		}
+	case OpenAIResponses:
+		if reasoning != (Reasoning{}) {
+			fields[itemReason], _ = json.Marshal(reasoning)
+		}
+
+		if format.Type != "" {
+			raw, err := format.marshal(wire)
+			if err != nil {
+				return false, false, err
+			}
+
+			text := map[string]json.RawMessage{}
+			if existing := fields[blockText]; !isNull(existing) {
+				if err := json.Unmarshal(existing, &text); err != nil {
+					return false, false, err
+				}
+			}
+
+			text["format"] = raw
+			fields[blockText], _ = json.Marshal(text)
+		}
+	case AnthropicMessages:
+		output := map[string]json.RawMessage{}
+		if existing := fields[outputConfig]; !isNull(existing) {
+			if err := json.Unmarshal(existing, &output); err != nil {
+				return false, false, err
+			}
+		}
+
+		if format.Type == blockText {
+			skipDefaultFormat = true
+		} else if format.Type != "" {
+			raw, err := format.marshal(wire)
+			if err != nil {
+				return false, false, err
+			}
+
+			output["format"] = raw
+		}
+
+		if reasoning != (Reasoning{}) {
+			manual, err := anthropicManualDefault(defaults[blockThink])
+			if err != nil {
+				return false, false, err
+			}
+
+			if len(output) > 0 {
+				fields[outputConfig], _ = json.Marshal(output)
+			}
+
+			if err := reasoning.writeAnthropic(fields, manual, output); err != nil {
+				return false, false, err
+			}
+		} else if len(output) > 0 {
+			fields[outputConfig], _ = json.Marshal(output)
+		}
+	}
+
+	return skipDefaultFormat, skipDefaultReasoning, nil
 }
 
 func wireParam(wire ID, k string, v json.RawMessage) (string, json.RawMessage, error) {

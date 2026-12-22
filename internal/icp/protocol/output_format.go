@@ -152,19 +152,8 @@ func (f OutputFormat) anthropicSchema() (json.RawMessage, error) {
 	return append(schema, bytes.TrimSpace(f.Schema)[1:]...), nil
 }
 
-func applyOpenAIFormat(wire ID, fields, defaults map[string]json.RawMessage, format OutputFormat) error {
+func applyOpenAIFormat(wire ID, fields, defaults map[string]json.RawMessage) error {
 	if wire == OpenAIChat {
-		if format.Type != "" {
-			raw, err := format.marshal(wire)
-			if err != nil {
-				return err
-			}
-
-			fields[responseFormat] = raw
-
-			return nil
-		}
-
 		if isNull(fields[responseFormat]) && !isNull(defaults[responseFormat]) {
 			fields[responseFormat] = defaults[responseFormat]
 		}
@@ -172,7 +161,7 @@ func applyOpenAIFormat(wire ID, fields, defaults map[string]json.RawMessage, for
 		return nil
 	}
 
-	if format.Type == "" && isNull(defaults[blockText]) {
+	if isNull(defaults[blockText]) {
 		return nil
 	}
 
@@ -185,7 +174,7 @@ func applyOpenAIFormat(wire ID, fields, defaults map[string]json.RawMessage, for
 
 	before := maps.Clone(text)
 
-	if err := mergeOutputDefaults(wire, text, defaults[blockText], format, false); err != nil {
+	if err := mergeOutputDefaults(text, defaults[blockText], false, false); err != nil {
 		return err
 	}
 
@@ -197,16 +186,7 @@ func applyOpenAIFormat(wire ID, fields, defaults map[string]json.RawMessage, for
 }
 
 // Responses text and Anthropic output_config both default their sibling fields independently.
-func mergeOutputDefaults(wire ID, output map[string]json.RawMessage, raw json.RawMessage, format OutputFormat, clientReasoning bool) error {
-	if format.Type != "" && !(wire == AnthropicMessages && format.Type == blockText) {
-		value, err := format.marshal(wire)
-		if err != nil {
-			return err
-		}
-
-		output["format"] = value
-	}
-
+func mergeOutputDefaults(output map[string]json.RawMessage, raw json.RawMessage, skipDefaultFormat, clientReasoning bool) error {
 	if isNull(raw) {
 		return nil
 	}
@@ -217,7 +197,7 @@ func mergeOutputDefaults(wire ID, output map[string]json.RawMessage, raw json.Ra
 	}
 
 	for k, v := range defaults {
-		if k == "format" && format.Type != "" || k == "effort" && clientReasoning {
+		if k == "format" && skipDefaultFormat || k == "effort" && clientReasoning {
 			continue
 		}
 

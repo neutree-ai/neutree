@@ -37,6 +37,24 @@ func effortValue(raw json.RawMessage, path string) (string, error) {
 	return enumOption(raw, path, optionNone, "minimal", "low", "medium", "high", "xhigh", "max")
 }
 
+func anthropicManualDefault(raw json.RawMessage) (bool, error) {
+	if isNull(raw) {
+		return false, nil
+	}
+
+	thinking, err := optionObject(raw, blockThink, "type", "budget_tokens", "display")
+	if err != nil {
+		return false, err
+	}
+
+	mode, err := enumOption(thinking["type"], "thinking.type", enabled, disabled, adaptive)
+	if err != nil {
+		return false, err
+	}
+
+	return mode == enabled, nil
+}
+
 func (req *Request) readOutputOptions(wire ID, fields map[string]json.RawMessage) error {
 	var err error
 
@@ -154,31 +172,27 @@ func isReasoningDefault(key string) bool {
 
 // Client reasoning overrides the model's reasoning group as a unit. A model
 // can specify target-native defaults or use reasoning_effort across protocols.
-func applyOpenAIReasoning(wire ID, fields, defaults map[string]json.RawMessage, r Reasoning) error {
+func applyOpenAIReasoning(wire ID, fields, defaults map[string]json.RawMessage, skipDefault bool) error {
 	key := effortKey
 	if wire == OpenAIResponses {
 		key = itemReason
 	}
 
-	if isNull(fields[key]) {
+	if isNull(fields[key]) && !skipDefault {
 		switch {
-		case r == (Reasoning{}) && !isNull(defaults[key]):
+		case !isNull(defaults[key]):
 			fields[key] = defaults[key]
 		case wire == OpenAIResponses:
-			if r == (Reasoning{}) && !isNull(defaults[effortKey]) {
+			if !isNull(defaults[effortKey]) {
 				var err error
 
-				r.Effort, err = effortValue(defaults[effortKey], effortKey)
+				effort, err := effortValue(defaults[effortKey], effortKey)
 				if err != nil {
 					return err
 				}
-			}
 
-			if r != (Reasoning{}) {
-				fields[key], _ = json.Marshal(r)
+				fields[key], _ = json.Marshal(Reasoning{Effort: effort})
 			}
-		case r.Effort != "":
-			fields[key], _ = json.Marshal(r.Effort)
 		}
 	}
 
@@ -193,11 +207,7 @@ func applyOpenAIReasoning(wire ID, fields, defaults map[string]json.RawMessage, 
 	return nil
 }
 
-func applyAnthropicReasoning(fields, defaults map[string]json.RawMessage, r Reasoning, format OutputFormat) error {
-	if format.Type == "" && r == (Reasoning{}) && isNull(defaults[blockThink]) && isNull(defaults[effortKey]) && isNull(defaults[outputConfig]) {
-		return nil
-	}
-
+func applyAnthropicReasoning(fields, defaults map[string]json.RawMessage, skipDefaultFormat bool) error {
 	output := make(map[string]json.RawMessage)
 	if raw := fields[outputConfig]; !isNull(raw) {
 		if err := json.Unmarshal(raw, &output); err != nil {
@@ -205,11 +215,11 @@ func applyAnthropicReasoning(fields, defaults map[string]json.RawMessage, r Reas
 		}
 	}
 
-	clientReasoning := r != (Reasoning{}) || !isNull(fields[blockThink]) || !isNull(output["effort"])
+	clientReasoning := !isNull(fields[blockThink]) || !isNull(output["effort"])
 
 	before := maps.Clone(output)
 
-	if err := mergeOutputDefaults(AnthropicMessages, output, defaults[outputConfig], format, clientReasoning); err != nil {
+	if err := mergeOutputDefaults(output, defaults[outputConfig], skipDefaultFormat, clientReasoning); err != nil {
 		return err
 	}
 
@@ -217,7 +227,7 @@ func applyAnthropicReasoning(fields, defaults map[string]json.RawMessage, r Reas
 		fields[outputConfig], _ = json.Marshal(output)
 	}
 
-	if r == (Reasoning{}) && clientReasoning {
+	if clientReasoning {
 		return nil
 	}
 
@@ -239,32 +249,28 @@ func applyAnthropicReasoning(fields, defaults map[string]json.RawMessage, r Reas
 
 	manual := style == enabled
 
-	if r == (Reasoning{}) {
-		switch {
-		case manual && !isNull(thinking["budget_tokens"]):
-			return applyNativeBudget(fields, thinking)
-		case !manual && !isNull(target):
-			fields[blockThink] = target
-			return nil
-		case !manual && (!isNull(output["effort"]) || isNull(defaults[effortKey])):
-			return nil
-		}
-
-		// A type-only manual default uses the same budget table as a conversion.
-		effort := defaults[effortKey]
-		if !isNull(output["effort"]) {
-			effort = output["effort"]
-		}
-
-		decodedEffort, err := effortValue(effort, effortKey)
-		if err != nil {
-			return err
-		}
-
-		r.Effort = decodedEffort
+	switch {
+	case manual && !isNull(thinking["budget_tokens"]):
+		return applyNativeBudget(fields, thinking)
+	case !manual && !isNull(target):
+		fields[blockThink] = target
+		return nil
+	case !manual && (!isNull(output["effort"]) || isNull(defaults[effortKey])):
+		return nil
 	}
 
-	return r.writeAnthropic(fields, manual, output)
+	// A type-only manual default uses the same budget table as a conversion.
+	effort := defaults[effortKey]
+	if !isNull(output["effort"]) {
+		effort = output["effort"]
+	}
+
+	decodedEffort, err := effortValue(effort, effortKey)
+	if err != nil {
+		return err
+	}
+
+	return (Reasoning{Effort: decodedEffort}).writeAnthropic(fields, manual, output)
 }
 
 func applyNativeBudget(fields, thinking map[string]json.RawMessage) error {

@@ -144,7 +144,7 @@ func Inspect(raw []byte) (Envelope, error) {
 	return e, nil
 }
 
-func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, reasoning Reasoning, format OutputFormat) error {
+func applyScalarDefaults(wire ID, fields, defaults map[string]json.RawMessage) error {
 	for k, v := range defaults {
 		if isNull(v) || (wire.Path() != "" && (isReasoningDefault(k) || k == responseFormat || k == blockText)) {
 			continue
@@ -172,9 +172,13 @@ func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, re
 		}
 	}
 
+	return nil
+}
+
+func applyOutputDefaults(wire ID, fields, defaults map[string]json.RawMessage, skipDefaultFormat, skipDefaultReasoning bool) error {
 	switch wire {
 	case AnthropicMessages:
-		if err := applyAnthropicReasoning(fields, defaults, reasoning, format); err != nil {
+		if err := applyAnthropicReasoning(fields, defaults, skipDefaultFormat); err != nil {
 			return err
 		}
 
@@ -184,11 +188,11 @@ func applyModelDefaults(wire ID, fields, defaults map[string]json.RawMessage, re
 
 		return nil
 	case OpenAIChat, OpenAIResponses:
-		if err := applyOpenAIReasoning(wire, fields, defaults, reasoning); err != nil {
+		if err := applyOpenAIReasoning(wire, fields, defaults, skipDefaultReasoning); err != nil {
 			return err
 		}
 
-		return applyOpenAIFormat(wire, fields, defaults, format)
+		return applyOpenAIFormat(wire, fields, defaults)
 	}
 
 	return nil
@@ -198,7 +202,11 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 	orig := e.Fields
 	e.Fields = maps.Clone(orig)
 
-	if err := applyModelDefaults(wire, e.Fields, defaults, Reasoning{}, OutputFormat{}); err != nil {
+	if err := applyScalarDefaults(wire, e.Fields, defaults); err != nil {
+		return nil, err
+	}
+
+	if err := applyOutputDefaults(wire, e.Fields, defaults, false, false); err != nil {
 		return nil, err
 	}
 

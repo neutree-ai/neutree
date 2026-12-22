@@ -131,3 +131,29 @@ func TestReasoningBudgetLadder(t *testing.T) {
 		t.Errorf("max budget: got %d, want 32000", got)
 	}
 }
+
+func TestAnthropicManualReasoningUsesDefaultMaxTokens(t *testing.T) {
+	body, err := wireCodec(AnthropicMessages).EncodeRequest(Request{
+		Reasoning: Reasoning{Effort: "high"},
+	}, EncodeOpts{Defaults: map[string]json.RawMessage{
+		blockThink: json.RawMessage(`{"type":"enabled"}`),
+		maxTokens:  json.RawMessage(`1025`),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got struct {
+		MaxTokens int `json:"max_tokens"`
+		Thinking  struct {
+			Budget int `json:"budget_tokens"`
+		}
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if got.MaxTokens != 1025 || got.Thinking.Budget != 1024 {
+		t.Fatalf("max_tokens=%d budget=%d", got.MaxTokens, got.Thinking.Budget)
+	}
+}
