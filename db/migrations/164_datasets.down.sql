@@ -71,6 +71,7 @@ DROP FUNCTION IF EXISTS api.read_dataset_content(INTEGER, INTEGER, INTEGER);
 DROP TABLE IF EXISTS api.dataset_contents;
 DROP TABLE IF EXISTS api.datasets;
 DROP FUNCTION IF EXISTS api.validate_dataset_write();
+DROP FUNCTION IF EXISTS api.can_read_external_endpoint_traces(TEXT);
 DROP FUNCTION IF EXISTS api.can_read_endpoint_traces(TEXT);
 DROP FUNCTION IF EXISTS api.dataset_error(INTEGER, TEXT, TEXT, TEXT);
 

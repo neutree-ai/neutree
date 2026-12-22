@@ -32,7 +32,8 @@ func buildingDataset() v1.Dataset {
 		ID:       5,
 		Metadata: &v1.Metadata{Name: "peak", Workspace: "ws1"},
 		Spec: &v1.DatasetSpec{SourceType: v1.DatasetSourceAccessLog, AccessLog: &v1.DatasetAccessLog{
-			Endpoint: "qwen", StartTime: "2026-12-20T01:00:00+00:00", EndTime: "2026-12-20T10:00:00+08:00",
+			EndpointType: v1.DatasetEndpointTypeEndpoint, Endpoint: "qwen",
+			StartTime: "2026-12-20T01:00:00+00:00", EndTime: "2026-12-20T10:00:00+08:00",
 		}},
 		Status: &v1.DatasetStatus{Phase: v1.DatasetPhaseBUILDING, JobID: sourceJobID},
 	}
@@ -168,15 +169,59 @@ func TestDatasetSourceScopeComesFromSpec(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	require.Len(t, fake.queries, 2)
-	assert.Equal(t, `(workspace:="ws1" endpoint_type:="endpoint") NOT record_type:* endpoint_name:="qwen" response_status:="200"`+
-		` | sort by (_time, request_id) desc offset 0 limit 50 | fields `+requestProjection, fake.queries[0])
+	assert.Equal(t, `(workspace:="ws1") NOT record_type:* endpoint_name:="qwen" endpoint_type:="endpoint" response_status:="200" `+
+		generationClause+` | sort by (_time, request_id) desc offset 0 limit 50 | fields `+requestProjection, fake.queries[0])
 	assert.Equal(t, "2026-12-20T01:00:00Z", params[0].Get("start"))
 	assert.Equal(t, "2026-12-20T02:00:00Z", params[0].Get("end"))
-	assert.Contains(t, fake.queries[1], `(workspace:="ws1" endpoint_type:="endpoint") record_type:="chunk" chunk_kind:="request"`)
+	assert.Contains(t, fake.queries[1], `(workspace:="ws1") record_type:="chunk" chunk_kind:="request"`)
 	assert.NotContains(t, requestProjection, "response")
 
 	assert.JSONEq(t, `{"items":[{"request_id":"r1","time":"2026-12-20T01:30:00Z","prompt_tokens":7,"completion_tokens":3,
 		"user_agent":"curl","request_body":"{\"messages\":[]}","body_truncated":false,"body_incomplete":false}]}`, w.Body.String())
+}
+
+const generationClause = `request_uri:~"/(completions|messages|responses)/?([?]|$)"`
+
+func TestDatasetSourceFilters(t *testing.T) {
+	const key = "6f1c2d3e-0000-4000-8000-000000000001"
+
+	tests := []struct {
+		name   string
+		source v1.DatasetAccessLog
+		want   string
+	}{
+		{"none", v1.DatasetAccessLog{}, `response_status:="200" `},
+		{"own endpoints", v1.DatasetAccessLog{EndpointType: "endpoint"}, `endpoint_type:="endpoint" response_status:="200" `},
+		{"external endpoint", v1.DatasetAccessLog{EndpointType: "external-endpoint", Endpoint: "gpt"},
+			`endpoint_name:="gpt" endpoint_type:="external-endpoint" response_status:="200" `},
+		{"API key", v1.DatasetAccessLog{APIKeyID: key}, `response_status:="200" api_key_id:="` + key + `" `},
+		{"model", v1.DatasetAccessLog{Model: "qwen3"}, `response_status:="200" (request_model:="qwen3" OR response_model:="qwen3") `},
+		{"all", v1.DatasetAccessLog{EndpointType: "endpoint", Endpoint: "qwen", APIKeyID: key, Model: "qwen3"},
+			`endpoint_name:="qwen" endpoint_type:="endpoint" response_status:="200" api_key_id:="` + key +
+				`" (request_model:="qwen3" OR response_model:="qwen3") `},
+		{"escaped", v1.DatasetAccessLog{Endpoint: `a" OR workspace:*`, Model: `m\" | fields *`},
+			`endpoint_name:="a\" OR workspace:*" response_status:="200" ` +
+				`(request_model:="m\\\" | fields *" OR response_model:="m\\\" | fields *") `},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeVL{}
+			server := fake.server(t)
+
+			defer server.Close()
+
+			ds := buildingDataset()
+			tt.source.StartTime, tt.source.EndTime = ds.Spec.AccessLog.StartTime, ds.Spec.AccessLog.EndTime
+			ds.Spec.AccessLog = &tt.source
+
+			w := getSource(t, server.URL, []v1.Dataset{ds}, jobToken(t, sourceJobID, "ws1", time.Hour), "?api_key_id=x&model=y")
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Len(t, fake.queries, 1)
+			assert.Equal(t, `(workspace:="ws1") NOT record_type:* `+tt.want+generationClause+
+				` | sort by (_time, request_id) desc offset 0 limit 50 | fields `+requestProjection, fake.queries[0])
+		})
+	}
 }
 
 func TestDatasetSourceCursor(t *testing.T) {

@@ -54,14 +54,26 @@ type DatasetSpec struct {
 	Cancel bool `json:"cancel,omitempty"`
 }
 
-// DatasetAccessLog selects the requests a dataset is extracted from.
+// DatasetAccessLog selects the requests a dataset is extracted from, with the
+// filters of the access log API. Every filter is optional; none means every
+// request of the workspace. Only successful text generation requests are used.
 type DatasetAccessLog struct {
-	// Endpoint is the name of an Endpoint in the same workspace.
-	Endpoint    string `json:"endpoint"`
+	// EndpointType is endpoint or external-endpoint, as in the access log. It
+	// defaults to endpoint when Endpoint is set.
+	EndpointType string `json:"endpoint_type,omitempty"`
+	Endpoint     string `json:"endpoint,omitempty"`
+	APIKeyID     string `json:"api_key_id,omitempty"`
+	// Model matches the request model or the response model.
+	Model       string `json:"model,omitempty"`
 	StartTime   string `json:"start_time"`
 	EndTime     string `json:"end_time"`
 	MaxRequests *int   `json:"max_requests,omitempty"`
 }
+
+const (
+	DatasetEndpointTypeEndpoint         = "endpoint"
+	DatasetEndpointTypeExternalEndpoint = "external-endpoint"
+)
 
 type DatasetStatus struct {
 	Phase              DatasetPhase `json:"phase,omitempty"`
