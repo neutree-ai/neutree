@@ -162,6 +162,9 @@ func (t *RuntimeTable) View(endpoint string, now time.Time) RuntimeView {
 
 func (v RuntimeView) LookupKVHints(blocks []uint64) map[string]int {
 	scores := make(map[string]int)
+	if v.table == nil || len(blocks) == 0 {
+		return scores
+	}
 
 	v.table.mu.RLock()
 	defer v.table.mu.RUnlock()

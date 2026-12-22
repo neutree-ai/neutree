@@ -6,15 +6,12 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
-type RouteSignals struct {
-	Endpoint, Session string
-	PrefixHash        uint64
-	HasPrefix         bool
-	ExcludeUID        string // a request has at most one previously attempted backend
+type PickContext interface {
+	ExcludeUID() string
 }
 
 type EndpointPicker interface {
-	Pick(RouteSignals, state.RuntimeView) (state.PodTarget, error)
+	Pick(PickContext, state.RuntimeView) (state.PodTarget, error)
 }
 
 type Registry map[string]EndpointPicker
