@@ -351,6 +351,18 @@ func TestDispatcherClaimError(t *testing.T) {
 	assert.Error(t, err, "an error body must not read as an empty batch")
 }
 
+// The RPC client hands back PostgREST's error body as the result.
+func TestDispatcherReportsUnrecordedResult(t *testing.T) {
+	body := `{"code":"42501","message":"permission denied"}`
+	d := NewDispatcher(&lockedRPC{fn: func(string, map[string]interface{}) (string, error) { return body, nil }}, Options{})
+	n := testNotification(t, EventFiring)
+
+	assert.Error(t, d.deliver(context.Background(), n), "an error body must not read as a recorded result")
+
+	body = "false"
+	assert.NoError(t, d.deliver(context.Background(), n), "a lost lease is not an error")
+}
+
 type lockedRPC struct {
 	mu sync.Mutex
 	fn func(name string, params map[string]interface{}) (string, error)
@@ -363,6 +375,10 @@ func (l *lockedRPC) CallDatabaseFunction(name string, params map[string]interfac
 
 	if err != nil {
 		return err
+	}
+
+	if result == nil {
+		return nil
 	}
 
 	return json.Unmarshal([]byte(raw), result)

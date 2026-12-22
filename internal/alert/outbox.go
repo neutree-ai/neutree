@@ -143,5 +143,9 @@ func (d *Dispatcher) deliver(ctx context.Context, n *Notification) error {
 		klog.V(2).Infof("Alert notification %d to receiver %s: %s", n.ID, n.ReceiverName, msg)
 	}
 
-	return d.rpc.CallDatabaseFunction("complete_alert_notification", params, nil)
+	// The RPC client hands back PostgREST's error body as the result, which does
+	// not decode into a bool. False means the lease was lost, which is no error.
+	var recorded bool
+
+	return d.rpc.CallDatabaseFunction("complete_alert_notification", params, &recorded)
 }

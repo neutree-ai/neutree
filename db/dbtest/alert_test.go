@@ -531,6 +531,12 @@ func TestAlertServiceRPCs_DeniedToUsers(t *testing.T) {
 	if err := NewTestStorage(t).CallDatabaseFunction("mark_stale_alerts", map[string]any{"p_limit": 1000}, &marked); err != nil {
 		t.Errorf("mark_stale_alerts as service_role failed: %v", err)
 	}
+
+	recorded := true
+	if err := NewTestStorage(t).CallDatabaseFunction("complete_alert_notification",
+		map[string]any{"p_id": 0, "p_status": "delivered"}, &recorded); err != nil || recorded {
+		t.Errorf("complete_alert_notification of an unknown row = %t, %v; want false", recorded, err)
+	}
 }
 
 // The outbox end to end: ingest through the service storage, claim, deliver
