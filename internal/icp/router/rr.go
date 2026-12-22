@@ -17,10 +17,7 @@ func (p *RRPicker) Pick(ctx PickContext, v state.RuntimeView) (state.PodTarget, 
 		return state.PodTarget{}, ErrNoBackend
 	}
 
-	excludeUID := ""
-	if ctx != nil {
-		excludeUID = ctx.ExcludeUID()
-	}
+	excludeUID := ctx.ExcludeUID()
 
 	start := int((p.next.Add(1) - 1) % uint64(n))
 	now := time.Now().UnixNano()
