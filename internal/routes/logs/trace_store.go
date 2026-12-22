@@ -97,7 +97,15 @@ type traceFilters struct {
 	APIKeyID     string
 	FinishReason string
 	Model        string
+
+	// GenerationOnly keeps text generation requests only, which leaves out
+	// embeddings, rerank and audio.
+	GenerationOnly bool
 }
+
+// generationURIPattern matches the request URI of the text generation APIs:
+// chat and text completions, Anthropic messages and OpenAI responses.
+const generationURIPattern = `/(completions|messages|responses)/?([?]|$)`
 
 // clauses renders the filters as LogsQL AND-clauses, in a fixed order.
 func (f traceFilters) clauses() []string {
@@ -145,6 +153,10 @@ func (f traceFilters) clauses() []string {
 
 	if f.UpstreamModel != "" {
 		out = append(out, fmt.Sprintf("upstream_model:=%s", logsQLQuoteValue(f.UpstreamModel)))
+	}
+
+	if f.GenerationOnly {
+		out = append(out, "request_uri:~"+logsQLQuoteValue(generationURIPattern))
 	}
 
 	return out

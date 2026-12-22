@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	validAccessLogSpec = `ROW('access-log', ROW('qwen', '2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z', NULL)::api.dataset_access_log, NULL)::api.dataset_spec`
+	validAccessLogSpec = `ROW('access-log', ROW('qwen', '2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z', NULL, NULL, NULL, NULL)::api.dataset_access_log, NULL)::api.dataset_spec`
 	builtinSpec        = `ROW('builtin', NULL, NULL)::api.dataset_spec`
 )
 
@@ -137,7 +137,7 @@ func TestDatasetCreateRules(t *testing.T) {
 	noTrace := createDatasetUser(t, db, "ds-create-no-trace", "dataset:read", "dataset:create", "external_endpoint:trace-read")
 
 	spec := func(log string) string {
-		return `ROW('access-log', ROW(` + log + `)::api.dataset_access_log, NULL)::api.dataset_spec`
+		return `ROW('access-log', ROW(` + log + `, NULL, NULL, NULL)::api.dataset_access_log, NULL)::api.dataset_spec`
 	}
 
 	cases := []struct {
@@ -152,7 +152,6 @@ func TestDatasetCreateRules(t *testing.T) {
 		{"no spec", full, "NULL", "NULL", "10370"},
 		{"unknown source", full, `ROW('upload', NULL, NULL)::api.dataset_spec`, "NULL", "10370"},
 		{"no access_log", full, `ROW('access-log', NULL, NULL)::api.dataset_spec`, "NULL", "10370"},
-		{"no endpoint", full, spec(`'', '2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z', 1`), "NULL", "10370"},
 		{"no start", full, spec(`'e', NULL, '2026-12-20T02:00:00Z', 1`), "NULL", "10370"},
 		{"no end", full, spec(`'e', '2026-12-20T02:00:00Z', NULL, 1`), "NULL", "10370"},
 		{"start equals end", full, spec(`'e', '2026-12-20T02:00:00Z', '2026-12-20T02:00:00Z', 1`), "NULL", "10370"},
@@ -182,6 +181,79 @@ func TestDatasetCreateRules(t *testing.T) {
 
 				if tc.name == "valid" && (maxRequests != 1000 || !cancel.Valid || cancel.Bool) {
 					t.Errorf("defaults not applied: max_requests=%d cancel=%v", maxRequests, cancel)
+				}
+
+				return nil
+			}), tc.code)
+		})
+	}
+}
+
+func TestDatasetAccessLogFilters(t *testing.T) {
+	db := GetTestDB(t)
+
+	const key = "6f1c2d3e-0000-4000-8000-000000000001"
+
+	endpointOnly := createDatasetUser(t, db, "ds-filter-endpoint", "dataset:read", "dataset:create", "endpoint:trace-read")
+	both := createDatasetUser(t, db, "ds-filter-both", "dataset:read", "dataset:create", "endpoint:trace-read",
+		"external_endpoint:trace-read")
+
+	// The fields are endpoint_type, endpoint, api_key_id and model.
+	spec := func(endpointType, endpoint, apiKeyID, model string) string {
+		return `ROW('access-log', ROW(` + endpoint + `, '2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z', NULL, ` +
+			endpointType + `, ` + apiKeyID + `, ` + model + `)::api.dataset_access_log, NULL)::api.dataset_spec`
+	}
+
+	cases := []struct {
+		name, user, spec, code string
+		want                   map[string]any // stored filters; absent means null
+	}{
+		{"no filter", both, spec("NULL", "NULL", "NULL", "NULL"), "", map[string]any{}},
+		{"no filter without external trace-read", endpointOnly, spec("NULL", "NULL", "NULL", "NULL"), "",
+			map[string]any{"endpoint_type": "endpoint"}},
+		{"empty strings", both, spec("''", "''", "''", "''"), "", map[string]any{}},
+		{"endpoint defaults to Endpoint", both, spec("NULL", "'qwen'", "NULL", "NULL"), "",
+			map[string]any{"endpoint_type": "endpoint", "endpoint": "qwen"}},
+		{"external endpoint", both, spec("'external-endpoint'", "'gpt'", "NULL", "NULL"), "",
+			map[string]any{"endpoint_type": "external-endpoint", "endpoint": "gpt"}},
+		{"all external endpoints", both, spec("'external-endpoint'", "NULL", "NULL", "NULL"), "",
+			map[string]any{"endpoint_type": "external-endpoint"}},
+		{"external without external trace-read", endpointOnly, spec("'external-endpoint'", "'gpt'", "NULL", "NULL"), "10371", nil},
+		{"API key only", endpointOnly, spec("NULL", "NULL", "'"+key+"'", "NULL"), "",
+			map[string]any{"endpoint_type": "endpoint", "api_key_id": key}},
+		{"API key in upper case", both, spec("NULL", "NULL", "'"+strings.ToUpper(key)+"'", "'qwen3'"), "",
+			map[string]any{"api_key_id": key, "model": "qwen3"}},
+		{"all filters", both, spec("'endpoint'", "'qwen'", "'"+key+"'", "'qwen3'"), "",
+			map[string]any{"endpoint_type": "endpoint", "endpoint": "qwen", "api_key_id": key, "model": "qwen3"}},
+		{"unknown endpoint type", both, spec("'model'", "'qwen'", "NULL", "NULL"), "10370", nil},
+		{"invalid UUID", both, spec("NULL", "NULL", "'not-a-uuid'", "NULL"), "10370", nil},
+		{"UUID with a suffix", both, spec("NULL", "NULL", "'"+key+`" OR *'`, "NULL"), "10370", nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireDatasetErr(t, executeAsUser(t, db, tc.user, func(tx *sql.Tx) error {
+				id, err := insertDataset(tx, "ds-filter", "ds-filter-ws", tc.spec, "NULL")
+				if err != nil {
+					return err
+				}
+
+				var raw []byte
+				if err := tx.QueryRow(`SELECT jsonb_strip_nulls(to_jsonb((spec).access_log)) - 'start_time' - 'end_time' - 'max_requests'
+					FROM api.datasets WHERE id = $1`, id).Scan(&raw); err != nil {
+					return err
+				}
+
+				got := map[string]any{}
+				if err := json.Unmarshal(raw, &got); err != nil {
+					return err
+				}
+
+				want, _ := json.Marshal(tc.want)
+				gotJSON, _ := json.Marshal(got)
+
+				if string(want) != string(gotJSON) {
+					t.Errorf("stored filters %s, want %s", gotJSON, want)
 				}
 
 				return nil
@@ -225,8 +297,8 @@ func TestDatasetUpdateRules(t *testing.T) {
 		{"change workspace", all, id, `metadata.workspace = 'other-ws'`, "10372"},
 		{"rename", all, id, `metadata.name = 'other'`, "10372"},
 		{"change id", all, id, `id = 424242`, "10372"},
-		{"change endpoint", all, id, `spec.access_log = ROW('other', '2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z', 1000)::api.dataset_access_log`, "10372"},
-		{"widen time range", all, id, `spec.access_log = ROW('qwen', '2020-12-20T01:00:00Z', '2026-12-20T02:00:00Z', 1000)::api.dataset_access_log`, "10372"},
+		{"change endpoint", all, id, `spec.access_log = ROW('other', '2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z', 1000, 'endpoint', NULL, NULL)::api.dataset_access_log`, "10372"},
+		{"widen time range", all, id, `spec.access_log = ROW('qwen', '2020-12-20T01:00:00Z', '2026-12-20T02:00:00Z', 1000, 'endpoint', NULL, NULL)::api.dataset_access_log`, "10372"},
 		{"partial spec", all, id, `spec = ROW(NULL, NULL, TRUE)::api.dataset_spec`, "10372"},
 		{"become builtin", all, id, `spec.source_type = 'builtin'`, "10373"},
 		{"soft delete builtin", all, builtin, `metadata.deletion_timestamp = now()`, "10373"},
@@ -400,7 +472,7 @@ func TestDatasetPostgREST(t *testing.T) {
 
 	// What a client does: send the complete spec with cancel set. Times count
 	// by value, not by format.
-	cancel := `{"source_type":"access-log","cancel":true,"access_log":{"endpoint":"qwen","max_requests":1000,
+	cancel := `{"source_type":"access-log","cancel":true,"access_log":{"endpoint_type":"endpoint","endpoint":"qwen","max_requests":1000,
 		"start_time":"2026-12-20T01:00:00.000Z","end_time":"2026-12-20T10:00:00+08:00"}}`
 	status, code, body = do(user, http.MethodPatch, "?metadata->>name=eq.ds-http", `{"spec":`+cancel+`}`)
 	expect("cancel", status, code, 200, "", body)

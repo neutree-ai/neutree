@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -123,16 +124,10 @@ func (c *DatasetController) buildJob(dataset *v1.Dataset) (job *v1.Job, problem 
 		return nil, "spec.access_log is incomplete", nil
 	}
 
-	endpoints, err := c.storage.ListEndpoint(byWorkspaceName(workspace, source.Endpoint))
-	if err != nil {
-		return nil, "", errors.Wrap(err, "failed to get the endpoint")
+	clusterName, problem, err := c.buildCluster(dataset)
+	if err != nil || problem != "" {
+		return nil, problem, err
 	}
-
-	if len(endpoints) == 0 || endpoints[0].Spec == nil {
-		return nil, fmt.Sprintf("endpoint %s not found", source.Endpoint), nil
-	}
-
-	clusterName := endpoints[0].Spec.Cluster
 
 	clusters, err := c.storage.ListCluster(byWorkspaceName(workspace, clusterName))
 	if err != nil {
@@ -186,6 +181,87 @@ func (c *DatasetController) buildJob(dataset *v1.Dataset) (job *v1.Job, problem 
 			TimeoutSeconds: &timeout,
 		},
 	}, "", nil
+}
+
+// buildCluster returns the cluster to run the build job on: the cluster of the
+// Endpoint the dataset names, or else a usable cluster of the workspace.
+func (c *DatasetController) buildCluster(dataset *v1.Dataset) (name, problem string, err error) {
+	workspace, source := dataset.Metadata.Workspace, dataset.Spec.AccessLog
+
+	if source.Endpoint != "" && source.EndpointType != v1.DatasetEndpointTypeExternalEndpoint {
+		endpoints, err := c.storage.ListEndpoint(byWorkspaceName(workspace, source.Endpoint))
+		if err != nil {
+			return "", "", errors.Wrap(err, "failed to get the endpoint")
+		}
+
+		if len(endpoints) == 0 || endpoints[0].Spec == nil {
+			return "", fmt.Sprintf("endpoint %s not found", source.Endpoint), nil
+		}
+
+		return endpoints[0].Spec.Cluster, "", nil
+	}
+
+	// A job created before a crash keeps its cluster, so that it still matches.
+	job, err := c.findJob(dataset)
+	if err != nil {
+		return "", "", err
+	}
+
+	if job != nil && job.Spec != nil && job.Metadata.DeletionTimestamp == "" {
+		return job.Spec.Cluster, "", nil
+	}
+
+	return pickBuildCluster(c.storage, workspace)
+}
+
+// pickBuildCluster returns the Running cluster with the smallest ID whose
+// image registry is connected.
+func pickBuildCluster(s storage.Storage, workspace string) (name, problem string, err error) {
+	byWorkspace := storage.ListOption{Filters: []storage.Filter{
+		{Column: "metadata->workspace", Operator: "eq", Value: strconv.Quote(workspace)},
+	}}
+
+	clusters, err := s.ListCluster(byWorkspace)
+	if err != nil {
+		return "", "", errors.Wrap(err, "failed to list the clusters")
+	}
+
+	registries, err := s.ListImageRegistry(byWorkspace)
+	if err != nil {
+		return "", "", errors.Wrap(err, "failed to list the image registries")
+	}
+
+	connected := map[string]bool{}
+
+	for i := range registries {
+		if registries[i].Metadata != nil && registries[i].Status != nil &&
+			registries[i].Status.Phase == v1.ImageRegistryPhaseCONNECTED {
+			connected[registries[i].Metadata.Name] = true
+		}
+	}
+
+	sort.Slice(clusters, func(i, j int) bool { return clusters[i].ID < clusters[j].ID })
+
+	found := false
+
+	for i := range clusters {
+		cl := &clusters[i]
+		if cl.Metadata == nil || cl.Metadata.DeletionTimestamp != "" || cl.Spec == nil {
+			continue
+		}
+
+		found = true
+
+		if cl.Status != nil && cl.Status.Phase == v1.ClusterPhaseRunning && connected[cl.Spec.ImageRegistry] {
+			return cl.Metadata.Name, "", nil
+		}
+	}
+
+	if !found {
+		return "", fmt.Sprintf("workspace %s has no cluster to run the build job", workspace), nil
+	}
+
+	return "", "", errors.Errorf("no cluster in workspace %s is Running with a connected image registry", workspace)
 }
 
 func (c *DatasetController) trackBuild(dataset *v1.Dataset, status *v1.DatasetStatus) error {

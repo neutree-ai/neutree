@@ -3,7 +3,7 @@
 -- ----------------------
 -- A set of requests to send to a model. source_type is 'builtin' (provisioned
 -- by the control plane, read-only) or 'access-log' (extracted from the access
--- log of an endpoint by a job).
+-- log by a job).
 --
 -- The rules below protect the access log. The source route hands request
 -- bodies to the job named in status.job_id, scoped by spec, so both have to be
@@ -13,7 +13,10 @@ CREATE TYPE api.dataset_access_log AS (
     endpoint TEXT,
     start_time TIMESTAMPTZ,
     end_time TIMESTAMPTZ,
-    max_requests INTEGER
+    max_requests INTEGER,
+    endpoint_type TEXT,
+    api_key_id TEXT,
+    model TEXT
 );
 
 CREATE TYPE api.dataset_spec AS (
@@ -83,7 +86,7 @@ BEGIN
 END;
 $$;
 
--- SECURITY DEFINER: api_user cannot use schema auth. Same check as the access
+-- SECURITY DEFINER: api_user cannot use schema auth. Same checks as the access
 -- log API.
 CREATE OR REPLACE FUNCTION api.can_read_endpoint_traces(p_workspace TEXT)
 RETURNS BOOLEAN
@@ -93,6 +96,16 @@ SECURITY DEFINER
 SET search_path = pg_catalog
 AS $$
     SELECT api.has_permission(auth.uid(), 'endpoint:trace-read', p_workspace) IS TRUE;
+$$;
+
+CREATE OR REPLACE FUNCTION api.can_read_external_endpoint_traces(p_workspace TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+    SELECT api.has_permission(auth.uid(), 'external_endpoint:trace-read', p_workspace) IS TRUE;
 $$;
 
 -- SECURITY INVOKER: current_user tells the control plane from a user. Only
@@ -169,8 +182,27 @@ BEGIN
                 'spec.access_log is only for source_type access-log');
         END IF;
     ELSIF v_spec.source_type = 'access-log' THEN
-        IF COALESCE(v_log.endpoint, '') = '' THEN
-            PERFORM api.dataset_error(400, '10370', 'invalid dataset spec', 'spec.access_log.endpoint is required');
+        IF v_log IS NULL THEN
+            PERFORM api.dataset_error(400, '10370', 'invalid dataset spec', 'spec.access_log is required');
+        END IF;
+
+        -- The filters match the access log API: every one is optional.
+        v_log.endpoint := NULLIF(v_log.endpoint, '');
+        v_log.endpoint_type := NULLIF(v_log.endpoint_type, '');
+        v_log.api_key_id := lower(NULLIF(v_log.api_key_id, ''));
+        v_log.model := NULLIF(v_log.model, '');
+
+        IF v_log.endpoint IS NOT NULL THEN
+            v_log.endpoint_type := COALESCE(v_log.endpoint_type, 'endpoint');
+        END IF;
+
+        IF v_log.endpoint_type NOT IN ('endpoint', 'external-endpoint') THEN
+            PERFORM api.dataset_error(400, '10370', 'invalid dataset spec',
+                'spec.access_log.endpoint_type must be endpoint or external-endpoint');
+        END IF;
+
+        IF v_log.api_key_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+            PERFORM api.dataset_error(400, '10370', 'invalid dataset spec', 'spec.access_log.api_key_id must be a UUID');
         END IF;
 
         IF v_log.start_time IS NULL OR v_log.end_time IS NULL THEN
@@ -190,14 +222,26 @@ BEGIN
                 'spec.access_log.max_requests must be between 1 and 5000');
         END IF;
 
+        IF v_user AND NOT api.can_read_endpoint_traces((NEW.metadata).workspace) THEN
+            PERFORM api.dataset_error(403, '10371', 'creating a dataset from the access log requires endpoint:trace-read',
+                'Ask an administrator for endpoint:trace-read in this workspace');
+        END IF;
+
+        -- Without external_endpoint:trace-read the access log shows Endpoints
+        -- only, so the dataset gets the same scope.
+        IF v_user AND NOT api.can_read_external_endpoint_traces((NEW.metadata).workspace) THEN
+            IF v_log.endpoint_type = 'external-endpoint' THEN
+                PERFORM api.dataset_error(403, '10371',
+                    'creating a dataset from external endpoints requires external_endpoint:trace-read',
+                    'Ask an administrator for external_endpoint:trace-read in this workspace');
+            END IF;
+
+            v_log.endpoint_type := 'endpoint';
+        END IF;
+
         v_spec.access_log := v_log;
     ELSE
         PERFORM api.dataset_error(400, '10370', 'invalid dataset spec', 'spec.source_type must be access-log');
-    END IF;
-
-    IF v_user AND NOT api.can_read_endpoint_traces((NEW.metadata).workspace) THEN
-        PERFORM api.dataset_error(403, '10371', 'creating a dataset from the access log requires endpoint:trace-read',
-            'Ask an administrator for endpoint:trace-read in this workspace');
     END IF;
 
     NEW.spec := v_spec;

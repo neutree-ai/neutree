@@ -25,7 +25,7 @@ func TestDatasetJSONRoundTrip(t *testing.T) {
 		"metadata": {"name": "peak", "workspace": "default", "display_name": "Peak"},
 		"spec": {
 			"source_type": "access-log",
-			"access_log": {"endpoint": "qwen", "start_time": "2026-12-20T01:00:00+00:00", "end_time": "2026-12-20T02:00:00+00:00", "max_requests": 1000},
+			"access_log": {"endpoint_type": "external-endpoint", "endpoint": "qwen", "api_key_id": "6f1c2d3e-0000-4000-8000-000000000001", "model": "qwen3", "start_time": "2026-12-20T01:00:00+00:00", "end_time": "2026-12-20T02:00:00+00:00", "max_requests": 1000},
 			"cancel": true
 		},
 		"status": {

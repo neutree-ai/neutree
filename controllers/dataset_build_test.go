@@ -22,7 +22,8 @@ func accessLogDataset(phase v1.DatasetPhase, jobID int) *v1.Dataset {
 		ID:       5,
 		Metadata: &v1.Metadata{Name: "peak", Workspace: "ws"},
 		Spec: &v1.DatasetSpec{SourceType: v1.DatasetSourceAccessLog, AccessLog: &v1.DatasetAccessLog{
-			Endpoint: "qwen", StartTime: "2026-12-20T01:00:00Z", EndTime: "2026-12-20T02:00:00Z", MaxRequests: &maxRequests,
+			EndpointType: v1.DatasetEndpointTypeEndpoint, Endpoint: "qwen",
+			StartTime: "2026-12-20T01:00:00Z", EndTime: "2026-12-20T02:00:00Z", MaxRequests: &maxRequests,
 		}},
 	}
 
@@ -361,4 +362,112 @@ func TestDatasetReleasesItsJob(t *testing.T) {
 			require.Error(t, c.Reconcile(ds))
 		})
 	}
+}
+
+func TestDatasetBuildCluster(t *testing.T) {
+	inWorkspace := storage.ListOption{Filters: []storage.Filter{{Column: "metadata->workspace", Operator: "eq", Value: `"ws"`}}}
+	jobQuery := byWorkspaceName("ws", "dataset-5")
+
+	cluster := func(id int, name string, phase v1.ClusterPhase, registry string) v1.Cluster {
+		return v1.Cluster{ID: id, Metadata: &v1.Metadata{Name: name, Workspace: "ws"},
+			Spec: &v1.ClusterSpec{ImageRegistry: registry}, Status: &v1.ClusterStatus{Phase: phase}}
+	}
+	registry := func(name string, phase v1.ImageRegistryPhase) v1.ImageRegistry {
+		return v1.ImageRegistry{Metadata: &v1.Metadata{Name: name, Workspace: "ws"},
+			Spec:   &v1.ImageRegistrySpec{URL: "https://registry.example.com", Repository: "team"},
+			Status: &v1.ImageRegistryStatus{Phase: phase}}
+	}
+	deleting := cluster(1, "deleting", v1.ClusterPhaseRunning, "good")
+	deleting.Metadata.DeletionTimestamp = "2026-12-20T00:00:00Z"
+	clusters := []v1.Cluster{
+		cluster(9, "later", v1.ClusterPhaseRunning, "good"),
+		deleting,
+		cluster(2, "down", v1.ClusterPhaseFailed, "good"),
+		cluster(3, "no-registry", v1.ClusterPhaseRunning, "bad"),
+		cluster(5, "first", v1.ClusterPhaseRunning, "good"),
+	}
+	registries := []v1.ImageRegistry{registry("good", v1.ImageRegistryPhaseCONNECTED), registry("bad", v1.ImageRegistryPhaseFAILED)}
+
+	expectWorkspace := func(store *storagemocks.MockStorage, clusters []v1.Cluster) {
+		store.On("ListCluster", inWorkspace).Return(append([]v1.Cluster(nil), clusters...), nil).Maybe()
+		store.On("ListImageRegistry", inWorkspace).Return(registries, nil).Maybe()
+
+		for _, cl := range clusters {
+			store.On("ListCluster", byWorkspaceName("ws", cl.Metadata.Name)).Return([]v1.Cluster{cl}, nil).Maybe()
+		}
+
+		for _, r := range registries {
+			store.On("ListImageRegistry", byWorkspaceName("ws", r.Metadata.Name)).Return([]v1.ImageRegistry{r}, nil).Maybe()
+		}
+	}
+
+	for name, source := range map[string]v1.DatasetAccessLog{
+		"no filter":         {},
+		"an API key":        {APIKeyID: "6f1c2d3e-0000-4000-8000-000000000001", Model: "qwen3"},
+		"own endpoints":     {EndpointType: v1.DatasetEndpointTypeEndpoint},
+		"external endpoint": {EndpointType: v1.DatasetEndpointTypeExternalEndpoint, Endpoint: "gpt"},
+	} {
+		t.Run("picks the first usable cluster, "+name, func(t *testing.T) {
+			c, store := newBuildController(t)
+			expectWorkspace(store, clusters)
+			store.On("ListJob", jobQuery).Return(nil, nil)
+
+			ds := accessLogDataset("", 0)
+			source.StartTime, source.EndTime, source.MaxRequests = ds.Spec.AccessLog.StartTime, ds.Spec.AccessLog.EndTime, ds.Spec.AccessLog.MaxRequests
+			ds.Spec.AccessLog = &source
+
+			job, problem, err := c.buildJob(ds)
+			require.NoError(t, err)
+			require.Empty(t, problem)
+			assert.Equal(t, "first", job.Spec.Cluster)
+			store.AssertNotCalled(t, "ListEndpoint", mock.Anything)
+		})
+	}
+
+	external := func() *v1.Dataset {
+		ds := accessLogDataset("", 0)
+		ds.Spec.AccessLog.EndpointType = v1.DatasetEndpointTypeExternalEndpoint
+
+		return ds
+	}
+
+	t.Run("keeps the cluster of a job created before", func(t *testing.T) {
+		c, store := newBuildController(t)
+		expectWorkspace(store, clusters)
+
+		// Created on "later" while "first" was down.
+		store.On("ListJob", jobQuery).Return(nil, nil).Once()
+		job, _, err := c.buildJob(external())
+		require.NoError(t, err)
+		job.ID, job.Spec.Cluster = 42, "later"
+		store.On("ListJob", jobQuery).Return([]v1.Job{*job}, nil)
+
+		status := expectDatasetStatus(store)
+		require.NoError(t, c.Reconcile(external()))
+		assert.Equal(t, v1.DatasetPhaseBUILDING, status.Phase)
+		assert.Equal(t, 42, status.JobID)
+	})
+
+	t.Run("no cluster", func(t *testing.T) {
+		c, store := newBuildController(t)
+		expectWorkspace(store, nil)
+		store.On("ListJob", jobQuery).Return(nil, nil)
+
+		status := expectDatasetStatus(store)
+		require.NoError(t, c.Reconcile(external()))
+		assert.Equal(t, v1.DatasetPhaseFAILED, status.Phase)
+		assert.Equal(t, v1.DatasetReasonInvalidSource, status.Reason)
+		assert.Contains(t, status.ErrorMessage, "no cluster")
+	})
+
+	t.Run("no usable cluster is retried", func(t *testing.T) {
+		c, store := newBuildController(t)
+		expectWorkspace(store, clusters[1:4])
+		store.On("ListJob", jobQuery).Return(nil, nil)
+
+		status := expectDatasetStatus(store)
+		require.Error(t, c.Reconcile(external()))
+		assert.Equal(t, v1.DatasetPhasePENDING, status.Phase)
+		assert.Contains(t, status.ErrorMessage, "Running with a connected image registry")
+	})
 }

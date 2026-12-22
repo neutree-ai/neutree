@@ -64,9 +64,17 @@ func handleDatasetSource(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
+		// The database narrowed endpoint_type to what the creator could read.
 		items, err := store.ListRequests(
-			workspaceScopeClause(c.Param("workspace"), true, false),
-			traceFilters{EndpointName: source.Endpoint, Status: strconv.Itoa(http.StatusOK)},
+			workspaceScopeClause(c.Param("workspace"), true, true),
+			traceFilters{
+				EndpointType:   source.EndpointType,
+				EndpointName:   source.Endpoint,
+				APIKeyID:       source.APIKeyID,
+				Model:          source.Model,
+				Status:         strconv.Itoa(http.StatusOK),
+				GenerationOnly: true,
+			},
 			skip, datasetSourcePageSize, window)
 		if err != nil {
 			klog.Errorf("dataset source %s/%s: %v", c.Param("workspace"), c.Param("name"), err)
