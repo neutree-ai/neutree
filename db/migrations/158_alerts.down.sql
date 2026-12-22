@@ -16,7 +16,7 @@ DROP FUNCTION IF EXISTS api.validate_alert_receiver_spec();
 DROP TYPE IF EXISTS api.alert_receiver_status;
 DROP TYPE IF EXISTS api.alert_receiver_spec;
 
--- The enum values stay (see 156), so take them out of every role, admin included.
+-- The enum values stay (see 157), so take them out of every role, admin included.
 UPDATE api.roles
 SET spec = ROW(
     (spec).preset_key,

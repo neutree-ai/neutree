@@ -1,4 +1,4 @@
--- Permissions for alerts and AlertReceivers. Granted in 157: a new enum value
+-- Permissions for alerts and AlertReceivers. Granted in 158: a new enum value
 -- cannot be used in the transaction that adds it.
 ALTER TYPE api.permission_action ADD VALUE IF NOT EXISTS 'alert:read';
 ALTER TYPE api.permission_action ADD VALUE IF NOT EXISTS 'alert_receiver:read';
