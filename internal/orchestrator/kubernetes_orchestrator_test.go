@@ -2001,6 +2001,24 @@ func TestKubernetesOrchestrator_setEngineArgs(t *testing.T) {
 		expectedArgs map[string]interface{}
 	}{
 		{
+			name:   "vllm user flags and custom sampling override defaults",
+			engine: builtinEngineForTest(t, v1.EngineNameVLLM),
+			endpoint: &v1.Endpoint{Spec: &v1.EndpointSpec{
+				Engine: &v1.EndpointEngineSpec{Engine: v1.EngineNameVLLM, Version: "v0.32.0"},
+				Variables: map[string]interface{}{"engine_args": map[string]interface{}{
+					"enable-force-include-usage":   false,
+					"enable_prompt_tokens_details": "false",
+					"kv-cache-metrics-sample":      0.2,
+				}},
+			}},
+			expectedArgs: map[string]interface{}{
+				"enable-force-include-usage":   false,
+				"enable_prompt_tokens_details": "false",
+				"kv_cache_metrics":             true,
+				"kv-cache-metrics-sample":      0.2,
+			},
+		},
+		{
 			name: "with engine args",
 			engine: &v1.Engine{
 				Metadata: &v1.Metadata{
@@ -2376,6 +2394,9 @@ func TestKubernetesOrchestrator_setEngineArgs(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			data := newDeploymentManifestVariables()
+			if tt.endpoint.Spec.Engine != nil {
+				data.EngineVersion = tt.endpoint.Spec.Engine.Version
+			}
 			require.NoError(t, k.setEngineArgs(&data, tt.endpoint, tt.engine))
 			assert.Equal(t, tt.expectedArgs, data.EngineArgs)
 		})
@@ -4104,22 +4125,18 @@ func TestKubernetesOrchestrator_getEndpointStatsIgnoresResourceStatusError(t *te
 // asserts the rendered CLI tokens never contain a literal "false" token.
 func TestBuildDeployment_BooleanEngineArgs(t *testing.T) {
 	cases := []struct {
-		name        string
-		templateKey string
+		engineName string
+		version    string
 	}{
-		{
-			name:        "vllm-v0.24.0-p2",
-			templateKey: "vllm-v0.24.0-p2",
-		},
-		{
-			name:        "sglang-v0.5.10-p2",
-			templateKey: "sglang-v0.5.10-p2",
-		},
+		{v1.EngineNameVLLM, "v0.24.0-p2"},
+		{v1.EngineNameVLLM, "v0.32.0"},
+		{v1.EngineNameSGLang, "v0.5.10-p2"},
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			tmpl := realEmbeddedTemplate(t, tc.templateKey)
+		templateKey := tc.engineName + "-" + tc.version
+		t.Run(templateKey, func(t *testing.T) {
+			tmpl := realEmbeddedTemplate(t, templateKey)
 
 			data := DeploymentManifestVariables{
 				NeutreeVersion:  "v0.1.0",
@@ -4130,8 +4147,8 @@ func TestBuildDeployment_BooleanEngineArgs(t *testing.T) {
 				ImageRepo:       "myrepo",
 				ImageTag:        "v1.0.0",
 				ImagePullSecret: "my-secret",
-				EngineName:      "test-engine",
-				EngineVersion:   "v1.0.0",
+				EngineName:      tc.engineName,
+				EngineVersion:   tc.version,
 				EndpointName:    "test-endpoint",
 				ModelArgs: map[string]interface{}{
 					"name":          "gpt-4",
@@ -4167,10 +4184,30 @@ func TestBuildDeployment_BooleanEngineArgs(t *testing.T) {
 				Replicas:     1,
 			}
 
+			endpoint := &v1.Endpoint{Spec: &v1.EndpointSpec{
+				Engine: &v1.EndpointEngineSpec{Engine: tc.engineName, Version: tc.version},
+			}}
+			orchestrator := &kubernetesOrchestrator{}
+			builtin := builtinEngineForTest(t, tc.engineName)
+			require.NoError(t, orchestrator.setEngineArgs(&data, endpoint, builtin))
+
 			objs, err := buildDeploymentObjects(tmpl, data)
 			require.NoError(t, err, "template render must succeed")
 
 			tokens := extractEngineCLITokens(t, objs)
+
+			if tc.engineName == v1.EngineNameVLLM {
+				assertFlagWithoutValue(t, tokens, "--enable_force_include_usage")
+				assertFlagWithoutValue(t, tokens, "--enable_prompt_tokens_details")
+				assertFlagWithoutValue(t, tokens, "--kv_cache_metrics")
+				assertFlagWithValue(t, tokens, "--kv_cache_metrics_sample", "0.01")
+			} else {
+				assertFlagWithoutValue(t, tokens, "--stream-response-default-include-usage")
+				assertFlagWithoutValue(t, tokens, "--enable-cache-report")
+				assertFlagWithoutValue(t, tokens, "--enable-metrics")
+				assert.NotContains(t, tokens, "--kv-cache-metrics")
+				assert.NotContains(t, tokens, "--kv-cache-metrics-sample")
+			}
 
 			// (1) False booleans must be skipped entirely — no flag, no value.
 			//     Check both kebab and underscore forms because SGLang transforms
@@ -4458,6 +4495,19 @@ func realEmbeddedTemplate(t *testing.T, engineKey string) string {
 	require.NoError(t, err, "base64 decode of %q template failed", engineKey)
 
 	return string(raw)
+}
+
+func builtinEngineForTest(t *testing.T, name string) *v1.Engine {
+	t.Helper()
+	engines, err := engine.GetBuiltinEngines()
+	require.NoError(t, err)
+	for _, builtin := range engines {
+		if builtin.Metadata.Name == name {
+			return builtin
+		}
+	}
+	t.Fatalf("missing builtin engine %s", name)
+	return nil
 }
 
 // extractEngineCLITokens collects the rendered Deployment's first container
