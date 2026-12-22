@@ -373,6 +373,7 @@ paths = [
   "api/v1/external_endpoint_*.go",
   "controllers/external_endpoint_controller*.go",
   "internal/gateway/",
+  "internal/icp/",
   "gateway/kong/plugins/",
   "internal/utils/model_discovery*.go",
   "internal/routes/proxies/external_endpoint_*.go",
