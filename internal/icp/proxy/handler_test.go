@@ -31,7 +31,7 @@ func appFor(t *testing.T, mode, url string, flags ...string) *Server {
 	if err = cfg.Apply(state.ConfigReplaceEvent(state.ConfigSnapshot{Kong: url})); err != nil {
 		t.Fatal(err)
 	}
-	app := NewServer(o, cfg, state.NewRuntime(1))
+	app := NewServer(o, cfg, state.NewBackend(1))
 	t.Cleanup(app.transport.CloseIdleConnections)
 	return app
 }
@@ -152,7 +152,7 @@ func TestMultipartGuardsBeforeForwarding(t *testing.T) {
 
 type orderedPicker struct{}
 
-func (orderedPicker) Pick(ctx router.PickContext, v state.RuntimeView) (state.PodTarget, error) {
+func (orderedPicker) Pick(ctx router.PickContext, v state.BackendView) (state.PodTarget, error) {
 	for _, p := range v.Pods {
 		if p.UID != ctx.ExcludeUID() {
 			return p, nil
@@ -222,7 +222,7 @@ func TestClusterRetryCommitAndHooks(t *testing.T) {
 			s.Options.First = 100 * time.Millisecond
 			s.Pickers["new"] = orderedPicker{}
 			ps := []state.PodTarget{{UID: "a", URL: first.URL, RoutingLogic: "new"}, {UID: "b", URL: next.URL, RoutingLogic: "new"}}
-			s.Runtime.Apply(state.EndpointTargetsEvent("ws/ep", ps))
+			s.Backends.Apply(state.EndpointTargetsEvent("ws/ep", ps))
 			var order []string
 			for _, id := range []string{"1", "2"} {
 				s.Plugins = append(s.Plugins, func(*RequestContext) any { return recorderHook{id, &order} })
@@ -271,8 +271,8 @@ func TestDisconnectReleasesBackend(t *testing.T) {
 	}))
 	defer pod.Close()
 	s := appFor(t, Cluster, "")
-	s.Runtime.Apply(state.EndpointTargetsEvent("ws/ep", []state.PodTarget{{UID: "p", URL: pod.URL}}))
-	load := s.Runtime.View("ws/ep", time.Now()).Pods[0].Load
+	s.Backends.Apply(state.EndpointTargetsEvent("ws/ep", []state.PodTarget{{UID: "p", URL: pod.URL}}))
+	load := s.Backends.View("ws/ep").Pods[0].Load
 	server := httptest.NewServer(s)
 	defer server.Close()
 	resp, err := http.Post(server.URL+"/ws/ep/v1/chat/completions", "application/json", strings.NewReader(`{"model":"v","stream":true}`))

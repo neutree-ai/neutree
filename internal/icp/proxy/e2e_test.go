@@ -144,7 +144,7 @@ func TestGatewayChain(t *testing.T) {
 		for i := range set {
 			set[i].RoutingLogic = policy
 		}
-		cluster.Runtime.Apply(state.EndpointTargetsEvent("ws/ep", set))
+		cluster.Backends.Apply(state.EndpointTargetsEvent("ws/ep", set))
 	}
 	setPolicy("roundrobin")
 	router := open(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
