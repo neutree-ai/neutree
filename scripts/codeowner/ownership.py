@@ -67,9 +67,6 @@ class Rules:
         for u in data.get("unit", []):
             if u["kind"] not in ("framework", "domain"):
                 sys.exit(f"unit {u['id']}: kind must be framework or domain")
-            # `migrations = [13, 24]` is shorthand for "db/migrations/013_*".
-            u["paths"] = u.get("paths", []) + [
-                f"db/migrations/{n:03d}_*" for n in u.get("migrations", [])]
             u["_re"] = [(p, compile_glob(p)) for p in u["paths"]]
             u["_ex"] = [compile_glob(p) for p in u.get("exclude", [])]
             self.units.append(u)
@@ -165,11 +162,7 @@ def cmd_check(args, rules):
             errors.append(f"{f}: conflict between "
                           + ", ".join(u["id"] for u in r["conflict"]))
         elif not r["unit"] and not r["ignored"]:
-            hint = ""
-            m = re.match(r"db/migrations/(\d+)_", f)
-            if m:
-                hint = f" (add {int(m.group(1))} to the migrations of its unit)"
-            errors.append(f"{f}: unowned{hint}")
+            errors.append(f"{f}: unowned")
         elif r["unit"] and rules.github_resolve(f) is not r["unit"]:
             gh = rules.github_resolve(f)
             errors.append(f"{f}: resolves to {r['unit']['id']}, but GitHub "
