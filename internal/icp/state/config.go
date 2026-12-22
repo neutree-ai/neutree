@@ -34,7 +34,6 @@ func RouteDeleteEvent(key string) event.Event {
 type Route struct {
 	SupportedProtocols []string                              `json:"supported_protocols,omitempty"`
 	ModelProtocols     map[string][]string                   `json:"model_protocols,omitempty"`
-	RoutingLogic       string                                `json:"routing_logic"`
 	ModelDefaults      map[string]map[string]json.RawMessage `json:"model_defaults"`
 }
 
@@ -94,10 +93,6 @@ type Store struct {
 
 func (s *Store) Config() *ConfigSnapshot { return s.snapshot.Load() }
 func normalizeRoute(r Route) (Route, error) {
-	if r.RoutingLogic == "" {
-		r.RoutingLogic = "roundrobin"
-	}
-
 	if err := r.ValidateProtocols(); err != nil {
 		return r, err
 	}

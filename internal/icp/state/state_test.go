@@ -9,14 +9,14 @@ import (
 
 func TestSnapshotPublication(t *testing.T) {
 	var s Store
-	if err := s.Apply(ConfigReplaceEvent(ConfigSnapshot{Routes: map[string]Route{"ep": {RoutingLogic: "kv_aware"}}})); err != nil {
+	if err := s.Apply(ConfigReplaceEvent(ConfigSnapshot{Routes: map[string]Route{"ep": {SupportedProtocols: []string{"openai.chat"}}}})); err != nil {
 		t.Fatal(err)
 	}
 	old := s.Config()
 	if err := s.Apply(ConfigReplaceEvent(ConfigSnapshot{Kong: ":bad"})); err == nil || s.Config() != old {
 		t.Fatal("bad config replaced live view")
 	}
-	if err := s.Apply(RouteDeleteEvent("ep")); err != nil || old.Routes["ep"].RoutingLogic != "kv_aware" || len(s.Config().Routes) != 0 {
+	if err := s.Apply(RouteDeleteEvent("ep")); err != nil || !slices.Equal(old.Routes["ep"].SupportedProtocols, []string{"openai.chat"}) || len(s.Config().Routes) != 0 {
 		t.Fatal("snapshot isolation")
 	}
 }
