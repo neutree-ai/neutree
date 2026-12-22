@@ -17,6 +17,9 @@ ignore = [
   "LICENSE",
   "go.sum",
   "db/migrations/LATEST",
+  # Most PRs that add files edit these two; CI checks them.
+  ".github/ownership.toml",
+  ".github/CODEOWNERS",
 ]
 
 # Git author name -> GitHub handle, for owner candidate stats only.
@@ -189,7 +192,7 @@ paths = [
 [[unit]]
 id = "fw-repo"
 kind = "framework"
-title = "Repository: build, CI, lint, dependencies, contributor docs, shared utilities, ownership rules"
+title = "Repository: build, CI, lint, dependencies, contributor docs, shared utilities, ownership tool"
 owners = ["Levi080513", "Yuyz0112", "ZeroLiu2018"]
 paths = [
   "Makefile",
@@ -212,8 +215,6 @@ paths = [
   "docs/architecture.md",
   "scripts/check-boundaries.sh",
   "scripts/codeowner/",
-  ".github/ownership.toml",
-  ".github/CODEOWNERS",
   "internal/util/.mockery.yaml",
   "internal/util/deep_copy*.go",
   "internal/util/hash*.go",

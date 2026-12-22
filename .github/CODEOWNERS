@@ -486,7 +486,7 @@
 /tests/e2e/ray_helper.go @Levi080513 @Yuyz0112 @ZeroLiu2018
 /tests/e2e/mock_upstream.go @Levi080513 @Yuyz0112 @ZeroLiu2018
 
-# fw-repo: Repository: build, CI, lint, dependencies, contributor docs, shared utilities, ownership rules
+# fw-repo: Repository: build, CI, lint, dependencies, contributor docs, shared utilities, ownership tool
 /Makefile @Levi080513 @Yuyz0112 @ZeroLiu2018
 /go.mod @Levi080513 @Yuyz0112 @ZeroLiu2018
 /requirements.txt @Levi080513 @Yuyz0112 @ZeroLiu2018
@@ -507,8 +507,6 @@
 /docs/architecture.md @Levi080513 @Yuyz0112 @ZeroLiu2018
 /scripts/check-boundaries.sh @Levi080513 @Yuyz0112 @ZeroLiu2018
 /scripts/codeowner/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.github/ownership.toml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.github/CODEOWNERS @Levi080513 @Yuyz0112 @ZeroLiu2018
 /internal/util/.mockery.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
 /internal/util/deep_copy*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
 /internal/util/hash*.go @Levi080513 @Yuyz0112 @ZeroLiu2018

@@ -17,7 +17,7 @@ Framework owners also keep the conventions of their layer written down, so that 
 
 1. A framework unit wins over a domain unit.
 2. Two framework units, or two domain units, matching one file is a conflict.
-3. A file that matches no unit must be listed in `ignore`.
+3. A file that matches no unit must be listed in `ignore`. The two rule files, `ownership.toml` and `CODEOWNERS`, are ignored: most PRs that add files edit them, and `ownership-check` verifies them.
 
 Patterns are root-anchored, a subset of CODEOWNERS syntax: `*` stays inside one directory, `**` crosses directories, and a trailing `/` means the whole directory. `exclude` removes files from a unit's patterns, so that another unit can own them. `migrations = [13, 24]` is shorthand for the patterns `db/migrations/013_*` and `db/migrations/024_*`. `[layers]` groups paths for the report matrix only and does not affect ownership.
 
