@@ -158,7 +158,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.EscapedPath()
 	suffix, key, endpoint, pathErr := requestRoute(s.Options.Mode, path)
 	x.Wire = protocol.Detect(suffix)
-	x.Signals.Endpoint = endpoint
+	x.Endpoint = endpoint
 	media, params, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
 
 	if s.Options.Mode == Front && out.Method == http.MethodPost && key != "" {
@@ -266,7 +266,7 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 	passthrough := false
 
 	if s.Options.Mode == Cluster {
-		view = s.Runtime.View(x.Signals.Endpoint, time.Now())
+		view = s.Runtime.View(x.Endpoint, time.Now())
 		if len(view.Pods) == 0 {
 			x.fail(w, router.ErrNoBackend)
 			return
@@ -337,7 +337,7 @@ func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange,
 		a := Attempt{Request: &x.RequestContext, Number: n, Target: state.PodTarget{URL: x.Config.Kong}}
 
 		if picker != nil {
-			target, err := picker.Pick(x.Signals, view)
+			target, err := picker.Pick(&x.RequestContext, view)
 			if err != nil {
 				return err
 			}
@@ -355,7 +355,7 @@ func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange,
 		}
 
 		x.resetResponse(consumer)
-		x.Signals.ExcludeUID = a.Target.UID
+		x.excludeUID = a.Target.UID
 	}
 }
 

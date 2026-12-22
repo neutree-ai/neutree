@@ -152,9 +152,9 @@ func TestMultipartGuardsBeforeForwarding(t *testing.T) {
 
 type orderedPicker struct{}
 
-func (orderedPicker) Pick(s router.RouteSignals, v state.RuntimeView) (state.PodTarget, error) {
+func (orderedPicker) Pick(ctx router.PickContext, v state.RuntimeView) (state.PodTarget, error) {
 	for _, p := range v.Pods {
-		if p.UID != s.ExcludeUID {
+		if p.UID != ctx.ExcludeUID() {
 			return p, nil
 		}
 	}
@@ -584,8 +584,8 @@ func TestEarlyRejectionLifecycle(t *testing.T) {
 			var order []string
 			s.Plugins = []Plugin{
 				func(rc *RequestContext) any {
-					if rc.Wire != tc.wire || rc.Signals.Endpoint != "ws/测试" {
-						t.Fatalf("early route %v %v", rc.Wire, rc.Signals)
+					if rc.Wire != tc.wire || rc.Endpoint != "ws/测试" {
+						t.Fatalf("early route %v %v", rc.Wire, rc.Endpoint)
 					}
 					if tc.status == 500 {
 						return struct{}{}
