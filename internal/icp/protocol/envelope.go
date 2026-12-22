@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strings"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -145,7 +146,8 @@ func Inspect(raw []byte) (Envelope, error) {
 }
 
 func applyScalarDefaults(wire ID, fields, defaults map[string]json.RawMessage) error {
-	for k, v := range defaults {
+	for _, k := range slices.Sorted(maps.Keys(defaults)) {
+		v := defaults[k]
 		if isNull(v) || (wire.Path() != "" && (isReasoningDefault(k) || k == responseFormat || k == blockText)) {
 			continue
 		}

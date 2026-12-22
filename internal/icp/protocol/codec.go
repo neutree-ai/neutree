@@ -12,7 +12,7 @@ type Block struct {
 }
 
 type Image struct {
-	URL, MediaType, Data string
+	URL, MediaType, Data, Detail string
 }
 
 func (i Image) DataURL() string {

@@ -380,7 +380,7 @@ func (r Request) writeTools(wire ID, out wireObject) {
 			}
 
 			schema := t.Parameters
-			if len(schema) == 0 {
+			if isNull(schema) {
 				schema = json.RawMessage(`{"type":"object","properties":{}}`)
 			}
 

@@ -29,14 +29,14 @@ const (
 )
 
 type contentPart struct {
-	Type, Text, Thinking, Signature, Data, Refusal, ID, Name string
-	Input, Content                                           json.RawMessage
-	UseID                                                    string `json:"tool_use_id"`
-	IsError                                                  bool   `json:"is_error"`
-	FileID                                                   string `json:"file_id"`
-	File                                                     json.RawMessage
-	ImageURL                                                 json.RawMessage `json:"image_url"`
-	Source                                                   struct {
+	Type, Text, Thinking, Signature, Data, Refusal, ID, Name, Detail string
+	Input, Content                                                   json.RawMessage
+	UseID                                                            string `json:"tool_use_id"`
+	IsError                                                          bool   `json:"is_error"`
+	FileID                                                           string `json:"file_id"`
+	File                                                             json.RawMessage
+	ImageURL                                                         json.RawMessage `json:"image_url"`
+	Source                                                           struct {
 		Type, URL, Data string
 		FileID          string `json:"file_id"`
 		MediaType       string `json:"media_type"`
@@ -96,12 +96,13 @@ func imageBlock(wire ID, p contentPart) (Block, error) {
 			image.MediaType, image.Data = p.Source.MediaType, p.Source.Data
 		}
 	case OpenAIChat:
-		var im struct{ URL string }
+		var im struct{ URL, Detail string }
 		if err := json.Unmarshal(p.ImageURL, &im); err != nil {
 			return Block{}, err
 		}
 
 		image = parseImageURL(im.URL)
+		image.Detail = im.Detail
 	case OpenAIResponses:
 		var link string
 		if err := json.Unmarshal(p.ImageURL, &link); err != nil {
@@ -109,6 +110,7 @@ func imageBlock(wire ID, p contentPart) (Block, error) {
 		}
 
 		image = parseImageURL(link)
+		image.Detail = p.Detail
 	}
 
 	if image.Data != "" {
@@ -226,7 +228,7 @@ type messageItem struct {
 	Encrypted                                       string `json:"encrypted_content"`
 	Summary                                         []struct{ Text string }
 	Calls                                           []struct {
-		ID       string
+		ID, Type string
 		Function struct{ Name, Arguments string }
 	} `json:"tool_calls"`
 }
@@ -282,6 +284,10 @@ func decodeMessage(wire ID, raw json.RawMessage) (Message, error) {
 	}
 
 	for _, call := range it.Calls {
+		if call.Type != "" && call.Type != typeFunction {
+			return Message{}, &UnsupportedError{"tool call type " + call.Type}
+		}
+
 		parts = append(parts, Block{Kind: blockCall, ID: call.ID, Name: call.Function.Name, Data: toolArguments(json.RawMessage(call.Function.Arguments))})
 	}
 
