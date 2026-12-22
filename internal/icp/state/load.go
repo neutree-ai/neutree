@@ -33,6 +33,9 @@ func (b *BackendLoad) Release() {
 	}
 }
 
+// The 60-second ring buffer below (bucket/Arrive/Finish/Stats) is reserved for
+// Cluster-mode /metrics parity with vllm-router's sliding-window current_qps and
+// avg_latency gauges; it is not used on the 1.4 front-proxy path.
 func (b *BackendLoad) bucket(now time.Time) *sample {
 	s := now.Unix()
 	p := &b.window[s%60]
