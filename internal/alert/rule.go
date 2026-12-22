@@ -20,7 +20,7 @@ type Rule interface {
 	// Evaluate runs one round and passes alerts to report as soon as it has
 	// them, possibly several times, so a recheck inside the round is not held
 	// back until the round ends. report is safe for concurrent use.
-	Evaluate(ctx context.Context, report func([]PostableAlert)) error
+	Evaluate(ctx context.Context, report func([]Alert)) error
 }
 
 // SourcePrefix marks alerts written by a rule; the source is SourcePrefix + Name().
@@ -37,7 +37,7 @@ func RunRule(ctx context.Context, rpc cron.RPCCaller, rule Rule) {
 
 		var mu sync.Mutex
 
-		report := func(alerts []PostableAlert) {
+		report := func(alerts []Alert) {
 			if len(alerts) == 0 {
 				return
 			}
@@ -45,7 +45,7 @@ func RunRule(ctx context.Context, rpc cron.RPCCaller, rule Rule) {
 			mu.Lock()
 			defer mu.Unlock()
 
-			if _, err := Ingest(rpc, alerts, SourcePrefix+rule.Name()); err != nil {
+			if err := Ingest(rpc, alerts, SourcePrefix+rule.Name()); err != nil {
 				klog.Errorf("Failed to record the alerts of rule %s: %v", rule.Name(), err)
 			}
 		}

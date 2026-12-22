@@ -24,7 +24,7 @@ type timedRule struct {
 func (r *timedRule) Name() string            { return "timed" }
 func (r *timedRule) Interval() time.Duration { return r.interval }
 
-func (r *timedRule) Evaluate(ctx context.Context, _ func([]PostableAlert)) error {
+func (r *timedRule) Evaluate(ctx context.Context, _ func([]Alert)) error {
 	if atomic.AddInt32(&r.running, 1) > 1 {
 		r.overlap = true
 	}

@@ -2,6 +2,8 @@ package alert
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
@@ -110,6 +112,31 @@ func TestDeliverTLS(t *testing.T) {
 	assert.Equal(t, 2, hits)
 }
 
+func TestIsCertificateError(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+
+	for name, config := range map[string]*tls.Config{
+		"unknown CA": {},
+		"wrong host": {RootCAs: roots, ServerName: "other.test"},
+		"expired":    {RootCAs: roots, Time: func() time.Time { return srv.Certificate().NotAfter.Add(time.Hour) }},
+	} {
+		resp, err := newWebhookClient(loopbackPolicy(), config).Get(srv.URL) //nolint:noctx
+		if err == nil {
+			resp.Body.Close()
+		}
+
+		assert.True(t, isCertificateError(err), "%s: got %v", name, err)
+	}
+
+	_, err := newWebhookClient(loopbackPolicy(), nil).Get("http://127.0.0.1:1") //nolint:noctx,bodyclose
+	require.Error(t, err)
+	assert.False(t, isCertificateError(err), "got %v", err)
+}
+
 func TestDeliverTLSHostnameMismatchIsDead(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
@@ -119,10 +146,7 @@ func TestDeliverTLSHostnameMismatchIsDead(t *testing.T) {
 	n := testNotification(t, EventFiring)
 	n.Webhook = hook
 
-	allow, err := ParseAddressPolicy(nil, []string{"127.0.0.0/8", "::1/128"})
-	require.NoError(t, err)
-
-	client, err := NewWebhookClients(allow).For(hook)
+	client, err := NewWebhookClients(loopbackPolicy()).For(hook)
 	require.NoError(t, err)
 
 	outcome, err := Deliver(context.Background(), client, n, "", time.Now())

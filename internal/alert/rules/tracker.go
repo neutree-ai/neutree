@@ -24,7 +24,7 @@ func (r endpointRef) key() string {
 type probeTracker struct {
 	threshold int
 	// alertOf renders a state's alert; a state without failures renders the resolved one.
-	alertOf func(s *probeState) alert.PostableAlert
+	alertOf func(s *probeState) alert.Alert
 	states  map[string]*probeState
 }
 
@@ -35,13 +35,13 @@ type probeState struct {
 	lastErr  string
 }
 
-func newProbeTracker(threshold int, alertOf func(s *probeState) alert.PostableAlert) *probeTracker {
+func newProbeTracker(threshold int, alertOf func(s *probeState) alert.Alert) *probeTracker {
 	return &probeTracker{threshold: threshold, alertOf: alertOf, states: map[string]*probeState{}}
 }
 
 // observe records one probe of ref, errMsg empty on success, and returns the
 // alert to report, if any.
-func (t *probeTracker) observe(ref endpointRef, errMsg string, now time.Time) *alert.PostableAlert {
+func (t *probeTracker) observe(ref endpointRef, errMsg string, now time.Time) *alert.Alert {
 	s, known := t.states[ref.key()]
 	if !known {
 		s = &probeState{endpointRef: ref}
@@ -83,8 +83,8 @@ func (t *probeTracker) isFiring(ref endpointRef) bool {
 }
 
 // refreshFiring returns the firing alerts of every key not in probed, in key order.
-func (t *probeTracker) refreshFiring(probed map[string]string) []alert.PostableAlert {
-	var alerts []alert.PostableAlert
+func (t *probeTracker) refreshFiring(probed map[string]string) []alert.Alert {
+	var alerts []alert.Alert
 
 	for _, key := range slices.Sorted(maps.Keys(t.states)) {
 		if _, ok := probed[key]; ok || !t.states[key].firing {

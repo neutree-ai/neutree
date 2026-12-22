@@ -26,8 +26,13 @@ const (
 	AlertEndpointUnavailable = "EndpointUnavailable"
 	AlertGatewayUnreachable  = "GatewayUnreachable"
 
-	LabelEndpoint = alert.LabelEndpoint
 	LabelSeverity = "severity"
+
+	AnnotationFailures  = "failures"
+	AnnotationLastError = "last_error"
+
+	ReasonProbeFailed        = "probe_failed"
+	ReasonGatewayUnreachable = "gateway_unreachable"
 
 	severityCritical = "critical"
 
@@ -121,13 +126,13 @@ type probeResult struct {
 	at     time.Time
 }
 
-func (r *EndpointUnavailable) Evaluate(ctx context.Context, report func([]alert.PostableAlert)) error {
+func (r *EndpointUnavailable) Evaluate(ctx context.Context, report func([]alert.Alert)) error {
 	gatewayAlert, up := r.awaitGateway(ctx, report)
 	if !up {
 		return nil
 	}
 
-	var alerts []alert.PostableAlert
+	var alerts []alert.Alert
 	if gatewayAlert != nil {
 		alerts = append(alerts, *gatewayAlert)
 	}
@@ -154,7 +159,7 @@ func (r *EndpointUnavailable) Evaluate(ctx context.Context, report func([]alert.
 	results := r.probeAll(ctx, targets)
 
 	probed := make(map[string]string, len(results))
-	var observed []alert.PostableAlert
+	var observed []alert.Alert
 	var failed []probeResult
 
 	for _, res := range results {
@@ -182,7 +187,7 @@ func (r *EndpointUnavailable) Evaluate(ctx context.Context, report func([]alert.
 // awaitGateway checks the gateway, and after a failure rechecks it until it
 // answers or GatewayUnreachable fires. It returns the gateway alert to report
 // with the round's results, and whether the endpoints can be probed.
-func (r *EndpointUnavailable) awaitGateway(ctx context.Context, report func([]alert.PostableAlert)) (*alert.PostableAlert, bool) {
+func (r *EndpointUnavailable) awaitGateway(ctx context.Context, report func([]alert.Alert)) (*alert.Alert, bool) {
 	err := r.checkGateway(ctx)
 
 	if ctx.Err() != nil {
@@ -192,13 +197,13 @@ func (r *EndpointUnavailable) awaitGateway(ctx context.Context, report func([]al
 	}
 
 	// Keep what was already firing open; the gateway outage says nothing new about it.
-	var refreshed []alert.PostableAlert
+	var refreshed []alert.Alert
 	if err != nil {
 		refreshed = r.tracker.refreshFiring(nil)
 	}
 
 	for err != nil {
-		var alerts []alert.PostableAlert
+		var alerts []alert.Alert
 		if a := r.gateway.observe(endpointRef{}, err.Error(), r.now()); a != nil {
 			alerts = append(alerts, *a)
 		}
@@ -348,7 +353,7 @@ func (r *EndpointUnavailable) probeAll(ctx context.Context, targets map[string]*
 // recheckAll probes each failed target again recheckInterval after its last
 // failure, until it succeeds or fires, and reports that alert at once. At most
 // r.concurrency rechecks run at a time, and a recheck cut short by ctx is dropped.
-func (r *EndpointUnavailable) recheckAll(ctx context.Context, failed []probeResult, report func([]alert.PostableAlert)) {
+func (r *EndpointUnavailable) recheckAll(ctx context.Context, failed []probeResult, report func([]alert.Alert)) {
 	var (
 		mu    sync.Mutex
 		wg    sync.WaitGroup
@@ -382,7 +387,7 @@ func (r *EndpointUnavailable) recheckAll(ctx context.Context, failed []probeResu
 				mu.Unlock()
 
 				if a != nil {
-					report([]alert.PostableAlert{*a})
+					report([]alert.Alert{*a})
 				}
 
 				if !again {
@@ -459,7 +464,7 @@ func (r *EndpointUnavailable) checkGateway(ctx context.Context) error {
 }
 
 // orphanAlerts resolves this rule's open alerts whose endpoint is no longer a target.
-func (r *EndpointUnavailable) orphanAlerts(targets map[string]*probeTarget, now time.Time) ([]alert.PostableAlert, error) {
+func (r *EndpointUnavailable) orphanAlerts(targets map[string]*probeTarget, now time.Time) ([]alert.Alert, error) {
 	var open []storage.Alert
 
 	err := r.storage.GenericQuery(storage.ALERT_TABLE, "labels", []storage.Filter{
@@ -471,17 +476,17 @@ func (r *EndpointUnavailable) orphanAlerts(targets map[string]*probeTarget, now 
 		return nil, errors.Wrap(err, "failed to list open endpoint alerts")
 	}
 
-	var alerts []alert.PostableAlert
+	var alerts []alert.Alert
 
 	for i := range open {
 		labels := open[i].Labels
-		if _, ok := targets[labels[alert.LabelWorkspace]+"/"+labels[LabelEndpoint]]; ok {
+		if _, ok := targets[labels[alert.LabelWorkspace]+"/"+labels[alert.LabelEndpoint]]; ok {
 			continue
 		}
 
-		alerts = append(alerts, alert.PostableAlert{
+		alerts = append(alerts, alert.Alert{
 			Labels:      labels,
-			Annotations: map[string]string{alert.AnnotationReason: alert.ReasonProbeFailed},
+			Annotations: map[string]string{alert.AnnotationReason: ReasonProbeFailed},
 			EndsAt:      now,
 		})
 	}
@@ -489,25 +494,25 @@ func (r *EndpointUnavailable) orphanAlerts(targets map[string]*probeTarget, now 
 	return alerts, nil
 }
 
-func endpointUnavailableAlert(s *probeState) alert.PostableAlert {
-	return alert.PostableAlert{
+func endpointUnavailableAlert(s *probeState) alert.Alert {
+	return alert.Alert{
 		Labels: map[string]string{
 			alert.LabelAlertName: AlertEndpointUnavailable,
 			alert.LabelWorkspace: s.workspace,
-			LabelEndpoint:        s.name,
+			alert.LabelEndpoint:  s.name,
 			LabelSeverity:        severityCritical,
 		},
-		Annotations: probeAnnotations(alert.ReasonProbeFailed, s),
+		Annotations: probeAnnotations(ReasonProbeFailed, s),
 	}
 }
 
-func gatewayUnreachableAlert(s *probeState) alert.PostableAlert {
-	return alert.PostableAlert{
+func gatewayUnreachableAlert(s *probeState) alert.Alert {
+	return alert.Alert{
 		Labels: map[string]string{
 			alert.LabelAlertName: AlertGatewayUnreachable,
 			LabelSeverity:        severityCritical,
 		},
-		Annotations: probeAnnotations(alert.ReasonGatewayUnreachable, s),
+		Annotations: probeAnnotations(ReasonGatewayUnreachable, s),
 	}
 }
 
@@ -517,8 +522,8 @@ func probeAnnotations(reason string, s *probeState) map[string]string {
 	annotations := map[string]string{alert.AnnotationReason: reason}
 
 	if s.failures > 0 {
-		annotations[alert.AnnotationFailures] = strconv.Itoa(s.failures)
-		annotations[alert.AnnotationLastError] = s.lastErr
+		annotations[AnnotationFailures] = strconv.Itoa(s.failures)
+		annotations[AnnotationLastError] = s.lastErr
 	}
 
 	return annotations

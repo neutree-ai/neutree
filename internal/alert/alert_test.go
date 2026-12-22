@@ -52,48 +52,6 @@ func TestFingerprint(t *testing.T) {
 	assert.NotEqual(t, Fingerprint(map[string]string{"a": "b"}), Fingerprint(map[string]string{"a": "c"}))
 }
 
-func TestPrepare(t *testing.T) {
-	starts := time.Date(2026, 12, 1, 8, 0, 0, 0, time.FixedZone("CST", 8*3600))
-
-	records, err := Prepare([]PostableAlert{
-		{Labels: map[string]string{"alertname": "A", "workspace": "default"}, StartsAt: starts, GeneratorURL: "http://vmalert"},
-		{Labels: map[string]string{"alertname": "B"}, EndsAt: starts},
-	})
-	require.NoError(t, err)
-	require.Len(t, records, 2)
-
-	assert.Equal(t, Fingerprint(map[string]string{"alertname": "A", "workspace": "default"}), records[0].Fingerprint)
-	require.NotNil(t, records[0].StartsAt)
-	assert.Equal(t, time.UTC, records[0].StartsAt.Location())
-	assert.True(t, records[0].StartsAt.Equal(starts))
-	assert.Nil(t, records[0].EndsAt)
-	assert.Equal(t, "http://vmalert", records[0].GeneratorURL)
-
-	assert.Nil(t, records[1].StartsAt)
-	require.NotNil(t, records[1].EndsAt)
-
-	body, err := json.Marshal(records[1:])
-	require.NoError(t, err)
-	assert.JSONEq(t, fmt.Sprintf(`[{"fingerprint":%q,"labels":{"alertname":"B"},"ends_at":"2026-12-01T00:00:00Z"}]`,
-		records[1].Fingerprint), string(body))
-}
-
-func TestPrepareRejects(t *testing.T) {
-	for name, alerts := range map[string][]PostableAlert{
-		"no alertname":     {{Labels: map[string]string{"workspace": "default"}}},
-		"empty alertname":  {{Labels: map[string]string{"alertname": ""}}},
-		"no labels":        {{}},
-		"empty label name": {{Labels: map[string]string{"alertname": "A", "": "x"}}},
-	} {
-		_, err := Prepare(alerts)
-		assert.Error(t, err, name)
-	}
-
-	records, err := Prepare(nil)
-	require.NoError(t, err)
-	assert.Empty(t, records)
-}
-
 type fakeRPC struct {
 	calls  []fakeCall
 	result func(name string, params map[string]interface{}) (string, error)
@@ -121,26 +79,49 @@ func (f *fakeRPC) CallDatabaseFunction(name string, params map[string]interface{
 
 func TestIngest(t *testing.T) {
 	rpc := &fakeRPC{result: func(string, map[string]interface{}) (string, error) {
-		return `{"created":1,"refreshed":0,"resolved":0,"ignored":0}`, nil
+		return `{"created":1,"refreshed":0,"resolved":1,"ignored":0}`, nil
 	}}
 
-	res, err := Ingest(rpc, []PostableAlert{{Labels: map[string]string{"alertname": "A"}}}, "core:r")
-	require.NoError(t, err)
-	assert.Equal(t, &IngestResult{Created: 1}, res)
+	firing := map[string]string{"alertname": "A", "workspace": "default"}
+	resolved := map[string]string{"alertname": "B"}
+
+	require.NoError(t, Ingest(rpc, []Alert{
+		{Labels: firing, Annotations: map[string]string{"reason": "r"}},
+		{Labels: resolved, EndsAt: time.Date(2026, 12, 1, 8, 0, 0, 0, time.FixedZone("CST", 8*3600))},
+	}, "core:r"))
 	require.Len(t, rpc.calls, 1)
 	assert.Equal(t, "ingest_alerts", rpc.calls[0].name)
 	assert.Equal(t, "core:r", rpc.calls[0].params["p_source"])
+
+	body, err := json.Marshal(rpc.calls[0].params["p_alerts"])
+	require.NoError(t, err)
+	assert.JSONEq(t, fmt.Sprintf(`[
+		{"fingerprint":%q,"labels":{"alertname":"A","workspace":"default"},"annotations":{"reason":"r"}},
+		{"fingerprint":%q,"labels":{"alertname":"B"},"ends_at":"2026-12-01T00:00:00Z"}
+	]`, Fingerprint(firing), Fingerprint(resolved)), string(body))
 
 	// The RPC client hands back PostgREST's error body as the result.
 	rpc.result = func(string, map[string]interface{}) (string, error) {
 		return `{"code":"10347","message":"labels.alertname is required"}`, nil
 	}
-	_, err = Ingest(rpc, []PostableAlert{{Labels: map[string]string{"alertname": "A"}}}, "core:r")
-	assert.Error(t, err)
+	assert.ErrorContains(t, Ingest(rpc, []Alert{{Labels: resolved}}, "core:r"), "labels.alertname is required")
 
 	rpc.calls = nil
-	res, err = Ingest(rpc, nil, "core:r")
-	require.NoError(t, err)
-	assert.Equal(t, &IngestResult{}, res)
+	require.NoError(t, Ingest(rpc, nil, "core:r"))
 	assert.Empty(t, rpc.calls)
+}
+
+func TestIngestRejects(t *testing.T) {
+	rpc := &fakeRPC{}
+
+	for name, a := range map[string]Alert{
+		"no alertname":     {Labels: map[string]string{"workspace": "default"}},
+		"empty alertname":  {Labels: map[string]string{"alertname": ""}},
+		"no labels":        {},
+		"empty label name": {Labels: map[string]string{"alertname": "A", "": "x"}},
+	} {
+		assert.Error(t, Ingest(rpc, []Alert{{Labels: map[string]string{"alertname": "A"}}, a}, "core:r"), name)
+	}
+
+	assert.Empty(t, rpc.calls, "a rejected batch is not sent")
 }

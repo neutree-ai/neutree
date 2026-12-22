@@ -21,6 +21,7 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/neutree-ai/neutree/internal/alert"
+	"github.com/neutree-ai/neutree/internal/alert/rules"
 	"github.com/neutree-ai/neutree/pkg/i18n"
 )
 
@@ -127,11 +128,11 @@ func notificationEvents(t *testing.T, alertname string) []string {
 	return events
 }
 
-// createReceiver stores an alert receiver as postgres and removes it, and the
-// alerts named alertname, when the test ends.
 // testWebhookSecret is a Standard Webhooks secret: whsec_ + base64 key.
 const testWebhookSecret = "whsec_dGVzdC1zZWNyZXQta2V5LTAxMjM0NTY3ODk="
 
+// createReceiver stores an alert receiver as postgres and removes it, and the
+// alerts named cleanupAlertname, when the test ends.
 func createReceiver(t *testing.T, url string, matchLabels map[string]string, cleanupAlertname string) int {
 	t.Helper()
 
@@ -584,12 +585,11 @@ func TestAlertOutbox_DeliveryThroughService(t *testing.T) {
 	ok := createReceiverIn(t, "xx-TEST", hook.URL, map[string]string{"alertname": name, "workspace": "default"}, name)
 	disabled := createReceiver(t, hook.URL, map[string]string{"alertname": name}, name)
 
-	res, err := alert.Ingest(svc, []alert.PostableAlert{{
+	if err := alert.Ingest(svc, []alert.Alert{{
 		Labels:      map[string]string{"alertname": name, "workspace": "default", "endpoint": "qwen"},
-		Annotations: map[string]string{"reason": alert.ReasonProbeFailed, "failures": "3", "last_error": "HTTP 503"},
-	}}, "core:test")
-	if err != nil || res.Created != 1 {
-		t.Fatalf("Ingest = %+v, %v; want created 1", res, err)
+		Annotations: map[string]string{"reason": rules.ReasonProbeFailed, "failures": "3", "last_error": "HTTP 503"},
+	}}, "core:test"); err != nil {
+		t.Fatalf("Ingest: %v", err)
 	}
 
 	if _, err := db.Exec(`UPDATE api.alert_receivers SET spec.enabled = FALSE WHERE id = $1`, disabled); err != nil {

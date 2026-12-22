@@ -86,7 +86,7 @@ func loopbackPolicy() *AddressPolicy {
 }
 
 func loopbackClient() *http.Client {
-	return NewWebhookClient(loopbackPolicy())
+	return newWebhookClient(loopbackPolicy(), nil)
 }
 
 func testNotification(t *testing.T, event string) *Notification {
@@ -135,18 +135,18 @@ func TestBuildMessage(t *testing.T) {
 func TestBuildMessageRendersReasonText(t *testing.T) {
 	n := testNotification(t, EventFiring)
 	n.Payload.Labels = map[string]string{"alertname": "EndpointUnavailable", "workspace": "default", "endpoint": "qwen"}
-	n.Payload.Annotations = map[string]string{"reason": ReasonProbeFailed, "failures": "3", "last_error": "HTTP 503: busy"}
+	n.Payload.Annotations = map[string]string{"reason": "probe_failed", "failures": "3", "last_error": "HTTP 503: busy"}
 
 	msg := BuildMessage(n, "")
 	assert.Equal(t, "Endpoint default/qwen is unavailable", msg.Alerts[0].Annotations["summary"])
 	assert.Equal(t, "3 consecutive inference requests through the gateway failed. Last error: HTTP 503: busy",
 		msg.Alerts[0].Annotations["description"])
-	assert.Equal(t, ReasonProbeFailed, msg.Alerts[0].Annotations["reason"], "structured fields are kept")
+	assert.Equal(t, "probe_failed", msg.Alerts[0].Annotations["reason"], "structured fields are kept")
 	assert.NotContains(t, n.Payload.Annotations, "summary", "the text is not written back")
 
 	n = testNotification(t, EventResolved)
 	n.Payload.Labels = map[string]string{"alertname": "GatewayUnreachable"}
-	n.Payload.Annotations = map[string]string{"reason": ReasonGatewayUnreachable}
+	n.Payload.Annotations = map[string]string{"reason": "gateway_unreachable"}
 
 	msg = BuildMessage(n, "")
 	assert.Equal(t, "The inference gateway is unreachable", msg.Alerts[0].Annotations["summary"])
@@ -172,7 +172,7 @@ func TestBuildMessageLocale(t *testing.T) {
 	n := testNotification(t, EventStale)
 	n.Locale = "xx-TEST"
 	n.Payload.Labels = map[string]string{"workspace": "default", "endpoint": "qwen"}
-	n.Payload.Annotations = map[string]string{"reason": ReasonProbeFailed, "failures": "3", "last_error": "busy"}
+	n.Payload.Annotations = map[string]string{"reason": "probe_failed", "failures": "3", "last_error": "busy"}
 
 	msg := BuildMessage(n, "")
 	assert.Equal(t, "xx-TEST", msg.Locale)

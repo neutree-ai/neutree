@@ -56,7 +56,7 @@ func (g *scriptedGateway) count(name string) int {
 
 // timedAlert is a reported alert and the fake time it was reported at.
 type timedAlert struct {
-	alert.PostableAlert
+	alert.Alert
 	at time.Time
 }
 
@@ -80,7 +80,7 @@ func startRound(t *testing.T, rule *EndpointUnavailable, clock *clocktesting.Fak
 	go func() {
 		defer close(rr.done)
 
-		_ = rule.Evaluate(ctx, func(alerts []alert.PostableAlert) {
+		_ = rule.Evaluate(ctx, func(alerts []alert.Alert) {
 			rr.mu.Lock()
 			defer rr.mu.Unlock()
 
@@ -190,7 +190,7 @@ func TestRecheckFiresWithinThirtySeconds(t *testing.T) {
 	fired := round.named(AlertEndpointUnavailable)
 	require.Len(t, fired, 1)
 	assert.True(t, fired[0].EndsAt.IsZero())
-	assert.Equal(t, "3", fired[0].Annotations[alert.AnnotationFailures])
+	assert.Equal(t, "3", fired[0].Annotations[AnnotationFailures])
 	assert.Equal(t, 2*recheckInterval, fired[0].at.Sub(round.started))
 	assert.Equal(t, 3, gw.count("ep"))
 

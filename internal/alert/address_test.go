@@ -86,7 +86,7 @@ func TestWebhookClientBlocksResolvedLoopback(t *testing.T) {
 	n := testNotification(t, EventFiring)
 	n.Webhook = &v1.AlertReceiverWebhookSpec{URL: "http://localhost:" + port + "/hook"}
 
-	outcome, err := Deliver(context.Background(), NewWebhookClient(nil), n, "", time.Now())
+	outcome, err := Deliver(context.Background(), newWebhookClient(nil, nil), n, "", time.Now())
 	assert.Equal(t, Dead, outcome, "retrying cannot help")
 
 	var blocked *blockedAddressError
@@ -99,7 +99,7 @@ func TestWebhookClientBlocksResolvedLoopback(t *testing.T) {
 	allow, err := ParseAddressPolicy(nil, []string{"127.0.0.0/8", "::1/128"})
 	require.NoError(t, err)
 
-	outcome, err = Deliver(context.Background(), NewWebhookClient(allow), n, "", time.Now())
+	outcome, err = Deliver(context.Background(), newWebhookClient(allow, nil), n, "", time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, Delivered, outcome)
 	assert.Equal(t, 1, hits)

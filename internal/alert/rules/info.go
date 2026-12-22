@@ -23,7 +23,7 @@ func endpointUnavailableInfo() alert.RuleInfo {
 			{
 				AlertName: AlertEndpointUnavailable,
 				Severity:  severityCritical,
-				Labels:    []string{alert.LabelWorkspace, LabelEndpoint},
+				Labels:    []string{alert.LabelWorkspace, alert.LabelEndpoint},
 			},
 			{
 				AlertName: AlertGatewayUnreachable,

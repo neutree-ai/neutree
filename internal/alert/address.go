@@ -128,14 +128,10 @@ func (p *AddressPolicy) control(_, address string, _ syscall.RawConn) error {
 	return p.Check(addrPort.Addr())
 }
 
-// NewWebhookClient returns the client deliveries use. Redirects are not
+// newWebhookClient returns the client deliveries use. Redirects are not
 // followed: a redirected POST would be replayed as a GET. Every connection is
 // checked against policy (nil means the default denials only). With a proxy
 // configured in the environment, the check applies to the proxy's address.
-func NewWebhookClient(policy *AddressPolicy) *http.Client {
-	return newWebhookClient(policy, nil)
-}
-
 func newWebhookClient(policy *AddressPolicy, tlsConfig *tls.Config) *http.Client {
 	if policy == nil {
 		policy = &AddressPolicy{}
@@ -205,7 +201,7 @@ func (w *WebhookClients) For(hook *v1.AlertReceiverWebhookSpec) (*http.Client, e
 	if key != (webhookTLSKey{}) {
 		var err error
 
-		if tlsConfig, err = webhookTLSConfig(hook, key.insecure); err != nil {
+		if tlsConfig, err = webhookTLSConfig(hook); err != nil {
 			return nil, err
 		}
 	}
@@ -223,8 +219,8 @@ func (w *WebhookClients) For(hook *v1.AlertReceiverWebhookSpec) (*http.Client, e
 	return client, nil
 }
 
-func webhookTLSConfig(hook *v1.AlertReceiverWebhookSpec, insecure bool) (*tls.Config, error) {
-	if insecure {
+func webhookTLSConfig(hook *v1.AlertReceiverWebhookSpec) (*tls.Config, error) {
+	if hook.InsecureSkipVerify {
 		return &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}, nil //nolint:gosec // the receiver asked for it
 	}
 

@@ -22,8 +22,8 @@ import (
 
 func TestProbeTracker(t *testing.T) {
 	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
-	tr := newProbeTracker(3, func(s *probeState) alert.PostableAlert {
-		return alert.PostableAlert{Labels: map[string]string{"name": s.name, "err": s.lastErr}}
+	tr := newProbeTracker(3, func(s *probeState) alert.Alert {
+		return alert.Alert{Labels: map[string]string{"name": s.name, "err": s.lastErr}}
 	})
 	a, b := endpointRef{workspace: "w", name: "a"}, endpointRef{workspace: "w", name: "b"}
 
@@ -44,7 +44,7 @@ func TestProbeTracker(t *testing.T) {
 	assert.Nil(t, tr.observe(a, "e2", now))
 	assert.True(t, fires(a, "e3"))
 	assert.True(t, fires(a, "e4"), "keeps firing so the alert is refreshed")
-	assert.Equal(t, []alert.PostableAlert{{Labels: map[string]string{"name": "a", "err": "e4"}}}, tr.refreshFiring(nil))
+	assert.Equal(t, []alert.Alert{{Labels: map[string]string{"name": "a", "err": "e4"}}}, tr.refreshFiring(nil))
 	assert.Empty(t, tr.refreshFiring(map[string]string{a.key(): ""}), "probed keys are left out")
 
 	assert.True(t, resolves(a))
@@ -69,13 +69,13 @@ func TestProbeTracker(t *testing.T) {
 func intPtr(i int) *int { return &i }
 
 // evaluate runs one round and returns everything it reported.
-func evaluate(rule *EndpointUnavailable, ctx context.Context) ([]alert.PostableAlert, error) { //nolint:revive
+func evaluate(rule *EndpointUnavailable, ctx context.Context) ([]alert.Alert, error) { //nolint:revive
 	var (
 		mu     sync.Mutex
-		alerts []alert.PostableAlert
+		alerts []alert.Alert
 	)
 
-	err := rule.Evaluate(ctx, func(a []alert.PostableAlert) {
+	err := rule.Evaluate(ctx, func(a []alert.Alert) {
 		mu.Lock()
 		alerts = append(alerts, a...)
 		mu.Unlock()
@@ -232,10 +232,10 @@ func (g *fakeGateway) setDown(down bool) {
 	g.mu.Unlock()
 }
 
-func byName(alerts []alert.PostableAlert) map[string]alert.PostableAlert {
-	out := map[string]alert.PostableAlert{}
+func byName(alerts []alert.Alert) map[string]alert.Alert {
+	out := map[string]alert.Alert{}
 	for _, a := range alerts {
-		key := a.Labels[alert.LabelAlertName] + ":" + a.Labels[LabelEndpoint]
+		key := a.Labels[alert.LabelAlertName] + ":" + a.Labels[alert.LabelEndpoint]
 		out[key] = a
 	}
 
@@ -335,7 +335,7 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 	assert.Equal(t, map[string]string{"reason": "gateway_unreachable"}, got[AlertGatewayUnreachable+":"].Annotations)
 }
 
-func keys(m map[string]alert.PostableAlert) []string {
+func keys(m map[string]alert.Alert) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)
@@ -391,7 +391,7 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 	rule.recheckInterval = 0
 	ctx := context.Background()
 
-	var alerts []alert.PostableAlert
+	var alerts []alert.Alert
 
 	for i := 0; i < probeFailureThreshold; i++ {
 		var err error

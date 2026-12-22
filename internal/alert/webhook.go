@@ -6,11 +6,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	stderrors "errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -49,7 +49,6 @@ type Notification struct {
 	Event        string                       `json:"event"`
 	Payload      NotificationAlert            `json:"payload"`
 	Attempts     int                          `json:"attempts"`
-	ReceiverID   int                          `json:"receiver_id"`
 	ReceiverName string                       `json:"receiver_name"`
 	Locale       string                       `json:"locale"`
 	Webhook      *v1.AlertReceiverWebhookSpec `json:"webhook"`
@@ -58,13 +57,10 @@ type Notification struct {
 // NotificationAlert is the alert as it was when the event happened.
 type NotificationAlert struct {
 	Fingerprint  string            `json:"fingerprint"`
-	State        string            `json:"state"`
 	Labels       map[string]string `json:"labels"`
 	Annotations  map[string]string `json:"annotations"`
 	StartsAt     time.Time         `json:"starts_at"`
 	EndsAt       time.Time         `json:"ends_at"`
-	StaleAt      *time.Time        `json:"stale_at"`
-	ResolvedAt   *time.Time        `json:"resolved_at"`
 	GeneratorURL string            `json:"generator_url"`
 	Source       string            `json:"source"`
 }
@@ -120,7 +116,7 @@ func BuildMessage(n *Notification, consoleURL string) *WebhookMessage {
 	}
 
 	locale := i18n.Resolve(n.Locale)
-	addReasonText(locale, annotations, labels)
+	addReasonText(locale, n.Event, annotations, labels)
 
 	switch n.Event {
 	case EventResolved:
@@ -176,16 +172,16 @@ func AlertDetailURL(consoleURL, workspace string, id int64) string {
 }
 
 // addReasonText fills summary and description from the catalog text of the
-// alert's reason unless the alert already has them. The text exists only in
-// the outgoing message, for receivers that display annotations as they are.
-func addReasonText(locale string, annotations, labels map[string]string) {
+// alert's reason unless the alert already has them; its labels and annotations
+// are the variables. A resolved alert gets no description, which would tell of
+// the failure. The text exists only in the outgoing message, for receivers
+// that display annotations as they are.
+func addReasonText(locale, event string, annotations, labels map[string]string) {
 	key := "alert.reason." + annotations[AnnotationReason]
-	vars := map[string]string{
-		"workspace":  labels[LabelWorkspace],
-		"endpoint":   labels[LabelEndpoint],
-		"failures":   annotations[AnnotationFailures],
-		"last_error": annotations[AnnotationLastError],
-	}
+
+	vars := make(map[string]string, len(labels)+len(annotations))
+	maps.Copy(vars, labels)
+	maps.Copy(vars, annotations)
 
 	summary, ok := i18n.Lookup(locale, key+".summary", vars)
 	if !ok {
@@ -196,7 +192,7 @@ func addReasonText(locale string, annotations, labels map[string]string) {
 		annotations["summary"] = summary
 	}
 
-	if _, ok := annotations["description"]; ok || vars["failures"] == "" {
+	if _, ok := annotations["description"]; ok || event == EventResolved {
 		return
 	}
 
@@ -249,15 +245,9 @@ func Classify(statusCode int) Outcome {
 }
 
 func isCertificateError(err error) bool {
-	var (
-		verifyErr   *tls.CertificateVerificationError
-		unknownAuth x509.UnknownAuthorityError
-		hostname    x509.HostnameError
-		invalid     x509.CertificateInvalidError
-	)
+	var verifyErr *tls.CertificateVerificationError
 
-	return stderrors.As(err, &verifyErr) || stderrors.As(err, &unknownAuth) ||
-		stderrors.As(err, &hostname) || stderrors.As(err, &invalid)
+	return stderrors.As(err, &verifyErr)
 }
 
 // maxErrorBody bounds how much of a receiver's error response is kept.
