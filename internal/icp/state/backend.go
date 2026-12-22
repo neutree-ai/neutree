@@ -74,14 +74,14 @@ func (t *BackendTable) Apply(e event.Event) {
 
 type BackendView struct {
 	Endpoint string
-	Pods     []PodTarget
+	Pods     []PodTarget // immutable snapshot replaced on Apply; callers must not mutate
 }
 
 func (t *BackendTable) View(endpoint string) BackendView {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
-	return BackendView{Endpoint: endpoint, Pods: slices.Clone(t.members[endpoint])}
+	return BackendView{Endpoint: endpoint, Pods: t.members[endpoint]}
 }
 
 func (t *BackendTable) Endpoints() []string {
