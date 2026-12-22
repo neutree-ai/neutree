@@ -297,3 +297,71 @@ func TestResponsesEncryptedContentOnItemDone(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesIncompleteItemStatus(t *testing.T) {
+	encoder := wireCodec(OpenAIResponses).NewStreamEncoder(EncodeOpts{ID: "r", Model: "m"})
+	var frames []Frame
+	emit := func(ev Event) error {
+		return encoder.Push(ev, func(f Frame) error {
+			frames = append(frames, f)
+			return nil
+		})
+	}
+
+	for _, ev := range []Event{
+		{Kind: evBlock, Index: 0, Delta: Delta{Kind: blockText, Text: "complete"}},
+		{Kind: evBlockEnd, Index: 0},
+		{Kind: evBlock, Index: 1, Delta: Delta{Kind: blockText, Text: "partial"}},
+		{Kind: evMeta, FinishReason: finishLength},
+		{Kind: evEnd},
+	} {
+		if err := emit(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	itemStatus := map[int]string{}
+	var final struct {
+		Response struct {
+			Status string
+			Output []struct {
+				Status string `json:"status"`
+			} `json:"output"`
+		} `json:"response"`
+	}
+	for _, frame := range frames {
+		if frame.Name == "response.output_item.done" {
+			var item struct {
+				Index int `json:"output_index"`
+				Item  struct {
+					Status string `json:"status"`
+				} `json:"item"`
+			}
+			if err := json.Unmarshal(frame.Data, &item); err != nil {
+				t.Fatal(err)
+			}
+			itemStatus[item.Index] = item.Item.Status
+		}
+		if frame.Name == "response.incomplete" {
+			if err := json.Unmarshal(frame.Data, &final); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if itemStatus[0] != statusComplete || itemStatus[1] != statusIncomplete {
+		t.Fatalf("output item statuses: %v", itemStatus)
+	}
+	if final.Response.Status != statusIncomplete || len(final.Response.Output) != 2 {
+		t.Fatalf("final response: %+v", final.Response)
+	}
+	for i, item := range final.Response.Output {
+		want := statusComplete
+		if i == 1 {
+			want = statusIncomplete
+		}
+		if item.Status != want {
+			t.Fatalf("final output item %d status = %q, want %q", i, item.Status, want)
+		}
+	}
+}

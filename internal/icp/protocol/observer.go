@@ -77,8 +77,7 @@ func (openAIObserver) ObserveResponse(b []byte) (Response, error) {
 	var v struct {
 		nativeResult
 		Choices []struct {
-			Finish  string `json:"finish_reason"`
-			Message struct{ Content json.RawMessage }
+			Finish string `json:"finish_reason"`
 		}
 	}
 

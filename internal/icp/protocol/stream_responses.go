@@ -27,11 +27,19 @@ func responsePart(b *streamBlock) wireObject {
 }
 
 func (e *streamEncoder) responseItem(b *streamBlock, complete bool) wireObject {
-	item := wireObject{"id": itemID(b.kind, e.id, b.position), "status": "in_progress"}
+	status := b.status
+	if status == "" {
+		status = "in_progress"
+	}
+
+	item := wireObject{"id": itemID(b.kind, e.id, b.position), "status": status}
 	var parts []wireObject
 
 	if complete {
-		item["status"] = statusComplete
+		if b.status == "" {
+			item["status"] = statusComplete
+		}
+
 		parts = []wireObject{responsePart(b)}
 	} else {
 		parts = []wireObject{}
