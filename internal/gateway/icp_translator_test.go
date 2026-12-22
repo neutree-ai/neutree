@@ -33,12 +33,8 @@ func TestTranslatedRouteLifecycle(t *testing.T) {
 				}
 			}
 			apply(tc.object)
-			require.Equal(t, "roundrobin", store.Config().Routes[tc.key].RoutingLogic)
 			if tc.translator.Kind() == "Endpoint" {
 				require.Equal(t, []string{v1.ProtocolOpenAIChat}, store.Config().Routes[tc.key].SupportedProtocols)
-				ep.Spec.DeploymentOptions = map[string]any{"scheduler": map[string]any{"type": "kv_aware"}}
-				apply(tc.object)
-				require.Equal(t, "kv_aware", store.Config().Routes[tc.key].RoutingLogic)
 			} else {
 				require.Equal(t, []string{v1.ProtocolAnthropicMessages}, store.Config().Routes[tc.key].ProtocolsFor("alias"))
 			}

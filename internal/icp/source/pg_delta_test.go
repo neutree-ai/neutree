@@ -38,7 +38,7 @@ func TestPublishSnapshot(t *testing.T) {
 		{"empty", 0, deltaRows()},
 		{"folded", 6, deltaRows().
 			AddRow(4, "route", "delete", "old", nil).
-			AddRow(6, "route", "upsert", "new", []byte(`{"routing_logic":"custom"}`))},
+			AddRow(6, "route", "upsert", "new", []byte(`{"supported_protocols":["openai.chat"]}`))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := deltaDB(t)
@@ -66,7 +66,7 @@ func TestPublishSnapshot(t *testing.T) {
 				return
 			}
 			require.NotContains(t, cfg.Routes, "old")
-			require.Equal(t, "custom", cfg.Routes["new"].RoutingLogic)
+			require.Equal(t, []string{"openai.chat"}, cfg.Routes["new"].SupportedProtocols)
 		})
 	}
 }
