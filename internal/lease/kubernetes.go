@@ -26,6 +26,8 @@ import (
 const (
 	// labelLease marks the Lease objects this package manages.
 	labelLease = "neutree.ai/lease"
+	// labelGroup holds a hash of the key's Group, so ListHeld is one List.
+	labelGroup = "neutree.ai/lease-group"
 	// annotationKey keeps the original key, since the object name is a hash.
 	annotationKey = "neutree.ai/lease-key"
 	// annotationReleaseRequested is set by RequestRelease and cleared on takeover.
@@ -129,8 +131,27 @@ func newBackend(
 // ObjectName returns the name of the Lease object that stores key. Keys may
 // hold any characters and be of any length, so the name is a hash.
 func ObjectName(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return objectNamePrefix + hex.EncodeToString(sum[:])[:objectNameHashLen]
+	return objectNamePrefix + shortHash(key)
+}
+
+func shortHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])[:objectNameHashLen]
+}
+
+// setGroupLabel labels l with key's group. Objects written before the label
+// existed get it on their next acquire.
+func setGroupLabel(l *coordinationv1.Lease, key string) {
+	group := Group(key)
+	if group == "" {
+		return
+	}
+
+	if l.Labels == nil {
+		l.Labels = map[string]string{}
+	}
+
+	l.Labels[labelGroup] = shortHash(group)
 }
 
 func durationSeconds(ttl time.Duration) int32 {
@@ -260,6 +281,7 @@ func (k *Kubernetes) Acquire(ctx context.Context, key, owner string, ttl time.Du
 		}
 
 		next := extended(cur, ttl, start)
+		setGroupLabel(next, key)
 
 		if holder != owner {
 			next.Spec.HolderIdentity = ptr.To(owner)
@@ -392,6 +414,36 @@ func (k *Kubernetes) RequestRelease(ctx context.Context, key string) (bool, erro
 	return false, fmt.Errorf("failed to request release of lease %s: too many conflicting writes", key)
 }
 
+func (k *Kubernetes) ListHeld(ctx context.Context, group string) ([]Held, error) {
+	// No ResourceVersion: a quorum read, so a lease created before the call is
+	// listed.
+	list, err := k.leases.List(ctx, metav1.ListOptions{
+		LabelSelector: labelLease + "=true," + labelGroup + "=" + shortHash(group),
+	})
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to list leases of %s", group)
+	}
+
+	now := k.clock.Now()
+
+	var out []Held
+
+	for i := range list.Items {
+		l := &list.Items[i]
+
+		key := l.Annotations[annotationKey]
+		if !strings.HasPrefix(l.Name, objectNamePrefix) || Group(key) != group || holderOf(l) == "" {
+			continue
+		}
+
+		if expiresAt := k.observe(l); now.Before(expiresAt) {
+			out = append(out, Held{Key: key, Holder: holderOf(l), ExpiresAt: expiresAt})
+		}
+	}
+
+	return out, nil
+}
+
 // CleanupExpired deletes Lease objects left by holders that stopped without
 // releasing, once they have been expired for olderThan, and returns how many
 // it deleted.
@@ -471,7 +523,7 @@ func (k *Kubernetes) deleteIfUnchanged(ctx context.Context, l *coordinationv1.Le
 }
 
 func (k *Kubernetes) newLease(key, owner string, ttl time.Duration, now time.Time) *coordinationv1.Lease {
-	return &coordinationv1.Lease{
+	l := &coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        ObjectName(key),
 			Labels:      map[string]string{labelLease: "true"},
@@ -485,4 +537,7 @@ func (k *Kubernetes) newLease(key, owner string, ttl time.Duration, now time.Tim
 			LeaseTransitions:     ptr.To[int32](0),
 		},
 	}
+	setGroupLabel(l, key)
+
+	return l
 }

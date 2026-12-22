@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -167,20 +169,48 @@ func TestApiKeyPerModelQuota(t *testing.T) {
 			t.Fatalf("get_api_key_limits: %v", err)
 		}
 
-		var wantStart, wantReset string
+		var wantStart string
+		var atBoundary bool
 		if err := db.QueryRowContext(ctx, `
-			SELECT api.api_key_period_start($1)::text, api.api_key_period_reset($1)::text`,
-			period).Scan(&wantStart, &wantReset); err != nil {
+			SELECT api.api_key_period_start($1)::text,
+			       $2::timestamptz = api.api_key_period_reset($1)`,
+			period, resets).Scan(&wantStart, &atBoundary); err != nil {
 			t.Fatalf("period helpers: %v", err)
 		}
 
-		if start != wantStart || resets != wantReset {
-			t.Fatalf("expected %s..%s, got %s..%s", wantStart, wantReset, start, resets)
+		if start != wantStart || !atBoundary {
+			t.Fatalf("expected start %s and the next period boundary, got %s..%s", wantStart, start, resets)
 		}
 
-		// The reset is the start of the NEXT window, so it must be later.
-		if resets <= start {
-			t.Fatalf("reset %s must be after the period start %s", resets, start)
+		// A timestamp with an offset, so a client can show it in its own zone.
+		if !regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T00:00:00[+-]\d{2}:\d{2}$`).MatchString(resets) {
+			t.Fatalf("quota_resets_at %q is not a midnight timestamp with an offset", resets)
+		}
+	})
+
+	t.Run("api_key_period_reset is the next period start at midnight of the session time zone", func(t *testing.T) {
+		for _, period := range []string{"daily", "weekly", "monthly", "yearly"} {
+			var ok bool
+			var got string
+			err := execWithContext(t, db, nil, func(tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, `SET LOCAL TIME ZONE 'Asia/Shanghai'`); err != nil {
+					return err
+				}
+				return tx.QueryRowContext(ctx, `
+					SELECT api.api_key_period_reset($1) = (CASE $1
+					           WHEN 'daily'   THEN CURRENT_DATE + 1
+					           WHEN 'weekly'  THEN (date_trunc('week',  CURRENT_DATE) + interval '1 week')::date
+					           WHEN 'monthly' THEN (date_trunc('month', CURRENT_DATE) + interval '1 month')::date
+					           ELSE (date_trunc('year', CURRENT_DATE) + interval '1 year')::date
+					       END)::timestamp AT TIME ZONE 'Asia/Shanghai',
+					       to_jsonb(api.api_key_period_reset($1)) #>> '{}'`, period).Scan(&ok, &got)
+			})
+			if err != nil {
+				t.Fatalf("%s: %v", period, err)
+			}
+			if !ok || !strings.HasSuffix(got, "T00:00:00+08:00") {
+				t.Errorf("%s: got %s, want the next period start at 00:00+08:00", period, got)
+			}
 		}
 	})
 
