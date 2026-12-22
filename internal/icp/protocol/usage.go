@@ -88,6 +88,7 @@ func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, bool, erro
 			measures := u.Measures
 			u = *prior
 			u.Measures = append(append([]Measure(nil), prior.Measures...), measures...)
+
 			if v.Cost != nil {
 				u.Cost = v.Cost
 			}

@@ -463,10 +463,13 @@ func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 
 		if r.Item.Type == itemReason && r.Item.Encrypted != "" {
 			b = Delta{Kind: blockThink, Signature: r.Item.Encrypted}
-			index := d.part(r.Index, r.Summary)
-			if it != nil {
+			var index int
+
+			if it != nil && len(it.parts) > 0 {
 				parts := slices.Sorted(maps.Keys(it.parts))
 				index = it.parts[parts[0]]
+			} else {
+				index = d.part(r.Index, r.Summary)
 			}
 
 			events = append(events, d.block(index, b))

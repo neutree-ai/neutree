@@ -74,6 +74,7 @@ func toolOutput(wire ID, b Block) any {
 	}
 
 	var text strings.Builder
+
 	for _, p := range parts {
 		if p.Kind != blockImage {
 			text.WriteString(p.Text)
@@ -248,11 +249,10 @@ func renderResponseItems(m Message) []wireObject {
 	return out
 }
 
-func renderMessages(wire ID, msgs []Message, history bool) ([]wireObject, error) {
+func renderAnthropic(msgs []Message, history bool) ([]wireObject, error) {
 	out := []wireObject{}
 	var content []wireObject
 	var prevRole string
-	var toolImages []wireObject
 	flush := func() {
 		if len(content) > 0 {
 			out = append(out, wireObject{"role": prevRole, "content": content})
@@ -261,40 +261,53 @@ func renderMessages(wire ID, msgs []Message, history bool) ([]wireObject, error)
 	}
 
 	for _, m := range msgs {
+		var parts []wireObject
+
+		for _, b := range m.Blocks {
+			p, err := anthropicHistoryBlock(b, history)
+			if err != nil {
+				return nil, err
+			}
+
+			if p != nil {
+				parts = append(parts, p)
+			}
+		}
+
+		if len(parts) == 0 {
+			continue
+		}
+
+		if m.Role != prevRole {
+			flush()
+
+			prevRole = m.Role
+		}
+
+		content = append(content, parts...)
+	}
+
+	flush()
+
+	return out, nil
+}
+
+func renderMessages(wire ID, msgs []Message, history bool) ([]wireObject, error) {
+	if wire == AnthropicMessages {
+		return renderAnthropic(msgs, history)
+	}
+
+	out := []wireObject{}
+	var toolImages []wireObject
+
+	for _, m := range msgs {
 		switch wire {
 		case OpenAIChat:
 			out = append(out, renderChatMessage(m, &toolImages)...)
 		case OpenAIResponses:
 			out = append(out, renderResponseItems(m)...)
-		case AnthropicMessages:
-			var parts []wireObject
-
-			for _, b := range m.Blocks {
-				p, err := anthropicHistoryBlock(b, history)
-				if err != nil {
-					return nil, err
-				}
-
-				if p != nil {
-					parts = append(parts, p)
-				}
-			}
-
-			if len(parts) == 0 {
-				continue
-			}
-
-			if m.Role != prevRole {
-				flush()
-
-				prevRole = m.Role
-			}
-
-			content = append(content, parts...)
 		}
 	}
-
-	flush()
 
 	if len(toolImages) > 0 {
 		out = append(out, wireObject{"role": roleUser, "content": toolImages})
