@@ -103,6 +103,8 @@ paths = [
   "internal/utils/request/",
   "pkg/callerlookup/",
   "internal/lifecycle/",
+  "pkg/i18n/",
+  "internal/routes/locales/",
 ]
 
 [[unit]]
@@ -480,6 +482,21 @@ paths = [
   "tests/e2e/node_agent_observability_helper.go",
   "docs/cluster-monitoring.md",
   "db/dbtest/log_sink_test.go",
+]
+
+[[unit]]
+id = "alert"
+kind = "domain"
+title = "Alerting: built-in rules, alert records, receivers and webhook delivery"
+owners = ["Yuyz0112"]
+migrations = [157, 158]
+paths = [
+  "api/v1/alert_*.go",
+  "controllers/alert_*.go",
+  "internal/alert/",
+  "internal/routes/alerts/",
+  "internal/routes/proxies/alert_*.go",
+  "db/dbtest/alert_test.go",
 ]
 
 [[unit]]
