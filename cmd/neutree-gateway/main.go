@@ -35,8 +35,8 @@ func run(args []string) error {
 	defer func() { cancel(); workers.Wait() }()
 
 	store := &state.Store{}
-	rt := state.NewRuntime(opts.Connections)
-	app := proxy.NewServer(opts, store, rt)
+	backends := state.NewBackend(opts.Connections)
+	app := proxy.NewServer(opts, store, backends)
 	initial := make(chan error, 1)
 	start := func(src event.Source, emit event.Emit) {
 		workers.Add(1)
@@ -84,12 +84,9 @@ func run(args []string) error {
 
 		app.PodsReady = pods.Ready.Load
 		start(pods, func(_ context.Context, e event.Event) error {
-			rt.Apply(e)
+			backends.Apply(e)
 			return nil
 		})
-		workers.Add(1)
-
-		go func() { defer workers.Done(); rt.Run(background) }()
 	}
 
 	select {

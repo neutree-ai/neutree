@@ -58,7 +58,7 @@ func TestRouterAggregatesModelsDuringRollout(t *testing.T) {
 		defer pod.Close()
 		targets = append(targets, state.PodTarget{UID: pod.URL, URL: pod.URL})
 	}
-	s.Runtime.Apply(state.EndpointTargetsEvent("ws/ep", targets))
+	s.Backends.Apply(state.EndpointTargetsEvent("ws/ep", targets))
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, httptest.NewRequest("GET", "/ws/ep/v1/models", nil))
 	if rec.Code != 200 {
@@ -73,8 +73,8 @@ func TestRouterAggregatesModelsDuringRollout(t *testing.T) {
 		}
 	}
 
-	s.Runtime.Apply(state.EndpointTargetsEvent("ws/ep", targets[:1]))
-	goneLoad := s.Runtime.View("ws/ep", time.Now()).Pods[0].Load
+	s.Backends.Apply(state.EndpointTargetsEvent("ws/ep", targets[:1]))
+	goneLoad := s.Backends.View("ws/ep").Pods[0].Load
 	if goneLoad.CoolUntil.Load() <= time.Now().UnixNano() {
 		t.Fatal("failed dial did not cool down the backend")
 	}
@@ -112,7 +112,7 @@ func TestEscapedEndpointForwarding(t *testing.T) {
 	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, r.URL.RequestURI()) }))
 	defer pod.Close()
 	app = appFor(t, Cluster, "")
-	app.Runtime.Apply(state.EndpointTargetsEvent("ws/模型", []state.PodTarget{{UID: "pod", URL: pod.URL}}))
+	app.Backends.Apply(state.EndpointTargetsEvent("ws/模型", []state.PodTarget{{UID: "pod", URL: pod.URL}}))
 	for _, tc := range []struct{ suffix, want string }{{"", "/?n=1"}, {"/", "/?n=1"}, {"/a%2Fb", "/a%2Fb?n=1"}} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("GET", "/%77s/%E6%A8%A1%E5%9E%8B"+tc.suffix+"?n=1", nil)
@@ -140,7 +140,7 @@ func TestClusterCustomBodies(t *testing.T) {
 			}))
 			defer pod.Close()
 			app := appFor(t, Cluster, "")
-			app.Runtime.Apply(state.EndpointTargetsEvent("ws/ep", []state.PodTarget{{UID: "p", URL: pod.URL, Passthrough: passthrough, RoutingLogic: "custom"}}))
+			app.Backends.Apply(state.EndpointTargetsEvent("ws/ep", []state.PodTarget{{UID: "p", URL: pod.URL, Passthrough: passthrough, RoutingLogic: "custom"}}))
 			reader, writer := io.Pipe()
 			r := httptest.NewRequest("POST", "/ws/ep/v1/chat/completions", reader)
 			r.Header.Set("Content-Type", "application/json")
@@ -169,9 +169,9 @@ func TestClusterCustomBodies(t *testing.T) {
 
 func TestMetricsGroupPodSamples(t *testing.T) {
 	s := appFor(t, Cluster, "")
-	s.Runtime.Apply(state.EndpointTargetsEvent("ws/ep", []state.PodTarget{{UID: "a", Replica: "a", URL: "http://a"}, {UID: "b", Replica: "b", URL: "http://b"}}))
+	s.Backends.Apply(state.EndpointTargetsEvent("ws/ep", []state.PodTarget{{UID: "a", Replica: "a", URL: "http://a"}, {UID: "b", Replica: "b", URL: "http://b"}}))
 	now := time.Now()
-	load := s.Runtime.View("ws/ep", now).Pods[0].Load
+	load := s.Backends.View("ws/ep").Pods[0].Load
 	load.Arrive(now)
 	load.Finish(now.Add(-2*time.Second), now)
 	load.CoolUntil.Store(now.Add(time.Minute).UnixNano())

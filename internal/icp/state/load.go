@@ -2,8 +2,32 @@ package state
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"time"
 )
+
+type BackendLoad struct {
+	Inflight, Waiting atomic.Int64
+	CoolUntil         atomic.Int64
+	slots             chan struct{}
+	mu                sync.Mutex
+	window            [60]sample
+}
+
+type sample struct {
+	second, arrivals, finished int64
+	latency                    time.Duration
+}
+
+func NewLoad(limit int) *BackendLoad {
+	b := &BackendLoad{}
+	if limit > 0 {
+		b.slots = make(chan struct{}, limit)
+	}
+
+	return b
+}
 
 func (b *BackendLoad) Acquire(ctx context.Context) error {
 	if b.slots != nil {

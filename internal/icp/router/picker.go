@@ -11,7 +11,7 @@ type PickContext interface {
 }
 
 type EndpointPicker interface {
-	Pick(PickContext, state.RuntimeView) (state.PodTarget, error)
+	Pick(PickContext, state.BackendView) (state.PodTarget, error)
 }
 
 type Registry map[string]EndpointPicker

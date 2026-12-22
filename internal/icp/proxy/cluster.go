@@ -21,10 +21,10 @@ func (s *Server) metrics(w http.ResponseWriter) {
 
 	now := time.Now()
 
-	for _, ep := range s.Runtime.Endpoints() {
+	for _, ep := range s.Backends.Endpoints() {
 		ws, name, _ := strings.Cut(ep, "/")
 
-		for _, p := range s.Runtime.View(ep, now).Pods {
+		for _, p := range s.Backends.View(ep).Pods {
 			qps, lat := p.Load.Stats(now)
 
 			health := 1.
@@ -51,7 +51,7 @@ func (s *Server) metrics(w http.ResponseWriter) {
 func (s *Server) models(w http.ResponseWriter, r *http.Request, ep string) int {
 	seen := make(map[string]bool)
 	models := []json.RawMessage{}
-	pods := s.Runtime.View(ep, time.Now()).Pods
+	pods := s.Backends.View(ep).Pods
 	successful := 0
 
 	for _, pod := range pods {

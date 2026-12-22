@@ -25,7 +25,7 @@ import (
 type Server struct {
 	Options    Options
 	Store      *state.Store
-	Runtime    *state.RuntimeTable
+	Backends   *state.BackendTable
 	Pickers    router.Registry
 	Codecs     map[protocol.ID]protocol.Codec
 	Observers  map[protocol.ID]protocol.Observer
@@ -37,7 +37,7 @@ type Server struct {
 	transport  *http.Transport
 }
 
-func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
+func NewServer(o Options, s *state.Store, t *state.BackendTable) *Server {
 	if o.MultipartPrefixLimit <= 0 {
 		o.MultipartPrefixLimit = 64 << 20
 	}
@@ -53,7 +53,7 @@ func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
 	dialer := net.Dialer{Timeout: o.Dial, KeepAlive: 30 * time.Second}
 
 	return &Server{
-		Options: o, Store: s, Runtime: t, spillSlots: make(chan struct{}, o.MultipartSpillSlots),
+		Options: o, Store: s, Backends: t, spillSlots: make(chan struct{}, o.MultipartSpillSlots),
 		Observers: protocol.Observers(), Pickers: router.NewRegistry(), Codecs: protocol.Codecs(),
 		transport: &http.Transport{
 			DialContext: dialer.DialContext, ResponseHeaderTimeout: o.First, DisableCompression: true,
@@ -197,7 +197,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if s.Options.Mode == Cluster {
 		if suffix == "/health" {
-			if len(s.Runtime.View(endpoint, time.Now()).Pods) == 0 {
+			if len(s.Backends.View(endpoint).Pods) == 0 {
 				x.Status = 404
 
 				http.NotFound(w, out)
@@ -262,11 +262,11 @@ func requestRoute(mode, path string) (suffix, key, endpoint string, err error) {
 }
 
 func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix, routeKey, media, boundary string) {
-	var view state.RuntimeView
+	var view state.BackendView
 	passthrough := false
 
 	if s.Options.Mode == Cluster {
-		view = s.Runtime.View(x.Endpoint, time.Now())
+		view = s.Backends.View(x.Endpoint)
 		if len(view.Pods) == 0 {
 			x.fail(w, router.ErrNoBackend)
 			return
@@ -322,7 +322,7 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 	}
 }
 
-func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route, view state.RuntimeView) error {
+func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route, view state.BackendView) error {
 	var picker router.EndpointPicker
 
 	if len(view.Pods) > 0 {
