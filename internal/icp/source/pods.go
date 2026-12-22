@@ -200,6 +200,10 @@ func (idx *podIndex) apply(e watch.Event, publish func(string) error) error {
 		delete(idx.groups[prev], uid)
 		delete(idx.owner, uid)
 
+		if len(idx.groups[prev]) == 0 {
+			delete(idx.groups, prev)
+		}
+
 		if err := publish(prev); err != nil {
 			return err
 		}

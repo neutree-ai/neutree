@@ -30,6 +30,10 @@ func NewLoad(limit int) *BackendLoad {
 }
 
 func (b *BackendLoad) Acquire(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	if b.slots != nil {
 		select {
 		case b.slots <- struct{}{}:
