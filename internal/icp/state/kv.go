@@ -25,6 +25,8 @@ func (h KVHint) Event(expires time.Time) event.Event {
 	}
 }
 
+// KVTable stores approximate KV block residency hints independently from BackendTable;
+// it is wired only when a KV-aware event source and picker are enabled.
 type KVTable struct {
 	mu    sync.RWMutex
 	hints map[KVHint]time.Time
