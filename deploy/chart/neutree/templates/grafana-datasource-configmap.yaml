@@ -11,7 +11,7 @@ data:
       datasources:
       - name: neutree-cluster
         type: prometheus
-        url: http://{{ include "neutree.fullname" . }}-victoria-metrics-cluster-vmselect:8481/select/0/prometheus
+        url: {{ include "neutree.vmselect.queryUrl" . }}
         isDefault: true
         jsonData:
           prometheusType: Prometheus

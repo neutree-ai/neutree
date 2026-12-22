@@ -372,6 +372,7 @@ services:
       neutree.ai/kong-plugin-neutree-ai-statistics-checksum: "{{ .KongPluginStatisticsChecksum }}"
       neutree.ai/kong-plugin-neutree-ai-access-checksum: "{{ .KongPluginAccessChecksum }}"
       neutree.ai/kong-plugin-neutree-ai-quota-checksum: "{{ .KongPluginQuotaChecksum }}"
+      neutree.ai/kong-cluster-events-checksum: "{{ .KongClusterEventsChecksum }}"
     environment:
       KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 20m
       # See deploy/chart/neutree/values.yaml (kong.inflightSharedDictSize)
@@ -396,6 +397,8 @@ services:
       KONG_PROXY_ERROR_LOG: /dev/stderr
     volumes:
       - {{ .NeutreeCoreWorkDir }}/gateway/kong/plugins:/neutree-kong-plugin/kong/plugins
+      # Overrides Kong's own module of the same name (LUA_PATH comes first).
+      - {{ .NeutreeCoreWorkDir }}/gateway/kong/cluster_events/strategies:/neutree-kong-plugin/kong/cluster_events/strategies
     networks:
       - neutree
     ports:

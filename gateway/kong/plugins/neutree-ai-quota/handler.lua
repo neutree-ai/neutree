@@ -13,6 +13,9 @@
 -- during a database failover or outage a key keeps being limited by its last
 -- balance instead of becoming unlimited. Only an entry that never fetched
 -- successfully fails open, and it is retried in the background as well.
+-- One bound applies: an entry that would ALLOW a request and is older than
+-- 2 x cache_ttl (an idle worker) is re-fetched on the request path first, so a
+-- long-idle worker never admits traffic on a balance that is long gone.
 -- The plugin is attached only when the key has a token quota or a token pool
 -- applies to its owner (a group's, or one set on the owner); the remaining count
 -- is already the min of them all.
@@ -216,6 +219,34 @@ local function wait_first_fetch(entry, conf)
     entry.inflight:wait(((conf.timeout or 2000) + 500) / 1000)
 end
 
+-- A stale entry that would admit the request must be re-checked first; a stale
+-- rejection stays cheap and safe to serve.
+local function stale_allow(entry, ttl)
+    local gate = entry.gate
+    if not gate or ngx.now() - entry.checked_at < 2 * ttl then
+        return false
+    end
+    return gate.unlimited or (gate.remaining ~= nil and gate.remaining > 0)
+end
+
+-- Synchronous re-fetch of an existing entry. Concurrent requests wait on it like
+-- on a first fetch; `refreshing` keeps the background path from adding another.
+local function sync_refresh(entry, conf, api_key_id, model, ep_type, ep_name)
+    entry.inflight = semaphore.new()
+    entry.waiters = 0
+    local was_refreshing = entry.refreshing
+    entry.refreshing = true
+
+    fetch_into(entry, conf, conf.timeout or 2000, api_key_id, model, ep_type, ep_name)
+
+    entry.refreshing = was_refreshing
+    local sema = entry.inflight
+    entry.inflight = nil
+    if entry.waiters > 0 then
+        sema:post(entry.waiters)
+    end
+end
+
 -- Length-prefixed cache-key segment: unambiguous for any byte content.
 local function cache_part(v)
     v = v or ""
@@ -245,6 +276,8 @@ function QuotaHandler:access(conf)
         entry = first_fetch(cache_key, conf, api_key_id, model, ep_type, ep_name)
     elseif entry.inflight then
         wait_first_fetch(entry, conf)
+    elseif stale_allow(entry, ttl) then
+        sync_refresh(entry, conf, api_key_id, model, ep_type, ep_name)
     else
         maybe_refresh(entry, ttl, conf, api_key_id, model, ep_type, ep_name)
     end

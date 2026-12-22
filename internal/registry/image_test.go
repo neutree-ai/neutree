@@ -39,6 +39,70 @@ func TestImageService_CheckPullPermissionUsesConfiguredScheme(t *testing.T) {
 	}
 }
 
+func TestImageService_CheckPullPermissionBearerLogin(t *testing.T) {
+	credentials := authn.FromConfig(authn.AuthConfig{Username: "reader", Password: "valid"})
+	encoded := authn.FromConfig(authn.AuthConfig{Auth: "cmVhZGVyOnZhbGlk"})
+
+	for _, test := range []struct {
+		name   string
+		auth   authn.Authenticator
+		status int
+		body   string
+		head   int
+		allow  bool
+		want   error
+	}{
+		{"public anonymous pull", authn.Anonymous, http.StatusUnauthorized, "", http.StatusNotFound, true, nil},
+		{"rejected login on public project", credentials, http.StatusUnauthorized, `secret`, http.StatusNotFound, false, errAuthenticationFailed},
+		{"token endpoint missing", credentials, http.StatusNotFound, `secret`, http.StatusNotFound, false, errCredentialCheck},
+		{"missing token", credentials, http.StatusOK, `{"message":"secret"}`, http.StatusNotFound, false, errCredentialCheck},
+		{"authenticated but pull forbidden", credentials, http.StatusOK, `{"access_token":"login"}`, http.StatusForbidden, false, nil},
+		{"encoded credentials and missing image", encoded, http.StatusOK, `{"token":"login"}`, http.StatusNotFound, true, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/v2/":
+					writer.Header().Set("WWW-Authenticate", `Bearer realm="https://`+request.Host+`/auth",service="registry"`)
+					writer.WriteHeader(http.StatusUnauthorized)
+				case "/auth":
+					if request.URL.Query().Get("scope") != "" {
+						if test.want != nil {
+							t.Error("requested pull access after a failed login")
+						}
+						_, _ = writer.Write([]byte(`{"token":"scoped"}`))
+						return
+					}
+
+					username, password, ok := request.BasicAuth()
+					if !ok || username != "reader" || password != "valid" {
+						t.Error("expected configured credentials on login")
+						writer.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+
+					writer.WriteHeader(test.status)
+					_, _ = writer.Write([]byte(test.body))
+				case "/v2/team/model/manifests/latest":
+					writer.WriteHeader(test.head)
+				default:
+					t.Errorf("unexpected request %s", request.URL.Path)
+					writer.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			image := strings.TrimPrefix(server.URL, "https://") + "/team/model:latest"
+			allowed, err := NewImageService().CheckPullPermission(image, test.auth, false)
+			require.Equal(t, test.allow, allowed)
+			require.ErrorIs(t, err, test.want)
+			if err != nil {
+				require.NotContains(t, err.Error(), "secret")
+			}
+		})
+	}
+}
+
 func TestImageService_ListImageTagsUsesConfiguredScheme(t *testing.T) {
 	tests := []struct {
 		name      string
