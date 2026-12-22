@@ -1,0 +1,311 @@
+package protocol
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+)
+
+type wireObject = map[string]any
+
+const toolErrorPrefix = "Tool error: "
+
+func mediaPart(wire ID, b Block, role string) wireObject {
+	if b.Kind == blockImage {
+		switch wire {
+		case AnthropicMessages:
+			if b.Image.Data != "" {
+				return wireObject{"type": blockImage, "source": wireObject{
+					"type": "base64", "media_type": b.Image.MediaType, "data": b.Image.Data,
+				}}
+			}
+
+			return wireObject{"type": blockImage, "source": wireObject{"type": "url", "url": b.Image.URL}}
+		case OpenAIResponses:
+			part := wireObject{"type": inputImage, "image_url": b.Image.DataURL()}
+			if b.Image.Detail != "" {
+				part["detail"] = b.Image.Detail
+			}
+
+			return part
+		default:
+			im := wireObject{"url": b.Image.DataURL()}
+			if b.Image.Detail != "" {
+				im["detail"] = b.Image.Detail
+			}
+
+			return wireObject{"type": "image_url", "image_url": im}
+		}
+	}
+
+	kind := blockText
+	if wire == OpenAIResponses {
+		kind = "input_text"
+
+		if b.Kind == blockRefusal {
+			return wireObject{"type": blockRefusal, "refusal": b.Text}
+		}
+
+		if role == roleAssistant {
+			return wireObject{"type": "output_text", "text": b.Text, "annotations": []any{}}
+		}
+	}
+
+	return wireObject{"type": kind, "text": b.Text}
+}
+
+func toolOutput(wire ID, b Block) any {
+	parts := b.Content
+	// Chat and Responses have no is_error field. Keep failure visible in their tool output.
+	if b.IsError && wire != AnthropicMessages {
+		parts = append([]Block{{Kind: blockText, Text: toolErrorPrefix}}, parts...)
+	}
+
+	hasImage := slices.ContainsFunc(parts, func(p Block) bool { return p.Kind == blockImage })
+	if hasImage && wire != OpenAIChat {
+		out := make([]wireObject, 0, len(parts))
+		for _, p := range parts {
+			out = append(out, mediaPart(wire, p, roleUser))
+		}
+
+		return out
+	}
+
+	var text strings.Builder
+
+	for _, p := range parts {
+		if p.Kind != blockImage {
+			text.WriteString(p.Text)
+		}
+	}
+
+	return text.String()
+}
+
+func anthropicHistoryBlock(b Block) (wireObject, error) {
+	switch b.Kind {
+	case blockThink:
+		signature, ok := b.Opaque.For(AnthropicMessages)
+		if !ok {
+			return nil, nil
+		}
+
+		o := wireObject{"type": blockThink, "thinking": b.Text}
+		o["signature"] = signature
+
+		return o, nil
+	case blockRedacted:
+		data, ok := b.Opaque.For(AnthropicMessages)
+		if !ok {
+			return nil, nil
+		}
+
+		return wireObject{"type": blockRedacted, "data": data}, nil
+	case blockCall:
+		data := bytes.TrimSpace(b.Data)
+		var input any = b.Data
+
+		if len(data) == 0 {
+			input = wireObject{}
+		} else if !json.Valid(data) || data[0] != '{' {
+			return nil, errors.New("tool_use input must be a JSON object")
+		}
+
+		return wireObject{"type": blockCall, "id": b.ID, "name": b.Name, "input": input}, nil
+	case blockResult:
+		o := wireObject{"type": blockResult, "tool_use_id": b.ID, "content": toolOutput(AnthropicMessages, b)}
+		if b.IsError {
+			o["is_error"] = true
+		}
+
+		return o, nil
+	default:
+		return mediaPart(AnthropicMessages, b, roleUser), nil
+	}
+}
+
+func renderChatMessage(m Message, toolImages *[]wireObject) []wireObject {
+	var out, parts, calls []wireObject
+	var thinking, refusal strings.Builder
+	flush := func() {
+		if len(parts)+len(calls)+thinking.Len()+refusal.Len() == 0 {
+			return
+		}
+
+		if len(*toolImages) > 0 {
+			if m.Role == roleUser {
+				parts = append(*toolImages, parts...)
+			} else {
+				out = append(out, wireObject{"role": roleUser, "content": *toolImages})
+			}
+
+			*toolImages = nil
+		}
+
+		o := wireObject{"role": m.Role, "content": nil}
+		if len(parts) == 1 && parts[0]["type"] == blockText {
+			o["content"] = parts[0]["text"]
+		} else if len(parts) > 0 {
+			o["content"] = parts
+		}
+
+		if len(calls) > 0 {
+			o["tool_calls"] = calls
+		}
+
+		if thinking.Len() > 0 {
+			o["reasoning_content"] = thinking.String()
+		}
+
+		if refusal.Len() > 0 {
+			o["refusal"] = refusal.String()
+		}
+
+		out = append(out, o)
+		parts, calls = nil, nil
+
+		thinking.Reset()
+		refusal.Reset()
+	}
+
+	for _, b := range m.Blocks {
+		switch b.Kind {
+		case blockResult:
+			flush()
+
+			out = append(out, wireObject{"role": roleTool, "tool_call_id": b.ID, "content": toolOutput(OpenAIChat, b)})
+
+			for _, p := range b.Content {
+				if p.Kind == blockImage {
+					*toolImages = append(*toolImages, mediaPart(OpenAIChat, p, roleUser))
+				}
+			}
+		case blockCall:
+			calls = append(calls, wireObject{"type": typeFunction, "id": b.ID, "function": wireObject{"name": b.Name, "arguments": string(b.Data)}})
+		case blockThink:
+			thinking.WriteString(b.Text)
+		case blockRedacted: // encrypted Anthropic data is meaningful only to Anthropic
+		case blockRefusal:
+			refusal.WriteString(b.Text)
+		default:
+			parts = append(parts, mediaPart(OpenAIChat, b, m.Role))
+		}
+	}
+
+	flush()
+
+	return out
+}
+
+func renderResponseItems(m Message) []wireObject {
+	var out, parts []wireObject
+	flush := func() {
+		if len(parts) > 0 {
+			out = append(out, wireObject{"type": itemMessage, "role": m.Role, "content": parts})
+			parts = nil
+		}
+	}
+
+	for _, b := range m.Blocks {
+		var item wireObject
+
+		switch b.Kind {
+		case blockCall:
+			item = wireObject{"type": itemCall, "name": b.Name, "arguments": string(b.Data), "call_id": b.ID}
+		case blockResult:
+			item = wireObject{"type": itemOutput, "call_id": b.ID, "output": toolOutput(OpenAIResponses, b)}
+		case blockThink:
+			summary := []wireObject{}
+			if b.Text != "" {
+				summary = append(summary, wireObject{"type": "summary_text", "text": b.Text})
+			}
+
+			item = wireObject{"type": itemReason, "summary": summary}
+			if encrypted, ok := b.Opaque.For(OpenAIResponses); ok {
+				item["encrypted_content"] = encrypted
+			}
+		case blockRedacted:
+			continue
+		default:
+			parts = append(parts, mediaPart(OpenAIResponses, b, m.Role))
+			continue
+		}
+
+		flush()
+
+		out = append(out, item)
+	}
+
+	flush()
+
+	return out
+}
+
+func renderAnthropic(msgs []Message) ([]wireObject, error) {
+	out := []wireObject{}
+	var content []wireObject
+	var prevRole string
+	flush := func() {
+		if len(content) > 0 {
+			out = append(out, wireObject{"role": prevRole, "content": content})
+			content = nil
+		}
+	}
+
+	for _, m := range msgs {
+		var parts []wireObject
+
+		for _, b := range m.Blocks {
+			p, err := anthropicHistoryBlock(b)
+			if err != nil {
+				return nil, err
+			}
+
+			if p != nil {
+				parts = append(parts, p)
+			}
+		}
+
+		if len(parts) == 0 {
+			continue
+		}
+
+		if m.Role != prevRole {
+			flush()
+
+			prevRole = m.Role
+		}
+
+		content = append(content, parts...)
+	}
+
+	flush()
+
+	return out, nil
+}
+
+func renderMessages(wire ID, msgs []Message) ([]wireObject, error) {
+	if wire == AnthropicMessages {
+		return renderAnthropic(msgs)
+	}
+
+	out := []wireObject{}
+	var toolImages []wireObject
+
+	for _, m := range msgs {
+		switch wire {
+		case OpenAIChat:
+			out = append(out, renderChatMessage(m, &toolImages)...)
+		case OpenAIResponses:
+			out = append(out, renderResponseItems(m)...)
+		}
+	}
+
+	if len(toolImages) > 0 {
+		out = append(out, wireObject{"role": roleUser, "content": toolImages})
+	}
+
+	return out, nil
+}
