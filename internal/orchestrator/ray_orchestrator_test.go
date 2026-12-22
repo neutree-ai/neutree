@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"errors"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -2379,7 +2380,7 @@ func TestEndpointToApplication_TensorParallelSizeUsesRequestedGPUCount(t *testin
 	}
 }
 
-func TestEndpointToApplication_SGLangEnableMetricsDefault(t *testing.T) {
+func TestEndpointToApplication_EngineObservability(t *testing.T) {
 	nvidiaGPU := string(v1.AcceleratorTypeNVIDIAGPU)
 
 	modelRegistry := &v1.ModelRegistry{
@@ -2387,9 +2388,7 @@ func TestEndpointToApplication_SGLangEnableMetricsDefault(t *testing.T) {
 			Type: v1.HuggingFaceModelRegistryType,
 		},
 	}
-	deployedCluster := &v1.Cluster{}
-
-	makeEndpoint := func(engineName string, variables map[string]interface{}) *v1.Endpoint {
+	makeEndpoint := func(engineName, version string, args map[string]interface{}) *v1.Endpoint {
 		ep := &v1.Endpoint{
 			Metadata: &v1.Metadata{
 				Workspace: "test",
@@ -2398,7 +2397,7 @@ func TestEndpointToApplication_SGLangEnableMetricsDefault(t *testing.T) {
 			Spec: &v1.EndpointSpec{
 				Engine: &v1.EndpointEngineSpec{
 					Engine:  engineName,
-					Version: "v0.5.10",
+					Version: version,
 				},
 				Resources: &v1.ResourceSpec{
 					GPU: pointy.String("1"),
@@ -2406,11 +2405,13 @@ func TestEndpointToApplication_SGLangEnableMetricsDefault(t *testing.T) {
 				Replicas: v1.ReplicaSpec{
 					Num: pointy.Int(1),
 				},
-				Variables: variables,
 				Model: &v1.ModelSpec{
 					Name: "test-model",
 				},
 			},
+		}
+		if args != nil {
+			ep.Spec.Variables = map[string]interface{}{"engine_args": args}
 		}
 		ep.Spec.Resources.SetAcceleratorType(nvidiaGPU)
 
@@ -2420,32 +2421,73 @@ func TestEndpointToApplication_SGLangEnableMetricsDefault(t *testing.T) {
 	tests := []struct {
 		name         string
 		engineName   string
-		variables    map[string]interface{}
+		version      string
+		legacy       bool
+		args         map[string]interface{}
 		expectedArgs map[string]interface{}
 	}{
 		{
-			name:       "sglang defaults enable_metrics",
+			name:       "sglang defaults",
 			engineName: v1.EngineNameSGLang,
+			version:    "v0.5.10-p2",
 			expectedArgs: map[string]interface{}{
-				"enable_metrics": true,
+				"enable_metrics":                        true,
+				"stream_response_default_include_usage": true,
+				"enable_cache_report":                   true,
 			},
 		},
 		{
-			name:       "sglang user-provided enable_metrics prevents default",
+			name:       "sglang explicit flags reach ServerArgs as booleans",
 			engineName: v1.EngineNameSGLang,
-			variables: map[string]interface{}{
-				"engine_args": map[string]interface{}{
-					"enable_metrics": false,
-				},
+			version:    "v0.5.10-p2",
+			args: map[string]interface{}{
+				"enable-metrics":                        false,
+				"stream-response-default-include-usage": "false",
 			},
 			expectedArgs: map[string]interface{}{
-				"enable_metrics": false,
+				"enable_metrics":                        false,
+				"stream_response_default_include_usage": false,
+				"enable_cache_report":                   true,
 			},
 		},
 		{
-			name:         "vllm does not default enable_metrics",
-			engineName:   v1.EngineNameVLLM,
-			expectedArgs: nil,
+			name:       "vllm defaults without engine args",
+			engineName: v1.EngineNameVLLM,
+			version:    "v0.24.0-p2",
+			expectedArgs: map[string]interface{}{
+				"enable_force_include_usage":   true,
+				"enable_prompt_tokens_details": true,
+				"kv_cache_metrics":             true,
+				"kv_cache_metrics_sample":      0.01,
+			},
+		},
+		{
+			name:       "vllm preserves custom sampling and explicit opt-out",
+			engineName: v1.EngineNameVLLM,
+			version:    "v0.32.0",
+			args: map[string]interface{}{
+				"enable_force_include_usage": "false",
+				"kv-cache-metrics-sample":    0.25,
+			},
+			expectedArgs: map[string]interface{}{
+				"enable_force_include_usage":   false,
+				"enable_prompt_tokens_details": true,
+				"kv_cache_metrics":             true,
+				"kv_cache_metrics_sample":      0.25,
+			},
+		},
+		{
+			name:         "legacy sglang keeps only metrics",
+			engineName:   v1.EngineNameSGLang,
+			version:      "v0.5.10-p2",
+			legacy:       true,
+			expectedArgs: map[string]interface{}{"enable_metrics": true},
+		},
+		{
+			name:       "legacy vllm keeps engine args absent",
+			engineName: v1.EngineNameVLLM,
+			version:    "v0.24.0-p2",
+			legacy:     true,
 		},
 	}
 
@@ -2455,12 +2497,21 @@ func TestEndpointToApplication_SGLangEnableMetricsDefault(t *testing.T) {
 			mgr.EXPECT().GetConverter(nvidiaGPU).
 				Return(plugin.NewGPUConverter(), true)
 
-			app, err := EndpointToApplication(makeEndpoint(tt.engineName, tt.variables),
-				deployedCluster, modelRegistry, nil, nil, mgr)
-			assert.NoError(t, err)
+			deployedCluster := &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.3.0"}}
+			if tt.legacy {
+				deployedCluster.Spec.Version = "v1.0.0"
+			} else {
+				mgr.EXPECT().GetEngineContainerRunOptions(nvidiaGPU).Return(nil, nil)
+			}
+
+			endpoint := makeEndpoint(tt.engineName, tt.version, maps.Clone(tt.args))
+			app, err := EndpointToApplication(endpoint, deployedCluster, modelRegistry, builtinEngineForTest(t, tt.engineName), nil, mgr)
+			require.NoError(t, err)
 
 			engineArgs, _ := app.Args["engine_args"].(map[string]interface{})
 			assert.Equal(t, tt.expectedArgs, engineArgs)
+			originalArgs, _ := endpoint.Spec.Variables["engine_args"].(map[string]interface{})
+			assert.Equal(t, tt.args, originalArgs)
 		})
 	}
 }
