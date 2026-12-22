@@ -65,6 +65,31 @@ type Tool struct {
 	Strict      *bool           `json:"strict,omitempty"`
 }
 
+const evError = "error"
+
+type Response struct {
+	ID, Model, FinishReason string
+	Blocks                  []Block
+	Usage                   *Usage
+}
+
+type Measure struct {
+	Metric string  `json:"metric"`
+	Unit   string  `json:"unit"`
+	Value  float64 `json:"value"`
+}
+
+type Usage struct {
+	Measures   []Measure `json:"measures,omitempty"`
+	Prompt     int64     `json:"prompt_tokens"`
+	Completion int64     `json:"completion_tokens"`
+	Total      int64     `json:"total_tokens"`
+	CacheRead  *int64    `json:"cache_read_tokens,omitempty"`
+	CacheWrite *int64    `json:"cache_creation_tokens,omitempty"`
+	Reasoning  *int64    `json:"reasoning_tokens,omitempty"`
+	Cost       *float64  `json:"cost,omitempty"`
+}
+
 type EncodeOpts struct {
 	Created      int64
 	ID, Model    string
@@ -73,3 +98,35 @@ type EncodeOpts struct {
 }
 
 type wireCodec ID
+
+// ErrorEnvelope renders a local rejection in the client's protocol.
+func ErrorEnvelope(wire ID, status int, code, message string) []byte {
+	detail := map[string]string{"code": code, "type": code, "message": message}
+	body := map[string]any{"error": detail}
+
+	if wire == AnthropicMessages {
+		kind := "invalid_request_error"
+
+		switch {
+		case status == 401:
+			kind = "authentication_error"
+		case status == 403:
+			kind = permissionError
+		case status == 429:
+			kind = "rate_limit_error"
+		case status >= 500:
+			kind = "api_error"
+		}
+
+		body["type"] = evError
+
+		detail["type"] = kind
+		if code != "unsupported_feature" {
+			delete(detail, "code")
+		}
+	}
+
+	b, _ := json.Marshal(body)
+
+	return b
+}
