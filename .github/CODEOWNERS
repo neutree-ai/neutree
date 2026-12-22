@@ -231,8 +231,6 @@
 /internal/routes/alerts/ @Yuyz0112
 /internal/routes/proxies/alert_*.go @Yuyz0112
 /db/dbtest/alert_test.go @Yuyz0112
-/db/migrations/157_* @Yuyz0112
-/db/migrations/158_* @Yuyz0112
 
 # ha: High availability: leader election, leases, HA deployment
 /internal/lease/ @Yuyz0112
