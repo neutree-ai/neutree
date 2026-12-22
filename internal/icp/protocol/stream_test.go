@@ -365,3 +365,46 @@ func TestResponsesIncompleteItemStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamRefusalConversion(t *testing.T) {
+	streams := map[ID][]string{
+		OpenAIChat:      {`{"choices":[{"delta":{"refusal":"Sorry"}}]}`, `{"choices":[{"finish_reason":"stop"}]}`, "[DONE]"},
+		OpenAIResponses: {`{"type":"response.refusal.delta","delta":"Sorry"}`, `{"type":"response.completed"}`},
+		AnthropicMessages: {`{"type":"content_block_start","content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","delta":{"type":"text_delta","text":"{"}}`,
+			`{"type":"message_delta","delta":{"stop_reason":"refusal"}}`, `{"type":"message_stop"}`},
+	}
+	for _, tc := range []struct {
+		from, to   ID
+		wantStream []string
+	}{
+		{OpenAIResponses, OpenAIChat, []string{`"delta":{"refusal":"Sorry"}`, `"finish_reason":"stop"`}},
+		{OpenAIChat, AnthropicMessages, []string{`"type":"text_delta"`, `"text":"Sorry"`, `"stop_reason":"refusal"`}},
+		{OpenAIChat, OpenAIResponses, []string{"event: response.refusal.delta", "event: response.refusal.done", "event: response.completed", `"refusal":"Sorry"`}},
+		{AnthropicMessages, OpenAIChat, []string{`"content":"{"`, `"finish_reason":"content_filter"`}},
+		{AnthropicMessages, OpenAIResponses, []string{`"text":"{"`, "event: response.incomplete", `"reason":"content_filter"`}},
+	} {
+		t.Run(string(tc.from)+"_to_"+string(tc.to), func(t *testing.T) {
+			d, e := wireCodec(tc.from).NewStreamDecoder(), wireCodec(tc.to).NewStreamEncoder(EncodeOpts{})
+			var stream bytes.Buffer
+			for _, frame := range streams[tc.from] {
+				if err := d.Push(Frame{HasData: true, Data: []byte(frame)}, func(ev Event) error {
+					return e.Push(ev, func(out Frame) error {
+						_, err := stream.Write(out.Raw)
+						return err
+					})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := d.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tc.wantStream {
+				if !bytes.Contains(stream.Bytes(), []byte(want)) {
+					t.Fatalf("missing %s in %s", want, stream.Bytes())
+				}
+			}
+		})
+	}
+}

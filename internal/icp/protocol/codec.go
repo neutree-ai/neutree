@@ -97,6 +97,8 @@ type EncodeOpts struct {
 	Defaults     map[string]json.RawMessage
 }
 
+type wireCodec ID
+
 type Codec interface {
 	DecodeRequest(Envelope) (Request, error)
 	EncodeRequest(Request, EncodeOpts) ([]byte, error)
@@ -152,6 +154,8 @@ func ErrorFrame(id ID, sequence int, message string) []byte {
 
 	return append(append([]byte(name+"data: "), b...), '\n', '\n')
 }
+
+const evError = "error"
 
 // ErrorEnvelope renders a local rejection in the client's protocol.
 func ErrorEnvelope(wire ID, status int, code, message string) []byte {
