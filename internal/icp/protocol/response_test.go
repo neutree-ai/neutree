@@ -170,7 +170,7 @@ func TestObserveNativeConversationMetadata(t *testing.T) {
 		AnthropicMessages: `{"id":"up","model":"served","content":[{"type":"vendor_custom"}],"stop_reason":"max_tokens","usage":{"input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":4}}`,
 		OpenAIResponses:   `{"id":"up","model":"served","output":[{"type":"vendor_custom"}],"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":3,"output_tokens":4}}`,
 	} {
-		r, err := wireCodec(wire).ObserveResponse([]byte(raw))
+		r, err := Observers()[wire].ObserveResponse([]byte(raw))
 		if err != nil || r.ID != "up" || r.Model != "served" || r.Usage == nil || r.Usage.Total != 7 || r.FinishReason != finishLength {
 			t.Fatal(wire, r, err)
 		}

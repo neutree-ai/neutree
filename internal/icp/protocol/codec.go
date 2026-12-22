@@ -155,8 +155,6 @@ func ErrorFrame(id ID, sequence int, message string) []byte {
 	return append(append([]byte(name+"data: "), b...), '\n', '\n')
 }
 
-const evError = "error"
-
 // ErrorEnvelope renders a local rejection in the client's protocol.
 func ErrorEnvelope(wire ID, status int, code, message string) []byte {
 	detail := map[string]string{"code": code, "type": code, "message": message}
@@ -176,7 +174,7 @@ func ErrorEnvelope(wire ID, status int, code, message string) []byte {
 			kind = "api_error"
 		}
 
-		body["type"] = evError
+		body["type"] = "error"
 
 		detail["type"] = kind
 		if code != "unsupported_feature" {

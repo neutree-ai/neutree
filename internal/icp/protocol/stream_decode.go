@@ -15,6 +15,7 @@ const (
 	evBlock    = "block"
 	evBlockEnd = "block_end"
 	evEnd      = "end"
+	evError    = "error"
 	chatDone   = "[DONE]"
 )
 
