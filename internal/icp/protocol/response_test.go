@@ -272,3 +272,31 @@ func TestOpenAIErrorEnvelope(t *testing.T) {
 		}
 	}
 }
+
+func TestAnthropicErrorStatusMapping(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   string
+	}{
+		{400, "invalid_request_error"},
+		{401, "authentication_error"},
+		{403, permissionError},
+		{404, "not_found_error"},
+		{413, "request_too_large"},
+		{429, "rate_limit_error"},
+		{502, "api_error"},
+	} {
+		for name, raw := range map[string][]byte{
+			"local":    ErrorEnvelope(AnthropicMessages, tc.status, "err", "msg"),
+			"upstream": UpstreamErrorEnvelope(AnthropicMessages, tc.status, []byte(`{"message":"msg"}`), false),
+		} {
+			var got struct {
+				Type  string
+				Error struct{ Type, Message string }
+			}
+			if err := json.Unmarshal(raw, &got); err != nil || got.Type != evError || got.Error.Type != tc.want {
+				t.Fatalf("%s %d: got %s (err=%v), want %s", name, tc.status, raw, err, tc.want)
+			}
+		}
+	}
+}
