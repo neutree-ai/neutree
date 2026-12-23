@@ -92,8 +92,7 @@ func NewProxy(upstream string) (*httputil.ReverseProxy, error) {
 }
 
 // RegisterRoutes leaves authentication to Grafana, including anonymous Viewer access.
-func RegisterRoutes(group *gin.RouterGroup, upstream *httputil.ReverseProxy) {
-	proxy := http.StripPrefix(ProxyPath, upstream)
+func RegisterRoutes(group *gin.RouterGroup, proxy *httputil.ReverseProxy) {
 	grafana := group.Group("/grafana")
 	grafana.Any("", func(c *gin.Context) {
 		u := url.URL{Path: ProxyPath + "/", RawQuery: c.Request.URL.RawQuery}
@@ -181,14 +180,18 @@ func grafanaCookie(name string) bool {
 	return strings.HasPrefix(name, "grafana_") || name == "redirect_to" || name == "oauth_state" || name == "oauth_code_verifier"
 }
 
+func hasPathPrefix(value, prefix string) bool {
+	return value == prefix || strings.HasPrefix(value, prefix+"/")
+}
+
 func proxyPath(value, upstreamPath string) string {
-	if value == ProxyPath || strings.HasPrefix(value, ProxyPath+"/") {
-		return value
+	base := strings.TrimRight(upstreamPath, "/")
+	if base != "" && hasPathPrefix(value, base) && !hasPathPrefix(value, ProxyPath) {
+		value = strings.TrimPrefix(value, base)
 	}
 
-	base := strings.TrimRight(upstreamPath, "/")
-	if base != "" && (value == base || strings.HasPrefix(value, base+"/")) {
-		value = strings.TrimPrefix(value, base)
+	if hasPathPrefix(value, ProxyPath) {
+		return value
 	}
 
 	return ProxyPath + "/" + strings.TrimLeft(value, "/")

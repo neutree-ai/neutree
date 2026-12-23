@@ -77,7 +77,7 @@ func TestProxyDashboardQuery(t *testing.T) {
 	upstream.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
-		assert.Equal(t, "/metrics/api/ds/query?ds_type=prometheus&requestId=Q100", r.RequestURI)
+		assert.Equal(t, "/metrics/api/v1/grafana/api/ds/query?ds_type=prometheus&requestId=Q100", r.RequestURI)
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, upstream.Listener.Addr().String(), r.Host)
 		assert.Equal(t, "203.0.113.10", r.Header.Get("X-Forwarded-For"))
@@ -125,14 +125,14 @@ func TestProxyOAuthCookies(t *testing.T) {
 	require.NoError(t, err)
 	login := httptest.NewRecorder()
 	login.Header().Set("Location", "https://idp.example.com/authorize?state=abc")
-	http.SetCookie(login, &http.Cookie{Name: "oauth_state", Value: "abc", Path: "/metrics", Domain: "grafana.example.com", HttpOnly: true})
-	http.SetCookie(login, &http.Cookie{Name: "oauth_code_verifier", Value: verifier, Path: "/metrics", HttpOnly: true})
+	http.SetCookie(login, &http.Cookie{Name: "oauth_state", Value: "abc", Path: ProxyPath + "/", Domain: "grafana.example.com", HttpOnly: true})
+	http.SetCookie(login, &http.Cookie{Name: "oauth_code_verifier", Value: verifier, Path: ProxyPath + "/", HttpOnly: true})
 	http.SetCookie(login, &http.Cookie{Name: "neutree_oidc_state", Value: "untrusted", Path: "/"})
 	login.WriteHeader(http.StatusFound)
 	res := login.Result()
 	require.NoError(t, proxy.ModifyResponse(res))
 	assert.Equal(t, "https://idp.example.com/authorize?state=abc", res.Header.Get("Location"))
-	callback := httptest.NewRequest(http.MethodGet, "/login/generic_oauth?code=code&state=abc", nil)
+	callback := httptest.NewRequest(http.MethodGet, ProxyPath+"/login/generic_oauth?code=code&state=abc", nil)
 	cookies := res.Cookies()
 	require.Len(t, cookies, 2)
 	for _, cookie := range cookies {
@@ -157,7 +157,7 @@ func TestProxyLocation(t *testing.T) {
 		{"root relative", "/login?redirect=dashboard", ProxyPath + "/login?redirect=dashboard"},
 		{"escaped dashboard link", "/metrics/d/abc/a%2Fb?orgId=1#panel", ProxyPath + "/d/abc/a%2Fb?orgId=1#panel"},
 		{"existing proxy path", ProxyPath + "/login", ProxyPath + "/login"},
-		{"absolute upstream", "https://grafana.example.com/metrics/login", ProxyPath + "/login"},
+		{"absolute upstream", "https://grafana.example.com/metrics/api/v1/grafana/login", ProxyPath + "/login"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {tc.location}}}

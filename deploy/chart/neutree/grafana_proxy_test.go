@@ -42,7 +42,7 @@ func TestGrafanaProxyDefaults(t *testing.T) {
 	var grafana corev1.ConfigMap
 	renderedObject(t, resources, "ConfigMap", "neutree-grafana", &grafana)
 	assert.Regexp(t, `(?m)^root_url\s*=\s*/api/v1/grafana/\s*$`, grafana.Data["grafana.ini"])
-	assert.Regexp(t, `(?m)^serve_from_sub_path\s*=\s*false\s*$`, grafana.Data["grafana.ini"])
+	assert.Regexp(t, `(?m)^serve_from_sub_path\s*=\s*true\s*$`, grafana.Data["grafana.ini"])
 	for _, tc := range []struct {
 		name string
 		kind corev1.ServiceType

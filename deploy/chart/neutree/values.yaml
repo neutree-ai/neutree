@@ -42,8 +42,7 @@ ha:
 
 system:
   grafana:
-    # Grafana upstream base URL reachable from the API server. Empty uses
-    # the built-in Grafana Service; browsers always use the API proxy.
+    # API-reachable base URL without /api/v1/grafana. Empty uses the bundled Service.
     url: ""
   # External AI inference trace store (VictoriaLogs) base URL.
   # Only used when victorialogs.enabled is false. Leave empty to disable the
@@ -608,10 +607,9 @@ grafana:
     grafana_net:
       url: ""
     server:
-      # A relative root keeps all browser requests on the Neutree API origin.
-      # The API strips this prefix before forwarding to Grafana at its root.
+      # Direct and proxied requests share the same path on their respective origins.
       root_url: /api/v1/grafana/
-      serve_from_sub_path: false
+      serve_from_sub_path: true
   dashboardProviders:
     dashboardproviders.yaml:
       - name: neutree
@@ -681,9 +679,7 @@ grafana:
     enabled: true
     type: ClusterIP
 
-  # Optional separate Grafana Ingress; product monitoring uses the API proxy.
-  # If used with the defaults, route /api/v1/grafana/ and strip that prefix
-  # before forwarding to Grafana's root.
+  # Optional direct access. Preserve /api/v1/grafana/ when forwarding to Grafana.
   ingress:
     enabled: false
     ingressClassName: ""    # e.g. "contour", "nginx"; empty -> cluster default IngressClass
