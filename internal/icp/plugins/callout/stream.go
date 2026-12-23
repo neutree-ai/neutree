@@ -25,7 +25,9 @@ type streamEntry struct {
 // Logical payload bytes retained by a hook, including events held behind it.
 func (e *streamEntry) bytes() int {
 	b := &e.event.Delta
-	return len(e.pending) + len(e.output) + len(b.Text) + len(b.Arguments) + len(b.Opaque.Data) + len(b.Name) + len(b.ID) + len(e.event.ID) + len(e.event.Model) + len(e.event.Err)
+
+	return len(e.pending) + len(e.output) + len(b.Text) + len(b.Arguments) +
+		len(b.Opaque.Data) + len(b.Name) + len(b.ID) + len(e.event.ID) + len(e.event.Model) + len(e.event.Err)
 }
 
 type streamBudget struct{ used, limit int }
