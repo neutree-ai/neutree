@@ -12,7 +12,7 @@ import (
 // Select the wire after attempt hooks have chosen the upstream.
 func (s *Server) attemptRequest(ctx context.Context, out *http.Request, x *exchange, a *Attempt, path, suffix string, route state.Route) (*http.Request, error) {
 	if !x.managed {
-		return upstreamRequest(out, ctx, a.Target.URL, path, x.replay)
+		return upstreamRequest(out, ctx, a.Target.URL, path, nil)
 	}
 
 	wire := a.UpstreamProtocol
@@ -29,7 +29,7 @@ func (s *Server) attemptRequest(ctx context.Context, out *http.Request, x *excha
 
 	if x.Envelope.Fields == nil {
 		// Multipart is a one-shot body, not a JSON envelope.
-		return upstreamRequest(out, ctx, a.Target.URL, path, x.replay)
+		return upstreamRequest(out, ctx, a.Target.URL, path, nil)
 	}
 
 	if x.Wire.Path() == "" {

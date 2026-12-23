@@ -457,3 +457,76 @@ func TestUnsupportedAnthropicOutputFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestEdgeCases(t *testing.T) {
+	t.Run("null tool parameters to anthropic", func(t *testing.T) {
+		env, err := Inspect([]byte(`{"input":"hi","tools":[{"type":"function","name":"ping","parameters":null}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := wireCodec(OpenAIResponses).DecodeRequest(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := wireCodec(AnthropicMessages).EncodeRequest(req, EncodeOpts{})
+		if err != nil || !bytes.Contains(body, []byte(`"input_schema":{"type":"object","properties":{}}`)) {
+			t.Fatalf("body=%s err=%v", body, err)
+		}
+	})
+
+	t.Run("unsupported chat history tool call type", func(t *testing.T) {
+		env, err := Inspect([]byte(`{"messages":[{"role":"assistant","tool_calls":[{"id":"c1","type":"custom","custom":{"name":"sql","input":"select 1"}}]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = wireCodec(OpenAIChat).DecodeRequest(env)
+		var unsupported *UnsupportedError
+		if !errors.As(err, &unsupported) || unsupported.Feature != "tool call type custom" {
+			t.Fatalf("expected unsupported_feature for custom tool call, got %v", err)
+		}
+	})
+
+	t.Run("image detail preserved between chat and responses", func(t *testing.T) {
+		env, err := Inspect([]byte(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://images.example/a.png","detail":"high"}}]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := wireCodec(OpenAIChat).DecodeRequest(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		respBody, err := wireCodec(OpenAIResponses).EncodeRequest(req, EncodeOpts{})
+		if err != nil || !bytes.Contains(respBody, []byte(`"detail":"high"`)) {
+			t.Fatalf("responses body=%s err=%v", respBody, err)
+		}
+		respEnv, err := Inspect(respBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req2, err := wireCodec(OpenAIResponses).DecodeRequest(respEnv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chatBody, err := wireCodec(OpenAIChat).EncodeRequest(req2, EncodeOpts{})
+		if err != nil || !bytes.Contains(chatBody, []byte(`"detail":"high"`)) {
+			t.Fatalf("chat body=%s err=%v", chatBody, err)
+		}
+	})
+
+	t.Run("deterministic max_tokens alias precedence in defaults", func(t *testing.T) {
+		env, err := Inspect([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defaults := map[string]json.RawMessage{
+			maxTokens:           json.RawMessage(`100`),
+			completionMaxTokens: json.RawMessage(`200`),
+		}
+		for range 10 {
+			body, err := RewriteSame(OpenAIChat, env, defaults)
+			if err != nil || !bytes.Contains(body, []byte(`"max_completion_tokens":200`)) || bytes.Contains(body, []byte(`"max_tokens"`)) {
+				t.Fatalf("body=%s err=%v", body, err)
+			}
+		}
+	})
+}

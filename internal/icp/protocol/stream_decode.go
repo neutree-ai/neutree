@@ -104,7 +104,7 @@ func (o wireStreamObserver) Push(f Frame, emit func(Event) error) (bool, error) 
 			case blockText, blockThink, blockRefusal:
 				ev.GeneratedBytes = len(ev.Delta.Text)
 			case blockCall:
-				ev.GeneratedBytes = len(ev.Delta.Data)
+				ev.GeneratedBytes = len(ev.Delta.Arguments)
 			}
 		}
 
@@ -154,7 +154,10 @@ func (d *streamDecoder) part(item, part int) int {
 }
 
 func (d *streamDecoder) block(index int, b Delta) Event {
-	b.Source = d.wire
+	if b.Opaque.Data != "" {
+		b.Opaque.Wire = d.wire
+	}
+
 	if b.Kind == blockCall {
 		d.sawTool = true
 	}
@@ -171,14 +174,14 @@ func (d *streamDecoder) metadata(id, model string, usage json.RawMessage, finalF
 		d.meta.Model = model
 	}
 
-	if len(usage) > 0 && !bytes.Equal(usage, []byte("null")) {
-		u, hasOutput, err := decodeUsage(d.wire, usage, d.meta.Usage)
+	if !isNull(usage) {
+		u, err := decodeUsage(d.wire, usage, d.meta.Usage)
 		if err != nil {
 			return Event{}, err
 		}
 
 		d.meta.Usage = u
-		d.meta.UsageFinal = finalFrame && hasOutput
+		d.meta.UsageFinal = finalFrame && hasUsageOutput(u)
 	}
 
 	return d.meta, nil
@@ -256,7 +259,7 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 
 		for _, call := range delta.ToolCalls {
 			d.chatKind = ""
-			b := Delta{Kind: blockCall, ID: call.ID, Name: call.Function.Name, Data: json.RawMessage(call.Function.Arguments)}
+			b := Delta{Kind: blockCall, ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments}
 			out = append(out, d.block(d.part(0, call.Index), b))
 		}
 
@@ -324,16 +327,16 @@ func (d *streamDecoder) anthropic(f Frame) ([]Event, error) {
 	case evError:
 		ev = d.failed(a.Error.Message)
 	case "content_block_start":
-		b := Delta{Kind: a.Block.Type, Text: a.Block.Text, ID: a.Block.ID, Name: a.Block.Name, Signature: a.Block.Signature}
+		b := Delta{Kind: a.Block.Type, Text: a.Block.Text, ID: a.Block.ID, Name: a.Block.Name, Opaque: Opaque{Data: a.Block.Signature}}
 		switch b.Kind {
 		case blockText:
 		case blockThink:
 			b.Text = a.Block.Thinking
 		case blockRedacted:
-			b.Signature = a.Block.Data
+			b.Opaque = Opaque{Data: a.Block.Data}
 		case blockCall:
 			if len(a.Block.Input) > 0 && !bytes.Equal(a.Block.Input, []byte("{}")) {
-				b.Data = a.Block.Input
+				b.Arguments = string(a.Block.Input)
 			}
 		default:
 			return nil, &UnsupportedError{Feature: b.Kind}
@@ -347,9 +350,9 @@ func (d *streamDecoder) anthropic(f Frame) ([]Event, error) {
 		case "text_delta":
 			b = Delta{Kind: blockText, Text: a.Delta.Text}
 		case "thinking_delta", "signature_delta":
-			b = Delta{Kind: blockThink, Text: a.Delta.Thinking, Signature: a.Delta.Signature}
+			b = Delta{Kind: blockThink, Text: a.Delta.Thinking, Opaque: Opaque{Data: a.Delta.Signature}}
 		case "input_json_delta":
-			b = Delta{Kind: blockCall, Data: json.RawMessage(a.Delta.JSON)}
+			b = Delta{Kind: blockCall, Arguments: a.Delta.JSON}
 		default:
 			return nil, nil
 		}
@@ -371,6 +374,7 @@ type responseChunk struct {
 	Item                            struct {
 		Type, Name, Arguments string
 		CallID                string `json:"call_id"`
+		Encrypted             string `json:"encrypted_content"`
 	}
 	Index   int `json:"output_index"`
 	Part    int `json:"content_index"`
@@ -447,21 +451,36 @@ func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 
 		b = Delta{Kind: blockCall, Name: r.Item.Name, ID: r.Item.CallID}
 		if r.Item.Arguments != "{}" {
-			b.Data = json.RawMessage(r.Item.Arguments)
+			b.Arguments = r.Item.Arguments
 		}
 	case "response.function_call_arguments.delta":
-		b = Delta{Kind: blockCall, Data: json.RawMessage(r.Delta)}
+		b = Delta{Kind: blockCall, Arguments: r.Delta}
 	case "response.function_call_arguments.done":
 		if hasArgs || r.Arguments == "" {
 			return nil
 		}
 
-		b = Delta{Kind: blockCall, Data: json.RawMessage(r.Arguments)}
+		b = Delta{Kind: blockCall, Arguments: r.Arguments}
 	case "response.output_item.done":
 		var events []Event
 
+		if r.Item.Type == itemReason && r.Item.Encrypted != "" {
+			b = Delta{Kind: blockThink, Opaque: Opaque{Data: r.Item.Encrypted}}
+			var index int
+
+			if it != nil && len(it.parts) > 0 {
+				parts := slices.Sorted(maps.Keys(it.parts))
+				index = it.parts[parts[0]]
+			} else {
+				index = d.part(r.Index, r.Summary)
+			}
+
+			events = append(events, d.block(index, b))
+			it = d.items[r.Index]
+		}
+
 		if r.Item.Type == itemCall && !hasArgs && (it == nil || r.Item.Arguments != "") {
-			b = Delta{Kind: blockCall, ID: r.Item.CallID, Name: r.Item.Name, Data: json.RawMessage(r.Item.Arguments)}
+			b = Delta{Kind: blockCall, ID: r.Item.CallID, Name: r.Item.Name, Arguments: r.Item.Arguments}
 			events = append(events, d.block(d.part(r.Index, 0), b))
 			it = d.items[r.Index]
 		}
@@ -488,7 +507,7 @@ func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 
 	index := d.part(r.Index, part)
 
-	if b.Kind == blockCall && len(b.Data) > 0 {
+	if b.Kind == blockCall && b.Arguments != "" {
 		d.items[r.Index].hasArgs = true
 	}
 

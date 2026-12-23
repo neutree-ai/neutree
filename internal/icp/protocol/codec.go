@@ -13,13 +13,12 @@ type Block struct {
 
 type Delta struct {
 	Kind, Text, ID, Name string
-	Data                 json.RawMessage
-	Source               ID
-	Signature            string
+	Arguments            string
+	Opaque               Opaque
 }
 
 type Image struct {
-	URL, MediaType, Data string
+	URL, MediaType, Data, Detail string
 }
 
 func (i Image) DataURL() string {
@@ -97,6 +96,8 @@ type EncodeOpts struct {
 	Defaults     map[string]json.RawMessage
 }
 
+type wireCodec ID
+
 type Codec interface {
 	DecodeRequest(Envelope) (Request, error)
 	EncodeRequest(Request, EncodeOpts) ([]byte, error)
@@ -115,21 +116,14 @@ type StreamEncoder interface {
 	Push(Event, func(Frame) error) error
 }
 
-type Measure struct {
-	Metric string  `json:"metric"`
-	Unit   string  `json:"unit"`
-	Value  float64 `json:"value"`
-}
-
 type Usage struct {
-	Measures   []Measure `json:"measures,omitempty"`
-	Prompt     int64     `json:"prompt_tokens"`
-	Completion int64     `json:"completion_tokens"`
-	Total      int64     `json:"total_tokens"`
-	CacheRead  *int64    `json:"cache_read_tokens,omitempty"`
-	CacheWrite *int64    `json:"cache_creation_tokens,omitempty"`
-	Reasoning  *int64    `json:"reasoning_tokens,omitempty"`
-	Cost       *float64  `json:"cost,omitempty"`
+	Prompt     *int64   `json:"prompt_tokens,omitempty"`
+	Completion *int64   `json:"completion_tokens,omitempty"`
+	Total      int64    `json:"total_tokens"`
+	CacheRead  *int64   `json:"cache_read_tokens,omitempty"`
+	CacheWrite *int64   `json:"cache_creation_tokens,omitempty"`
+	Reasoning  *int64   `json:"reasoning_tokens,omitempty"`
+	Cost       *float64 `json:"cost,omitempty"`
 }
 
 func ErrorFrame(id ID, sequence int, message string) []byte {
@@ -159,22 +153,9 @@ func ErrorEnvelope(wire ID, status int, code, message string) []byte {
 	body := map[string]any{"error": detail}
 
 	if wire == AnthropicMessages {
-		kind := "invalid_request_error"
-
-		switch {
-		case status == 401:
-			kind = "authentication_error"
-		case status == 403:
-			kind = permissionError
-		case status == 429:
-			kind = "rate_limit_error"
-		case status >= 500:
-			kind = "api_error"
-		}
-
 		body["type"] = evError
 
-		detail["type"] = kind
+		detail["type"] = httpErrorType(status, "invalid_request_error")
 		if code != "unsupported_feature" {
 			delete(detail, "code")
 		}

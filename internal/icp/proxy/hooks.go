@@ -10,24 +10,31 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
+// RequestContext carries shared state across a single gateway request lifecycle.
+// Fields populate progressively by stage; plugins should only read fields at or
+// after the stage that populates them.
 type RequestContext struct {
-	Request                                       *http.Request
-	Config                                        *state.ConfigSnapshot
-	Wire                                          protocol.ID
-	Envelope                                      protocol.Envelope
-	ID                                            string
-	Model, ResponseModel, MessageID, FinishReason string
-	Consumer, Upstream, UpstreamModel             string
-	Usage                                         *protocol.Usage
-	excludeUID                                    string
-	cleanup                                       []func()
-	Status                                        int
-	Err                                           error
+	// Stage 1 — Ingress (populated before Plugin init and OnIngress):
+	Request *http.Request
+	Config  *state.ConfigSnapshot
+	ID      string
+	Wire    protocol.ID
+
+	// Stage 2 — Request (populated after JSON/multipart inspection, before OnRequest):
+	Model    string
+	Envelope protocol.Envelope
+
+	// Stage 3 — Upstream / Complete (populated during attempt/response, finalized before OnComplete):
+	Consumer, Upstream, UpstreamModel      string
+	ResponseModel, MessageID, FinishReason string
+	Usage                                  *protocol.Usage
+	Status                                 int
+	Err                                    error
+
+	cleanup []func()
 }
 
-func (rc *RequestContext) ExcludeUID() string { return rc.excludeUID }
-
-// Defer schedules request-scoped cleanup before completion observers run.
+// Defer schedules request-scoped cleanup in LIFO order before CompleteHook observers run.
 func (rc *RequestContext) Defer(fn func()) { rc.cleanup = append(rc.cleanup, fn) }
 
 type Attempt struct {
@@ -42,27 +49,54 @@ type Attempt struct {
 
 type AttemptTarget struct{ URL string }
 
+// Plugin creates a per-request hook instance implementing one or more hook interfaces
+// below (or returns nil to opt out of this request).
+//
+// Request & plugin lifecycle (FIFO registration order unless noted):
+//
+//	Request (once per client request)
+//	├── Plugin(rc)                 instantiate hooks (Stage 1 fields ready)
+//	├── OnIngress(rc)              before body read (auth, admission, rate limit)
+//	├── [inspect body]             extract Model / Envelope (Stage 2 fields ready)
+//	├── OnRequest(rc)              after body inspection (model ACL, quota, rewrite)
+//	├── Attempt #1..N (repeatable while uncommitted and CanRetry is true)
+//	│   ├── OnAttemptStart(a)      before upstream round-trip (select target/wire/retry)
+//	│   ├── [upstream round-trip]
+//	│   ├── ResponseHook           (non-streaming managed JSON) inspect/mutate AI body before commit
+//	│   ├── StreamHook             (streaming managed SSE) inspect/mutate events; commits on first emit
+//	│   ├── OnAttemptResponse(a,r) commit gate right before writing HTTP status/headers to client
+//	│   ├── [write body to client]
+//	│   └── OnAttemptDone(a)       LIFO unwind for hooks whose OnAttemptStart succeeded
+//	├── rc.Defer(...)              LIFO request-scoped resource cleanup (runs before OnComplete)
+//	└── OnComplete(rc)             unconditional FIFO outcome observer (Stage 3 fields ready)
 type Plugin func(*RequestContext) any
 
+// IngressHook runs before reading the request body (Stage 1 fields ready).
 type IngressHook interface {
 	OnIngress(*RequestContext) error
 }
 
+// RequestHook runs after Model and Envelope are extracted (Stage 2 fields ready).
 type RequestHook interface {
 	OnRequest(*RequestContext) error
 }
 
-// CompleteHook observes the final outcome even when an earlier stage rejected the request.
+// CompleteHook observes the final outcome unconditionally (FIFO), even when an
+// earlier stage rejected the request. Use rc.Defer (LIFO) for resource cleanup.
 type CompleteHook interface {
 	OnComplete(*RequestContext)
 }
 
+// AttemptHook wraps each upstream attempt. OnAttemptResponse is the commit gate
+// right before writing HTTP headers; OnAttemptDone unwinds entered hooks in LIFO order.
 type AttemptHook interface {
 	OnAttemptStart(*Attempt) error
 	OnAttemptResponse(*Attempt, *http.Response) error
 	OnAttemptDone(*Attempt)
 }
 
+// ResponseHook inspects or mutates a decoded non-streaming managed AI response
+// inside an attempt, before OnAttemptResponse commits HTTP headers.
 type ResponseHook interface {
 	OnCanonicalResponse(*protocol.Response) error
 }
@@ -183,12 +217,14 @@ func (x *exchange) complete(sink UsageSink) {
 				u = *x.Usage
 			}
 
-			if u.Prompt == 0 {
-				u.Prompt = (x.Envelope.PromptBytes() + 3) / 4
+			if u.Prompt == nil || *u.Prompt == 0 {
+				prompt := (x.Envelope.PromptBytes() + 3) / 4
+				u.Prompt = &prompt
 			}
 
-			u.Completion = (x.outputBytes + 3) / 4
-			u.Total = u.Prompt + u.Completion
+			completion := (x.outputBytes + 3) / 4
+			u.Completion = &completion
+			u.Total = *u.Prompt + *u.Completion
 			x.Usage = &u
 		}
 	}
