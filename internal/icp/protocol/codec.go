@@ -11,6 +11,12 @@ type Block struct {
 	IsError              bool
 }
 
+type Delta struct {
+	Kind, Text, ID, Name string
+	Arguments            string
+	Opaque               Opaque
+}
+
 type Image struct {
 	URL, MediaType, Data, Detail string
 }
@@ -65,12 +71,49 @@ type Tool struct {
 	Strict      *bool           `json:"strict,omitempty"`
 }
 
-const evError = "error"
-
 type Response struct {
 	ID, Model, FinishReason string
 	Blocks                  []Block
 	Usage                   *Usage
+}
+
+type Event struct {
+	ID, Model, FinishReason string
+	Kind                    string
+	Index                   int
+	Delta                   Delta
+	Err                     string
+	Usage                   *Usage
+	Raw                     []byte // Complete native SSE frame when no codec is selected.
+	GeneratedBytes          int
+	UsageFinal              bool // Upstream has reported complete token usage.
+}
+
+type EncodeOpts struct {
+	Created      int64
+	ID, Model    string
+	IncludeUsage bool
+	Defaults     map[string]json.RawMessage
+}
+
+type wireCodec ID
+
+type Codec interface {
+	DecodeRequest(Envelope) (Request, error)
+	EncodeRequest(Request, EncodeOpts) ([]byte, error)
+	DecodeResponse([]byte) (Response, error)
+	EncodeResponse(Response, EncodeOpts) ([]byte, error)
+	NewStreamDecoder() StreamDecoder
+	NewStreamEncoder(EncodeOpts) StreamEncoder
+}
+
+type StreamDecoder interface {
+	Push(Frame, func(Event) error) error
+	Finish() error
+}
+
+type StreamEncoder interface {
+	Push(Event, func(Frame) error) error
 }
 
 type Usage struct {
@@ -83,14 +126,26 @@ type Usage struct {
 	Cost       *float64 `json:"cost,omitempty"`
 }
 
-type EncodeOpts struct {
-	Created      int64
-	ID, Model    string
-	IncludeUsage bool
-	Defaults     map[string]json.RawMessage
-}
+func ErrorFrame(id ID, sequence int, message string) []byte {
+	var body any
 
-type wireCodec ID
+	name := ""
+
+	switch id {
+	case AnthropicMessages:
+		name = "event: error\n"
+		body = map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": message}}
+	case OpenAIResponses:
+		name = "event: error\n"
+		body = map[string]any{"type": "error", "code": "upstream_error", "message": message, "param": nil, "sequence_number": sequence}
+	default:
+		body = map[string]any{"error": map[string]string{"type": "server_error", "code": "upstream_error", "message": message}}
+	}
+
+	b, _ := json.Marshal(body)
+
+	return append(append([]byte(name+"data: "), b...), '\n', '\n')
+}
 
 // ErrorEnvelope renders a local rejection in the client's protocol.
 func ErrorEnvelope(wire ID, status int, code, message string) []byte {
