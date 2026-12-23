@@ -1,4 +1,5 @@
 -r neutree/downloader/requirements.txt
+-e ./tools/llm-bench  # relative to the repository root, where pip runs
 pytest
 pytest-cov
 pydantic>=2,<3

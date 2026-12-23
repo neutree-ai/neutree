@@ -212,8 +212,9 @@ test: prepare-build-cli mockgen fmt vet lint ## Run unit test
 PYTHON ?= python3.12
 
 .PHONY: python-test
-python-test: ## Run cluster-image-builder and downloader Python unit tests (no GPU required)
+python-test: ## Run cluster-image-builder, downloader and llm-bench Python unit tests (no GPU required)
 	PYTHONPATH="$(CURDIR)/python:$(CURDIR)/cluster-image-builder$${PYTHONPATH:+:$$PYTHONPATH}" $(PYTHON) -m pytest cluster-image-builder python --ignore=cluster-image-builder/downloader --cov=serve._utils.serve_response --cov-branch --cov-report=term-missing -q
+	$(PYTHON) -m pytest tools/llm-bench -q
 
 LABEL_FILTER ?=
 E2E_TIMEOUT ?= 30m
