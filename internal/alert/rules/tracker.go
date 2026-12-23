@@ -19,9 +19,9 @@ func (r endpointRef) key() string {
 }
 
 // probeTracker turns probe results into alerts: threshold consecutive failures
-// fire, and keep firing on every further failure; a success resolves. The
-// first success of a key also resolves, since an alert may be open from before
-// this tracker (another leader).
+// fire, and keep firing on every further failure. Every success resolves:
+// resolving a closed alert is a no-op, and an alert may be open from another
+// leader or because an earlier resolve was not recorded.
 type probeTracker struct {
 	threshold int
 	// alertOf renders a state's alert; a state without failures renders the resolved one.
@@ -34,8 +34,6 @@ type probeState struct {
 	failures int
 	firing   bool
 	lastErr  string
-	// resolveSent is set once a success has been reported.
-	resolveSent bool
 	// refused is set while the gateway refuses the probe.
 	refused bool
 }
@@ -54,13 +52,7 @@ func (t *probeTracker) observe(ref endpointRef, errMsg string) *alert.Alert {
 	}
 
 	if errMsg == "" {
-		wasFiring, resolveSent := s.firing, s.resolveSent
-		*s = probeState{endpointRef: ref, resolveSent: true}
-
-		// Resolving a closed alert is a no-op.
-		if !wasFiring && resolveSent {
-			return nil
-		}
+		*s = probeState{endpointRef: ref}
 
 		a := t.alertOf(s)
 		a.Resolved = true

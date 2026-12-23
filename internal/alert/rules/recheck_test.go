@@ -165,8 +165,7 @@ func TestRecheckClearsASingleFailure(t *testing.T) {
 	round.wait(t)
 
 	assert.Equal(t, 2, gw.count("ep"), "one probe and one recheck")
-	// The first success since the start resolves, in case another leader left
-	// an alert open; nothing fires.
+	// Nothing fires; every success reports a resolve.
 	reported := round.named(AlertEndpointUnavailable)
 	require.Len(t, reported, 1)
 	assert.True(t, reported[0].Resolved)
@@ -176,7 +175,10 @@ func TestRecheckClearsASingleFailure(t *testing.T) {
 
 	assert.Equal(t, 3, gw.count("ep"), "a healthy endpoint is probed once a round")
 	assert.False(t, clock.HasWaiters(), "no recheck is scheduled")
-	assert.Empty(t, next.named(AlertEndpointUnavailable))
+
+	reported = next.named(AlertEndpointUnavailable)
+	require.Len(t, reported, 1)
+	assert.True(t, reported[0].Resolved)
 }
 
 // Three failures in a row fire 30 seconds after the first was seen, without
