@@ -155,9 +155,9 @@ type recorderHook struct {
 }
 
 func (h recorderHook) add(s string)                    { *h.order = append(*h.order, h.id+s) }
-func (h recorderHook) OnIngress(*RequestContext) error { return nil }
+func (h recorderHook) OnIngress(*IngressContext) error { return nil }
 func (h recorderHook) OnRequest(*RequestContext) error { return nil }
-func (h recorderHook) OnComplete(*RequestContext)      { h.add("complete") }
+func (h recorderHook) OnComplete(*CompleteContext)     { h.add("complete") }
 func (h recorderHook) OnAttemptStart(*Attempt) error   { h.add("start"); return nil }
 func (h recorderHook) OnAttemptResponse(*Attempt, *http.Response) error {
 	h.add("response")
@@ -171,7 +171,7 @@ type rejectingHook struct {
 	phase string
 }
 
-func (h rejectingHook) OnIngress(*RequestContext) error {
+func (h rejectingHook) OnIngress(*IngressContext) error {
 	if h.phase == "ingress" {
 		return errors.New("rejected ingress")
 	}
@@ -193,9 +193,9 @@ func TestRejectedHookOnlyUnwindsEnteredHooks(t *testing.T) {
 			var order []string
 			app := appFor(t, "")
 			app.Plugins = []Plugin{
-				func(*RequestContext) any { return nil },
-				func(*RequestContext) any { return recorderHook{"A", &order} },
-				func(*RequestContext) any { return rejectingHook{recorderHook{"B", &order}, tc.phase} },
+				func(*IngressContext) any { return nil },
+				func(*IngressContext) any { return recorderHook{"A", &order} },
+				func(*IngressContext) any { return rejectingHook{recorderHook{"B", &order}, tc.phase} },
 			}
 			rec := httptest.NewRecorder()
 			app.ServeHTTP(rec, httptest.NewRequest("GET", "/models", nil))
@@ -206,7 +206,11 @@ func TestRejectedHookOnlyUnwindsEnteredHooks(t *testing.T) {
 	}
 }
 func TestZeroUsageEmitsTraceOnly(t *testing.T) {
-	x := exchange{RequestContext: RequestContext{Request: httptest.NewRequest("GET", "/", nil), Status: 200, Consumer: "consumer", Usage: &protocol.Usage{}}}
+	x := exchange{CompleteContext: CompleteContext{
+		RequestContext: RequestContext{IngressContext: IngressContext{Request: httptest.NewRequest("GET", "/", nil), Consumer: "consumer"}},
+		Status:         200,
+		Usage:          &protocol.Usage{},
+	}}
 	ai := x.record()["ai"].(Record)
 	if _, ok := ai["statistics"]; ok || ai["trace"] == nil {
 		t.Fatal(ai)
@@ -274,7 +278,7 @@ func TestFrontInterruptedFrame(t *testing.T) {
 			s := appFor(t, kong.URL)
 			if tc.name == "withheld" {
 				delete(s.Codecs, protocol.OpenAIChat) // Exercise the native frame window.
-				s.Plugins = []Plugin{func(*RequestContext) any { return &windowHook{} }}
+				s.Plugins = []Plugin{func(*IngressContext) any { return &windowHook{} }}
 			}
 			records := make(recordSink, 1)
 			s.Sink = records
@@ -421,7 +425,10 @@ func TestTraceUTF8Limit(t *testing.T) {
 	for _, spill := range []int{0, 1, 2} {
 		prefix := strings.Repeat("a", traceLimit-3+spill)
 		raw := []byte(prefix + "界tail")
-		x := exchange{RequestContext: RequestContext{Request: post("/", "")}, requestBody: raw[:traceLimit]}
+		x := exchange{
+			CompleteContext: CompleteContext{RequestContext: RequestContext{IngressContext: IngressContext{Request: post("/", "")}}},
+			requestBody:     raw[:traceLimit],
+		}
 		x.captureResponse(raw[:len(prefix)+1])
 		x.captureResponse(raw[len(prefix)+1:])
 		trace := x.record()["ai"].(Record)["trace"].(Record)
@@ -435,13 +442,13 @@ func TestTraceUTF8Limit(t *testing.T) {
 	}
 }
 
-type ingressFunc func(*RequestContext) error
+type ingressFunc func(*IngressContext) error
 
-func (f ingressFunc) OnIngress(rc *RequestContext) error { return f(rc) }
+func (f ingressFunc) OnIngress(ic *IngressContext) error { return f(ic) }
 
-type completeFunc func(*RequestContext)
+type completeFunc func(*CompleteContext)
 
-func (f completeFunc) OnComplete(rc *RequestContext) { f(rc) }
+func (f completeFunc) OnComplete(cc *CompleteContext) { f(cc) }
 
 func TestEarlyRejectionLifecycle(t *testing.T) {
 	for _, tc := range []struct {
@@ -458,27 +465,27 @@ func TestEarlyRejectionLifecycle(t *testing.T) {
 			s := appFor(t, "")
 			var order []string
 			s.Plugins = []Plugin{
-				func(rc *RequestContext) any {
-					if rc.Wire != tc.wire {
-						t.Fatalf("early route %v", rc.Wire)
+				func(ic *IngressContext) any {
+					if ic.Wire != tc.wire {
+						t.Fatalf("early route %v", ic.Wire)
 					}
 					if tc.status == 500 {
 						return struct{}{}
 					}
-					return ingressFunc(func(rc *RequestContext) error {
+					return ingressFunc(func(ic *IngressContext) error {
 						order = append(order, "auth")
-						rc.Defer(func() { order = append(order, "release A") })
-						rc.Defer(func() { order = append(order, "release B") })
+						ic.Defer(func() { order = append(order, "release A") })
+						ic.Defer(func() { order = append(order, "release B") })
 						return &HTTPError{Status: tc.status, Code: "denied", Message: "policy rejected request", Header: http.Header{"Retry-After": {"10"}}}
 					})
 				},
-				func(*RequestContext) any {
-					return ingressFunc(func(*RequestContext) error { t.Fatal("quota ran after rejection"); return nil })
+				func(*IngressContext) any {
+					return ingressFunc(func(*IngressContext) error { t.Fatal("quota ran after rejection"); return nil })
 				},
-				func(*RequestContext) any {
-					return completeFunc(func(rc *RequestContext) {
-						if rc.Status != tc.status || rc.Err == nil {
-							t.Fatalf("completion: %v, %v", rc.Status, rc.Err)
+				func(*IngressContext) any {
+					return completeFunc(func(cc *CompleteContext) {
+						if cc.Status != tc.status || cc.Err == nil {
+							t.Fatalf("completion: %v, %v", cc.Status, cc.Err)
 						}
 						order = append(order, "audit")
 					})

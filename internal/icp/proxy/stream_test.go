@@ -18,15 +18,15 @@ type windowHook struct {
 	pending []protocol.Event
 }
 
-func (h *windowHook) OnStreamEvent(ev *protocol.Event, emit func(protocol.Event) error) error {
+func (h *windowHook) OnStreamEvent(rc *RequestContext, ev *protocol.Event, emit func(protocol.Event) error) error {
 	h.pending = append(h.pending, *ev)
 	if len(h.pending) == 2 {
-		return h.OnStreamEnd(emit)
+		return h.OnStreamEnd(rc, emit)
 	}
 	return nil
 }
 
-func (h *windowHook) OnStreamEnd(emit func(protocol.Event) error) error {
+func (h *windowHook) OnStreamEnd(_ *RequestContext, emit func(protocol.Event) error) error {
 	for _, ev := range h.pending {
 		ev.Raw = bytes.ReplaceAll(ev.Raw, []byte("original"), []byte("edited"))
 		if err := emit(ev); err != nil {
@@ -39,15 +39,15 @@ func (h *windowHook) OnStreamEnd(emit func(protocol.Event) error) error {
 
 type editHook struct{}
 
-func (editHook) OnCanonicalResponse(r *protocol.Response) error {
+func (editHook) OnCanonicalResponse(_ *RequestContext, r *protocol.Response) error {
 	r.Blocks[0].Text = "edited"
 	return nil
 }
-func (editHook) OnStreamEvent(ev *protocol.Event, emit func(protocol.Event) error) error {
+func (editHook) OnStreamEvent(_ *RequestContext, ev *protocol.Event, emit func(protocol.Event) error) error {
 	ev.Delta.Text = "edited"
 	return emit(*ev)
 }
-func (editHook) OnStreamEnd(func(protocol.Event) error) error { return nil }
+func (editHook) OnStreamEnd(*RequestContext, func(protocol.Event) error) error { return nil }
 
 type textCodec struct{ protocol.Codec }
 
@@ -76,16 +76,18 @@ func (textEncoder) Push(ev protocol.Event, emit func(protocol.Frame) error) erro
 	return emit(protocol.Frame{Raw: []byte("data: " + ev.Delta.Text + "\n\n"), GeneratedBytes: len(ev.Delta.Text)})
 }
 
-type responseHookFunc func(*protocol.Response) error
+type responseHookFunc func(*RequestContext, *protocol.Response) error
 
-func (f responseHookFunc) OnCanonicalResponse(r *protocol.Response) error { return f(r) }
+func (f responseHookFunc) OnCanonicalResponse(rc *RequestContext, r *protocol.Response) error {
+	return f(rc, r)
+}
 
 func TestResponseTransforms(t *testing.T) {
 	const frame = "id: 1\ndata: {\"choices\":[{\"text\":\"original\"}]}\n\n"
 	const end = "data: [DONE]\n\n"
 	const native = "{ \"model\": \"original\" }"
 	var observed string
-	observe := responseHookFunc(func(r *protocol.Response) error {
+	observe := responseHookFunc(func(_ *RequestContext, r *protocol.Response) error {
 		observed, r.Model = r.Model, "edited"
 		return nil
 	})
@@ -116,7 +118,7 @@ func TestResponseTransforms(t *testing.T) {
 			} else {
 				delete(s.Codecs, protocol.OpenAIChat)
 			}
-			s.Plugins = []Plugin{func(*RequestContext) any { return tc.hook }}
+			s.Plugins = []Plugin{func(*IngressContext) any { return tc.hook }}
 			rec := httptest.NewRecorder()
 			s.ServeHTTP(rec, post(chatPath, `{"model":"m","stream":true}`))
 			if rec.Code != 200 || rec.Body.String() != tc.want {

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
+	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
@@ -108,15 +109,15 @@ func newStreamCallout(h *policyHook, budget *streamBudget, guard *streamSlotGuar
 	return s
 }
 
-func (s *streamCallout) OnStreamOpen() (bool, func(), error) {
+func (s *streamCallout) OnStreamOpen(rc *proxy.RequestContext) (bool, func(), error) {
 	active, release := s.guard.open()
 	if active {
 		return true, release, nil
 	}
 
-	s.rc.AuditRequired = true
+	rc.AuditRequired = true
 
-	if err := s.failure(); err != nil {
+	if err := s.failure(&rc.IngressContext); err != nil {
 		return false, nil, err
 	}
 
@@ -136,14 +137,14 @@ func (s *streamCallout) exceeds(delta int) bool {
 	return s.retained+delta > s.limit || s.budget.used+delta > s.budget.limit
 }
 
-func (s *streamCallout) overflow(emit func(protocol.Event) error) error {
-	s.rc.AuditRequired = true
+func (s *streamCallout) overflow(rc *proxy.RequestContext, emit func(protocol.Event) error) error {
+	rc.AuditRequired = true
 	if s.item.FailMode != state.FailOpen {
-		s.audit("error_close", "", nil)
+		s.audit(&rc.IngressContext, "error_close", "", nil)
 		return policyFailure(502, "policy_buffer_limit", "stream window exceeds policy limits")
 	}
 
-	s.audit(outcomeErrorOpen, "", nil)
+	s.audit(&rc.IngressContext, outcomeErrorOpen, "", nil)
 
 	s.disabled = true
 	for _, e := range s.queue {
@@ -161,7 +162,7 @@ func (s *streamCallout) overflow(emit func(protocol.Event) error) error {
 
 	return s.drain(emit)
 }
-func (s *streamCallout) OnStreamEvent(ev *protocol.Event, emit func(protocol.Event) error) error {
+func (s *streamCallout) OnStreamEvent(rc *proxy.RequestContext, ev *protocol.Event, emit func(protocol.Event) error) error {
 	if s.disabled {
 		return emit(*ev)
 	}
@@ -197,14 +198,14 @@ func (s *streamCallout) OnStreamEvent(ev *protocol.Event, emit func(protocol.Eve
 	s.charge(e.bytes())
 
 	if len(s.queue) > 1024 || len(s.blocks) > 64 || s.exceeds(0) {
-		return s.overflow(emit)
+		return s.overflow(rc, emit)
 	}
 
 	if b != nil && (block || ev.Kind == eventBlockEnd) {
 		final := ev.Kind == eventBlockEnd
-		if err := s.release(ev.Index, b, final, false); err != nil {
+		if err := s.release(rc, ev.Index, b, final, false); err != nil {
 			if err == errWindowLimit {
-				return s.overflow(emit)
+				return s.overflow(rc, emit)
 			}
 
 			return err
@@ -255,7 +256,7 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 
 	return nil
 }
-func (s *streamCallout) release(index int, b *streamBlock, final, timed bool) error {
+func (s *streamCallout) release(rc *proxy.RequestContext, index int, b *streamBlock, final, timed bool) error {
 	var buf strings.Builder
 
 	for _, e := range s.queue {
@@ -305,7 +306,7 @@ func (s *streamCallout) release(index int, b *streamBlock, final, timed bool) er
 
 		replacement := text
 
-		err := s.decide(Request{Model: s.rc.Model, StreamPayload: &StreamPayload{Window: window}}, func(m map[string]json.RawMessage) error {
+		err := s.decide(&rc.IngressContext, Request{Model: rc.Model, StreamPayload: &StreamPayload{Window: window}}, rc.Envelope.Stream, func(m map[string]json.RawMessage) error {
 			if raw := m[blockText]; raw != nil {
 				var value *string
 				if b.kind != blockText && b.kind != blockRefusal || json.Unmarshal(raw, &value) != nil || value == nil || n == 0 && *value != "" {
@@ -422,7 +423,7 @@ func (s *streamCallout) FlushDeadline() time.Time {
 
 	return earliest
 }
-func (s *streamCallout) flush(final bool, emit func(protocol.Event) error) error {
+func (s *streamCallout) flush(rc *proxy.RequestContext, final bool, emit func(protocol.Event) error) error {
 	// Review in first-event order even when several deadlines coincide.
 	var order []int
 	for _, e := range s.queue {
@@ -442,9 +443,9 @@ func (s *streamCallout) flush(final bool, emit func(protocol.Event) error) error
 	for _, i := range order {
 		b := s.blocks[i]
 		if final || !b.due.IsZero() && !time.Now().Before(b.due) {
-			if err := s.release(i, b, final, true); err != nil {
+			if err := s.release(rc, i, b, final, true); err != nil {
 				if err == errWindowLimit {
-					return s.overflow(emit)
+					return s.overflow(rc, emit)
 				}
 
 				return err
@@ -460,9 +461,9 @@ func (s *streamCallout) flush(final bool, emit func(protocol.Event) error) error
 
 	return s.drain(emit)
 }
-func (s *streamCallout) OnStreamEnd(emit func(protocol.Event) error) error {
-	return s.flush(true, emit)
+func (s *streamCallout) OnStreamEnd(rc *proxy.RequestContext, emit func(protocol.Event) error) error {
+	return s.flush(rc, true, emit)
 }
-func (s *streamCallout) FlushStream(emit func(protocol.Event) error) error {
-	return s.flush(false, emit)
+func (s *streamCallout) FlushStream(rc *proxy.RequestContext, emit func(protocol.Event) error) error {
+	return s.flush(rc, false, emit)
 }
