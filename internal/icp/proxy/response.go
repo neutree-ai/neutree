@@ -60,7 +60,7 @@ func (x *exchange) jsonResponse(body io.Reader, decode, encode protocol.Codec) (
 	}
 
 	for _, hook := range x.responseHooks {
-		if err := hook.OnCanonicalResponse(&r); err != nil {
+		if err := hook.OnCanonicalResponse(&x.RequestContext, &r); err != nil {
 			return nil, err
 		}
 	}
@@ -76,17 +76,17 @@ func (x *exchange) jsonResponse(body io.Reader, decode, encode protocol.Codec) (
 
 type streamChain []StreamHook
 
-func (chain streamChain) push(ev protocol.Event, sink func(protocol.Event) error) error {
+func (chain streamChain) push(rc *RequestContext, ev protocol.Event, sink func(protocol.Event) error) error {
 	if len(chain) == 0 {
 		return sink(ev)
 	}
 
-	return chain[0].OnStreamEvent(&ev, func(next protocol.Event) error { return chain[1:].push(next, sink) })
+	return chain[0].OnStreamEvent(rc, &ev, func(next protocol.Event) error { return chain[1:].push(rc, next, sink) })
 }
 
-func (chain streamChain) finish(sink func(protocol.Event) error) error {
+func (chain streamChain) finish(rc *RequestContext, sink func(protocol.Event) error) error {
 	for i, hook := range chain {
-		if err := hook.OnStreamEnd(func(ev protocol.Event) error { return chain[i+1:].push(ev, sink) }); err != nil {
+		if err := hook.OnStreamEnd(rc, func(ev protocol.Event) error { return chain[i+1:].push(rc, ev, sink) }); err != nil {
 			return err
 		}
 	}
@@ -94,21 +94,21 @@ func (chain streamChain) finish(sink func(protocol.Event) error) error {
 	return nil
 }
 
-func (chain streamChain) flush(sink func(protocol.Event) error) error {
+func (chain streamChain) flush(rc *RequestContext, sink func(protocol.Event) error) error {
 	if len(chain) == 0 {
 		return nil
 	}
 
 	if h, ok := chain[0].(StreamFlushHook); ok {
-		if err := h.FlushStream(func(ev protocol.Event) error { return chain[1:].push(ev, sink) }); err != nil {
+		if err := h.FlushStream(rc, func(ev protocol.Event) error { return chain[1:].push(rc, ev, sink) }); err != nil {
 			return err
 		}
 	}
 
-	return chain[1:].flush(sink)
+	return chain[1:].flush(rc, sink)
 }
 
-func (chain streamChain) configureFlush(ioState *streamHeartbeat, sink func(protocol.Event) error) {
+func (chain streamChain) configureFlush(rc *RequestContext, ioState *streamHeartbeat, sink func(protocol.Event) error) {
 	var timed []StreamFlushHook
 
 	for _, h := range chain {
@@ -130,7 +130,7 @@ func (chain streamChain) configureFlush(ioState *streamHeartbeat, sink func(prot
 
 			return first
 		}
-		ioState.onFlush = func() error { return chain.flush(sink) }
+		ioState.onFlush = func() error { return chain.flush(rc, sink) }
 	}
 }
 
@@ -183,20 +183,20 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 	}
 	chain := streamChain(x.streamHooks)
 	ioState = streamHeartbeat{interval: keepAlive}
-	chain.configureFlush(&ioState, sink)
+	chain.configureFlush(&x.RequestContext, &ioState, sink)
 
 	defer ioState.stop()
 
 	route := func(ev protocol.Event) error {
 		switch ev.Kind {
 		case streamEnd:
-			if err := chain.finish(sink); err != nil {
+			if err := chain.finish(&x.RequestContext, sink); err != nil {
 				return err
 			}
 		case errorType:
 			x.FinishReason = errorType
 		default:
-			return chain.push(ev, sink)
+			return chain.push(&x.RequestContext, ev, sink)
 		}
 
 		if err := sink(ev); err != nil {

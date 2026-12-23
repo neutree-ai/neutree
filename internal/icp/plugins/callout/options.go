@@ -103,15 +103,15 @@ func New(o Options) *Plugin {
 }
 
 func (p *Plugin) Factory() proxy.Plugin {
-	return func(rc *proxy.RequestContext) any { return p.Hooks(rc) }
+	return func(ic *proxy.IngressContext) any { return p.Hooks(ic) }
 }
 
-func (p *Plugin) Hooks(rc *proxy.RequestContext) []any {
-	if rc.Config == nil || rc.RouteKey == "" || len(rc.Config.Policies) == 0 {
+func (p *Plugin) Hooks(ic *proxy.IngressContext) []any {
+	if ic.Config == nil || ic.RouteKey == "" || len(ic.Config.Policies) == 0 {
 		return nil
 	}
 
-	return newHooks(rc.Config, p.runtime, rc, p.metrics)
+	return newHooks(ic.Config, p.runtime, ic, p.metrics)
 }
 
 func (p *Plugin) WriteMetrics(w io.Writer) { p.metrics.WriteMetrics(w) }

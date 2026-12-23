@@ -83,26 +83,35 @@ func TestFrontAttemptWireAndReplay(t *testing.T) {
 	chat, anth, resp := &requestCodec{wire: protocol.OpenAIChat}, &requestCodec{wire: protocol.AnthropicMessages}, &requestCodec{wire: protocol.OpenAIResponses}
 	s.Codecs[chat.wire], s.Codecs[anth.wire], s.Codecs[resp.wire] = chat, anth, resp
 	attempts := 0
-	s.Plugins = []Plugin{func(*RequestContext) any {
-		return planAttempt(func(a *Attempt) error {
-			i := attempts
-			attempts++
-			if i >= len(wires) || a.Number != i+1 || a.UpstreamProtocol != protocol.OpenAIChat || a.CanRetry {
-				return fmt.Errorf("unexpected attempt %+v", a)
-			}
-			if r := a.Request; r.Consumer != "" || r.MessageID != "" || r.ResponseModel != "" || r.Usage != nil {
-				return fmt.Errorf("previous upstream metadata survived retry")
-			}
-			a.Target.URL, a.UpstreamProtocol, a.CanRetry = urls[i], wires[i], i+1 < len(wires)
-			return nil
-		})
-	}}
+	var outcome CompleteContext
+	s.Plugins = []Plugin{
+		func(*IngressContext) any {
+			return planAttempt(func(a *Attempt) error {
+				i := attempts
+				attempts++
+				if i >= len(wires) || a.Number != i+1 || a.UpstreamProtocol != protocol.OpenAIChat || a.CanRetry {
+					return fmt.Errorf("unexpected attempt %+v", a)
+				}
+				if a.Request.Consumer != "" {
+					return fmt.Errorf("previous upstream consumer survived retry")
+				}
+				a.Target.URL, a.UpstreamProtocol, a.CanRetry = urls[i], wires[i], i+1 < len(wires)
+				return nil
+			})
+		},
+		func(*IngressContext) any {
+			return completeFunc(func(cc *CompleteContext) { outcome = *cc })
+		},
+	}
 	rec := httptest.NewRecorder()
 	r := post(chatPath+"?q=1", `{"model":"m","stream":true}`)
 	r.Header.Set("Anthropic-Beta", "unused")
 	s.ServeHTTP(rec, r)
 	if rec.Code != 200 || rec.Body.String() != ok || attempts != len(wires) || chat.decodes != 1 || anth.encodes != 1 || resp.encodes != 1 {
 		t.Fatal(rec.Code, rec.Body.String(), attempts, chat.decodes, anth.encodes, resp.encodes)
+	}
+	if outcome.Consumer != "" || outcome.MessageID != "" || outcome.ResponseModel != "winner" || outcome.Usage != nil {
+		t.Fatalf("previous upstream metadata survived retry: %+v", outcome)
 	}
 }
 
@@ -114,7 +123,7 @@ func TestHeldEventPreventsRetry(t *testing.T) {
 	defer pod.Close()
 	s := appFor(t, pod.URL)
 	attempts := 0
-	s.Plugins = []Plugin{func(*RequestContext) any { return &windowHook{} }, func(*RequestContext) any {
+	s.Plugins = []Plugin{func(*IngressContext) any { return &windowHook{} }, func(*IngressContext) any {
 		return planAttempt(func(a *Attempt) error {
 			attempts++
 			a.CanRetry = a.Number == 1
@@ -174,7 +183,10 @@ func TestSelectConversationalWire(t *testing.T) {
 		{"claude", protocol.OpenAIChat, protocol.AnthropicMessages, nil},
 		{"claude", protocol.OpenAIResponses, protocol.OpenAIResponses, []string{"openai.chat", "openai.responses"}},
 	} {
-		x := exchange{managed: true, RequestContext: RequestContext{Wire: tc.client, Model: tc.model}}
+		x := exchange{
+			managed:         true,
+			CompleteContext: CompleteContext{RequestContext: RequestContext{IngressContext: IngressContext{Wire: tc.client}, Model: tc.model}},
+		}
 		if got := x.targetWire(tc.provider, route); got != tc.want {
 			t.Errorf("model %s, client %s, provider %v: got %s, want %s", tc.model, tc.client, tc.provider, got, tc.want)
 		}
