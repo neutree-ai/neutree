@@ -130,10 +130,6 @@ func normalizeChain(chain apiChain[intentItem]) (apiChain[intentItem], error) {
 
 	for _, stage := range state.PolicyStages() {
 		items := chain.Stage(stage)
-		if len(items) > 4 {
-			return chain, errors.New("policy stage has more than 4 items")
-		}
-
 		seen := map[string]bool{}
 		for index := range items {
 			item, err := normalizeItem(stage, items[index])
