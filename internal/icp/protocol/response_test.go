@@ -122,7 +122,7 @@ func TestInclusiveUsageDetails(t *testing.T) {
 		{OpenAIChat, `{"prompt_tokens":4,"completion_tokens":2,"total_tokens":100,"prompt_tokens_details":{"cached_tokens":5,"cache_write_tokens":3},"completion_tokens_details":{"reasoning_tokens":9}}`, 4, 0, 2},
 		{OpenAIResponses, `{"input_tokens":4,"output_tokens":2,"input_tokens_details":{"cache_write_tokens":0}}`, -1, 0, -1},
 	} {
-		u, _, err := decodeUsage(tc.wire, []byte(tc.in), nil)
+		u, err := decodeUsage(tc.wire, []byte(tc.in), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,7 +148,7 @@ func TestAnthropicUsageMergesCost(t *testing.T) {
 	}
 
 	currentCost := 2.5
-	got, _, err := decodeUsage(AnthropicMessages, []byte(`{"input_tokens":4,"output_tokens":3,"cost":2.5}`), prior)
+	got, err := decodeUsage(AnthropicMessages, []byte(`{"input_tokens":4,"output_tokens":3,"cost":2.5}`), prior)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestAnthropicUsageMergesCost(t *testing.T) {
 }
 
 func TestUsageJSONRoundTripAndPresence(t *testing.T) {
-	rerank, _, err := decodeUsage(OpenAIChat, []byte(`{"total_tokens":12}`), nil)
+	rerank, err := decodeUsage(OpenAIChat, []byte(`{"total_tokens":12}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestUsageJSONRoundTripAndPresence(t *testing.T) {
 		t.Fatalf("total-only round-trip = %+v, err = %v", roundTripped, err)
 	}
 
-	zero, _, err := decodeUsage(OpenAIChat, []byte(`{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`), nil)
+	zero, err := decodeUsage(OpenAIChat, []byte(`{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

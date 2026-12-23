@@ -40,9 +40,9 @@ func subset(n *int64, total int64) *int64 {
 
 // Anthropic updates individual cumulative counters in message_delta. Retain each
 // missing counter, including the uncached input from the initial message_start.
-func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, bool, error) {
+func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, error) {
 	if isNull(raw) {
-		return prior, false, nil
+		return prior, nil
 	}
 	var v struct {
 		Input             *int64       `json:"input_tokens"`
@@ -63,7 +63,7 @@ func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, bool, erro
 	}
 
 	if err := json.Unmarshal(raw, &v); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
 	u := Usage{Cost: v.Cost}
@@ -139,9 +139,7 @@ func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, bool, erro
 		u.Total = count(u.Prompt) + count(u.Completion)
 	}
 
-	hasOutput := v.Output != nil || v.Completion != nil || (v.Input == nil && v.Prompt == nil && v.Total != nil && *v.Total > 0)
-
-	return &u, hasOutput, nil
+	return &u, nil
 }
 
 func renderUsage(wire ID, u *Usage) map[string]any {
