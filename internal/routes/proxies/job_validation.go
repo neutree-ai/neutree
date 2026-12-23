@@ -24,7 +24,7 @@ import (
 // PostgREST, so a partial spec would null every field it omits. It is
 // therefore compared field by field against the stored spec and refused when
 // anything but spec.cancel differs.
-func validateJob(storageURL string, store storage.Storage) gin.HandlerFunc {
+func validateJob(storageURL string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost && c.Request.Method != http.MethodPatch {
 			c.Next()
@@ -39,7 +39,7 @@ func validateJob(storageURL string, store storage.Storage) gin.HandlerFunc {
 
 		var validationErr *validationError
 		if c.Request.Method == http.MethodPost {
-			validationErr = validateJobCreate(store, body)
+			validationErr = validateJobCreate(&callerTargets{c: c, storageURL: storageURL}, body)
 		} else {
 			validationErr = validateJobPatch(c, storageURL, body)
 		}
@@ -53,7 +53,7 @@ func validateJob(storageURL string, store storage.Storage) gin.HandlerFunc {
 	}
 }
 
-func validateJobCreate(store storage.Storage, body []byte) *validationError {
+func validateJobCreate(store endpointTargetReader, body []byte) *validationError {
 	var job v1.Job
 	if err := json.Unmarshal(body, &job); err != nil {
 		return invalidJobPayloadError(err)
@@ -91,11 +91,9 @@ func validateJobCreate(store storage.Storage, body []byte) *validationError {
 	return validateJobClusterExists(store, &job)
 }
 
-func validateJobClusterExists(store storage.Storage, job *v1.Job) *validationError {
-	if store == nil {
-		return internalServerValidationError()
-	}
-
+// validateJobClusterExists gives one answer for a cluster that does not exist
+// and one that store does not show to the caller.
+func validateJobClusterExists(store endpointTargetReader, job *v1.Job) *validationError {
 	workspace := defaultWorkspace
 	if job.GetWorkspace() != "" {
 		workspace = job.GetWorkspace()
@@ -105,7 +103,7 @@ func validateJobClusterExists(store storage.Storage, job *v1.Job) *validationErr
 		Filters: endpointClusterLookupFilters(job.Spec.Cluster, workspace),
 	})
 	if err != nil {
-		return internalServerValidationError()
+		return targetLookupError(err)
 	}
 
 	if len(clusters) == 0 {

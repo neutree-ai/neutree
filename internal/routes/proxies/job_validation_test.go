@@ -2,7 +2,6 @@ package proxies
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -77,13 +76,13 @@ func serveJobLookup(t *testing.T, jobs []v1.Job, status int) string {
 
 // runJobValidation sends one request through validateJob and reports the
 // response and whether the downstream handler ran.
-func runJobValidation(t *testing.T, store storage.Storage, lookupURL, method, target, body string) (*httptest.ResponseRecorder, bool) {
+func runJobValidation(t *testing.T, lookupURL, method, target, body string) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	reached := false
 	router := gin.New()
-	router.Handle(method, "/jobs", validateJob(lookupURL, store), func(c *gin.Context) {
+	router.Handle(method, "/jobs", validateJob(lookupURL), func(c *gin.Context) {
 		reached = true
 
 		forwarded, err := io.ReadAll(c.Request.Body)
@@ -100,14 +99,14 @@ func runJobValidation(t *testing.T, store storage.Storage, lookupURL, method, ta
 
 func TestValidateJobCreate(t *testing.T) {
 	tests := []struct {
-		name     string
-		body     string
-		cluster  []v1.Cluster
-		listErr  error
-		lookup   bool
-		wantCode string
-		wantHint string
-		wantOK   bool
+		name        string
+		body        string
+		cluster     []v1.Cluster
+		lookup      bool
+		lookupFails bool
+		wantCode    string
+		wantHint    string
+		wantOK      bool
 	}{
 		{
 			name: "valid", body: jobCreateBody, cluster: []v1.Cluster{{}}, lookup: true, wantOK: true,
@@ -170,7 +169,7 @@ func TestValidateJobCreate(t *testing.T) {
 			wantCode: "10342", wantHint: "default/c1",
 		},
 		{
-			name: "cluster lookup failure", body: jobCreateBody, lookup: true, listErr: errors.New("db down"),
+			name: "cluster lookup failure", body: jobCreateBody, lookup: true, lookupFails: true,
 			wantCode: "500",
 		},
 		{
@@ -180,15 +179,27 @@ func TestValidateJobCreate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := storageMocks.NewMockStorage(t)
-			if tt.lookup {
-				store.On("ListCluster", storage.ListOption{Filters: endpointClusterLookupFilters("c1", "default")}).
-					Return(tt.cluster, tt.listErr).Once()
-			}
+			lookups := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				lookups++
 
-			recorder, reached := runJobValidation(t, store, "", http.MethodPost, "/jobs", tt.body)
+				assert.Equal(t, "/"+storage.CLUSTERS_TABLE, r.URL.Path)
+				assert.Equal(t, `eq."c1"`, r.URL.Query().Get("metadata->name"))
+				assert.Equal(t, `eq."default"`, r.URL.Query().Get("metadata->workspace"))
+
+				if tt.lookupFails {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+
+				_ = json.NewEncoder(w).Encode(tt.cluster)
+			}))
+			defer server.Close()
+
+			recorder, reached := runJobValidation(t, server.URL, http.MethodPost, "/jobs", tt.body)
 
 			assert.Equal(t, tt.wantOK, reached)
+			assert.Equal(t, tt.lookup, lookups == 1)
 
 			if tt.wantOK {
 				assert.Equal(t, http.StatusNoContent, recorder.Code)
@@ -299,14 +310,12 @@ func TestValidateJobPatch(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := storageMocks.NewMockStorage(t)
-
 			lookupURL := ""
 			if strings.Contains(tt.body, `"spec"`) {
 				lookupURL = serveJobLookup(t, []v1.Job{tt.stored}, 0)
 			}
 
-			recorder, reached := runJobValidation(t, store, lookupURL, http.MethodPatch, target, tt.body)
+			recorder, reached := runJobValidation(t, lookupURL, http.MethodPatch, target, tt.body)
 
 			if tt.wantCode == "" {
 				assert.True(t, reached, recorder.Body.String())
@@ -325,16 +334,14 @@ func TestValidateJobPatch(t *testing.T) {
 
 func TestValidateJobPatchTarget(t *testing.T) {
 	t.Run("no filters", func(t *testing.T) {
-		store := storageMocks.NewMockStorage(t)
-		recorder, reached := runJobValidation(t, store, "", http.MethodPatch, "/jobs", `{"spec": `+storedJobSpec+`}`)
+		recorder, reached := runJobValidation(t, "", http.MethodPatch, "/jobs", `{"spec": `+storedJobSpec+`}`)
 
 		assert.False(t, reached)
 		assert.Contains(t, recorder.Body.String(), `"code":"10344"`)
 	})
 
 	t.Run("no filters on a soft delete", func(t *testing.T) {
-		store := storageMocks.NewMockStorage(t)
-		recorder, reached := runJobValidation(t, store, "", http.MethodPatch, "/jobs",
+		recorder, reached := runJobValidation(t, "", http.MethodPatch, "/jobs",
 			`{"metadata": {"name": "j1", "workspace": "default", "deletion_timestamp": "2026-11-28T00:00:00Z"}}`)
 
 		assert.False(t, reached)
@@ -342,16 +349,14 @@ func TestValidateJobPatchTarget(t *testing.T) {
 	})
 
 	t.Run("not found", func(t *testing.T) {
-		store := storageMocks.NewMockStorage(t)
-		recorder, reached := runJobValidation(t, store, serveJobLookup(t, nil, 0), http.MethodPatch, "/jobs?id=eq.1", `{"spec": `+storedJobSpec+`}`)
+		recorder, reached := runJobValidation(t, serveJobLookup(t, nil, 0), http.MethodPatch, "/jobs?id=eq.1", `{"spec": `+storedJobSpec+`}`)
 
 		assert.False(t, reached)
 		assert.Contains(t, recorder.Body.String(), `"code":"10344"`)
 	})
 
 	t.Run("storage failure", func(t *testing.T) {
-		store := storageMocks.NewMockStorage(t)
-		recorder, reached := runJobValidation(t, store, serveJobLookup(t, nil, http.StatusServiceUnavailable),
+		recorder, reached := runJobValidation(t, serveJobLookup(t, nil, http.StatusServiceUnavailable),
 			http.MethodPatch, "/jobs?id=eq.1", `{"spec": `+storedJobSpec+`}`)
 
 		assert.False(t, reached)
@@ -361,11 +366,48 @@ func TestValidateJobPatchTarget(t *testing.T) {
 }
 
 func TestValidateJobSkipsReads(t *testing.T) {
-	store := storageMocks.NewMockStorage(t)
-	recorder, reached := runJobValidation(t, store, "", http.MethodGet, "/jobs", "")
+	recorder, reached := runJobValidation(t, "", http.MethodGet, "/jobs", "")
 
 	assert.True(t, reached)
 	assert.Equal(t, http.StatusNoContent, recorder.Code)
+}
+
+// A cluster in a workspace the caller cannot see answers exactly like one that
+// does not exist, so the response does not tell the caller which it is.
+func TestJobPostHiddenClusterLooksMissing(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	post := func(t *testing.T, f *fakeTargetPostgrest, auth int, workspace string) endpointRequestResult {
+		t.Helper()
+
+		return f.sendTo(t, RegisterJobRoutes, callerAuths[auth].middlewares, callerAuths[auth].header, http.MethodPost, "/api/v1/jobs",
+			`{"metadata":{"name":"j","workspace":"`+workspace+`"},"spec":{"cluster":"c","image":"busybox","command":["true"]}}`)
+	}
+
+	for i, auth := range callerAuths {
+		t.Run(auth.name, func(t *testing.T) {
+			absent := newFakeTargetPostgrest(t)
+			absent.addDeployTargets(callerWorkspace)
+
+			present := newFakeTargetPostgrest(t)
+			present.addDeployTargets(callerWorkspace)
+			present.addDeployTargets(hiddenWorkspace)
+
+			gotAbsent := post(t, absent, i, hiddenWorkspace)
+			gotPresent := post(t, present, i, hiddenWorkspace)
+
+			assert.Equal(t, http.StatusBadRequest, gotAbsent.status, gotAbsent.body)
+			assert.Contains(t, gotAbsent.body, `"code":"10342"`)
+			assert.Contains(t, gotAbsent.body, "cluster "+hiddenWorkspace+"/c not found")
+			assert.Equal(t, gotAbsent, gotPresent)
+			assert.Zero(t, present.writes, "the write must not be forwarded")
+			assert.Zero(t, absent.serviceReads+present.serviceReads, "the cluster must be read as the caller")
+
+			visible := post(t, present, i, callerWorkspace)
+			assert.Equal(t, http.StatusCreated, visible.status, visible.body)
+			assert.Equal(t, 1, present.writes)
+		})
+	}
 }
 
 // A PATCH carrying the complete spec must reach PostgREST byte for byte: Job

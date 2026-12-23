@@ -19,7 +19,7 @@ func RegisterJobRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc, de
 	proxyGroup.Use(middlewares...)
 
 	handler := CreateStructProxyHandler[v1.Job](proxyGroup, deps, storage.JOB_TABLE)
-	jobValidation := validateJob(deps.StorageAccessURL, deps.Storage)
+	jobValidation := validateJob(deps.StorageAccessURL)
 
 	proxyGroup.GET("", handler)
 	proxyGroup.POST("", jobValidation, handler)

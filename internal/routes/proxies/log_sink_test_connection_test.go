@@ -271,7 +271,6 @@ func TestLogSinkTestConnection(t *testing.T) {
 	}
 }
 
-
 // newS3Stub accepts requests signed with access key "good-ak" and rejects the
 // rest as a wrong secret key would be.
 func newS3Stub(t *testing.T) *httptest.Server {
