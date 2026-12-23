@@ -105,7 +105,7 @@ func (t *callerTargets) ListModelRegistry(option storage.ListOption) ([]v1.Model
 
 // targetLookupError reports a failed deploy-target read without its detail.
 func targetLookupError(err error) *validationError {
-	klog.Warningf("Failed to read an endpoint deploy target: %v", err)
+	klog.Warningf("Failed to read a deploy target: %v", err)
 	return internalServerValidationError()
 }
 

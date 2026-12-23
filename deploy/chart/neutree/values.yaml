@@ -327,6 +327,11 @@ api:
     # Service ports 80 and 3000 both target the API container's port 3000.
     # With NodePort, nodePort remains paired with Service port 3000;
     # Kubernetes allocates a separate node port for Service port 80.
+  # URL jobs on clusters reach neutree-api at to upload artifacts. Empty means
+  # the Ingress below when enabled, else the Service (its NodePort or
+  # LoadBalancer address when it has one). An upload can be 20 MiB, so a proxy
+  # in between needs a body size limit at least that large.
+  externalUrl: ""
   # Optional Ingress for the control-plane API (`<fullname>-api-service:80`).
   # Requires an ingress controller in the cluster. TLS Secret and controller
   # installation are the operator's responsibility.

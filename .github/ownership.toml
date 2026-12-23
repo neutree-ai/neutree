@@ -335,6 +335,25 @@ paths = [
 ]
 
 [[unit]]
+id = "job"
+kind = "domain"
+title = "Jobs: one-off container runs on clusters, their logs and artifacts"
+owners = ["Yuyz0112", "Levi080513"]
+paths = [
+  "api/v1/job_types*.go",
+  "cmd/neutree-cli/app/cmd/artifacts/",
+  "cmd/neutree-cli/app/cmd/logs/",
+  "controllers/job_controller*.go",
+  "internal/jobrunner/",
+  "internal/routes/jobs/",
+  "internal/routes/logs/job_logs*.go",
+  "internal/routes/proxies/job_*.go",
+  "pkg/client/job*.go",
+  "docs/job-artifacts.md",
+  "db/dbtest/job_*test.go",
+]
+
+[[unit]]
 id = "model"
 kind = "domain"
 title = "Models and artifacts: model registry, catalog, recipe, alias, inbox, downloader"

@@ -182,6 +182,56 @@ func (s *postgrestStorage) GetLogSink(id string) (*v1.LogSink, error) {
 	return &response[0], nil
 }
 
+func (s *postgrestStorage) ListJob(option ListOption) ([]v1.Job, error) {
+	var response []v1.Job
+	err := s.genericList(JOB_TABLE, &response, option)
+
+	return response, err
+}
+
+func (s *postgrestStorage) CreateJob(data *v1.Job) error {
+	if _, _, err := s.postgrestClient.From(JOB_TABLE).Insert(data, true, "", "", "").Execute(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *postgrestStorage) DeleteJob(id string) error {
+	if _, _, err := s.postgrestClient.From(JOB_TABLE).Delete("", "").Filter("id", "eq", id).Execute(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *postgrestStorage) UpdateJob(id string, data *v1.Job) error {
+	if _, _, err := s.postgrestClient.From(JOB_TABLE).Update(data, "", "").Filter("id", "eq", id).Execute(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *postgrestStorage) GetJob(id string) (*v1.Job, error) {
+	var response []v1.Job
+
+	responseContent, _, err := s.postgrestClient.From(JOB_TABLE).Select("*", "", false).Filter("id", "eq", id).Execute()
+	if err != nil {
+		return nil, err
+	}
+
+	if err = parseResponse(&response, responseContent); err != nil {
+		return nil, err
+	}
+
+	if len(response) == 0 {
+		return nil, ErrResourceNotFound
+	}
+
+	return &response[0], nil
+}
+
 func (s *postgrestStorage) ListModelRegistry(option ListOption) ([]v1.ModelRegistry, error) {
 	var response []v1.ModelRegistry
 	err := s.genericList(MODEL_REGISTRY_TABLE, &response, option)

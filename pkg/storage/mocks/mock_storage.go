@@ -597,6 +597,52 @@ func (_c *MockStorage_CreateImageRegistry_Call) RunAndReturn(run func(*v1.ImageR
 	return _c
 }
 
+// CreateJob provides a mock function with given fields: data
+func (_m *MockStorage) CreateJob(data *v1.Job) error {
+	ret := _m.Called(data)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreateJob")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(*v1.Job) error); ok {
+		r0 = rf(data)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockStorage_CreateJob_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CreateJob'
+type MockStorage_CreateJob_Call struct {
+	*mock.Call
+}
+
+// CreateJob is a helper method to define mock.On call
+//   - data *v1.Job
+func (_e *MockStorage_Expecter) CreateJob(data interface{}) *MockStorage_CreateJob_Call {
+	return &MockStorage_CreateJob_Call{Call: _e.mock.On("CreateJob", data)}
+}
+
+func (_c *MockStorage_CreateJob_Call) Run(run func(data *v1.Job)) *MockStorage_CreateJob_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(*v1.Job))
+	})
+	return _c
+}
+
+func (_c *MockStorage_CreateJob_Call) Return(_a0 error) *MockStorage_CreateJob_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockStorage_CreateJob_Call) RunAndReturn(run func(*v1.Job) error) *MockStorage_CreateJob_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // CreateLogSink provides a mock function with given fields: data
 func (_m *MockStorage) CreateLogSink(data *v1.LogSink) error {
 	ret := _m.Called(data)
@@ -1467,6 +1513,52 @@ func (_c *MockStorage_DeleteImageRegistry_Call) Return(_a0 error) *MockStorage_D
 }
 
 func (_c *MockStorage_DeleteImageRegistry_Call) RunAndReturn(run func(string) error) *MockStorage_DeleteImageRegistry_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// DeleteJob provides a mock function with given fields: id
+func (_m *MockStorage) DeleteJob(id string) error {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteJob")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(string) error); ok {
+		r0 = rf(id)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockStorage_DeleteJob_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeleteJob'
+type MockStorage_DeleteJob_Call struct {
+	*mock.Call
+}
+
+// DeleteJob is a helper method to define mock.On call
+//   - id string
+func (_e *MockStorage_Expecter) DeleteJob(id interface{}) *MockStorage_DeleteJob_Call {
+	return &MockStorage_DeleteJob_Call{Call: _e.mock.On("DeleteJob", id)}
+}
+
+func (_c *MockStorage_DeleteJob_Call) Run(run func(id string)) *MockStorage_DeleteJob_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string))
+	})
+	return _c
+}
+
+func (_c *MockStorage_DeleteJob_Call) Return(_a0 error) *MockStorage_DeleteJob_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockStorage_DeleteJob_Call) RunAndReturn(run func(string) error) *MockStorage_DeleteJob_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -2596,6 +2688,64 @@ func (_c *MockStorage_GetImageRegistry_Call) RunAndReturn(run func(string) (*v1.
 	return _c
 }
 
+// GetJob provides a mock function with given fields: id
+func (_m *MockStorage) GetJob(id string) (*v1.Job, error) {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetJob")
+	}
+
+	var r0 *v1.Job
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string) (*v1.Job, error)); ok {
+		return rf(id)
+	}
+	if rf, ok := ret.Get(0).(func(string) *v1.Job); ok {
+		r0 = rf(id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*v1.Job)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string) error); ok {
+		r1 = rf(id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockStorage_GetJob_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetJob'
+type MockStorage_GetJob_Call struct {
+	*mock.Call
+}
+
+// GetJob is a helper method to define mock.On call
+//   - id string
+func (_e *MockStorage_Expecter) GetJob(id interface{}) *MockStorage_GetJob_Call {
+	return &MockStorage_GetJob_Call{Call: _e.mock.On("GetJob", id)}
+}
+
+func (_c *MockStorage_GetJob_Call) Run(run func(id string)) *MockStorage_GetJob_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string))
+	})
+	return _c
+}
+
+func (_c *MockStorage_GetJob_Call) Return(_a0 *v1.Job, _a1 error) *MockStorage_GetJob_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockStorage_GetJob_Call) RunAndReturn(run func(string) (*v1.Job, error)) *MockStorage_GetJob_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetLogSink provides a mock function with given fields: id
 func (_m *MockStorage) GetLogSink(id string) (*v1.LogSink, error) {
 	ret := _m.Called(id)
@@ -3577,6 +3727,64 @@ func (_c *MockStorage_ListImageRegistry_Call) Return(_a0 []v1.ImageRegistry, _a1
 }
 
 func (_c *MockStorage_ListImageRegistry_Call) RunAndReturn(run func(storage.ListOption) ([]v1.ImageRegistry, error)) *MockStorage_ListImageRegistry_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ListJob provides a mock function with given fields: option
+func (_m *MockStorage) ListJob(option storage.ListOption) ([]v1.Job, error) {
+	ret := _m.Called(option)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListJob")
+	}
+
+	var r0 []v1.Job
+	var r1 error
+	if rf, ok := ret.Get(0).(func(storage.ListOption) ([]v1.Job, error)); ok {
+		return rf(option)
+	}
+	if rf, ok := ret.Get(0).(func(storage.ListOption) []v1.Job); ok {
+		r0 = rf(option)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]v1.Job)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(storage.ListOption) error); ok {
+		r1 = rf(option)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockStorage_ListJob_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListJob'
+type MockStorage_ListJob_Call struct {
+	*mock.Call
+}
+
+// ListJob is a helper method to define mock.On call
+//   - option storage.ListOption
+func (_e *MockStorage_Expecter) ListJob(option interface{}) *MockStorage_ListJob_Call {
+	return &MockStorage_ListJob_Call{Call: _e.mock.On("ListJob", option)}
+}
+
+func (_c *MockStorage_ListJob_Call) Run(run func(option storage.ListOption)) *MockStorage_ListJob_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(storage.ListOption))
+	})
+	return _c
+}
+
+func (_c *MockStorage_ListJob_Call) Return(_a0 []v1.Job, _a1 error) *MockStorage_ListJob_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockStorage_ListJob_Call) RunAndReturn(run func(storage.ListOption) ([]v1.Job, error)) *MockStorage_ListJob_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -4961,6 +5169,53 @@ func (_c *MockStorage_UpdateImageRegistry_Call) Return(_a0 error) *MockStorage_U
 }
 
 func (_c *MockStorage_UpdateImageRegistry_Call) RunAndReturn(run func(string, *v1.ImageRegistry) error) *MockStorage_UpdateImageRegistry_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// UpdateJob provides a mock function with given fields: id, data
+func (_m *MockStorage) UpdateJob(id string, data *v1.Job) error {
+	ret := _m.Called(id, data)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateJob")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(string, *v1.Job) error); ok {
+		r0 = rf(id, data)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockStorage_UpdateJob_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateJob'
+type MockStorage_UpdateJob_Call struct {
+	*mock.Call
+}
+
+// UpdateJob is a helper method to define mock.On call
+//   - id string
+//   - data *v1.Job
+func (_e *MockStorage_Expecter) UpdateJob(id interface{}, data interface{}) *MockStorage_UpdateJob_Call {
+	return &MockStorage_UpdateJob_Call{Call: _e.mock.On("UpdateJob", id, data)}
+}
+
+func (_c *MockStorage_UpdateJob_Call) Run(run func(id string, data *v1.Job)) *MockStorage_UpdateJob_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(*v1.Job))
+	})
+	return _c
+}
+
+func (_c *MockStorage_UpdateJob_Call) Return(_a0 error) *MockStorage_UpdateJob_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockStorage_UpdateJob_Call) RunAndReturn(run func(string, *v1.Job) error) *MockStorage_UpdateJob_Call {
 	_c.Call.Return(run)
 	return _c
 }
