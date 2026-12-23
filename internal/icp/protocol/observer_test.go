@@ -57,7 +57,7 @@ func TestMalformedStreamData(t *testing.T) {
 }
 
 func TestResponsesHostedToolStream(t *testing.T) {
-	for _, name := range []string{"response.output_item.added", "response.output_item.done"} {
+	for _, name := range []string{responseItemAdded, responseItemDone} {
 		f := Frame{Name: name, HasData: true, Data: []byte(`{"item":{"type":"web_search_call"}}`)}
 		c := wireCodec(OpenAIResponses)
 		emit := func(Event) error { t.Fatal("unexpected IR event for hosted tool"); return nil }
