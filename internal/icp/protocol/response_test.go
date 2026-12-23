@@ -56,7 +56,7 @@ func TestResponseConversions(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got.FinishReason != "tool_calls" || got.ID != "req" || got.Model != "virtual" || got.Usage == nil || got.Usage.Prompt != 9 || got.Usage.Completion != 8 || got.Usage.Total != 17 {
+				if got.FinishReason != "tool_calls" || got.ID != "req" || got.Model != "virtual" || got.Usage == nil || got.Usage.Prompt == nil || *got.Usage.Prompt != 9 || got.Usage.Completion == nil || *got.Usage.Completion != 8 || got.Usage.Total != 17 {
 					t.Fatalf("response metadata lost: %+v %s", got, wire)
 				}
 				var text, think string
@@ -86,7 +86,8 @@ func TestResponseConversions(t *testing.T) {
 		{"", "{}"}, {`{"x":`, `{"raw":"{\"x\":"}`}, {`[1]`, `{"raw":"[1]"}`},
 	} {
 		block := Block{Kind: blockCall, Data: json.RawMessage(tc.args)}
-		r := Response{Blocks: []Block{block}, FinishReason: finishLength, Usage: &Usage{Completion: 7, Total: 7}}
+		completion := int64(7)
+		r := Response{Blocks: []Block{block}, FinishReason: finishLength, Usage: &Usage{Completion: &completion, Total: 7}}
 		wire, err := wireCodec(AnthropicMessages).EncodeResponse(r, EncodeOpts{})
 		if err != nil {
 			t.Fatal(err)
@@ -140,9 +141,10 @@ func TestInclusiveUsageDetails(t *testing.T) {
 }
 
 func TestAnthropicUsageMergesCostAndMeasures(t *testing.T) {
+	priorPrompt, priorCompletion := int64(4), int64(2)
 	priorCost := 1.25
 	prior := &Usage{
-		Prompt: 4, Completion: 2, Total: 6, Cost: &priorCost,
+		Prompt: &priorPrompt, Completion: &priorCompletion, Total: 6, Cost: &priorCost,
 		Measures: make([]Measure, 1, 2),
 	}
 	prior.Measures[0] = Measure{Metric: "prior", Unit: "requests", Value: 1}
@@ -162,6 +164,61 @@ func TestAnthropicUsageMergesCostAndMeasures(t *testing.T) {
 	got.Measures[0].Metric = "changed"
 	if prior.Measures[0].Metric != "prior" {
 		t.Fatal("usage merge aliases prior measures")
+	}
+}
+
+func TestUsageJSONRoundTripAndPresence(t *testing.T) {
+	rerank, _, err := decodeUsage(OpenAIChat, []byte(`{"total_tokens":12}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rerank.Prompt != nil || rerank.Completion != nil || rerank.Total != 12 {
+		t.Fatalf("total-only usage invented split: %+v", rerank)
+	}
+	raw, err := json.Marshal(rerank)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != `{"total_tokens":12}` {
+		t.Fatalf("total-only json = %s", raw)
+	}
+	var roundTripped Usage
+	if err := json.Unmarshal(raw, &roundTripped); err != nil || !reflect.DeepEqual(&roundTripped, rerank) {
+		t.Fatalf("total-only round-trip = %+v, err = %v", roundTripped, err)
+	}
+
+	zero, _, err := decodeUsage(OpenAIChat, []byte(`{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if zero.Prompt == nil || *zero.Prompt != 0 || zero.Completion == nil || *zero.Completion != 0 {
+		t.Fatalf("explicit zero lost presence: %+v", zero)
+	}
+	zeroRaw, err := json.Marshal(zero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(zeroRaw) != `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}` {
+		t.Fatalf("explicit zero json = %s", zeroRaw)
+	}
+
+	prompt, completion, cacheRead := int64(10), int64(5), int64(3)
+	cost := 0.25
+	full := Usage{
+		Measures:   []Measure{{Metric: "audio_duration", Unit: "seconds", Value: 1.5}},
+		Prompt:     &prompt,
+		Completion: &completion,
+		Total:      15,
+		CacheRead:  &cacheRead,
+		Cost:       &cost,
+	}
+	fullRaw, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Usage
+	if err := json.Unmarshal(fullRaw, &got); err != nil || !reflect.DeepEqual(got, full) {
+		t.Fatalf("full round-trip = %+v, want %+v, err = %v", got, full, err)
 	}
 }
 
