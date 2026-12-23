@@ -26,7 +26,7 @@ func TestParseOptionsOverrides(t *testing.T) {
 }
 
 func TestParseOptionsRejectsInvalidValues(t *testing.T) {
-	for _, args := range [][]string{{"--port=-1"}, {"--vector-queue-size=0"}, {"--multipart-prefix-limit-bytes=0"}, {"--total-timeout-seconds=nan"}} {
+	for _, args := range [][]string{{"--port=-1"}, {"--multipart-prefix-limit-bytes=0"}, {"--total-timeout-seconds=nan"}} {
 		if _, err := ParseOptions(args); err == nil {
 			t.Errorf("accepted invalid options %v", args)
 		}

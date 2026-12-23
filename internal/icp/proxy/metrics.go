@@ -13,6 +13,7 @@ func (s *Server) metrics(w io.Writer) {
 			v.Dropped.Load(), v.Failed.Load(),
 		)
 	}
+
 	for _, writer := range s.MetricsWriters {
 		if writer != nil {
 			writer(w)
