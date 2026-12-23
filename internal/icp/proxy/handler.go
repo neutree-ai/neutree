@@ -138,7 +138,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out, done := workingRequest(w, r, s.Options.Total)
 	defer done()
 
-	x := exchange{RequestContext: RequestContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()}, started: time.Now(), downstream: r.Context()}
+	x := exchange{
+		CompleteContext: CompleteContext{
+			RequestContext: RequestContext{
+				IngressContext: IngressContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()},
+			},
+		},
+		started: time.Now(), downstream: r.Context(),
+	}
 	w.Header().Set("X-Request-Id", x.ID)
 
 	cleanHop(out.Header)
@@ -176,7 +183,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	for _, h := range x.hooks {
 		if hook, ok := h.(IngressHook); ok {
-			if err := hook.OnIngress(&x.RequestContext); err != nil {
+			if err := hook.OnIngress(&x.IngressContext); err != nil {
 				x.fail(w, err)
 				return
 			}

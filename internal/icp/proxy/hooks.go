@@ -10,32 +10,40 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
-// RequestContext carries shared state across a single gateway request lifecycle.
-// Fields populate progressively by stage; plugins should only read fields at or
-// after the stage that populates them.
-type RequestContext struct {
-	// Stage 1 — Ingress (populated before Plugin init and OnIngress):
-	Request *http.Request
-	Config  *state.ConfigSnapshot
-	ID      string
-	Wire    protocol.ID
-
-	// Stage 2 — Request (populated after JSON/multipart inspection, before OnRequest):
-	Model    string
-	Envelope protocol.Envelope
-
-	// Stage 3 — Upstream / Complete (populated during attempt/response, finalized before OnComplete):
-	Consumer, Upstream, UpstreamModel      string
-	ResponseModel, MessageID, FinishReason string
-	Usage                                  *protocol.Usage
-	Status                                 int
-	Err                                    error
+// IngressContext carries Stage 1 ingress state populated before Plugin init and OnIngress.
+type IngressContext struct {
+	Request  *http.Request
+	Config   *state.ConfigSnapshot
+	ID       string
+	Wire     protocol.ID
+	Consumer string
 
 	cleanup []func()
 }
 
 // Defer schedules request-scoped cleanup in LIFO order before CompleteHook observers run.
-func (rc *RequestContext) Defer(fn func()) { rc.cleanup = append(rc.cleanup, fn) }
+func (ic *IngressContext) Defer(fn func()) { ic.cleanup = append(ic.cleanup, fn) }
+
+// RequestContext extends IngressContext with Stage 2 inspected request state before OnRequest.
+// Model is set for managed JSON and multipart requests; Envelope is set only for managed
+// JSON (Envelope.Fields is nil for multipart and passthrough).
+type RequestContext struct {
+	IngressContext
+	Model    string
+	Envelope protocol.Envelope
+}
+
+// CompleteContext extends RequestContext with Stage 3 final outcome metadata before OnComplete.
+// Upstream metadata and Usage remain empty if the request is rejected before receiving an
+// upstream response.
+type CompleteContext struct {
+	RequestContext
+	Upstream, UpstreamModel                string
+	ResponseModel, MessageID, FinishReason string
+	Usage                                  *protocol.Usage
+	Status                                 int
+	Err                                    error
+}
 
 type Attempt struct {
 	Request          *RequestContext
@@ -55,36 +63,37 @@ type AttemptTarget struct{ URL string }
 // Request & plugin lifecycle (FIFO registration order unless noted):
 //
 //	Request (once per client request)
-//	├── Plugin(rc)                 instantiate hooks (Stage 1 fields ready)
-//	├── OnIngress(rc)              before body read (auth, admission, rate limit)
-//	├── [inspect body]             extract Model / Envelope (Stage 2 fields ready)
-//	├── OnRequest(rc)              after body inspection (model ACL, quota, rewrite)
+//	├── Plugin(ic)                   instantiate hooks (IngressContext ready)
+//	├── OnIngress(ic)                before body read (auth, admission, rate limit)
+//	├── [inspect body]               managed JSON -> Model+Envelope; multipart -> Model; passthrough -> skipped
+//	├── OnRequest(rc)                runs after inspection (when applicable); Stage 2 fields may be empty
 //	├── Attempt #1..N (repeatable while uncommitted and CanRetry is true)
-//	│   ├── OnAttemptStart(a)      before upstream round-trip (select target/wire/retry)
+//	│   ├── OnAttemptStart(a)        before upstream round-trip (select target/wire/retry)
 //	│   ├── [upstream round-trip]
-//	│   ├── ResponseHook           (non-streaming managed JSON) inspect/mutate AI body before commit
-//	│   ├── StreamHook             (streaming managed SSE) inspect/mutate events; commits on first emit
-//	│   ├── OnAttemptResponse(a,r) commit gate right before writing HTTP status/headers to client
+//	│   ├── ResponseHook(rc, resp)   (non-streaming managed JSON) inspect/mutate AI body before commit
+//	│   ├── StreamHook(rc, ...)      (streaming managed SSE) inspect/mutate events; commits on first emit
+//	│   ├── OnAttemptResponse(a, r)  commit gate right before writing HTTP status/headers to client
 //	│   ├── [write body to client]
-//	│   └── OnAttemptDone(a)       LIFO unwind for hooks whose OnAttemptStart succeeded
-//	├── rc.Defer(...)              LIFO request-scoped resource cleanup (runs before OnComplete)
-//	└── OnComplete(rc)             unconditional FIFO outcome observer (Stage 3 fields ready)
-type Plugin func(*RequestContext) any
+//	│   └── OnAttemptDone(a)         LIFO unwind for hooks whose OnAttemptStart succeeded
+//	├── ic.Defer(...)                LIFO request-scoped resource cleanup (runs before OnComplete)
+//	└── OnComplete(cc)               unconditional FIFO outcome observer (upstream metadata empty on early reject)
+type Plugin func(*IngressContext) any
 
 // IngressHook runs before reading the request body (Stage 1 fields ready).
 type IngressHook interface {
-	OnIngress(*RequestContext) error
+	OnIngress(*IngressContext) error
 }
 
-// RequestHook runs after Model and Envelope are extracted (Stage 2 fields ready).
+// RequestHook runs after request inspection when applicable. For passthrough
+// requests Model is empty; for multipart and passthrough Envelope.Fields is nil.
 type RequestHook interface {
 	OnRequest(*RequestContext) error
 }
 
 // CompleteHook observes the final outcome unconditionally (FIFO), even when an
-// earlier stage rejected the request. Use rc.Defer (LIFO) for resource cleanup.
+// earlier stage rejected the request. Use ic.Defer (LIFO) for resource cleanup.
 type CompleteHook interface {
-	OnComplete(*RequestContext)
+	OnComplete(*CompleteContext)
 }
 
 // AttemptHook wraps each upstream attempt. OnAttemptResponse is the commit gate
@@ -98,18 +107,18 @@ type AttemptHook interface {
 // ResponseHook inspects or mutates a decoded non-streaming managed AI response
 // inside an attempt, before OnAttemptResponse commits HTTP headers.
 type ResponseHook interface {
-	OnCanonicalResponse(*protocol.Response) error
+	OnCanonicalResponse(*RequestContext, *protocol.Response) error
 }
 
 // StreamHook emits synchronously in wire order. Flush a block's pending deltas
 // before forwarding its close. OnStreamEnd flushes only on normal completion.
 type StreamHook interface {
-	OnStreamEvent(*protocol.Event, func(protocol.Event) error) error
-	OnStreamEnd(func(protocol.Event) error) error
+	OnStreamEvent(*RequestContext, *protocol.Event, func(protocol.Event) error) error
+	OnStreamEnd(*RequestContext, func(protocol.Event) error) error
 }
 
 type exchange struct {
-	RequestContext
+	CompleteContext
 	downstream                   context.Context
 	streamHooks                  []StreamHook
 	responseHooks                []ResponseHook
@@ -187,7 +196,7 @@ func (x *exchange) initHooks(plugins []Plugin) error {
 			continue
 		}
 
-		h := newHook(&x.RequestContext)
+		h := newHook(&x.IngressContext)
 		switch h.(type) {
 		case nil:
 		case IngressHook, RequestHook, AttemptHook, StreamHook, ResponseHook, CompleteHook:
@@ -235,7 +244,7 @@ func (x *exchange) complete(sink UsageSink) {
 
 	for _, h := range x.hooks {
 		if hook, ok := h.(CompleteHook); ok {
-			hook.OnComplete(&x.RequestContext)
+			hook.OnComplete(&x.CompleteContext)
 		}
 	}
 

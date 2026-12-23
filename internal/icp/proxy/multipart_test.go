@@ -112,7 +112,7 @@ func TestMultipartPrefixGuards(t *testing.T) {
 	require.NoError(t, m.WriteField("model", "speech"))
 	require.NoError(t, m.Close())
 	entered, release := make(chan struct{}), make(chan struct{})
-	app.Plugins = []Plugin{func(*RequestContext) any {
+	app.Plugins = []Plugin{func(*IngressContext) any {
 		return uploadHook(func(rc *RequestContext) error {
 			if rc.Request.Header.Get("Hold") != "" {
 				close(entered)

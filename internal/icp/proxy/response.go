@@ -59,7 +59,7 @@ func (x *exchange) jsonResponse(body io.Reader, decode, encode protocol.Codec) (
 	}
 
 	for _, hook := range x.responseHooks {
-		if err := hook.OnCanonicalResponse(&r); err != nil {
+		if err := hook.OnCanonicalResponse(&x.RequestContext, &r); err != nil {
 			return nil, err
 		}
 	}
@@ -75,17 +75,17 @@ func (x *exchange) jsonResponse(body io.Reader, decode, encode protocol.Codec) (
 
 type streamChain []StreamHook
 
-func (chain streamChain) push(ev protocol.Event, sink func(protocol.Event) error) error {
+func (chain streamChain) push(rc *RequestContext, ev protocol.Event, sink func(protocol.Event) error) error {
 	if len(chain) == 0 {
 		return sink(ev)
 	}
 
-	return chain[0].OnStreamEvent(&ev, func(next protocol.Event) error { return chain[1:].push(next, sink) })
+	return chain[0].OnStreamEvent(rc, &ev, func(next protocol.Event) error { return chain[1:].push(rc, next, sink) })
 }
 
-func (chain streamChain) finish(sink func(protocol.Event) error) error {
+func (chain streamChain) finish(rc *RequestContext, sink func(protocol.Event) error) error {
 	for i, h := range chain {
-		if err := h.OnStreamEnd(func(ev protocol.Event) error { return chain[i+1:].push(ev, sink) }); err != nil {
+		if err := h.OnStreamEnd(rc, func(ev protocol.Event) error { return chain[i+1:].push(rc, ev, sink) }); err != nil {
 			return err
 		}
 	}
@@ -151,13 +151,13 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 
 		switch ev.Kind {
 		case streamEnd:
-			if err := chain.finish(sink); err != nil {
+			if err := chain.finish(&x.RequestContext, sink); err != nil {
 				return err
 			}
 		case errorType:
 			x.FinishReason = errorType
 		default:
-			return chain.push(ev, sink)
+			return chain.push(&x.RequestContext, ev, sink)
 		}
 
 		if err := sink(ev); err != nil {
