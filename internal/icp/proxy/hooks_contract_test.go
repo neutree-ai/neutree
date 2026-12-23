@@ -132,7 +132,7 @@ func TestOptionBinderAndMetricsWriter(t *testing.T) {
 	if _, err := ParseOptions([]string{"--contract-test-flag"}, b); err != nil || !b.bound || !b.validated {
 		t.Fatalf("binder: err=%v bound=%v validated=%v", err, b.bound, b.validated)
 	}
-	s := appFor(t, Front, "http://kong:8000")
+	s := appFor(t, "http://kong:8000")
 	s.MetricsWriters = []func(io.Writer){func(w io.Writer) { _, _ = io.WriteString(w, "contract_metric 1\n") }}
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))

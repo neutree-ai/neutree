@@ -499,6 +499,35 @@ func TestCostUsage_Rows(t *testing.T) {
 				t.Fatalf("dimension %v: %d lines, want several", dim, len(all))
 			}
 
+			// Daily detail lists newest day first: usage_date descends and,
+			// within the same day, the remaining key columns ascend under the
+			// database collation used by api.get_cost_usage.
+			if all[0][0] <= all[len(all)-1][0] {
+				t.Fatalf("dimension %v: first date %q, last date %q; want newest day strictly before oldest", dim, all[0][0], all[len(all)-1][0])
+			}
+
+			for i := 1; i < len(all); i++ {
+				prev, cur := all[i-1], all[i]
+				if prev[0] < cur[0] {
+					t.Fatalf("dimension %v: %q before %q, want usage_date DESC", dim, prev[0], cur[0])
+				}
+
+				if prev[0] == cur[0] {
+					var asc bool
+					if err := f.db.QueryRow(
+						`SELECT ($1::text, $2::text, $3::text, $4::text, $5::text) < ($6::text, $7::text, $8::text, $9::text, $10::text)`,
+						prev[1], prev[2], prev[3], prev[4], prev[5],
+						cur[1], cur[2], cur[3], cur[4], cur[5],
+					).Scan(&asc); err != nil {
+						t.Fatalf("comparing intra-day keys: %v", err)
+					}
+
+					if !asc {
+						t.Fatalf("dimension %v: %s keys %v then %v, want intra-day keys ascending", dim, prev[0], prev[1:6], cur[1:6])
+					}
+				}
+			}
+
 			for _, size := range []int{1, 2, 5} {
 				var got [][]string
 

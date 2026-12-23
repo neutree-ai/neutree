@@ -3,6 +3,7 @@ package dbtest
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -1160,4 +1161,85 @@ func TestUsageByDimension_Unassigned(t *testing.T) {
 			t.Errorf("got %v, want nothing", got)
 		}
 	})
+}
+
+// get_readable_usage_org_units lists the OrgUnits the caller may open as a
+// usage scope: every OrgUnit for a global workspace:usage-read, the bound
+// subtree for org_unit:usage-read, none otherwise. The org_units table stays
+// hidden from a usage reader without org_unit:read.
+func TestReadableUsageOrgUnits(t *testing.T) {
+	db := GetTestDB(t)
+	o := setupOrgTree(t, db)
+
+	usageReader := rawUser(t, db, "ru-usage-reader")
+	bindGlobal(t, db, usageReader, customRole(t, db, "workspace:usage-read"))
+
+	var admin string
+	if err := db.QueryRow(`SELECT (spec).user_id FROM api.role_assignments WHERE (metadata).name = 'admin-global-role-assignment'`).Scan(&admin); err != nil {
+		t.Fatalf("reading the admin user failed: %v", err)
+	}
+
+	// Only this tree's OrgUnits: other tests share the database.
+	treeIDs := map[int]string{}
+	for short, id := range o.units {
+		treeIDs[id] = short
+	}
+
+	readable := func(who string, prelude func(tx *sql.Tx), query string) string {
+		t.Helper()
+
+		got := []string{}
+		if err := asUser(t, db, who, prelude, func(tx *sql.Tx) error {
+			rows, err := tx.Query(query)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+
+			for rows.Next() {
+				var id int
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				if short, ok := treeIDs[id]; ok {
+					got = append(got, short)
+				}
+			}
+
+			return rows.Err()
+		}); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+
+		sort.Strings(got)
+
+		return strings.Join(got, ",")
+	}
+
+	const rpc = `SELECT id FROM api.get_readable_usage_org_units()`
+
+	for _, c := range []struct {
+		name, who, want string
+	}{
+		{"global workspace:usage-read", usageReader, "a,a1,b,root,x"},
+		{"admin", admin, "a,a1,b,root,x"},
+		// An Inactive OrgUnit (x) grants nothing through a scoped binding.
+		{"org_unit:usage-read on a", o.users["dadmin"], "a,a1"},
+		{"neither", o.users["nobody"], ""},
+	} {
+		if got := readable(c.who, nil, rpc); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+
+	softDeleteB := func(tx *sql.Tx) {
+		mustTxExec(t, tx, `UPDATE api.org_units SET metadata.deletion_timestamp = now() WHERE id = $1`, o.units["b"])
+	}
+	if got := readable(usageReader, softDeleteB, rpc); got != "a,a1,root,x" {
+		t.Errorf("soft-deleted b: %q, want it left out", got)
+	}
+
+	if got := readable(usageReader, nil, `SELECT id FROM api.org_units`); got != "" {
+		t.Errorf("org_units table as a usage reader: %q, want none", got)
+	}
 }

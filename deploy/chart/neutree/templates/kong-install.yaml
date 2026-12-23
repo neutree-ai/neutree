@@ -327,6 +327,7 @@ spec:
         checksum/neutree-ai-statistics-plugin: {{ (.Files.Glob "gateway/kong/plugins/neutree-ai-statistics/*").AsConfig | sha256sum | quote }}
         checksum/neutree-ai-access-plugin: {{ (.Files.Glob "gateway/kong/plugins/neutree-ai-access/*").AsConfig | sha256sum | quote }}
         checksum/neutree-ai-quota-plugin: {{ (.Files.Glob "gateway/kong/plugins/neutree-ai-quota/*").AsConfig | sha256sum | quote }}
+        checksum/kong-cluster-events: {{ (.Files.Glob "gateway/kong/cluster_events/strategies/*.lua").AsConfig | sha256sum | quote }}
     spec:
       {{- with .Values.global.imagePullSecrets }}
       imagePullSecrets:
@@ -493,6 +494,8 @@ spec:
             mountPath: /neutree-kong-plugin/kong/plugins/neutree-ai-access
           - name: neutree-ai-quota
             mountPath: /neutree-kong-plugin/kong/plugins/neutree-ai-quota
+          - name: kong-cluster-events
+            mountPath: /neutree-kong-plugin/kong/cluster_events/strategies
         resources:
           {}
       containers:
@@ -650,6 +653,8 @@ spec:
             mountPath: /neutree-kong-plugin/kong/plugins/neutree-ai-access
           - name: neutree-ai-quota
             mountPath: /neutree-kong-plugin/kong/plugins/neutree-ai-quota
+          - name: kong-cluster-events
+            mountPath: /neutree-kong-plugin/kong/cluster_events/strategies
         # TCP, not /status: /status (and /status/ready, /metrics) connect to
         # PostgreSQL and hang while the primary's node is unreachable, which
         # took every Kong out of the Service and then restarted it, although
@@ -719,6 +724,10 @@ spec:
         - name: neutree-ai-quota
           configMap:
             name: neutree-ai-quota
+        # Overrides Kong's own module of the same name (LUA_PATH comes first).
+        - name: kong-cluster-events
+          configMap:
+            name: {{ include "neutree.fullname" . }}-kong-cluster-events
 ---
 apiVersion: batch/v1
 kind: Job

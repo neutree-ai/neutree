@@ -415,6 +415,10 @@ func TestValidateExternalEndpointRef(t *testing.T) {
 	live := v1.Endpoint{Metadata: &v1.Metadata{Name: "qwen", Workspace: "team-a"}}
 	deleted := v1.Endpoint{Metadata: &v1.Metadata{Name: "qwen", Workspace: "team-a", DeletionTimestamp: "2026-01-01T00:00:00Z"}}
 	owner := v1.ExternalEndpoint{ID: 7, Metadata: &v1.Metadata{Name: "ee", Workspace: "team-a"}}
+	storedRef := "qwen"
+	holder := owner
+	holder.Spec = &v1.ExternalEndpointSpec{Upstreams: []v1.ExternalEndpointUpstreamEntry{{EndpointRef: &storedRef}}}
+	other := v1.ExternalEndpoint{ID: 8, Metadata: &v1.Metadata{Name: "ee-2", Workspace: "team-a"}}
 
 	createBody := `{"metadata":{"name":"ee","workspace":"team-a"},"spec":{"upstreams":[{"endpoint_ref":"qwen","model_mapping":{}}]}}`
 	patchBody := `{"spec":{"upstreams":[{"endpoint_ref":"qwen"}]}}`
@@ -498,6 +502,43 @@ func TestValidateExternalEndpointRef(t *testing.T) {
 			wantStatus: http.StatusBadRequest, wantCode: externalEndpointInvalidPayloadCode,
 		},
 		{
+			name: "patch keeps a stored ref whose endpoint was deleted", method: http.MethodPatch, query: "id=eq.7", body: patchBody,
+			stub: callerPostgrest{owners: []v1.ExternalEndpoint{holder}}, wantLookups: 1,
+		},
+		{
+			name: "patch naming the workspace keeps a stored ref", method: http.MethodPatch, query: "id=eq.7",
+			body: `{"metadata":{"name":"ee","workspace":"team-a"},"spec":{"upstreams":[{"endpoint_ref":"qwen"}]}}`,
+			stub: callerPostgrest{owners: []v1.ExternalEndpoint{holder}}, wantLookups: 1,
+		},
+		{
+			name: "patch checks a ref the row does not store yet", method: http.MethodPatch, query: "id=eq.7",
+			body:        `{"spec":{"upstreams":[{"endpoint_ref":"qwen"},{"endpoint_ref":"llama"}]}}`,
+			stub:        callerPostgrest{owners: []v1.ExternalEndpoint{holder}},
+			wantLookups: 2,
+			wantStatus:  http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
+			wantHint: []string{"spec.upstreams[1].endpoint_ref", "team-a/llama"},
+		},
+		{
+			name: "patch moving the row to another workspace checks its stored refs there", method: http.MethodPatch, query: "id=eq.7",
+			body:        `{"metadata":{"name":"ee","workspace":"team-b"},"spec":{"upstreams":[{"endpoint_ref":"qwen"}]}}`,
+			stub:        callerPostgrest{owners: []v1.ExternalEndpoint{holder}},
+			wantLookups: 2,
+			wantStatus:  http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
+			wantHint: []string{"team-b/qwen"},
+		},
+		{
+			name: "patch checks a ref only some of its rows store", method: http.MethodPatch, query: "id=in.(7,8)", body: patchBody,
+			stub:        callerPostgrest{owners: []v1.ExternalEndpoint{holder, other}},
+			wantLookups: 2,
+			wantStatus:  http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
+		},
+		{
+			name: "patch naming the workspace without a row filter checks every ref", method: http.MethodPatch,
+			body:        `{"metadata":{"name":"ee","workspace":"team-a"},"spec":{"upstreams":[{"endpoint_ref":"qwen"}]}}`,
+			wantLookups: 1,
+			wantStatus:  http.StatusBadRequest, wantCode: externalEndpointRefNotFoundCode,
+		},
+		{
 			name: "patch with only url upstreams does no lookup", method: http.MethodPatch, query: "id=eq.7",
 			body: `{"spec":{"upstreams":[{"upstream":{"url":"https://api.example.com/v1"}}]}}`,
 		},
@@ -550,7 +591,7 @@ func TestValidateExternalEndpointRefLookupQueries(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "/external_endpoints", owners.Path)
 	assert.Equal(t, "eq.7", owners.Query().Get("id"))
-	assert.Equal(t, "metadata", owners.Query().Get("select"))
+	assert.Equal(t, "metadata,spec", owners.Query().Get("select"))
 	assert.False(t, owners.Query().Has("limit"), "every matching target is needed")
 
 	endpoints, err := url.Parse("http://x" + stub.lookups[1])

@@ -44,9 +44,7 @@ func (EndpointRouteTranslator) Translate(_ context.Context, ch ResourceChange) (
 
 	ep := input.endpoint
 	key := getEndpointRoutePath(ep)
-	scheduler, _ := ep.Spec.DeploymentOptions["scheduler"].(map[string]any)
-	logic, _ := scheduler["type"].(string)
-	route := state.Route{RoutingLogic: logic, SupportedProtocols: input.protocols}
+	route := state.Route{SupportedProtocols: input.protocols}
 
 	return []event.Event{state.RouteUpsertEvent(key, route)}, nil
 }

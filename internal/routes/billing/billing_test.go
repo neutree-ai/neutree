@@ -120,8 +120,14 @@ func lineKey(m map[string]any) []string {
 	return []string{m["date"].(string), m["workspace"].(string), m["endpoint_type"].(string), m["endpoint_name"].(string), m["model"].(string), k}
 }
 
+// less orders lines the way the RPC does: usage_date DESC, then the other
+// columns ASC (workspace, endpoint_type, endpoint_name, model, dim_key).
 func less(a, b []string) bool {
-	for i := range a {
+	if a[0] != b[0] {
+		return a[0] > b[0]
+	}
+
+	for i := 1; i < len(a); i++ {
 		if a[i] != b[i] {
 			return a[i] < b[i]
 		}

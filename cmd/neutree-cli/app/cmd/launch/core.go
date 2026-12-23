@@ -258,6 +258,11 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 		return errors.Wrap(err, "calculate Kong plugin checksums failed")
 	}
 
+	clusterEventsChecksum, err := kongPluginChecksum(filepath.Join(renderedCoreWorkDir, "gateway", "kong", "cluster_events", "strategies"))
+	if err != nil {
+		return errors.Wrap(err, "calculate Kong cluster_events checksum failed")
+	}
+
 	// parseTemplate
 	tempplateFiles := []string{
 		filepath.Join(renderedCoreWorkDir, "docker-compose.yml"),
@@ -321,6 +326,7 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 		"KongPluginStatisticsChecksum": pluginChecksums["neutree-ai-statistics"],
 		"KongPluginAccessChecksum":     pluginChecksums["neutree-ai-access"],
 		"KongPluginQuotaChecksum":      pluginChecksums["neutree-ai-quota"],
+		"KongClusterEventsChecksum":    clusterEventsChecksum,
 		"NodeIP":                       options.nodeIP,
 		"AdminPassword":                options.adminPassword,
 		"BuiltinPublicModelRegistries": builtinPublicModelRegistries,

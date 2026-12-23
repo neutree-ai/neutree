@@ -5,7 +5,7 @@
 ## Go Unit Tests
 
 - **Framework**: `testify` (`assert`, `mock`, `require`).
-- **Mock generation**: `mockery v2.53.3` — regenerate with `make mockgen` after any interface change or CI will fail.
+- **Mock generation**: `mockery v2.53.8` — regenerate with `make mockgen` after any interface change or CI will fail.
 - **Mock output**: `<package>/mocks/mock_<interface>.go`.
 - **Naming**: `<module>_test.go` in the same package as the source.
 - **Style**: prefer table-driven tests for all packages — one `cases` slice with subtests via `t.Run(tc.name, ...)`.

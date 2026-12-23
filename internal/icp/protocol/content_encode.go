@@ -13,18 +13,17 @@ func mediaPart(wire ID, b Block, role string) wireObject {
 	if b.Kind == blockImage {
 		switch wire {
 		case AnthropicMessages:
-			source := wireObject{"type": "url", "url": b.Text}
-
-			if rest, ok := strings.CutPrefix(b.Text, "data:"); ok {
-				media, data, _ := strings.Cut(rest, ";base64,")
-				source = wireObject{"type": "base64", "media_type": media, "data": data}
+			if b.Image.Data != "" {
+				return wireObject{"type": blockImage, "source": wireObject{
+					"type": "base64", "media_type": b.Image.MediaType, "data": b.Image.Data,
+				}}
 			}
 
-			return wireObject{"type": blockImage, "source": source}
+			return wireObject{"type": blockImage, "source": wireObject{"type": "url", "url": b.Image.URL}}
 		case OpenAIResponses:
-			return wireObject{"type": inputImage, "image_url": b.Text}
+			return wireObject{"type": inputImage, "image_url": b.Image.DataURL()}
 		default:
-			return wireObject{"type": "image_url", "image_url": wireObject{"url": b.Text}}
+			return wireObject{"type": "image_url", "image_url": wireObject{"url": b.Image.DataURL()}}
 		}
 	}
 
@@ -78,22 +77,24 @@ func toolOutput(wire ID, b Block) any {
 func anthropicHistoryBlock(b Block, history bool) (wireObject, error) {
 	switch b.Kind {
 	case blockThink:
-		if history && (b.Source != AnthropicMessages || b.Signature == "") {
+		signature, signed := b.Opaque.For(AnthropicMessages)
+		if history && !signed {
 			return nil, nil
 		}
 
 		o := wireObject{"type": blockThink, "thinking": b.Text}
-		if b.Source == AnthropicMessages && b.Signature != "" {
-			o["signature"] = b.Signature
+		if signed {
+			o["signature"] = signature
 		}
 
 		return o, nil
 	case blockRedacted:
-		if b.Source != AnthropicMessages || b.Signature == "" {
+		data, ok := b.Opaque.For(AnthropicMessages)
+		if !ok {
 			return nil, nil
 		}
 
-		return wireObject{"type": blockRedacted, "data": b.Signature}, nil
+		return wireObject{"type": blockRedacted, "data": data}, nil
 	case blockCall:
 		data := bytes.TrimSpace(b.Data)
 		var input any = b.Data
@@ -218,8 +219,8 @@ func renderResponseItems(m Message) []wireObject {
 			}
 
 			item = wireObject{"type": itemReason, "summary": summary}
-			if b.Source == OpenAIResponses && b.Signature != "" {
-				item["encrypted_content"] = b.Signature
+			if encrypted, ok := b.Opaque.For(OpenAIResponses); ok {
+				item["encrypted_content"] = encrypted
 			}
 		case blockRedacted:
 			continue

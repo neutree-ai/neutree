@@ -86,11 +86,11 @@ func TestRequestConversions(t *testing.T) {
 func TestSignedThinkingHistory(t *testing.T) {
 	req := Request{Messages: []Message{
 		{Role: "user", Blocks: []Block{{Kind: "text", Text: "first"}}},
-		{Role: "assistant", Blocks: []Block{{Kind: "thinking", Source: OpenAIResponses, Signature: "foreign"}}},
+		{Role: "assistant", Blocks: []Block{{Kind: "thinking", Opaque: Opaque{Wire: OpenAIResponses, Data: "foreign"}}}},
 		{Role: "user", Blocks: []Block{{Kind: "text", Text: "second"}}},
-		{Role: "assistant", Blocks: []Block{{Kind: "thinking", Source: AnthropicMessages, Text: "unsigned"},
-			{Kind: "thinking", Source: AnthropicMessages, Text: "trusted", Signature: "signature"},
-			{Kind: "redacted_thinking", Source: AnthropicMessages, Signature: "encrypted"}, {Kind: "text", Text: "answer"}}},
+		{Role: "assistant", Blocks: []Block{{Kind: "thinking", Opaque: Opaque{Wire: AnthropicMessages}, Text: "unsigned"},
+			{Kind: "thinking", Opaque: Opaque{Wire: AnthropicMessages, Data: "signature"}, Text: "trusted"},
+			{Kind: "redacted_thinking", Opaque: Opaque{Wire: AnthropicMessages, Data: "encrypted"}}, {Kind: "text", Text: "answer"}}},
 	}}
 	b, err := wireCodec(AnthropicMessages).EncodeRequest(req, EncodeOpts{})
 	if err != nil || bytes.Contains(b, []byte("foreign")) || bytes.Contains(b, []byte("unsigned")) || !bytes.Contains(b, []byte("trusted")) || !bytes.Contains(b, []byte("encrypted")) || !bytes.Contains(b, []byte("answer")) {
@@ -230,7 +230,7 @@ func TestImageSources(t *testing.T) {
 			t.Fatal(err)
 		}
 		req, err = wireCodec(AnthropicMessages).DecodeRequest(a)
-		if err != nil || req.Messages[0].Blocks[0].Text != url {
+		if err != nil || req.Messages[0].Blocks[0].Image.DataURL() != url {
 			t.Fatal(string(b), err)
 		}
 	}
@@ -290,7 +290,7 @@ func TestSamplingAcrossProtocols(t *testing.T) {
 func TestChatToolResultImageAfterParallelResults(t *testing.T) {
 	const picture = "data:image/png;base64,YWJj"
 	r := Request{Messages: []Message{
-		{Role: roleUser, Blocks: []Block{{Kind: blockResult, ID: "a", Content: []Block{{Kind: blockImage, Text: picture}}}}},
+		{Role: roleUser, Blocks: []Block{{Kind: blockResult, ID: "a", Content: []Block{{Kind: blockImage, Image: parseImageURL(picture)}}}}},
 		{Role: roleUser, Blocks: []Block{{Kind: blockResult, ID: "b", Content: []Block{{Kind: blockText, Text: "result"}}}}},
 	}}
 	raw, err := wireCodec(OpenAIChat).EncodeRequest(r, EncodeOpts{})

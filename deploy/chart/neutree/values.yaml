@@ -554,6 +554,8 @@ victoria-metrics-cluster:
     replicaCount: 1
   vminsert:
     replicaCount: 1
+    extraArgs:
+      maxLabelsPerTimeseries: 64
     service:
       type: LoadBalancer
     # Native VictoriaMetrics subchart Ingress for VMInsert.

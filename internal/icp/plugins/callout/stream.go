@@ -24,8 +24,8 @@ type streamEntry struct {
 
 // Logical payload bytes retained by a hook, including events held behind it.
 func (e *streamEntry) bytes() int {
-	b := &e.event.Block
-	return len(e.pending) + len(e.output) + len(b.Text) + len(b.Data) + len(b.Signature) + len(b.Name) + len(b.ID) + len(e.event.ID) + len(e.event.Model)
+	b := &e.event.Delta
+	return len(e.pending) + len(e.output) + len(b.Text) + len(b.Data) + len(b.Signature) + len(b.Name) + len(b.ID) + len(e.event.ID) + len(e.event.Model) + len(e.event.Err)
 }
 
 type streamBudget struct{ used, limit int }
@@ -145,7 +145,7 @@ func (s *streamCallout) overflow(emit func(protocol.Event) error) error {
 
 	s.disabled = true
 	for _, e := range s.queue {
-		if !e.ready && e.event.Block.Kind != blockToolUse {
+		if !e.ready && e.event.Delta.Kind != blockToolUse {
 			e.output += e.pending
 			e.pending = ""
 		}
@@ -164,7 +164,7 @@ func (s *streamCallout) OnStreamEvent(ev *protocol.Event, emit func(protocol.Eve
 		return emit(*ev)
 	}
 
-	block := ev.Kind == eventBlock && s.inspects(ev.Block.Kind)
+	block := ev.Kind == eventBlock && s.inspects(ev.Delta.Kind)
 	if !block && ev.Kind != eventBlockEnd && len(s.queue) == 0 {
 		return emit(*ev)
 	}
@@ -175,17 +175,17 @@ func (s *streamCallout) OnStreamEvent(ev *protocol.Event, emit func(protocol.Eve
 	b := s.blocks[ev.Index]
 	if block {
 		if b == nil {
-			b = &streamBlock{kind: ev.Block.Kind}
+			b = &streamBlock{kind: ev.Delta.Kind}
 			s.blocks[ev.Index] = b
 		}
 
-		if ev.Block.Name != "" {
-			s.charge(len(ev.Block.Name) - len(b.name))
-			b.name = ev.Block.Name
+		if ev.Delta.Name != "" {
+			s.charge(len(ev.Delta.Name) - len(b.name))
+			b.name = ev.Delta.Name
 		}
 
-		e.pending = ev.Block.Text
-		e.event.Block.Text = ""
+		e.pending = ev.Delta.Text
+		e.event.Delta.Text = ""
 
 		if b.kind != blockToolUse && e.pending == "" {
 			e.ready = true
@@ -229,8 +229,8 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 		}
 
 		ev := e.event
-		if ev.Kind == eventBlock && s.inspects(ev.Block.Kind) && ev.Block.Kind != blockToolUse {
-			ev.Block.Text = e.output
+		if ev.Kind == eventBlock && s.inspects(ev.Delta.Kind) && ev.Delta.Kind != blockToolUse {
+			ev.Delta.Text = e.output
 		}
 
 		if e.ready {
@@ -259,7 +259,7 @@ func (s *streamCallout) release(index int, b *streamBlock, final, timed bool) er
 	for _, e := range s.queue {
 		if !e.ready && e.event.Index == index {
 			if b.kind == blockToolUse {
-				buf.Write(e.event.Block.Data)
+				buf.Write(e.event.Delta.Data)
 			} else {
 				buf.WriteString(e.pending)
 			}
