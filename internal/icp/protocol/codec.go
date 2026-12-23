@@ -73,21 +73,14 @@ type Response struct {
 	Usage                   *Usage
 }
 
-type Measure struct {
-	Metric string  `json:"metric"`
-	Unit   string  `json:"unit"`
-	Value  float64 `json:"value"`
-}
-
 type Usage struct {
-	Measures   []Measure `json:"measures,omitempty"`
-	Prompt     *int64    `json:"prompt_tokens,omitempty"`
-	Completion *int64    `json:"completion_tokens,omitempty"`
-	Total      int64     `json:"total_tokens"`
-	CacheRead  *int64    `json:"cache_read_tokens,omitempty"`
-	CacheWrite *int64    `json:"cache_creation_tokens,omitempty"`
-	Reasoning  *int64    `json:"reasoning_tokens,omitempty"`
-	Cost       *float64  `json:"cost,omitempty"`
+	Prompt     *int64   `json:"prompt_tokens,omitempty"`
+	Completion *int64   `json:"completion_tokens,omitempty"`
+	Total      int64    `json:"total_tokens"`
+	CacheRead  *int64   `json:"cache_read_tokens,omitempty"`
+	CacheWrite *int64   `json:"cache_creation_tokens,omitempty"`
+	Reasoning  *int64   `json:"reasoning_tokens,omitempty"`
+	Cost       *float64 `json:"cost,omitempty"`
 }
 
 type EncodeOpts struct {

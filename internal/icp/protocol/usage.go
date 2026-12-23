@@ -59,10 +59,7 @@ func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, bool, erro
 		FlatRead          *int64       `json:"cache_read_tokens"`
 		FlatWrite         *int64       `json:"cache_creation_tokens"`
 		FlatReasoning     *int64       `json:"reasoning_tokens"`
-		Type              string
-		Seconds           *float64
-		ImageCount        *int64   `json:"image_count"`
-		Cost              *float64 `json:"cost"`
+		Cost              *float64     `json:"cost"`
 	}
 
 	if err := json.Unmarshal(raw, &v); err != nil {
@@ -70,21 +67,11 @@ func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, bool, erro
 	}
 
 	u := Usage{Cost: v.Cost}
-	if v.Type == "duration" && v.Seconds != nil {
-		u.Measures = append(u.Measures, Measure{"audio_duration", "seconds", *v.Seconds})
-	}
-
-	if v.ImageCount != nil {
-		u.Measures = append(u.Measures, Measure{"image_count", "images", float64(*v.ImageCount)})
-	}
 
 	switch wire {
 	case AnthropicMessages:
 		if prior != nil {
-			measures := u.Measures
 			u = *prior
-			u.Measures = append(append([]Measure(nil), prior.Measures...), measures...)
-
 			if v.Cost != nil {
 				u.Cost = v.Cost
 			}
