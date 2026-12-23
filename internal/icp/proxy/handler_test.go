@@ -158,13 +158,21 @@ func (h recorderHook) add(s string)                    { *h.order = append(*h.or
 func (h recorderHook) OnIngress(*IngressContext) error { return nil }
 func (h recorderHook) OnRequest(*RequestContext) error { return nil }
 func (h recorderHook) OnComplete(*CompleteContext)     { h.add("complete") }
-func (h recorderHook) OnAttemptStart(*Attempt) error   { h.add("start"); return nil }
+func (h recorderHook) OnAttemptStart(a *Attempt) error {
+	h.add("start")
+	a.Defer(func() {
+		if a.Err == nil {
+			h.add("done-nil-err")
+		} else {
+			h.add("done")
+		}
+	})
+	return nil
+}
 func (h recorderHook) OnAttemptResponse(*Attempt, *http.Response) error {
 	h.add("response")
 	return nil
 }
-
-func (h recorderHook) OnAttemptDone(*Attempt) { h.add("done") }
 
 type rejectingHook struct {
 	recorderHook

@@ -16,7 +16,6 @@ type planAttempt func(*Attempt) error
 
 func (f planAttempt) OnAttemptStart(a *Attempt) error                { return f(a) }
 func (planAttempt) OnAttemptResponse(*Attempt, *http.Response) error { return nil }
-func (planAttempt) OnAttemptDone(*Attempt)                           {}
 
 type requestCodec struct {
 	textCodec
