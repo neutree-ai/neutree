@@ -11,6 +11,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/gateway"
+	"github.com/neutree-ai/neutree/pkg/scheme"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -47,6 +48,22 @@ func NewBenchmarkController(option *BenchmarkControllerOption) (*BenchmarkContro
 	c.syncHandler = c.sync
 
 	return c, nil
+}
+
+// NewBenchmarkReader returns a reader that lists only the benchmarks with work
+// left.
+func NewBenchmarkReader(s storage.ObjectStorage, sch *scheme.Scheme) ObjectReader {
+	return newUnfinishedReader(s, sch, &v1.Benchmark{}, func(benchmark *v1.Benchmark) bool {
+		return benchmarkFinished(benchmark.Status)
+	})
+}
+
+// benchmarkFinished reports whether the phase is final and no job is left to
+// remove. Only a successful benchmark removes its job; a failed job stays for
+// its logs. The gateway identity is gone before a final phase is stored.
+func benchmarkFinished(status *v1.BenchmarkStatus) bool {
+	return status != nil && status.Phase.IsTerminal() &&
+		(status.Phase != v1.BenchmarkPhaseSUCCEEDED || status.JobID == 0)
 }
 
 func (c *BenchmarkController) Reconcile(obj interface{}) error {
