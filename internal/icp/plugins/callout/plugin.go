@@ -24,7 +24,6 @@ const (
 )
 
 type policyHook struct {
-	rc        *proxy.RequestContext
 	client    *Client
 	initErr   error
 	id, stage string
@@ -32,16 +31,16 @@ type policyHook struct {
 	metrics   *Metrics
 }
 
-func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, rc *proxy.RequestContext, m *Metrics) []any {
+func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, ic *proxy.IngressContext, m *Metrics) []any {
 	var plugins []any
 	var budget streamBudget
 	guard := newStreamSlotGuard(runtime)
 
-	for _, scope := range []string{"global", "workspace:" + rc.Workspace, "route:" + rc.RouteKey} {
+	for _, scope := range []string{"global", "workspace:" + ic.Workspace, "route:" + ic.RouteKey} {
 		chain := cfg.Policies[scope]
 		for _, stage := range state.PolicyStages() {
 			for _, item := range chain.Stage(stage) {
-				if (stage == state.StageResponse || stage == state.StageResponseStream) && (rc.Wire.Path() == "" || rc.Request.Method != http.MethodPost) {
+				if (stage == state.StageResponse || stage == state.StageResponseStream) && (ic.Wire.Path() == "" || ic.Request.Method != http.MethodPost) {
 					continue
 				}
 
@@ -49,7 +48,7 @@ func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, rc *proxy.RequestCont
 				// Keep a stage adapter on invalid deployment configuration so fail_mode is
 				// applied and audited at that stage. An absent client can never dial.
 				client, initErr := runtime.Client(id, item)
-				h := &policyHook{rc: rc, client: client, initErr: initErr, id: id, stage: stage, item: item, metrics: m}
+				h := &policyHook{client: client, initErr: initErr, id: id, stage: stage, item: item, metrics: m}
 				var hook any
 
 				switch stage {
@@ -70,23 +69,22 @@ func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, rc *proxy.RequestCont
 
 	return plugins
 }
-func (p *policyHook) policyAudit() proxy.Record {
-	rc := p.rc
-	if rc.AuditAI == nil {
-		rc.AuditAI = proxy.Record{}
+func (p *policyHook) policyAudit(ic *proxy.IngressContext) proxy.Record {
+	if ic.AuditAI == nil {
+		ic.AuditAI = proxy.Record{}
 	}
 
-	policy, _ := rc.AuditAI["policy"].(proxy.Record)
+	policy, _ := ic.AuditAI["policy"].(proxy.Record)
 	if policy == nil {
 		policy = proxy.Record{}
-		rc.AuditAI["policy"] = policy
+		ic.AuditAI["policy"] = policy
 	}
 
 	return policy
 }
 
-func (p *policyHook) audit(outcome, revision string, tags map[string]string) {
-	policy := p.policyAudit()
+func (p *policyHook) audit(ic *proxy.IngressContext, outcome, revision string, tags map[string]string) {
+	policy := p.policyAudit(ic)
 	key := p.id + "#" + p.stage
 
 	rec, _ := policy[key].(proxy.Record)
@@ -129,15 +127,15 @@ func (p *policyHook) audit(outcome, revision string, tags map[string]string) {
 		grouped[p.id] = merged
 	}
 }
-func (p *policyHook) failure() error {
+func (p *policyHook) failure(ic *proxy.IngressContext) error {
 	p.metrics.Errors.Add(1)
 
 	if p.item.FailMode == state.FailOpen {
-		p.audit(outcomeErrorOpen, "", nil)
+		p.audit(ic, outcomeErrorOpen, "", nil)
 		return nil
 	}
 
-	p.audit("error_close", "", nil)
+	p.audit(ic, "error_close", "", nil)
 
 	return policyFailure(503, "policy_service_unavailable", "policy service unavailable")
 }
@@ -147,20 +145,19 @@ func policyFailure(status int, code, message string) *proxy.HTTPError {
 
 type applyPolicy func(map[string]json.RawMessage) error
 
-func (p *policyHook) decide(data Request, apply applyPolicy) error {
-	rc := p.rc
-	rc.AuditRequired = true
-	data.APIVersion, data.Stage, data.RequestID, data.PolicyID = "v1", p.stage, rc.ID, p.id
+func (p *policyHook) decide(ic *proxy.IngressContext, data Request, stream bool, apply applyPolicy) error {
+	ic.AuditRequired = true
+	data.APIVersion, data.Stage, data.RequestID, data.PolicyID = "v1", p.stage, ic.ID, p.id
 	data.Timestamp, data.Principal = time.Now().UTC(), nil
 	data.Route = RouteInfo{
-		Key: rc.RouteKey, Workspace: rc.Workspace, EndpointType: rc.EndpointType,
-		EndpointName: rc.EndpointName, WireProtocol: rc.Wire, Stream: rc.Envelope.Stream,
+		Key: ic.RouteKey, Workspace: ic.Workspace, EndpointType: ic.EndpointType,
+		EndpointName: ic.EndpointName, WireProtocol: ic.Wire, Stream: stream,
 	}
 	headers := make(http.Header)
 
 	for _, k := range p.item.ForwardHeaders {
 		if HeaderAllowed(k, p.item.ForwardHeaders) {
-			if vs := rc.Request.Header.Values(k); len(vs) > 0 {
+			if vs := ic.Request.Header.Values(k); len(vs) > 0 {
 				headers[k] = vs
 			}
 		}
@@ -171,25 +168,25 @@ func (p *policyHook) decide(data Request, apply applyPolicy) error {
 	p.metrics.Requests.Add(1)
 
 	if p.initErr != nil {
-		return p.failure()
+		return p.failure(ic)
 	}
 	var tags map[string]string
 
-	res, err := p.client.Do(rc.Request.Context(), data, func(res Response) error {
+	res, err := p.client.Do(ic.Request.Context(), data, func(res Response) error {
 		var err error
-		tags, err = p.applyDecision(res, apply)
+		tags, err = p.applyDecision(ic, res, apply)
 
 		return err
 	})
 	if err != nil {
-		if cause := rc.Request.Context().Err(); cause != nil {
+		if cause := ic.Request.Context().Err(); cause != nil {
 			return cause
 		}
 
-		return p.failure()
+		return p.failure(ic)
 	}
 
-	p.audit(res.Decision, res.PolicyRevision, tags)
+	p.audit(ic, res.Decision, res.PolicyRevision, tags)
 
 	if res.Decision == DecisionDeny {
 		return policyFailure(res.Deny.HTTPStatus, res.Deny.Code, res.Deny.Message)
@@ -198,7 +195,7 @@ func (p *policyHook) decide(data Request, apply applyPolicy) error {
 	return nil
 }
 
-func (p *policyHook) applyDecision(res Response, apply applyPolicy) (map[string]string, error) {
+func (p *policyHook) applyDecision(ic *proxy.IngressContext, res Response, apply applyPolicy) (map[string]string, error) {
 	mut := res.Mutations
 	for k := range mut {
 		if !p.item.SupportsMutation(p.stage, k) || !slices.Contains(p.item.AllowMutations, k) ||
@@ -207,7 +204,7 @@ func (p *policyHook) applyDecision(res Response, apply applyPolicy) (map[string]
 		}
 	}
 
-	tags, err := p.auditTags(mut["audit_tags"])
+	tags, err := p.auditTags(ic, mut["audit_tags"])
 	if err != nil {
 		return nil, err
 	}
@@ -232,13 +229,13 @@ func (p *policyHook) applyDecision(res Response, apply applyPolicy) (map[string]
 	}
 
 	for k, v := range edits {
-		p.rc.Request.Header.Set(k, v)
+		ic.Request.Header.Set(k, v)
 	}
 
 	return tags, nil
 }
 
-func (p *policyHook) auditTags(raw json.RawMessage) (map[string]string, error) {
+func (p *policyHook) auditTags(ic *proxy.IngressContext, raw json.RawMessage) (map[string]string, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -261,7 +258,7 @@ func (p *policyHook) auditTags(raw json.RawMessage) (map[string]string, error) {
 	if len(tags) > 0 {
 		size := 0
 
-		policy, _ := p.rc.AuditAI["policy"].(proxy.Record)
+		policy, _ := ic.AuditAI["policy"].(proxy.Record)
 		grouped, _ := policy["audit_tags"].(map[string]map[string]string)
 		merged := maps.Clone(grouped[p.id])
 
@@ -301,13 +298,13 @@ func (p *policyHook) auditTags(raw json.RawMessage) (map[string]string, error) {
 
 type ingressCallout struct{ *policyHook }
 
-func (p ingressCallout) OnIngress(rc *proxy.RequestContext) error {
-	suffix := rc.PathSuffix
+func (p ingressCallout) OnIngress(ic *proxy.IngressContext) error {
+	suffix := ic.PathSuffix
 
-	return p.decide(Request{IngressPayload: &IngressPayload{
-		Method: rc.Request.Method, PathSuffix: suffix,
-		ContentType: rc.Request.Header.Get("Content-Type"), ContentLength: rc.Request.ContentLength,
-	}}, nil)
+	return p.decide(ic, Request{IngressPayload: &IngressPayload{
+		Method: ic.Request.Method, PathSuffix: suffix,
+		ContentType: ic.Request.Header.Get("Content-Type"), ContentLength: ic.Request.ContentLength,
+	}}, false, nil)
 }
 
 type requestCallout struct{ *policyHook }
@@ -330,7 +327,7 @@ func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
 		data.RequestPayload = &RequestPayload{Messages: view.messages, MediaParts: view.media, Truncated: view.truncated}
 	}
 
-	return p.decide(data, func(mut map[string]json.RawMessage) error {
+	return p.decide(&rc.IngressContext, data, rc.Envelope.Stream, func(mut map[string]json.RawMessage) error {
 		if mut["model"] == nil && mut["messages"] == nil && mut["system_prompt_prefix"] == nil {
 			return nil
 		}
@@ -383,7 +380,7 @@ type replacement struct {
 	Text *string `json:"text"`
 }
 
-func (p responseCallout) OnCanonicalResponse(r *protocol.Response) error {
+func (p responseCallout) OnCanonicalResponse(rc *proxy.RequestContext, r *protocol.Response) error {
 	blocks := []Block{}
 
 	for i, b := range r.Blocks {
@@ -401,11 +398,11 @@ func (p responseCallout) OnCanonicalResponse(r *protocol.Response) error {
 		}
 	}
 
-	data := Request{Model: p.rc.Model, ResponsePayload: &ResponsePayload{
+	data := Request{Model: rc.Model, ResponsePayload: &ResponsePayload{
 		ResponseModel: r.Model, FinishReason: r.FinishReason, Blocks: blocks,
 	}}
 
-	return p.decide(data, func(mut map[string]json.RawMessage) error {
+	return p.decide(&rc.IngressContext, data, rc.Envelope.Stream, func(mut map[string]json.RawMessage) error {
 		raw := mut[blockText]
 		if raw == nil {
 			return nil

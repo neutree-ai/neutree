@@ -202,7 +202,7 @@ func TestCalloutRewriteIsStableAcrossReplayAttempts(t *testing.T) {
 	primary, backup := backend(http.StatusServiceUnavailable), backend(http.StatusOK)
 	item := state.PolicyItem{ID: "rewrite", URL: policy.URL, Input: "conversation", AllowMutations: []string{"model", "messages"}}
 	app := calloutApp(t, primary.URL, policy, state.PolicyChain{Request: []state.PolicyItem{item}})
-	app.Plugins = append(app.Plugins, func(*proxy.RequestContext) any {
+	app.Plugins = append(app.Plugins, func(*proxy.IngressContext) any {
 		return attemptPlan(func(a *proxy.Attempt) error {
 			a.CanRetry = a.Number == 1
 			if a.Number == 2 {
@@ -285,7 +285,7 @@ func TestOutputTimeoutDoesNotReplay(t *testing.T) {
 	}))
 	defer kong.Close()
 	app := calloutApp(t, kong.URL, svc, state.PolicyChain{Response: []state.PolicyItem{{ID: "slow", URL: svc.URL, TimeoutMS: 40}}})
-	app.Plugins = append(app.Plugins, func(*proxy.RequestContext) any {
+	app.Plugins = append(app.Plugins, func(*proxy.IngressContext) any {
 		return attemptPlan(func(a *proxy.Attempt) error { a.CanRetry = a.Number == 1; return nil })
 	})
 	rec := httptest.NewRecorder()
@@ -345,7 +345,7 @@ func TestStreamWindowApprovalAndPostCommitDeny(t *testing.T) {
 	defer kong.Close()
 	p := state.PolicyItem{ID: "guard", URL: svc.URL, WindowBytes: 512, HoldbackBytes: 2, WindowMaxWaitMS: 20, AllowMutations: []string{"text"}}
 	app := calloutApp(t, kong.URL, svc, state.PolicyChain{ResponseStream: []state.PolicyItem{p}})
-	app.Plugins = append(app.Plugins, func(*proxy.RequestContext) any {
+	app.Plugins = append(app.Plugins, func(*proxy.IngressContext) any {
 		return attemptPlan(func(a *proxy.Attempt) error { a.CanRetry = a.Number == 1; return nil })
 	})
 	rec := httptest.NewRecorder()
@@ -510,8 +510,10 @@ func TestStreamReplacementOverBudget(t *testing.T) {
 		// Six requests also exercise the five-failure circuit threshold.
 		before := calls.Load()
 		for i := 0; i < 6; i++ {
-			rc := proxy.RequestContext{Request: post(chatPath, "{}"), Config: app.Store.Config(), RouteKey: "/workspace/ws/endpoint/ep", Wire: protocol.OpenAIChat}
-			hooks := plugin.Hooks(&rc)
+			rc := proxy.RequestContext{IngressContext: proxy.IngressContext{
+				Request: post(chatPath, "{}"), Config: app.Store.Config(), RouteKey: "/workspace/ws/endpoint/ep", Wire: protocol.OpenAIChat,
+			}}
+			hooks := plugin.Hooks(&rc.IngressContext)
 			h := hooks[0].(proxy.StreamHook)
 			var output []string
 			emit := func(e protocol.Event) error {
@@ -519,7 +521,7 @@ func TestStreamReplacementOverBudget(t *testing.T) {
 				return nil
 			}
 			push := func(index int, text string) error {
-				return h.OnStreamEvent(&protocol.Event{Kind: "block", Index: index, Delta: protocol.Delta{Kind: "text", Text: text}}, emit)
+				return h.OnStreamEvent(&rc, &protocol.Event{Kind: "block", Index: index, Delta: protocol.Delta{Kind: "text", Text: text}}, emit)
 			}
 			if err := push(0, "a"); err != nil || len(output) != 0 {
 				t.Fatal("first block escaped its window", err, output)
@@ -535,7 +537,7 @@ func TestStreamReplacementOverBudget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := h.OnStreamEnd(emit); err != nil || strings.Join(output, ",") != "0:a,1:bcde" {
+			if err := h.OnStreamEnd(&rc, emit); err != nil || strings.Join(output, ",") != "0:a,1:bcde" {
 				t.Fatal(err, output)
 			}
 		}
@@ -554,12 +556,14 @@ func TestStreamPoliciesShareRetainedByteLimit(t *testing.T) {
 	a := state.PolicyItem{ID: "first", URL: svc.URL, WindowBytes: 4, MaxBufferBytes: 8}
 	b := state.PolicyItem{ID: "second", URL: svc.URL, MaxBufferBytes: 8}
 	app, plugin := calloutAppWithPlugin(t, "http://kong", svc, state.PolicyChain{ResponseStream: []state.PolicyItem{a, b}})
-	rc := proxy.RequestContext{Request: post(chatPath, "{}"), Config: app.Store.Config(), RouteKey: "/workspace/ws/endpoint/ep", Wire: protocol.OpenAIChat}
-	hooks := plugin.Hooks(&rc)
+	rc := proxy.RequestContext{IngressContext: proxy.IngressContext{
+		Request: post(chatPath, "{}"), Config: app.Store.Config(), RouteKey: "/workspace/ws/endpoint/ep", Wire: protocol.OpenAIChat,
+	}}
+	hooks := plugin.Hooks(&rc.IngressContext)
 	h0, h1 := hooks[0].(proxy.StreamHook), hooks[1].(proxy.StreamHook)
 	push := func(text string) error {
-		return h0.OnStreamEvent(&protocol.Event{Kind: "block", Delta: protocol.Delta{Kind: "text", Text: text}}, func(ev protocol.Event) error {
-			return h1.OnStreamEvent(&ev, func(protocol.Event) error {
+		return h0.OnStreamEvent(&rc, &protocol.Event{Kind: "block", Delta: protocol.Delta{Kind: "text", Text: text}}, func(ev protocol.Event) error {
+			return h1.OnStreamEvent(&rc, &ev, func(protocol.Event) error {
 				t.Error("second policy released a pending window")
 				return nil
 			})

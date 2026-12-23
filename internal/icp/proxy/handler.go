@@ -148,8 +148,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out, done := workingRequest(w, r, s.Options.Total)
 	defer done()
 
-	x := exchange{RequestContext: RequestContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()}, started: time.Now(), downstream: r.Context()}
-	x.RequestContext.rewrite = x.RewriteRequest
+	x := exchange{
+		CompleteContext: CompleteContext{
+			RequestContext: RequestContext{
+				IngressContext: IngressContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()},
+			},
+		},
+		started: time.Now(), downstream: r.Context(),
+	}
 	w.Header().Set("X-Request-Id", x.ID)
 
 	cleanHop(out.Header)
@@ -194,7 +200,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	for _, h := range x.hooks {
 		if hook, ok := h.(IngressHook); ok {
-			if err := hook.OnIngress(&x.RequestContext); err != nil {
+			if err := hook.OnIngress(&x.IngressContext); err != nil {
 				x.fail(w, err)
 				return
 			}
@@ -270,16 +276,9 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 		defer out.Body.Close()
 	}
 
-	for _, h := range x.hooks {
-		hook, ok := h.(RequestHook)
-		if !ok {
-			continue
-		}
-
-		if err := hook.OnRequest(&x.RequestContext); err != nil {
-			x.fail(w, err)
-			return
-		}
+	if err := x.runRequestHooks(); err != nil {
+		x.fail(w, err)
+		return
 	}
 
 	if x.managed {
@@ -305,6 +304,25 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 	if err := s.dispatch(w, out, x, path, suffix, x.Config.Routes[routeKey]); err != nil {
 		x.fail(w, err)
 	}
+}
+
+func (x *exchange) runRequestHooks() error {
+	x.rewrite = x.RewriteRequest
+
+	defer func() { x.rewrite = nil }()
+
+	for _, h := range x.hooks {
+		hook, ok := h.(RequestHook)
+		if !ok {
+			continue
+		}
+
+		if err := hook.OnRequest(&x.RequestContext); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route) error {
