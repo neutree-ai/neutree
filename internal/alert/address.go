@@ -137,6 +137,10 @@ func (p *AddressPolicy) checkHost(ctx context.Context, host string) error {
 		return p.Check(addr)
 	}
 
+	// Not the webhook's timeout: a slow resolver would leave the request none.
+	ctx, cancel := context.WithTimeout(ctx, proxyLookupTimeout)
+	defer cancel()
+
 	addrs, err := lookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil
@@ -150,6 +154,9 @@ func (p *AddressPolicy) checkHost(ctx context.Context, host string) error {
 
 	return nil
 }
+
+// proxyLookupTimeout bounds the local lookup of a target behind a proxy.
+const proxyLookupTimeout = 2 * time.Second
 
 var (
 	proxyFromEnvironment = http.ProxyFromEnvironment

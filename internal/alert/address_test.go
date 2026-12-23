@@ -159,3 +159,24 @@ func TestWebhookClientChecksTheTargetBehindAProxy(t *testing.T) {
 	assert.Equal(t, []string{"192.0.2.10", "no-such-host.invalid"}, proxied)
 	assert.True(t, ProxyConfigured())
 }
+
+// The lookup behind a proxy has its own short timeout, not the webhook's, so a
+// slow resolver leaves most of the timeout to the request.
+func TestCheckHostLookupHasItsOwnTimeout(t *testing.T) {
+	var deadline time.Time
+
+	origLookup := lookupNetIP
+	lookupNetIP = func(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+		deadline, _ = ctx.Deadline()
+		return nil, ctx.Err()
+	}
+
+	t.Cleanup(func() { lookupNetIP = origLookup })
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	start := time.Now()
+	require.NoError(t, (&AddressPolicy{}).checkHost(ctx, "receiver.test"), "a failed lookup is left to the proxy")
+	assert.WithinDuration(t, start.Add(proxyLookupTimeout), deadline, time.Second)
+}
