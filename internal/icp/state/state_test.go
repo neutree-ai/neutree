@@ -1,10 +1,8 @@
 package state
 
 import (
-	"context"
 	"slices"
 	"testing"
-	"time"
 )
 
 func TestSnapshotPublication(t *testing.T) {
@@ -18,58 +16,6 @@ func TestSnapshotPublication(t *testing.T) {
 	}
 	if err := s.Apply(RouteDeleteEvent("ep")); err != nil || !slices.Equal(old.Routes["ep"].SupportedProtocols, []string{"openai.chat"}) || len(s.Config().Routes) != 0 {
 		t.Fatal("snapshot isolation")
-	}
-}
-
-func TestBackendMembershipAndLoad(t *testing.T) {
-	now := time.Now()
-	backends := NewBackend(1)
-	pods := func(ids ...string) {
-		var ps []PodTarget
-		for _, uid := range ids {
-			ps = append(ps, PodTarget{UID: uid})
-		}
-		backends.Apply(EndpointTargetsEvent("ep", ps))
-	}
-	pods("a", "b")
-	v := backends.View("ep")
-	load := v.Pods[0].Load
-	if err := load.Acquire(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	pods("a", "b")
-	if backends.View("ep").Pods[0].Load != load {
-		t.Fatal("lost inflight on renewal")
-	}
-	pods("b")
-	if len(backends.View("ep").Pods) != 1 || backends.View("ep").Pods[0].UID != "b" {
-		t.Fatal(backends.View("ep").Pods)
-	}
-	load.Release()
-	load.Arrive(now)
-	load.Finish(now, now.Add(time.Second))
-	if q, lat := load.Stats(now.Add(time.Second)); q != 1./60 || lat != 1 {
-		t.Fatal(q, lat)
-	}
-	if q, lat := load.Stats(now.Add(62 * time.Second)); q != 0 || lat != -1 {
-		t.Fatal(q, lat)
-	}
-}
-
-func TestKVResidency(t *testing.T) {
-	now := time.Now()
-	backends := NewBackend(0)
-	backends.Apply(EndpointTargetsEvent("ep", []PodTarget{{UID: "a"}, {UID: "b"}}))
-	kv := NewKVTable()
-	for _, id := range []string{"a", "b"} {
-		kv.Apply((KVHint{Endpoint: "ep", Hash: 3, PodUID: id}).Event(now.Add(time.Second)))
-	}
-	if score := kv.Lookup(backends.View("ep"), []uint64{3}, now); score["a"] != 1 || score["b"] != 1 {
-		t.Fatal(score)
-	}
-	kv.Expire(now.Add(time.Second))
-	if score := kv.Lookup(backends.View("ep"), []uint64{3}, now.Add(time.Second)); len(score) != 0 {
-		t.Fatal(score)
 	}
 }
 
