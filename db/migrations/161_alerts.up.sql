@@ -305,7 +305,7 @@ CREATE TABLE api.alerts (
     state TEXT NOT NULL CHECK (state IN ('firing', 'stale', 'resolved')),
     starts_at TIMESTAMPTZ NOT NULL,
     -- While firing: when the alert goes stale unless refreshed. Once resolved:
-    -- the end the sender reported.
+    -- when it was resolved.
     ends_at TIMESTAMPTZ NOT NULL,
     last_received_at TIMESTAMPTZ NOT NULL,
     stale_at TIMESTAMPTZ,
@@ -434,15 +434,15 @@ AS $$
     SELECT count(*)::integer FROM ins;
 $$;
 
--- Records a batch of alerts with Alertmanager's POST /api/v2/alerts semantics.
--- p_alerts is an array of {fingerprint, labels, annotations, starts_at,
--- ends_at, generator_url}. A missing starts_at means now; a missing ends_at
--- means now + 5 minutes. ends_at in the future is a firing alert (new, or a
--- refresh of the active one; a refresh that brings a stale alert back to
--- firing notifies 'firing' again, so receivers learn the sender is back and the
--- alert is still open); ends_at not in the future resolves the active alert, if any.
--- p_source is stored as the alerts' source. Only neutree-core (service_role)
--- calls it; there is no external write API.
+-- Records a batch of alerts. p_alerts is an array of {fingerprint, labels,
+-- annotations, generator_url, resolved}. Every time is this database's, so a
+-- sender's clock never decides whether an alert fires or resolves. Without
+-- resolved, the alert fires (new, or a refresh of the active one) until now +
+-- 5 minutes; a refresh that brings a stale alert back to firing notifies
+-- 'firing' again, so receivers learn the sender is back and the alert is still
+-- open. resolved: true resolves the active alert, if any, and is a no-op
+-- otherwise. p_source is stored as the alerts' source. Only neutree-core
+-- (service_role) calls it; there is no external write API.
 CREATE OR REPLACE FUNCTION api.ingest_alerts(p_alerts JSONB, p_source TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -455,8 +455,6 @@ DECLARE
     v_labels JSONB;
     v_annotations JSONB;
     v_workspace TEXT;
-    v_starts TIMESTAMPTZ;
-    v_ends TIMESTAMPTZ;
     v_upsert RECORD;
     v_was_stale BOOLEAN;
     v_row api.alerts;
@@ -504,10 +502,8 @@ BEGIN
         v_labels := v_item->'labels';
         v_annotations := COALESCE(NULLIF(v_item->'annotations', 'null'::jsonb), '{}'::jsonb);
         v_workspace := NULLIF(v_labels->>'workspace', '');
-        v_starts := COALESCE((v_item->>'starts_at')::timestamptz, v_now);
-        v_ends := COALESCE((v_item->>'ends_at')::timestamptz, v_now + interval '5 minutes');
 
-        IF v_ends > v_now THEN
+        IF NOT COALESCE((v_item->>'resolved')::boolean, false) THEN
             -- The lock keeps the state read here until the upsert below.
             SELECT state = 'stale' INTO v_was_stale
             FROM api.alerts
@@ -519,7 +515,7 @@ BEGIN
                 starts_at, ends_at, last_received_at, generator_url, source
             ) VALUES (
                 v_item->>'fingerprint', v_workspace, v_labels->>'alertname', v_labels, v_annotations, 'firing',
-                LEAST(v_starts, v_now), v_ends, v_now, COALESCE(v_item->>'generator_url', ''), p_source
+                v_now, v_now + interval '5 minutes', v_now, COALESCE(v_item->>'generator_url', ''), p_source
             )
             ON CONFLICT (fingerprint) WHERE state IN ('firing', 'stale')
             DO UPDATE SET
@@ -543,7 +539,7 @@ BEGIN
         ELSE
             UPDATE api.alerts
             SET state = 'resolved',
-                ends_at = v_ends,
+                ends_at = v_now,
                 resolved_at = v_now,
                 last_received_at = v_now,
                 annotations = v_annotations

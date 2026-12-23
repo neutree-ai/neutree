@@ -44,15 +44,14 @@ func newFingerprint(t *testing.T) string {
 	return hex.EncodeToString(b)
 }
 
-// alertJSON is one ingest_alerts item. A zero endsIn leaves ends_at out;
-// a negative one resolves.
-func alertJSON(fingerprint string, labels map[string]string, endsIn time.Duration) map[string]any {
-	item := map[string]any{"fingerprint": fingerprint, "labels": labels}
-	if endsIn != 0 {
-		item["ends_at"] = time.Now().Add(endsIn).UTC().Format(time.RFC3339Nano)
-	}
+// alertJSON is one firing ingest_alerts item.
+func alertJSON(fingerprint string, labels map[string]string) map[string]any {
+	return map[string]any{"fingerprint": fingerprint, "labels": labels}
+}
 
-	return item
+// resolveJSON is one resolving ingest_alerts item.
+func resolveJSON(fingerprint string, labels map[string]string) map[string]any {
+	return map[string]any{"fingerprint": fingerprint, "labels": labels, "resolved": true}
 }
 
 type ingestCounts struct {
@@ -236,7 +235,7 @@ func TestAlertIngest_Lifecycle(t *testing.T) {
 	labels := map[string]string{"alertname": name, "workspace": "default", "endpoint": "qwen"}
 	fp := newFingerprint(t)
 
-	if got := ingestAsService(t, alertJSON(fp, labels, 0)); got != (ingestCounts{Created: 1}) {
+	if got := ingestAsService(t, alertJSON(fp, labels)); got != (ingestCounts{Created: 1}) {
 		t.Fatalf("first firing = %+v, want created 1", got)
 	}
 
@@ -245,7 +244,7 @@ func TestAlertIngest_Lifecycle(t *testing.T) {
 		t.Fatalf("first row = %+v, want firing from core:test", first)
 	}
 
-	if got := ingestAsService(t, alertJSON(fp, labels, 10*time.Minute)); got != (ingestCounts{Refreshed: 1}) {
+	if got := ingestAsService(t, alertJSON(fp, labels)); got != (ingestCounts{Refreshed: 1}) {
 		t.Fatalf("refresh = %+v, want refreshed 1", got)
 	}
 
@@ -263,7 +262,7 @@ func TestAlertIngest_Lifecycle(t *testing.T) {
 		t.Errorf("a stale alert was marked again (%d)", marked)
 	}
 
-	if got := ingestAsService(t, alertJSON(fp, labels, 0)); got != (ingestCounts{Refreshed: 1}) {
+	if got := ingestAsService(t, alertJSON(fp, labels)); got != (ingestCounts{Refreshed: 1}) {
 		t.Fatalf("refresh of stale = %+v, want refreshed 1", got)
 	}
 
@@ -274,7 +273,7 @@ func TestAlertIngest_Lifecycle(t *testing.T) {
 
 	markStale(t, fp)
 
-	if got := ingestAsService(t, alertJSON(fp, labels, -time.Second)); got != (ingestCounts{Resolved: 1}) {
+	if got := ingestAsService(t, resolveJSON(fp, labels)); got != (ingestCounts{Resolved: 1}) {
 		t.Fatalf("resolve of stale = %+v, want resolved 1", got)
 	}
 
@@ -282,11 +281,11 @@ func TestAlertIngest_Lifecycle(t *testing.T) {
 		t.Fatalf("after resolve = %+v, want the same row resolved", r)
 	}
 
-	if got := ingestAsService(t, alertJSON(fp, labels, -time.Second)); got != (ingestCounts{Ignored: 1}) {
+	if got := ingestAsService(t, resolveJSON(fp, labels)); got != (ingestCounts{Ignored: 1}) {
 		t.Fatalf("second resolve = %+v, want ignored 1", got)
 	}
 
-	if got := ingestAsService(t, alertJSON(fp, labels, 0)); got != (ingestCounts{Created: 1}) {
+	if got := ingestAsService(t, alertJSON(fp, labels)); got != (ingestCounts{Created: 1}) {
 		t.Fatalf("firing after resolve = %+v, want created 1", got)
 	}
 
@@ -297,6 +296,42 @@ func TestAlertIngest_Lifecycle(t *testing.T) {
 	want := []string{"firing", "stale", "firing", "stale", "resolved", "firing"}
 	if got := notificationEvents(t, name); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("notifications = %v, want %v (only a refresh of a stale alert notifies)", got, want)
+	}
+}
+
+// A resolve is explicit and closes the alert at the database's time, so a
+// sender whose clock runs ahead cannot turn a recovery into a firing alert.
+func TestAlertIngest_ResolveUsesDatabaseTime(t *testing.T) {
+	name := newAlertName("skew")
+	labels := map[string]string{"alertname": name}
+	fp := newFingerprint(t)
+
+	t.Cleanup(func() {
+		_, _ = GetTestDB(t).Exec(`DELETE FROM api.alerts WHERE alertname = $1`, name)
+	})
+
+	ahead := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	resolve := map[string]any{"fingerprint": fp, "labels": labels, "resolved": true, "ends_at": ahead}
+
+	if got := ingestAsService(t, resolve); got != (ingestCounts{Ignored: 1}) {
+		t.Fatalf("resolve without an open alert = %+v, want ignored 1", got)
+	}
+
+	var rows int
+	if err := GetTestDB(t).QueryRow(`SELECT count(*) FROM api.alerts WHERE fingerprint = $1`, fp).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("rows after a resolve without an open alert = %d (%v), want 0", rows, err)
+	}
+
+	ingestAsService(t, alertJSON(fp, labels))
+
+	if got := ingestAsService(t, resolve); got != (ingestCounts{Resolved: 1}) {
+		t.Fatalf("resolve from a sender ahead of the database = %+v, want resolved 1", got)
+	}
+
+	var endsAtPast bool
+	if err := GetTestDB(t).QueryRow(`SELECT state = 'resolved' AND ends_at <= now() FROM api.alerts WHERE fingerprint = $1`,
+		fp).Scan(&endsAtPast); err != nil || !endsAtPast {
+		t.Errorf("resolved row has a sender-supplied end (%v), want resolved at the database's time", err)
 	}
 }
 
@@ -314,8 +349,8 @@ func TestAlertIngest_ReceiverMatching(t *testing.T) {
 		map[string]string{"alertname": name, "severity": "critical"}, name)
 
 	ingestAsService(t,
-		alertJSON(newFingerprint(t), map[string]string{"alertname": name, "workspace": "default"}, 0),
-		alertJSON(newFingerprint(t), map[string]string{"alertname": name, "severity": "critical"}, 0))
+		alertJSON(newFingerprint(t), map[string]string{"alertname": name, "workspace": "default"}),
+		alertJSON(newFingerprint(t), map[string]string{"alertname": name, "severity": "critical"}))
 
 	got := map[int]int{}
 
@@ -348,17 +383,17 @@ func TestAlertIngest_ValidationRejectsTheWholeBatch(t *testing.T) {
 		_, _ = GetTestDB(t).Exec(`DELETE FROM api.alerts WHERE alertname = $1`, name)
 	})
 
-	valid := alertJSON(newFingerprint(t), map[string]string{"alertname": name}, 0)
+	valid := alertJSON(newFingerprint(t), map[string]string{"alertname": name})
 
 	for _, tc := range []struct {
 		name   string
 		alerts any
 		code   string
 	}{
-		{"no alertname", []any{valid, alertJSON(newFingerprint(t), map[string]string{"x": "y"}, 0)}, "10347"},
+		{"no alertname", []any{valid, alertJSON(newFingerprint(t), map[string]string{"x": "y"})}, "10347"},
 		{"non-string label", []any{valid, map[string]any{"fingerprint": newFingerprint(t),
 			"labels": map[string]any{"alertname": name, "n": 1}}}, "10348"},
-		{"bad fingerprint", []any{valid, alertJSON("XYZ", map[string]string{"alertname": name}, 0)}, "10349"},
+		{"bad fingerprint", []any{valid, alertJSON("XYZ", map[string]string{"alertname": name})}, "10349"},
 		{"non-string annotation", []any{valid, map[string]any{"fingerprint": newFingerprint(t),
 			"labels": map[string]string{"alertname": name}, "annotations": map[string]any{"a": true}}}, "10361"},
 	} {
@@ -392,8 +427,8 @@ func TestAlertRead_RLS(t *testing.T) {
 	})
 
 	ingestAsService(t,
-		alertJSON(newFingerprint(t), map[string]string{"alertname": name, "workspace": "default"}, 0),
-		alertJSON(newFingerprint(t), map[string]string{"alertname": name}, 0))
+		alertJSON(newFingerprint(t), map[string]string{"alertname": name, "workspace": "default"}),
+		alertJSON(newFingerprint(t), map[string]string{"alertname": name}))
 
 	path := "/alerts?alertname=eq." + name
 

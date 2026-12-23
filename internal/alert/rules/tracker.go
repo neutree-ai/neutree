@@ -4,7 +4,6 @@ import (
 	"iter"
 	"maps"
 	"slices"
-	"time"
 
 	"github.com/neutree-ai/neutree/internal/alert"
 )
@@ -20,7 +19,9 @@ func (r endpointRef) key() string {
 }
 
 // probeTracker turns probe results into alerts: threshold consecutive failures
-// fire, and keep firing on every further failure; a success resolves.
+// fire, and keep firing on every further failure; a success resolves. The
+// first success of a key also resolves, since an alert may be open from before
+// this tracker (another leader).
 type probeTracker struct {
 	threshold int
 	// alertOf renders a state's alert; a state without failures renders the resolved one.
@@ -33,6 +34,8 @@ type probeState struct {
 	failures int
 	firing   bool
 	lastErr  string
+	// resolveSent is set once a success has been reported.
+	resolveSent bool
 }
 
 func newProbeTracker(threshold int, alertOf func(s *probeState) alert.Alert) *probeTracker {
@@ -41,25 +44,24 @@ func newProbeTracker(threshold int, alertOf func(s *probeState) alert.Alert) *pr
 
 // observe records one probe of ref, errMsg empty on success, and returns the
 // alert to report, if any.
-func (t *probeTracker) observe(ref endpointRef, errMsg string, now time.Time) *alert.Alert {
-	s, known := t.states[ref.key()]
-	if !known {
+func (t *probeTracker) observe(ref endpointRef, errMsg string) *alert.Alert {
+	s, ok := t.states[ref.key()]
+	if !ok {
 		s = &probeState{endpointRef: ref}
 		t.states[ref.key()] = s
 	}
 
 	if errMsg == "" {
-		wasFiring := s.firing
-		*s = probeState{endpointRef: ref}
+		wasFiring, resolveSent := s.firing, s.resolveSent
+		*s = probeState{endpointRef: ref, resolveSent: true}
 
-		// An unknown key may have an alert open from before this process
-		// (another leader); resolving a closed one is a no-op.
-		if !wasFiring && known {
+		// Resolving a closed alert is a no-op.
+		if !wasFiring && resolveSent {
 			return nil
 		}
 
 		a := t.alertOf(s)
-		a.EndsAt = now
+		a.Resolved = true
 
 		return &a
 	}

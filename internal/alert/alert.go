@@ -4,8 +4,6 @@
 package alert
 
 import (
-	"time"
-
 	"github.com/pkg/errors"
 	"github.com/prometheus/common/model"
 
@@ -25,12 +23,12 @@ const (
 	ingestRPC = "ingest_alerts"
 )
 
-// Alert is what a rule reports. A zero EndsAt means firing until the default
-// lease runs out; one that is not in the future resolves the alert.
+// Alert is what a rule reports: firing, which the database keeps open for a
+// lease it counts on its own clock, or Resolved.
 type Alert struct {
 	Labels      map[string]string
 	Annotations map[string]string
-	EndsAt      time.Time
+	Resolved    bool
 }
 
 // ingestItem is one item of the ingest_alerts RPC.
@@ -38,7 +36,7 @@ type ingestItem struct {
 	Fingerprint string            `json:"fingerprint"`
 	Labels      map[string]string `json:"labels"`
 	Annotations map[string]string `json:"annotations,omitempty"`
-	EndsAt      *time.Time        `json:"ends_at,omitempty"`
+	Resolved    bool              `json:"resolved,omitempty"`
 }
 
 // Fingerprint identifies an alert by its labels, exactly as Prometheus and
@@ -71,14 +69,9 @@ func Ingest(rpc cron.RPCCaller, alerts []Alert, source string) error {
 			return errors.Errorf("alert %d: label names must not be empty", i)
 		}
 
-		item := ingestItem{Fingerprint: Fingerprint(a.Labels), Labels: a.Labels, Annotations: a.Annotations}
-
-		if !a.EndsAt.IsZero() {
-			t := a.EndsAt.UTC()
-			item.EndsAt = &t
-		}
-
-		items = append(items, item)
+		items = append(items, ingestItem{
+			Fingerprint: Fingerprint(a.Labels), Labels: a.Labels, Annotations: a.Annotations, Resolved: a.Resolved,
+		})
 	}
 
 	// The RPC client hands back PostgREST's error body as the result.

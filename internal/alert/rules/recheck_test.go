@@ -165,7 +165,11 @@ func TestRecheckClearsASingleFailure(t *testing.T) {
 	round.wait(t)
 
 	assert.Equal(t, 2, gw.count("ep"), "one probe and one recheck")
-	assert.Empty(t, round.named(AlertEndpointUnavailable))
+	// The first success since the start resolves, in case another leader left
+	// an alert open; nothing fires.
+	reported := round.named(AlertEndpointUnavailable)
+	require.Len(t, reported, 1)
+	assert.True(t, reported[0].Resolved)
 
 	next := startRound(t, rule, clock)
 	next.wait(t)
@@ -189,7 +193,7 @@ func TestRecheckFiresWithinThirtySeconds(t *testing.T) {
 
 	fired := round.named(AlertEndpointUnavailable)
 	require.Len(t, fired, 1)
-	assert.True(t, fired[0].EndsAt.IsZero())
+	assert.False(t, fired[0].Resolved)
 	assert.Equal(t, "3", fired[0].Annotations[AnnotationFailures])
 	assert.Equal(t, 2*recheckInterval, fired[0].at.Sub(round.started))
 	assert.Equal(t, 3, gw.count("ep"))
@@ -209,7 +213,7 @@ func TestRecheckFiresWithinThirtySeconds(t *testing.T) {
 	assert.Equal(t, 5, gw.count("ep"))
 	resolved := recovered.named(AlertEndpointUnavailable)
 	require.Len(t, resolved, 1)
-	assert.False(t, resolved[0].EndsAt.IsZero())
+	assert.True(t, resolved[0].Resolved)
 
 	again := startRound(t, rule, clock)
 	again.wait(t)
@@ -231,7 +235,7 @@ func TestRecheckGatewayFiresWithinThirtySeconds(t *testing.T) {
 
 	fired := round.named(AlertGatewayUnreachable)
 	require.Len(t, fired, 1)
-	assert.True(t, fired[0].EndsAt.IsZero())
+	assert.False(t, fired[0].Resolved)
 	assert.Equal(t, 2*recheckInterval, fired[0].at.Sub(round.started))
 	assert.Equal(t, 3, gw.rootChecks)
 	assert.Zero(t, gw.count("ep"))

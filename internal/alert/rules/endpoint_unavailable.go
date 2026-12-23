@@ -154,7 +154,7 @@ func (r *EndpointUnavailable) Evaluate(ctx context.Context, report func([]alert.
 	r.tracker.retain(maps.Keys(targets))
 
 	// Close alerts of endpoints no longer probed, including those raised before a leader change.
-	orphans, orphanErr := r.orphanAlerts(targets, r.now())
+	orphans, orphanErr := r.orphanAlerts(targets)
 
 	results := r.probeAll(ctx, targets)
 
@@ -165,7 +165,7 @@ func (r *EndpointUnavailable) Evaluate(ctx context.Context, report func([]alert.
 	for _, res := range results {
 		probed[res.target.key()] = res.errMsg
 
-		if a := r.tracker.observe(res.target.endpointRef, res.errMsg, res.at); a != nil {
+		if a := r.tracker.observe(res.target.endpointRef, res.errMsg); a != nil {
 			observed = append(observed, *a)
 		}
 
@@ -204,7 +204,7 @@ func (r *EndpointUnavailable) awaitGateway(ctx context.Context, report func([]al
 
 	for err != nil {
 		var alerts []alert.Alert
-		if a := r.gateway.observe(endpointRef{}, err.Error(), r.now()); a != nil {
+		if a := r.gateway.observe(endpointRef{}, err.Error()); a != nil {
 			alerts = append(alerts, *a)
 		}
 
@@ -220,7 +220,7 @@ func (r *EndpointUnavailable) awaitGateway(ctx context.Context, report func([]al
 		}
 	}
 
-	return r.gateway.observe(endpointRef{}, "", r.now()), true
+	return r.gateway.observe(endpointRef{}, ""), true
 }
 
 // wait sleeps for d and reports whether a recheck should follow: false when
@@ -382,7 +382,7 @@ func (r *EndpointUnavailable) recheckAll(ctx context.Context, failed []probeResu
 				}
 
 				mu.Lock()
-				a := r.tracker.observe(res.target.endpointRef, errMsg, r.now())
+				a := r.tracker.observe(res.target.endpointRef, errMsg)
 				again := errMsg != "" && !r.tracker.isFiring(res.target.endpointRef)
 				mu.Unlock()
 
@@ -464,7 +464,7 @@ func (r *EndpointUnavailable) checkGateway(ctx context.Context) error {
 }
 
 // orphanAlerts resolves this rule's open alerts whose endpoint is no longer a target.
-func (r *EndpointUnavailable) orphanAlerts(targets map[string]*probeTarget, now time.Time) ([]alert.Alert, error) {
+func (r *EndpointUnavailable) orphanAlerts(targets map[string]*probeTarget) ([]alert.Alert, error) {
 	var open []storage.Alert
 
 	err := r.storage.GenericQuery(storage.ALERT_TABLE, "labels", []storage.Filter{
@@ -487,7 +487,7 @@ func (r *EndpointUnavailable) orphanAlerts(targets map[string]*probeTarget, now 
 		alerts = append(alerts, alert.Alert{
 			Labels:      labels,
 			Annotations: map[string]string{alert.AnnotationReason: ReasonProbeFailed},
-			EndsAt:      now,
+			Resolved:    true,
 		})
 	}
 

@@ -11,9 +11,8 @@ import (
 	"github.com/neutree-ai/neutree/internal/cron"
 )
 
-// Rule reports the alerts it currently sees. A firing alert has a zero EndsAt
-// and is reported again on every evaluation, or it goes stale; a resolved one
-// has an EndsAt that is not in the future.
+// Rule reports the alerts it currently sees. A firing alert is reported again
+// on every evaluation, or it goes stale; a resolved one sets Resolved.
 type Rule interface {
 	Name() string
 	Interval() time.Duration

@@ -21,27 +21,26 @@ import (
 )
 
 func TestProbeTracker(t *testing.T) {
-	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
 	tr := newProbeTracker(3, func(s *probeState) alert.Alert {
 		return alert.Alert{Labels: map[string]string{"name": s.name, "err": s.lastErr}}
 	})
 	a, b := endpointRef{workspace: "w", name: "a"}, endpointRef{workspace: "w", name: "b"}
 
 	fires := func(ref endpointRef, errMsg string) bool {
-		got := tr.observe(ref, errMsg, now)
-		return got != nil && got.EndsAt.IsZero()
+		got := tr.observe(ref, errMsg)
+		return got != nil && !got.Resolved
 	}
 	resolves := func(ref endpointRef) bool {
-		got := tr.observe(ref, "", now)
-		return got != nil && got.EndsAt.Equal(now)
+		got := tr.observe(ref, "")
+		return got != nil && got.Resolved
 	}
 
 	// First success of an unknown key resolves anything left by an earlier process.
 	assert.True(t, resolves(a))
-	assert.Nil(t, tr.observe(a, "", now))
+	assert.Nil(t, tr.observe(a, ""))
 
-	assert.Nil(t, tr.observe(a, "e1", now))
-	assert.Nil(t, tr.observe(a, "e2", now))
+	assert.Nil(t, tr.observe(a, "e1"))
+	assert.Nil(t, tr.observe(a, "e2"))
 	assert.True(t, fires(a, "e3"))
 	assert.True(t, fires(a, "e4"), "keeps firing so the alert is refreshed")
 	assert.Equal(t, []alert.Alert{{Labels: map[string]string{"name": "a", "err": "e4"}}}, tr.refreshFiring(nil))
@@ -51,19 +50,57 @@ func TestProbeTracker(t *testing.T) {
 	assert.Empty(t, tr.refreshFiring(nil))
 
 	// A success in between restarts the count.
-	assert.Nil(t, tr.observe(a, "e", now))
-	assert.Nil(t, tr.observe(a, "e", now))
-	assert.Nil(t, tr.observe(a, "", now))
-	assert.Nil(t, tr.observe(a, "e", now))
-	assert.Nil(t, tr.observe(a, "e", now))
+	assert.Nil(t, tr.observe(a, "e"))
+	assert.Nil(t, tr.observe(a, "e"))
+	assert.Nil(t, tr.observe(a, ""))
+	assert.Nil(t, tr.observe(a, "e"))
+	assert.Nil(t, tr.observe(a, "e"))
 	assert.True(t, fires(a, "e"))
 
 	// A failing unknown key does not resolve.
-	assert.Nil(t, tr.observe(b, "e", now))
+	assert.Nil(t, tr.observe(b, "e"))
 
 	tr.retain(maps.Keys(map[string]bool{b.key(): true}))
 	assert.Empty(t, tr.refreshFiring(nil))
 	assert.NotContains(t, tr.states, a.key())
+}
+
+// isResolve reports whether a is a resolve.
+func isResolve(a *alert.Alert) bool { return a != nil && a.Resolved }
+
+// An alert an earlier leader opened is closed by the first success this
+// process sees, even when failures came first and never reached the threshold.
+func TestProbeTrackerResolvesOnFirstSuccess(t *testing.T) {
+
+	tr := newProbeTracker(3, func(s *probeState) alert.Alert { return alert.Alert{Labels: map[string]string{"name": s.name}} })
+	a := endpointRef{workspace: "w", name: "a"}
+
+	assert.Nil(t, tr.observe(a, "e1"))
+	assert.True(t, isResolve(tr.observe(a, "")), "the first success resolves")
+	assert.Nil(t, tr.observe(a, ""), "later successes do not")
+	assert.Nil(t, tr.observe(a, "e"))
+	assert.Nil(t, tr.observe(a, ""), "a failure below the threshold opened nothing")
+}
+
+func TestGatewayResolvesOnFirstSuccess(t *testing.T) {
+	gw := &fakeGateway{status: map[string]int{}, down: true}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+
+	rule := NewEndpointUnavailable(&fakeProbeStorage{}, srv.URL, "")
+	rule.recheckInterval = 0
+
+	alerts, err := evaluate(rule, context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, alerts)
+
+	gw.setDown(false)
+
+	alerts, err = evaluate(rule, context.Background())
+	require.NoError(t, err)
+	require.Len(t, alerts, 1)
+	assert.Equal(t, AlertGatewayUnreachable, alerts[0].Labels[alert.LabelAlertName])
+	assert.True(t, isResolve(&alerts[0]))
 }
 
 func intPtr(i int) *int { return &i }
@@ -266,8 +303,8 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 	require.NoError(t, err)
 	got := byName(alerts)
 	assert.Len(t, got, 2)
-	assert.Equal(t, now, got[AlertGatewayUnreachable+":"].EndsAt)
-	assert.Equal(t, now, got[AlertEndpointUnavailable+":good"].EndsAt)
+	assert.True(t, got[AlertGatewayUnreachable+":"].Resolved)
+	assert.True(t, got[AlertEndpointUnavailable+":good"].Resolved)
 
 	require.Len(t, gw.requests, 2, "the paused endpoint is not probed")
 
@@ -291,7 +328,7 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 	require.Len(t, alerts, 1)
 
 	fired := alerts[0]
-	assert.True(t, fired.EndsAt.IsZero())
+	assert.False(t, fired.Resolved)
 	assert.Equal(t, map[string]string{
 		"alertname": AlertEndpointUnavailable, "workspace": "default", "endpoint": "bad", "severity": "critical",
 	}, fired.Labels)
@@ -328,8 +365,8 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 	require.NoError(t, err)
 	got = byName(alerts)
 	assert.ElementsMatch(t, []string{AlertEndpointUnavailable + ":bad", AlertGatewayUnreachable + ":"}, keys(got))
-	assert.Equal(t, now, got[AlertGatewayUnreachable+":"].EndsAt)
-	assert.Equal(t, now, got[AlertEndpointUnavailable+":bad"].EndsAt)
+	assert.True(t, got[AlertGatewayUnreachable+":"].Resolved)
+	assert.True(t, got[AlertEndpointUnavailable+":bad"].Resolved)
 	assert.Equal(t, fired.Labels, got[AlertEndpointUnavailable+":bad"].Labels, "same labels, same fingerprint")
 	assert.Equal(t, map[string]string{"reason": "probe_failed"}, got[AlertEndpointUnavailable+":bad"].Annotations)
 	assert.Equal(t, map[string]string{"reason": "gateway_unreachable"}, got[AlertGatewayUnreachable+":"].Annotations)
@@ -371,7 +408,7 @@ func TestEndpointUnavailableResolvesOrphans(t *testing.T) {
 	got := byName(alerts)
 	require.Contains(t, got, AlertEndpointUnavailable+":deleted")
 	assert.Equal(t, orphanLabels, got[AlertEndpointUnavailable+":deleted"].Labels)
-	assert.Equal(t, now, got[AlertEndpointUnavailable+":deleted"].EndsAt)
+	assert.True(t, got[AlertEndpointUnavailable+":deleted"].Resolved)
 	assert.Equal(t, map[string]string{"reason": "probe_failed"}, got[AlertEndpointUnavailable+":deleted"].Annotations)
 
 	require.Len(t, store.queries, 1)
@@ -400,7 +437,7 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 	}
 
 	require.Len(t, alerts, 1)
-	require.True(t, alerts[0].EndsAt.IsZero())
+	require.False(t, alerts[0].Resolved)
 
 	firing := []storage.Alert{{Labels: alerts[0].Labels}}
 	store.openAlerts = firing
@@ -409,7 +446,7 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 	alerts, err := evaluate(rule, ctx)
 	require.NoError(t, err)
 	require.Len(t, alerts, 1)
-	assert.True(t, alerts[0].EndsAt.IsZero(), "still firing, not resolved as an orphan")
+	assert.False(t, alerts[0].Resolved, "still firing, not resolved as an orphan")
 
 	gw.mu.Lock()
 	delete(gw.status, "bad")
@@ -418,7 +455,7 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 	alerts, err = evaluate(rule, ctx)
 	require.NoError(t, err)
 	require.Len(t, alerts, 1)
-	assert.False(t, alerts[0].EndsAt.IsZero(), "resolved by the successful probe")
+	assert.True(t, alerts[0].Resolved, "resolved by the successful probe")
 
 	// Pausing is intentional: the open alert closes as an orphan.
 	store.endpoints[0].Spec.Replicas.Num = intPtr(0)
@@ -426,7 +463,7 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 	alerts, err = evaluate(rule, ctx)
 	require.NoError(t, err)
 	require.Len(t, alerts, 1)
-	assert.False(t, alerts[0].EndsAt.IsZero())
+	assert.True(t, alerts[0].Resolved)
 }
 
 // slowGateway answers every probe after delay.
@@ -517,7 +554,7 @@ func TestEndpointUnavailableRefreshesUnprobedFiring(t *testing.T) {
 	alerts, err := evaluate(rule, ctx)
 	require.NoError(t, err)
 	require.Len(t, alerts, 1)
-	assert.True(t, alerts[0].EndsAt.IsZero())
+	assert.False(t, alerts[0].Resolved)
 	assert.Equal(t, AlertEndpointUnavailable, alerts[0].Labels[alert.LabelAlertName])
 
 	gw.mu.Lock()

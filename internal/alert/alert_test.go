@@ -6,7 +6,6 @@ import (
 	"hash/fnv"
 	"sort"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -87,7 +86,7 @@ func TestIngest(t *testing.T) {
 
 	require.NoError(t, Ingest(rpc, []Alert{
 		{Labels: firing, Annotations: map[string]string{"reason": "r"}},
-		{Labels: resolved, EndsAt: time.Date(2026, 12, 1, 8, 0, 0, 0, time.FixedZone("CST", 8*3600))},
+		{Labels: resolved, Resolved: true},
 	}, "core:r"))
 	require.Len(t, rpc.calls, 1)
 	assert.Equal(t, "ingest_alerts", rpc.calls[0].name)
@@ -97,7 +96,7 @@ func TestIngest(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, fmt.Sprintf(`[
 		{"fingerprint":%q,"labels":{"alertname":"A","workspace":"default"},"annotations":{"reason":"r"}},
-		{"fingerprint":%q,"labels":{"alertname":"B"},"ends_at":"2026-12-01T00:00:00Z"}
+		{"fingerprint":%q,"labels":{"alertname":"B"},"resolved":true}
 	]`, Fingerprint(firing), Fingerprint(resolved)), string(body))
 
 	// The RPC client hands back PostgREST's error body as the result.
