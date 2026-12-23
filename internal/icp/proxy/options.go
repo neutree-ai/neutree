@@ -54,6 +54,7 @@ func ParseOptions(args []string) (Options, error) {
 	if o.Port < 0 || o.Port > 65535 || o.VectorQueueSize <= 0 {
 		return o, fmt.Errorf("port and audit queue limit are invalid")
 	}
+
 	set := map[string]bool{}
 
 	f.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
@@ -69,6 +70,7 @@ func ParseOptions(args []string) (Options, error) {
 	if !set["sse-keepalive-seconds"] {
 		keepAlive = 15
 	}
+
 	for _, v := range []float64{connect, dial, read, total, keepAlive, multipartTimeout} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 604800 {
 			return o, fmt.Errorf("invalid timeout %v", v)
@@ -82,5 +84,6 @@ func ParseOptions(args []string) (Options, error) {
 	o.KeepAlive = time.Duration(keepAlive * 1e9)
 	o.MultipartModelTimeout = time.Duration(multipartTimeout * 1e9)
 	o.First = 30 * time.Second
+
 	return o, nil
 }
