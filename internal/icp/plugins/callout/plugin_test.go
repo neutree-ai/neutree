@@ -72,7 +72,6 @@ func calloutAppWithPlugin(t *testing.T, kong string, service *httptest.Server, c
 	}
 	var opts Options
 	o, err := proxy.ParseOptions([]string{
-		"--mode=" + proxy.Front,
 		"--sse-keepalive-seconds=0",
 		"--callout-allow-cidrs=" + host + "/32",
 	}, &opts)
@@ -83,7 +82,7 @@ func calloutAppWithPlugin(t *testing.T, kong string, service *httptest.Server, c
 	if err := cfg.Apply(state.ConfigReplaceEvent(state.ConfigSnapshot{Kong: kong})); err != nil {
 		t.Fatal(err)
 	}
-	s := proxy.NewServer(o, cfg, state.NewRuntime(1))
+	s := proxy.NewServer(o, cfg)
 	plugin := New(opts)
 	s.Plugins = append(s.Plugins, plugin.Factory())
 	s.MetricsWriters = append(s.MetricsWriters, plugin.WriteMetrics)

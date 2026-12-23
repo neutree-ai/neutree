@@ -9,14 +9,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
-	"github.com/neutree-ai/neutree/internal/icp/router"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 type RequestContext struct {
 	Request                                         *http.Request
 	Config                                          *state.ConfigSnapshot
-	Signals                                         router.RouteSignals
 	Wire                                            protocol.ID
 	Envelope                                        protocol.Envelope
 	ID                                              string
@@ -38,13 +36,15 @@ func (rc *RequestContext) Defer(fn func()) { rc.cleanup = append(rc.cleanup, fn)
 
 type Attempt struct {
 	Request          *RequestContext
-	Target           state.PodTarget
+	Target           AttemptTarget
 	UpstreamProtocol protocol.ID
 	// CanRetry allows another attempt after a retryable failure with a replayable body.
 	CanRetry bool
 	Number   int
 	Err      error
 }
+
+type AttemptTarget struct{ URL string }
 
 type Plugin func(*RequestContext) any
 

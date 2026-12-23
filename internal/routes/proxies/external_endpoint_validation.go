@@ -13,6 +13,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/util"
+	"github.com/neutree-ai/neutree/pkg/callerlookup"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -224,7 +225,7 @@ func validateExternalEndpointSpec(
 		return nil
 	}
 
-	workspaces, validationErr := externalEndpointWriteWorkspaces(c, storageURL, metadata.Workspace)
+	targets, validationErr := externalEndpointWriteTargets(c, storageURL, metadata.Workspace)
 	if validationErr != nil {
 		return validationErr
 	}
@@ -232,9 +233,9 @@ func validateExternalEndpointSpec(
 	checked := make(map[[2]string]bool)
 
 	for _, ref := range refs {
-		for _, workspace := range workspaces {
+		for _, workspace := range targets.workspaces {
 			key := [2]string{workspace, ref.name}
-			if checked[key] {
+			if checked[key] || targets.stored[key] {
 				continue
 			}
 
@@ -284,47 +285,93 @@ func validateExternalEndpointModelRoutes(raw json.RawMessage) *validationError {
 	return nil
 }
 
-// externalEndpointWriteWorkspaces returns the workspaces whose endpoints an
-// endpoint_ref in this write must resolve against. A PATCH that does not name
-// the workspace is resolved through its row filters, read as the caller so a
-// row the caller cannot see does not count.
-func externalEndpointWriteWorkspaces(c *gin.Context, storageURL, workspace string) ([]string, *validationError) {
-	if workspace != "" {
-		return []string{workspace}, nil
-	}
+// externalEndpointRefTargets is what the endpoint_refs of one write are
+// checked against.
+type externalEndpointRefTargets struct {
+	// workspaces are the workspaces each endpoint_ref must resolve in.
+	workspaces []string
+	// stored holds the {workspace, endpoint_ref} pairs that every row a PATCH
+	// targets in that workspace already stores. Such a ref is not checked
+	// again: the endpoint it names may have been deleted since, which the
+	// controller reports in the status, and an unrelated edit must still save.
+	stored map[[2]string]bool
+}
 
+// externalEndpointWriteTargets returns the workspaces and stored refs for the
+// endpoint_refs of a write. A PATCH reads the rows its filters match as the
+// caller, so a row the caller cannot see does not count.
+func externalEndpointWriteTargets(c *gin.Context, storageURL, workspace string) (externalEndpointRefTargets, *validationError) {
 	if c.Request.Method != http.MethodPatch {
-		return []string{defaultWorkspace}, nil
-	}
-
-	filters := rowFilters(c.Request.URL.Query())
-	if len(filters) == 0 {
-		return nil, invalidExternalEndpointPayloadError("external endpoint lookup filters are required for PATCH")
-	}
-
-	targets, err := lookupAsCallerLimit[v1.ExternalEndpoint](
-		c, storageURL, storage.EXTERNAL_ENDPOINT_TABLE, "metadata", filters, 0)
-	if err != nil {
-		return nil, callerLookupValidationError(err)
-	}
-
-	seen := make(map[string]bool)
-	workspaces := make([]string, 0, len(targets))
-
-	for i := range targets {
-		workspace := targets[i].GetWorkspace()
 		if workspace == "" {
 			workspace = defaultWorkspace
 		}
 
-		if !seen[workspace] {
-			seen[workspace] = true
+		return externalEndpointRefTargets{workspaces: []string{workspace}}, nil
+	}
 
-			workspaces = append(workspaces, workspace)
+	filters := callerlookup.RowFilters(c.Request.URL.Query())
+	if len(filters) == 0 {
+		if workspace != "" {
+			return externalEndpointRefTargets{workspaces: []string{workspace}}, nil
+		}
+
+		return externalEndpointRefTargets{}, invalidExternalEndpointPayloadError("external endpoint lookup filters are required for PATCH")
+	}
+
+	rows, err := callerlookup.Rows[v1.ExternalEndpoint](
+		c, storageURL, storage.EXTERNAL_ENDPOINT_TABLE, "metadata,spec", filters, 0)
+	if err != nil {
+		return externalEndpointRefTargets{}, callerLookupValidationError(err)
+	}
+
+	targets := externalEndpointRefTargets{stored: make(map[[2]string]bool)}
+	if workspace != "" {
+		targets.workspaces = []string{workspace}
+	}
+
+	rowsIn := make(map[string]int)
+	holders := make(map[[2]string]int)
+
+	for i := range rows {
+		rowWorkspace := rows[i].GetWorkspace()
+		if rowWorkspace == "" {
+			rowWorkspace = defaultWorkspace
+		}
+
+		// A row moving to another workspace has to resolve its refs there.
+		if workspace != "" && rowWorkspace != workspace {
+			return externalEndpointRefTargets{workspaces: targets.workspaces}, nil
+		}
+
+		if workspace == "" && rowsIn[rowWorkspace] == 0 {
+			targets.workspaces = append(targets.workspaces, rowWorkspace)
+		}
+
+		rowsIn[rowWorkspace]++
+
+		if rows[i].Spec == nil {
+			continue
+		}
+
+		held := make(map[string]bool)
+
+		for _, entry := range rows[i].Spec.Upstreams {
+			if entry.EndpointRef == nil || held[*entry.EndpointRef] {
+				continue
+			}
+
+			held[*entry.EndpointRef] = true
+			holders[[2]string{rowWorkspace, *entry.EndpointRef}]++
 		}
 	}
 
-	return workspaces, nil
+	for key, count := range holders {
+		if count == rowsIn[key[0]] {
+			targets.stored[key] = true
+		}
+	}
+
+	return targets, nil
 }
 
 // validateExternalEndpointRef requires the referenced internal endpoint to be
@@ -337,7 +384,7 @@ func validateExternalEndpointRef(c *gin.Context, storageURL string, index int, r
 		"metadata->>workspace": {"eq." + workspace},
 	}
 
-	endpoints, err := lookupAsCallerLimit[v1.Endpoint](c, storageURL, storage.ENDPOINT_TABLE, "metadata", filters, 0)
+	endpoints, err := callerlookup.Rows[v1.Endpoint](c, storageURL, storage.ENDPOINT_TABLE, "metadata", filters, 0)
 	if err != nil {
 		return callerLookupValidationError(err)
 	}

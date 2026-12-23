@@ -95,3 +95,20 @@ func (m *InMemory) RequestRelease(_ context.Context, key string) (bool, error) {
 
 	return true, nil
 }
+
+func (m *InMemory) ListHeld(_ context.Context, group string) ([]Held, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := m.clock.Now()
+
+	var out []Held
+
+	for key, l := range m.leases {
+		if Group(key) == group && l.expiresAt.After(now) {
+			out = append(out, Held{Key: key, Holder: l.holder, ExpiresAt: l.expiresAt})
+		}
+	}
+
+	return out, nil
+}

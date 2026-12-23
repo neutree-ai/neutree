@@ -47,7 +47,7 @@ func TestMultipartStreamsAfterModel(t *testing.T) {
 		fmt.Fprint(w, "{}")
 	}))
 	defer kong.Close()
-	app := appFor(t, Front, kong.URL)
+	app := appFor(t, kong.URL)
 	app.Options.MultipartModelTimeout = 200 * time.Millisecond
 	front := httptest.NewServer(app)
 	defer front.Close()
@@ -102,7 +102,7 @@ func (f uploadHook) OnRequest(rc *RequestContext) error { return f(rc) }
 func TestMultipartPrefixGuards(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
-	app := appFor(t, Front, "", "--multipart-spill-slots=1")
+	app := appFor(t, "", "--multipart-spill-slots=1")
 	var prefix bytes.Buffer
 	m := multipart.NewWriter(&prefix)
 	part, err := m.CreateFormFile("file", "clip")
@@ -164,7 +164,7 @@ func TestMultipartSlowPrefix(t *testing.T) {
 		{"preview", "--multipart-model-timeout-seconds=0.15"}, {"total", "--total-timeout-seconds=0.15"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := appFor(t, Front, "", tc.durationFlag)
+			app := appFor(t, "", tc.durationFlag)
 			front := httptest.NewServer(app)
 			defer front.Close()
 			conn, err := net.Dial("tcp", front.Listener.Addr().String())
@@ -195,7 +195,7 @@ func TestMultipartFirstModel(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, uploadPath, &b)
 		req.Header.Set("Content-Type", m.FormDataContentType())
 		rec := httptest.NewRecorder()
-		appFor(t, Front, "").ServeHTTP(rec, req)
+		appFor(t, "").ServeHTTP(rec, req)
 		require.Equal(t, 400, rec.Code)
 	}
 }

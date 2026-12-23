@@ -2,16 +2,14 @@ package event
 
 import (
 	"context"
-	"time"
 )
 
 type Kind string
 type Event struct {
-	Kind      Kind
-	Key       string
-	Rev       int64
-	ExpiresAt time.Time
-	Value     any
+	Kind  Kind
+	Key   string
+	Rev   int64
+	Value any
 }
 
 type Emit func(context.Context, Event) error

@@ -19,27 +19,23 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
-	"github.com/neutree-ai/neutree/internal/icp/router"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 type Server struct {
 	Options        Options
 	Store          *state.Store
-	Runtime        *state.RuntimeTable
-	Pickers        router.Registry
 	Codecs         map[protocol.ID]protocol.Codec
 	Observers      map[protocol.ID]protocol.Observer
 	Sink           UsageSink
 	Plugins        []Plugin
 	MetricsWriters []func(io.Writer)
-	PodsReady      func() bool
 	Draining       atomic.Bool
 	spillSlots     chan struct{}
 	transport      *http.Transport
 }
 
-func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
+func NewServer(o Options, s *state.Store) *Server {
 	if o.MultipartPrefixLimit <= 0 {
 		o.MultipartPrefixLimit = 64 << 20
 	}
@@ -55,8 +51,8 @@ func NewServer(o Options, s *state.Store, t *state.RuntimeTable) *Server {
 	dialer := net.Dialer{Timeout: o.Dial, KeepAlive: 30 * time.Second}
 
 	return &Server{
-		Options: o, Store: s, Runtime: t, spillSlots: make(chan struct{}, o.MultipartSpillSlots),
-		Observers: protocol.Observers(), Pickers: router.NewRegistry(), Codecs: protocol.Codecs(),
+		Options: o, Store: s, spillSlots: make(chan struct{}, o.MultipartSpillSlots),
+		Observers: protocol.Observers(), Codecs: protocol.Codecs(),
 		transport: &http.Transport{
 			DialContext: dialer.DialContext, ResponseHeaderTimeout: o.First, DisableCompression: true,
 			MaxIdleConnsPerHost: 100, IdleConnTimeout: 90 * time.Second,
@@ -101,8 +97,6 @@ func (x *exchange) fail(w http.ResponseWriter, err error) {
 		f = typed
 	case errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err):
 		f = &HTTPError{Status: 504, Code: "upstream_timeout", Message: "upstream timed out"}
-	case errors.Is(err, router.ErrNoBackend):
-		f = &HTTPError{Status: 503, Code: "no_backend", Message: err.Error()}
 	}
 
 	for k, values := range f.Header {
@@ -125,7 +119,7 @@ func (x *exchange) fail(w http.ResponseWriter, err error) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/health" {
-		if s.Draining.Load() || s.Store.Config() == nil || s.PodsReady != nil && !s.PodsReady() {
+		if s.Draining.Load() || s.Store.Config() == nil {
 			http.Error(w, "not ready", 503)
 			return
 		}
@@ -140,6 +134,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.URL.Path == "/metrics" {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		s.metrics(w)
 		return
 	}
@@ -160,19 +155,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cleanInternal(out.Header)
 
 	path := r.URL.EscapedPath()
-	suffix, key, endpoint, pathErr := requestRoute(s.Options.Mode, path)
+	suffix, key, pathErr := requestRoute(path)
 	x.Wire = protocol.Detect(suffix)
-	x.Signals.Endpoint = endpoint
 	x.RouteKey = key
 	x.PathSuffix = suffix
-
 	if parts := strings.Split(key, "/"); len(parts) >= 5 {
 		x.Workspace, x.EndpointType, x.EndpointName = parts[2], parts[3], parts[4]
 	}
-
 	media, params, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
 
-	if s.Options.Mode == Front && out.Method == http.MethodPost && key != "" {
+	if out.Method == http.MethodPost && key != "" {
 		// Multipart and native media endpoints expose usage without a conversational codec.
 		nativeMedia := strings.HasPrefix(suffix, "/v1/images/") || strings.HasPrefix(suffix, "/v1/audio/")
 		x.managed = x.Wire != "" || media == "multipart/form-data" || media == jsonMediaType && nativeMedia
@@ -180,13 +172,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	defer x.complete(s.Sink)
 
-	if pathErr != nil {
-		x.fail(w, pathErr)
+	if err := x.initHooks(s.Plugins); err != nil {
+		x.fail(w, err)
 		return
 	}
 
-	if err := x.initHooks(s.Plugins); err != nil {
-		x.fail(w, err)
+	if pathErr != nil {
+		x.fail(w, pathErr)
 		return
 	}
 	var err error
@@ -206,32 +198,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if s.Options.Mode == Cluster {
-		if suffix == "/health" {
-			if len(s.Runtime.View(endpoint, time.Now()).Pods) == 0 {
-				x.Status = 404
-
-				http.NotFound(w, out)
-
-				return
-			}
-
-			x.Status = 200
-			if _, err := io.WriteString(w, `{"status":"healthy"}`); err != nil {
-				x.Err = err
-
-				panic(http.ErrAbortHandler)
-			}
-
-			return
-		}
-
-		if out.Method == "GET" && strings.TrimSuffix(suffix, "/") == "/v1/models" {
-			x.Status = s.models(w, out, endpoint)
-			return
-		}
-	}
-
 	s.forward(w, out, &x, path, suffix, key, media, params["boundary"])
 }
 
@@ -243,7 +209,6 @@ func (rc *RequestContext) RewriteRequest(fields map[string]json.RawMessage) erro
 	if rc.rewrite == nil {
 		return errors.New("request rewrite unavailable")
 	}
-
 	return rc.rewrite(fields)
 }
 
@@ -252,76 +217,40 @@ func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-
 	env, err := protocol.Inspect(raw)
 	if err != nil {
 		return err
 	}
-
 	if !ValidModel(env.Model) {
 		return errors.New("invalid model field")
 	}
-
 	x.Envelope, x.Model = env, env.Model
 	x.replay, x.requestIR, x.encodedBody, x.encodedWire = raw, nil, nil, ""
 	x.Request.Header.Set(internal+"Model", x.Model)
-
 	return nil
 }
 
-func requestRoute(mode, path string) (suffix, key, endpoint string, err error) {
+func requestRoute(path string) (suffix, key string, err error) {
 	suffix = path
-
-	if mode == Cluster {
-		parts := strings.SplitN(strings.TrimPrefix(path, "/"), "/", 3)
-		if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-			return "", "", "", &HTTPError{Status: 404, Code: "not_found", Message: "missing endpoint"}
+	p := strings.SplitN(strings.TrimPrefix(path, "/"), "/", 5)
+	if len(p) == 5 && p[0] == "workspace" && (p[2] == "endpoint" || p[2] == "external-endpoint") {
+		suffix = "/" + p[4]
+		p[1], err = url.PathUnescape(p[1])
+		if err == nil {
+			p[3], err = url.PathUnescape(p[3])
 		}
-
-		endpoint, err = url.PathUnescape(parts[0] + "/" + parts[1])
-
-		suffix = "/"
-		if len(parts) == 3 {
-			suffix += parts[2]
-		}
-	} else {
-		p := strings.SplitN(strings.TrimPrefix(path, "/"), "/", 5)
-		if len(p) == 5 && p[0] == "workspace" && (p[2] == "endpoint" || p[2] == "external-endpoint") {
-			suffix = "/" + p[4]
-
-			p[1], err = url.PathUnescape(p[1])
-			if err == nil {
-				p[3], err = url.PathUnescape(p[3])
-			}
-
-			endpoint = p[1] + "/" + p[3]
-			key = "/" + strings.Join(p[:4], "/")
-		}
+		key = "/" + strings.Join(p[:4], "/")
 	}
 
 	if err != nil {
-		return suffix, "", "", bad(err)
+		return suffix, "", bad(err)
 	}
 
-	return suffix, key, endpoint, nil
+	return suffix, key, nil
 }
 
 func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix, routeKey, media, boundary string) {
-	var view state.RuntimeView
-	passthrough := false
-
-	if s.Options.Mode == Cluster {
-		view = s.Runtime.View(x.Signals.Endpoint, time.Now())
-		if len(view.Pods) == 0 {
-			x.fail(w, router.ErrNoBackend)
-			return
-		}
-
-		passthrough = view.Pods[0].Passthrough
-		path = suffix
-	}
-
-	if err := s.prepare(w, x, out, media, boundary, passthrough); err != nil {
+	if err := s.prepare(w, x, out, media, boundary); err != nil {
 		x.fail(w, err)
 		return
 	}
@@ -362,45 +291,22 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 		out.Header.Set("Accept-Encoding", "identity")
 	}
 
-	if err := s.dispatch(w, out, x, path, suffix, x.Config.Routes[routeKey], view); err != nil {
+	if err := s.dispatch(w, out, x, path, suffix, x.Config.Routes[routeKey]); err != nil {
 		x.fail(w, err)
 	}
 }
 
-func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route, view state.RuntimeView) error {
-	var picker router.EndpointPicker
-
-	if len(view.Pods) > 0 {
-		picker = s.Pickers.Resolve(view.Pods[0].RoutingLogic)
-	}
-
+func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route) error {
 	canReplay := x.replay != nil || out.Body == nil || out.Body == http.NoBody
-
 	consumer := x.Consumer
-
 	for n := 1; ; n++ {
-		a := Attempt{Request: &x.RequestContext, Number: n, Target: state.PodTarget{URL: x.Config.Kong}}
-
-		if picker != nil {
-			target, err := picker.Pick(x.Signals, view)
-			if err != nil {
-				return err
-			}
-
-			a.Target = target
-		}
-
-		a.CanRetry = picker != nil && len(view.Pods) > 1 && a.Number == 1 && canReplay
-
+		a := Attempt{Request: &x.RequestContext, Number: n, Target: AttemptTarget{URL: x.Config.Kong}}
 		a.UpstreamProtocol = x.targetWire(nil, route)
-
 		again, err := s.attempt(w, out, x, &a, path, suffix, route, canReplay)
 		if !again || out.Context().Err() != nil {
 			return err
 		}
-
 		x.resetResponse(consumer)
-		x.Signals.ExcludeUID = a.Target.UID
 	}
 }
 
@@ -428,34 +334,27 @@ func (x *exchange) targetWire(provider []string, route state.Route) protocol.ID 
 	return x.Wire
 }
 
-func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, media, boundary string, passthrough bool) error {
-	if passthrough || out.Method != http.MethodPost {
+func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, media, boundary string) error {
+	if out.Method != http.MethodPost {
 		return nil
 	}
-
-	front := s.Options.Mode == Front
 
 	if media == "multipart/form-data" && x.managed {
 		return s.prepareMultipart(w, x, out, boundary)
 	}
 
-	if !x.managed && (front || x.Wire == "") {
+	if !x.managed {
 		return nil
 	}
 
 	if media != jsonMediaType {
-		if front {
-			return bad(errors.New("expected application/json"))
-		}
-
-		return nil
+		return bad(errors.New("expected application/json"))
 	}
 
 	return s.prepareJSON(x, out)
 }
 
 func (s *Server) prepareJSON(x *exchange, out *http.Request) error {
-	front := s.Options.Mode == Front
 	// Retain a bounded replay body only for JSON inference, never for an opaque upload.
 	raw, err := readBounded(out.Body, 16<<20)
 	if err != nil {
@@ -464,23 +363,17 @@ func (s *Server) prepareJSON(x *exchange, out *http.Request) error {
 
 	x.replay = raw
 
-	if front {
-		x.requestBody = raw[:min(len(raw), traceLimit)]
-	}
+	x.requestBody = raw[:min(len(raw), traceLimit)]
 
 	env, err := protocol.Inspect(raw)
 	if err != nil {
-		if !front {
-			return nil
-		}
-
 		return bad(err)
 	}
 
 	x.Envelope = env
 	x.Model = env.Model
 
-	if front && !ValidModel(x.Model) {
+	if !ValidModel(x.Model) {
 		return bad(errors.New("invalid model field"))
 	}
 

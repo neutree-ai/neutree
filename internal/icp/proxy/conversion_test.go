@@ -43,7 +43,7 @@ func TestConvertedStreamMeteringAndTermination(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}))
 	defer kong.Close()
-	app := appFor(t, Front, kong.URL)
+	app := appFor(t, kong.URL)
 	logs := make(recordSink, 1)
 	app.Sink = logs
 	for _, tc := range []struct{ path, body, end string }{
@@ -100,7 +100,7 @@ func TestConfiguredUpstreamProtocol(t *testing.T) {
 		io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"try later"}}`)
 	}))
 	defer kong.Close()
-	app := appFor(t, Front, kong.URL)
+	app := appFor(t, kong.URL)
 	if err := app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(protocol.AnthropicMessages)}})); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestNativeAnthropicUpstream(t *testing.T) {
 			w.WriteHeader(tc.status)
 			io.WriteString(w, tc.body)
 		}))
-		app := appFor(t, Front, kong.URL)
+		app := appFor(t, kong.URL)
 		if err := app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{"anthropic.messages"}})); err != nil {
 			t.Fatal(err)
 		}
@@ -199,7 +199,7 @@ func TestNativeResponsesInterrupted(t *testing.T) {
 		_, _ = io.WriteString(w, frame)
 	}))
 	defer kong.Close()
-	app := appFor(t, Front, kong.URL)
+	app := appFor(t, kong.URL)
 	const key = "/workspace/ws/endpoint/ep"
 	if err := app.Store.Apply(state.RouteUpsertEvent(key, state.Route{SupportedProtocols: []string{string(protocol.OpenAIResponses)}})); err != nil {
 		t.Fatal(err)
@@ -274,7 +274,7 @@ func TestProtocolHookDelivery(t *testing.T) {
 					}
 				}))
 				defer kong.Close()
-				s := appFor(t, Front, kong.URL)
+				s := appFor(t, kong.URL)
 				if err := s.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(src.wire)}})); err != nil {
 					t.Fatal(err)
 				}
@@ -312,7 +312,7 @@ func TestAnthropicInterruptedUsage(t *testing.T) {
 				io.WriteString(w, tc.frames)
 			}))
 			defer kong.Close()
-			s := appFor(t, Front, kong.URL)
+			s := appFor(t, kong.URL)
 			const prefix = "/workspace/ws/endpoint/ep"
 			if err := s.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(protocol.AnthropicMessages)}})); err != nil {
 				t.Fatal(err)
@@ -377,7 +377,7 @@ func TestExternalEndpointModelProtocols(t *testing.T) {
 				io.WriteString(w, tc.reply)
 			}))
 			defer upstream.Close()
-			s := appFor(t, Front, upstream.URL)
+			s := appFor(t, upstream.URL)
 			require.NoError(t, s.Store.Apply(state.RouteUpsertEvent(prefix, route)))
 			if tc.wire == protocol.OpenAIChat {
 				delete(s.Codecs, protocol.OpenAIChat)
@@ -448,7 +448,7 @@ func TestProtocolFailover(t *testing.T) {
 				io.WriteString(w, "data: "+`{"id":"backup-id","model":"served","choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}`+"\n\ndata: "+`{"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2}}`+"\n\ndata: [DONE]\n\n")
 			}))
 			defer backup.Close()
-			s := appFor(t, Front, primary.URL)
+			s := appFor(t, primary.URL)
 			require.NoError(t, s.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{"anthropic.messages"}})))
 			decoder := &countingRequestDecoder{Codec: s.Codecs[protocol.OpenAIResponses]}
 			s.Codecs[protocol.OpenAIResponses] = decoder

@@ -280,22 +280,30 @@ func TestPrepareNeutreeCoreDeployConfigRendersKongPluginChecksumLabels(t *testin
 
 	expectedChecksums, err := kongPluginChecksums(filepath.Join(tempDir, "neutree-core", "gateway", "kong", "plugins"))
 	require.NoError(t, err)
+	clusterEventsChecksum, err := kongPluginChecksum(filepath.Join(tempDir, "neutree-core", "gateway", "kong", "cluster_events", "strategies"))
+	require.NoError(t, err)
 	expectedLabels := map[string]string{
 		"neutree.ai/kong-plugin-neutree-metrics-checksum":       expectedChecksums["neutree-metrics"],
 		"neutree.ai/kong-plugin-neutree-ai-gateway-checksum":    expectedChecksums["neutree-ai-gateway"],
 		"neutree.ai/kong-plugin-neutree-ai-statistics-checksum": expectedChecksums["neutree-ai-statistics"],
 		"neutree.ai/kong-plugin-neutree-ai-access-checksum":     expectedChecksums["neutree-ai-access"],
 		"neutree.ai/kong-plugin-neutree-ai-quota-checksum":      expectedChecksums["neutree-ai-quota"],
+		"neutree.ai/kong-cluster-events-checksum":               clusterEventsChecksum,
 	}
 
 	var kongLabels map[string]string
+	var kongMounts []string
 	for _, service := range project.Services {
 		if service.Name == "kong" {
 			kongLabels = service.Labels
+			for _, volume := range service.Volumes {
+				kongMounts = append(kongMounts, volume.Target)
+			}
 			break
 		}
 	}
 	require.NotNil(t, kongLabels)
+	assert.Contains(t, kongMounts, "/neutree-kong-plugin/kong/cluster_events/strategies")
 	for label, checksum := range expectedLabels {
 		assert.Equal(t, checksum, kongLabels[label])
 	}

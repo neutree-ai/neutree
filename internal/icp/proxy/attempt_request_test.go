@@ -76,7 +76,7 @@ func TestFrontAttemptWireAndReplay(t *testing.T) {
 		t.Cleanup(upstream.Close)
 		urls[i] = upstream.URL
 	}
-	s := appFor(t, Front, urls[0])
+	s := appFor(t, urls[0])
 	if err := s.Store.Apply(state.RouteUpsertEvent(key, state.Route{SupportedProtocols: []string{"openai.responses"}, ModelProtocols: map[string][]string{"m": {"anthropic.messages", "openai.chat"}}})); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestHeldEventPreventsRetry(t *testing.T) {
 		fmt.Fprint(w, "data: {\"choices\":[{\"text\":\"held\"}]}\n\n")
 	}))
 	defer pod.Close()
-	s := appFor(t, Front, pod.URL)
+	s := appFor(t, pod.URL)
 	attempts := 0
 	s.Plugins = []Plugin{func(*RequestContext) any { return &windowHook{} }, func(*RequestContext) any {
 		return planAttempt(func(a *Attempt) error {
@@ -146,7 +146,7 @@ func TestNativeRouteProtocol(t *testing.T) {
 				fmt.Fprint(w, "{}")
 			}))
 			defer upstream.Close()
-			s := appFor(t, Front, upstream.URL)
+			s := appFor(t, upstream.URL)
 			if err := s.Store.Apply(state.RouteUpsertEvent(key, state.Route{SupportedProtocols: []string{tc.wire}})); err != nil {
 				t.Fatal(err)
 			}

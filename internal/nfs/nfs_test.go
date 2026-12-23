@@ -141,6 +141,20 @@ func TestMountNFSCreatesTraversableTarget(t *testing.T) {
 	require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
 }
 
+// Another client's new files must be visible within seconds, so the mount must
+// not cache negative lookups or keep directory attributes for long.
+func TestMountNFSDisablesNegativeLookupCaching(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "registry")
+	mounter := kmount.NewFakeMounter(nil)
+	useMountInterface(t, mounter)
+
+	require.NoError(t, MountNFS(testNFSDevice, target))
+	require.Len(t, mounter.MountPoints, 1)
+	require.Subset(t, mounter.MountPoints[0].Opts,
+		[]string{"lookupcache=positive", "acdirmin=1", "acdirmax=3"})
+	require.NotContains(t, mounter.MountPoints[0].Opts, "noac")
+}
+
 func TestIsMountExistRequiresMatchingSourceAndTarget(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "registry")
 	useMountInterface(t, kmount.NewFakeMounter([]kmount.MountPoint{{
