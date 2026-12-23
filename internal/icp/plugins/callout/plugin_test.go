@@ -105,7 +105,6 @@ type attemptPlan func(*proxy.Attempt) error
 
 func (p attemptPlan) OnAttemptStart(a *proxy.Attempt) error                { return p(a) }
 func (attemptPlan) OnAttemptResponse(*proxy.Attempt, *http.Response) error { return nil }
-func (attemptPlan) OnAttemptDone(*proxy.Attempt)                           {}
 
 func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 	orig := `{"model":"A","messages":[{"role":"user","content":"before"}],"vendor_field":9}`
