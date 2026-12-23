@@ -85,9 +85,15 @@ func (k *kubernetesRunner) render(job *v1.Job, platformEnv map[string]string) (*
 		return nil, err
 	}
 
-	res, err := k.convertResources(job)
-	if err != nil {
-		return nil, errors.Wrap(ErrInvalidInput, err.Error())
+	res := &v1.KubernetesResourceSpec{}
+
+	if spec := job.Spec.Resources; spec != nil {
+		var err error
+
+		res, err = accelerator.ConvertToKubernetes(k.acceleratorMgr, accpkg.ConvertInput{Cluster: k.cluster, Spec: spec})
+		if err != nil {
+			return nil, errors.Wrap(ErrInvalidInput, err.Error())
+		}
 	}
 
 	requests, err := parseQuantities(res.Requests)
@@ -151,57 +157,6 @@ func (k *kubernetesRunner) render(job *v1.Job, platformEnv map[string]string) (*
 	}
 
 	return obj, nil
-}
-
-// convertResources mirrors the orchestrator's endpoint conversion, which is
-// not exported: CPU and memory first, then the accelerator plugin.
-func (k *kubernetesRunner) convertResources(job *v1.Job) (*v1.KubernetesResourceSpec, error) {
-	res := &v1.KubernetesResourceSpec{
-		Requests: map[string]string{}, Limits: map[string]string{},
-		NodeSelector: map[string]string{}, Annotations: map[string]string{}, Env: map[string]string{},
-	}
-
-	spec := job.Spec.Resources
-	if spec == nil {
-		return res, nil
-	}
-
-	if cpu := spec.GetCPUCount(); cpu > 0 {
-		res.Requests["cpu"] = fmt.Sprintf("%.0f", cpu)
-		res.Limits["cpu"] = res.Requests["cpu"]
-	}
-
-	if mem := spec.GetMemoryInGB(); mem > 0 {
-		res.Requests["memory"] = fmt.Sprintf("%.0fGi", mem)
-		res.Limits["memory"] = res.Requests["memory"]
-	}
-
-	if accType := spec.GetAcceleratorType(); accType != "" {
-		converter, ok := k.acceleratorMgr.GetConverter(accType)
-		if !ok {
-			return nil, fmt.Errorf("no converter found for accelerator type: %s", accType)
-		}
-
-		out, err := converter.ConvertToKubernetes(accpkg.ConvertInput{Cluster: k.cluster, Spec: spec})
-		if err != nil {
-			return nil, fmt.Errorf("conversion failed for %s: %w", accType, err)
-		}
-
-		if out != nil {
-			maps.Copy(res.Requests, out.Requests)
-			maps.Copy(res.Limits, out.Limits)
-			maps.Copy(res.NodeSelector, out.NodeSelector)
-			maps.Copy(res.Annotations, out.Annotations)
-			maps.Copy(res.Env, out.Env)
-		}
-	}
-
-	for key, v := range spec.GetCustomResources() {
-		res.Requests[key] = v
-		res.Limits[key] = v
-	}
-
-	return res, nil
 }
 
 func parseQuantities(in map[string]string) (corev1.ResourceList, error) {

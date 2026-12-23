@@ -18,7 +18,6 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator"
-	"github.com/neutree-ai/neutree/internal/accelerator/plugin"
 	"github.com/neutree-ai/neutree/internal/ray/dashboard"
 	accpkg "github.com/neutree-ai/neutree/pkg/accelerator"
 )
@@ -146,48 +145,16 @@ func envRunOptions(jobEnv, platformEnv map[string]string) []string {
 	return opts
 }
 
-// convertResources mirrors the orchestrator's endpoint conversion, which is
-// not exported: CPU and memory first, then the accelerator plugin.
+// convertResources rejects a custom resource that is not a number, which
+// ConvertToRay would drop: the job would then run without it.
 func (r *rayRunner) convertResources(spec *v1.ResourceSpec) (*v1.RayResourceSpec, error) {
-	res := &v1.RayResourceSpec{Resources: map[string]float64{}}
-
-	if cpu := spec.GetCPUCount(); cpu > 0 {
-		res.NumCPUs = cpu
-	}
-
-	if mem := spec.GetMemoryInGB(); mem > 0 {
-		res.Memory = mem * plugin.BytesPerGiB
-	}
-
-	if accType := spec.GetAcceleratorType(); accType != "" {
-		converter, ok := r.acceleratorMgr.GetConverter(accType)
-		if !ok {
-			return nil, fmt.Errorf("no converter found for accelerator type: %s", accType)
-		}
-
-		out, err := converter.ConvertToRay(accpkg.ConvertInput{Cluster: r.cluster, Spec: spec})
-		if err != nil {
-			return nil, fmt.Errorf("conversion failed for %s: %w", accType, err)
-		}
-
-		if out != nil {
-			res.NumGPUs += out.NumGPUs
-			res.NumCPUs += out.NumCPUs
-			res.Memory += out.Memory
-			maps.Copy(res.Resources, out.Resources)
-		}
-	}
-
 	for key, v := range spec.GetCustomResources() {
-		f, err := strconv.ParseFloat(v, 64)
-		if err != nil {
+		if _, err := strconv.ParseFloat(v, 64); err != nil {
 			return nil, fmt.Errorf("invalid custom resource %s=%q: %w", key, v, err)
 		}
-
-		res.Resources[key] = f
 	}
 
-	return res, nil
+	return accelerator.ConvertToRay(r.acceleratorMgr, accpkg.ConvertInput{Cluster: r.cluster, Spec: spec})
 }
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)

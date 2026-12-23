@@ -180,6 +180,17 @@ func TestRaySubmitErrors(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidInput)
 }
 
+func TestRaySubmitRejectsNonNumericCustomResource(t *testing.T) {
+	r, svc := newTestRay(nil)
+	job := testJob()
+	job.Spec.Resources = &v1.ResourceSpec{}
+	job.Spec.Resources.AddCustomResource("rdma", "2Mi")
+
+	_, err := r.Submit(context.Background(), job, nil)
+	assert.ErrorIs(t, err, ErrInvalidInput)
+	svc.AssertNotCalled(t, "SubmitJob", mock.Anything)
+}
+
 func TestNewRayNeedsRunningCluster(t *testing.T) {
 	c := rayCluster()
 	c.Status.DashboardURL = ""
