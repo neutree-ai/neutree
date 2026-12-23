@@ -35,8 +35,7 @@ func run(args []string) error {
 	defer func() { cancel(); workers.Wait() }()
 
 	store := &state.Store{}
-	backends := state.NewBackend(opts.Connections)
-	app := proxy.NewServer(opts, store, backends)
+	app := proxy.NewServer(opts, store)
 	initial := make(chan error, 1)
 	start := func(src event.Source, emit event.Emit) {
 		workers.Add(1)
@@ -63,19 +62,6 @@ func run(args []string) error {
 		return nil
 	})
 
-	if opts.Mode == proxy.Cluster {
-		pods, err := source.NewInCluster(opts.Namespace, opts.Selector)
-		if err != nil {
-			return err
-		}
-
-		app.PodsReady = pods.Ready.Load
-		start(pods, func(_ context.Context, e event.Event) error {
-			backends.Apply(e)
-			return nil
-		})
-	}
-
 	select {
 	case <-ctx.Done():
 		return nil
@@ -90,9 +76,7 @@ func run(args []string) error {
 		return err
 	}
 
-	if opts.Mode == proxy.Front {
-		app.Sink = proxy.NewVectorSink(opts.Vector, 64)
-	}
+	app.Sink = proxy.NewVectorSink(opts.Vector, 64)
 
 	return serve(ctx, listener, app)
 }

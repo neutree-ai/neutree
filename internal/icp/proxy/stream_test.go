@@ -110,7 +110,7 @@ func TestResponseTransforms(t *testing.T) {
 				io.WriteString(w, tc.body)
 			}))
 			defer kong.Close()
-			s := appFor(t, Front, kong.URL)
+			s := appFor(t, kong.URL)
 			if tc.codec {
 				s.Codecs[protocol.OpenAIChat] = textCodec{}
 			} else {
@@ -144,7 +144,7 @@ func TestStreamDeadlines(t *testing.T) {
 				<-r.Context().Done()
 			}))
 			defer kong.Close()
-			s := appFor(t, Front, kong.URL)
+			s := appFor(t, kong.URL)
 			s.Options.KeepAlive = 10 * time.Millisecond
 			s.Options.Total = 250 * time.Millisecond
 			if mode == "first" {

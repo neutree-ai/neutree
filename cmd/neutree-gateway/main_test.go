@@ -47,7 +47,7 @@ func TestShutdownWaitsForStreamAndVector(t *testing.T) {
 	if err = store.Apply(state.ConfigReplaceEvent(state.ConfigSnapshot{Kong: upstream.URL})); err != nil {
 		t.Fatal(err)
 	}
-	s := proxy.NewServer(opts, store, state.NewBackend(1))
+	s := proxy.NewServer(opts, store)
 	s.Sink = proxy.NewVectorSink(vector.URL, 4)
 	ctx, signal := context.WithCancel(context.Background())
 	defer signal()
