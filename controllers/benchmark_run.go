@@ -314,9 +314,9 @@ func (c *BenchmarkController) stopJob(benchmark *v1.Benchmark, jobID int) (bool,
 }
 
 // cleanUp removes the job of a successful benchmark. job_id is kept until
-// then, so an interrupted cleanup is repeated. A failed job stays for its logs.
+// then, so an interrupted cleanup is repeated.
 func (c *BenchmarkController) cleanUp(benchmark *v1.Benchmark, status *v1.BenchmarkStatus) error {
-	if status.Phase != v1.BenchmarkPhaseSUCCEEDED || status.JobID == 0 {
+	if benchmarkFinished(status) {
 		return nil
 	}
 

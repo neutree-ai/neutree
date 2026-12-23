@@ -3,7 +3,6 @@ package app
 import (
 	"github.com/pkg/errors"
 
-	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/controllers"
 )
 
@@ -28,9 +27,7 @@ func NewBenchmarkControllerFactory() ControllerFactory {
 			controllers.WithBeforeReconcileHook(opts.beforeHooks),
 			controllers.WithAfterReconcileHook(opts.afterHooks),
 			controllers.WithReconciler(benchmarkController),
-			controllers.WithObject(&v1.Benchmark{}),
-			controllers.WithScheme(opts.scheme),
-			controllers.WithStorage(opts.storage),
+			controllers.WithObjectReader(controllers.NewBenchmarkReader(opts.storage, opts.scheme)),
 		)
 
 		return ctrl, nil

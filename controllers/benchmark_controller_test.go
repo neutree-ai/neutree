@@ -18,6 +18,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/auth"
 	"github.com/neutree-ai/neutree/internal/component"
 	"github.com/neutree-ai/neutree/internal/gateway"
+	"github.com/neutree-ai/neutree/pkg/scheme"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -727,4 +728,39 @@ func TestBenchmarkControllerKeepsTheKeyOut(t *testing.T) {
 	assert.NotContains(t, logs.String(), key)
 	assert.NotContains(t, w.written.String(), key)
 	assert.NotContains(t, w.written.String(), "ENV-SECRET")
+}
+
+func TestBenchmarkReaderListsOnlyBenchmarksWithWorkLeft(t *testing.T) {
+	const deleted = "2026-12-20T10:00:00Z"
+
+	tests := []struct {
+		name      string
+		status    *v1.BenchmarkStatus
+		deletedAt string
+		want      bool
+	}{
+		{name: "no status", want: true},
+		{name: "pending", status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhasePENDING}, want: true},
+		{name: "running", status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseRUNNING, JobID: 7}, want: true},
+		{name: "succeeded, job to remove", status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseSUCCEEDED, JobID: 7}, want: true},
+		{name: "succeeded", status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseSUCCEEDED}},
+		{name: "failed before the job", status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseFAILED}},
+		{name: "failed, job kept for its logs", status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseFAILED, JobID: 7}},
+		{name: "cancelled", status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseCANCELLED}},
+		{name: "succeeded, being deleted", status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseSUCCEEDED}, deletedAt: deleted, want: true},
+		{name: "failed, being deleted", status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseFAILED, JobID: 7}, deletedAt: deleted, want: true},
+		{name: "deleted, row to remove", status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseDELETED}, deletedAt: deleted, want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			listed := listThrough(t, NewBenchmarkReader, func(list scheme.ObjectList) {
+				list.(*v1.BenchmarkList).Items = []v1.Benchmark{{ //nolint:errcheck
+					ID: 5, Metadata: &v1.Metadata{DeletionTimestamp: tt.deletedAt}, Status: tt.status,
+				}}
+			})
+
+			assert.Equal(t, tt.want, len(listed) == 1)
+		})
+	}
 }
