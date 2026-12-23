@@ -80,30 +80,30 @@
 /db/dbtest/static_node_rbac_test.go @Levi080513
 
 # endpoint: Inference endpoints and engines: endpoint, engine, orchestrators, serve apps
-/api/v1/endpoint_types*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/api/v1/engine_types*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/controllers/endpoint_*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/controllers/engine_controller*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/orchestrator/*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/orchestrator/.mockery.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/engine/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/pkg/kvcache/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/pkg/cacheobservations/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/utils/endpoint*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/util/engine*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/routes/proxies/endpoint_*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/routes/proxies/engine_proxy*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/routes/logs/endpoint_logs*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/cmd/neutree-cli/app/cmd/engine/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/pkg/client/engine*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/cluster-image-builder/Dockerfile.engine-* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/cluster-image-builder/serve/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.github/workflows/release-engine-*.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.github/workflows/release-serve.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/tests/e2e/endpoint_*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/tests/e2e/engine_test.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/docs/online-inference.md @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/dbtest/endpoint_*_test.go @Levi080513 @Yuyz0112 @ZeroLiu2018
+/api/v1/endpoint_types*.go @Levi080513 @Yuyz0112
+/api/v1/engine_types*.go @Levi080513 @Yuyz0112
+/controllers/endpoint_*.go @Levi080513 @Yuyz0112
+/controllers/engine_controller*.go @Levi080513 @Yuyz0112
+/internal/orchestrator/*.go @Levi080513 @Yuyz0112
+/internal/orchestrator/.mockery.yaml @Levi080513 @Yuyz0112
+/internal/engine/ @Levi080513 @Yuyz0112
+/pkg/kvcache/ @Levi080513 @Yuyz0112
+/pkg/cacheobservations/ @Levi080513 @Yuyz0112
+/internal/utils/endpoint*.go @Levi080513 @Yuyz0112
+/internal/util/engine*.go @Levi080513 @Yuyz0112
+/internal/routes/proxies/endpoint_*.go @Levi080513 @Yuyz0112
+/internal/routes/proxies/engine_proxy*.go @Levi080513 @Yuyz0112
+/internal/routes/logs/endpoint_logs*.go @Levi080513 @Yuyz0112
+/cmd/neutree-cli/app/cmd/engine/ @Levi080513 @Yuyz0112
+/pkg/client/engine*.go @Levi080513 @Yuyz0112
+/cluster-image-builder/Dockerfile.engine-* @Levi080513 @Yuyz0112
+/cluster-image-builder/serve/ @Levi080513 @Yuyz0112
+/.github/workflows/release-engine-*.yaml @Levi080513 @Yuyz0112
+/.github/workflows/release-serve.yaml @Levi080513 @Yuyz0112
+/tests/e2e/endpoint_*.go @Levi080513 @Yuyz0112
+/tests/e2e/engine_test.go @Levi080513 @Yuyz0112
+/docs/online-inference.md @Levi080513 @Yuyz0112
+/db/dbtest/endpoint_*_test.go @Levi080513 @Yuyz0112
 
 # model: Models and artifacts: model registry, catalog, recipe, alias, inbox, downloader
 /api/v1/model_*.go @Yuyz0112
@@ -364,3 +364,16 @@
 /internal/semver/ @Levi080513 @Yuyz0112
 /internal/version/ @Levi080513 @Yuyz0112
 /pkg/util/ @Levi080513 @Yuyz0112
+
+# ignored: no owner
+/**/mocks/**
+/**/*_mock.go
+/**/testdata/**
+/observability/grafana/dashboards/**
+/deploy/chart/neutree/charts/**
+/assets/**
+/LICENSE
+/go.sum
+/db/migrations/**
+/.github/ownership.toml
+/.github/CODEOWNERS
