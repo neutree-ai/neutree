@@ -283,7 +283,7 @@ func (x *exchange) openStreamHooks() ([]func(), error) {
 			continue
 		}
 
-		isActive, release, err := open.OnStreamOpen()
+		isActive, release, err := open.OnStreamOpen(&x.RequestContext)
 		if err != nil {
 			for i := len(releases) - 1; i >= 0; i-- {
 				releases[i]()
