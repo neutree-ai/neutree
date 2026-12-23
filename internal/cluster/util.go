@@ -9,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/constants"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
@@ -64,7 +65,7 @@ func generateImagePullSecret(ns string, imageRegistry *v1.ImageRegistry) (*corev
 			APIVersion: "v1",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      ImagePullSecretName,
+			Name:      constants.ImagePullSecretName,
 			Namespace: ns,
 		},
 		Type: corev1.SecretTypeDockerConfigJson,

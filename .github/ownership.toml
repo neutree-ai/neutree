@@ -265,6 +265,7 @@ paths = [
   "internal/cluster/staticnode/",
   "internal/cluster/validation/",
   "internal/cluster/version/",
+  "internal/constants/cluster*.go",
   "internal/accelerator/",
   "internal/resource/*.go",
   "internal/ray/",

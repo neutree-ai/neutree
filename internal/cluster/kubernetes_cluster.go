@@ -18,6 +18,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/cluster/component/hami"
 	"github.com/neutree-ai/neutree/internal/cluster/component/metrics"
 	"github.com/neutree-ai/neutree/internal/cluster/component/router"
+	"github.com/neutree-ai/neutree/internal/constants"
 	resourceview "github.com/neutree-ai/neutree/internal/resource"
 	"github.com/neutree-ai/neutree/internal/util"
 	publicaccelerator "github.com/neutree-ai/neutree/pkg/accelerator"
@@ -174,7 +175,7 @@ func (c *NativeKubernetesClusterReconciler) reconcileComponents(reconcileCtx *Re
 
 	// The Router component is a core component of the cluster and cannot be removed; it should be added first.
 	routerComp := router.NewRouterComponent(reconcileCtx.Cluster,
-		reconcileCtx.clusterNamespace, imagePrefix, ImagePullSecretName, *reconcileCtx.kubernetesClusterConfig, reconcileCtx.ctrClient)
+		reconcileCtx.clusterNamespace, imagePrefix, constants.ImagePullSecretName, *reconcileCtx.kubernetesClusterConfig, reconcileCtx.ctrClient)
 	reconcileComps = append(reconcileComps, routerComp)
 
 	needReconcileAdditionalComps, needDeleteAdditionalComps := c.ComputeAdditionalComponents(reconcileCtx, imagePrefix)
@@ -317,7 +318,7 @@ func (c *NativeKubernetesClusterReconciler) ComputeAdditionalComponents(reconcil
 	// Accelerator Operators only synchronize GPU Operator compatibility state;
 	// Metrics and HAMi remain the workload owners on this path.
 	metricsComp := metrics.NewMetricsComponent(reconcileCtx.Cluster,
-		reconcileCtx.clusterNamespace, imagePrefix, ImagePullSecretName,
+		reconcileCtx.clusterNamespace, imagePrefix, constants.ImagePullSecretName,
 		c.metricsRemoteWriteURL, *reconcileCtx.kubernetesClusterConfig, reconcileCtx.ctrClient, c.acceleratorMgr).
 		WithAcceleratorOperators(reconcileCtx.acceleratorOperators).
 		WithInferenceScrapeRules(c.inferenceScrapeRules(reconcileCtx.Cluster)).
@@ -325,7 +326,7 @@ func (c *NativeKubernetesClusterReconciler) ComputeAdditionalComponents(reconcil
 	reconcileComps = append(reconcileComps, metricsComp)
 
 	hamiComp := hami.NewHAMiComponent(reconcileCtx.Cluster,
-		reconcileCtx.clusterNamespace, imagePrefix, ImagePullSecretName,
+		reconcileCtx.clusterNamespace, imagePrefix, constants.ImagePullSecretName,
 		*reconcileCtx.kubernetesClusterConfig, reconcileCtx.ctrClient, c.acceleratorMgr)
 	if reconcileCtx.Cluster.Spec.AcceleratorVirtualizationEnabled() {
 		reconcileComps = append(reconcileComps, hamiComp)
@@ -394,7 +395,7 @@ func (c *NativeKubernetesClusterReconciler) deleteClusterComponents(
 
 	if shouldDeleteAcceleratorVirtualizationComponent(reconcileCtx.Cluster) {
 		hamiComp := hami.NewHAMiComponent(reconcileCtx.Cluster,
-			reconcileCtx.clusterNamespace, "", ImagePullSecretName,
+			reconcileCtx.clusterNamespace, "", constants.ImagePullSecretName,
 			*reconcileCtx.kubernetesClusterConfig, reconcileCtx.ctrClient, c.acceleratorMgr)
 
 		if err := hamiComp.Delete(); err != nil {
@@ -403,14 +404,14 @@ func (c *NativeKubernetesClusterReconciler) deleteClusterComponents(
 	}
 
 	metricsComp := metrics.NewMetricsComponent(reconcileCtx.Cluster,
-		reconcileCtx.clusterNamespace, "", ImagePullSecretName,
+		reconcileCtx.clusterNamespace, "", constants.ImagePullSecretName,
 		c.metricsRemoteWriteURL, *reconcileCtx.kubernetesClusterConfig, reconcileCtx.ctrClient, c.acceleratorMgr)
 	if err := metricsComp.Delete(); err != nil {
 		errs = append(errs, errors.Wrap(err, "failed to delete metrics component"))
 	}
 
 	routerComp := router.NewRouterComponent(reconcileCtx.Cluster,
-		reconcileCtx.clusterNamespace, "", ImagePullSecretName,
+		reconcileCtx.clusterNamespace, "", constants.ImagePullSecretName,
 		*reconcileCtx.kubernetesClusterConfig, reconcileCtx.ctrClient)
 	if err := routerComp.Delete(); err != nil {
 		errs = append(errs, errors.Wrap(err, "failed to delete router component"))
