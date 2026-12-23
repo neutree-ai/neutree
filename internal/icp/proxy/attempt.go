@@ -73,16 +73,6 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	acquired := deadline(s.Options.Connect, cancel)
 	defer acquired()
 
-	start := time.Now()
-	if load := a.Target.Load; load != nil {
-		load.Arrive(start)
-
-		if err := load.Acquire(ctx); err != nil {
-			return a.CanRetry, context.Cause(ctx)
-		}
-
-		defer func() { load.Release(); load.Finish(start, time.Now()) }()
-	}
 	var written atomic.Pointer[time.Time]
 	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn:      func(httptrace.GotConnInfo) { acquired() },
@@ -91,8 +81,6 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 
 	resp, err := s.transport.RoundTrip(req)
 	if err != nil {
-		coolOnDialFailure(a.Target.Load, err)
-
 		if cause := context.Cause(ctx); cause != nil {
 			err = cause
 		}
@@ -129,7 +117,7 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	body := &idleReader{Reader: resp.Body, idle: s.Options.Idle, cancel: cancel, stopFirst: first}
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 
-	stream := relaysSSE(s.Options.Mode, x, a.Target, resp.StatusCode, media)
+	stream := relaysSSE(x, resp.StatusCode, media)
 	if stream {
 		body.stopFirst = nil
 	}
@@ -285,15 +273,8 @@ func copyBody(reader io.Reader, commit func() error, deliver func([]byte, bool) 
 
 var errFirstEvent = errors.New("upstream returned an error as its first SSE event")
 
-func coolOnDialFailure(load *state.BackendLoad, err error) {
-	var op *net.OpError
-	if load != nil && errors.As(err, &op) && op.Op == "dial" {
-		load.CoolUntil.Store(time.Now().Add(5 * time.Second).UnixNano())
-	}
-}
-
-func relaysSSE(mode string, x *exchange, target state.PodTarget, status int, media string) bool {
-	return status == 200 && media == "text/event-stream" && (x.managed || mode == Cluster && x.Wire != "" && !target.Passthrough)
+func relaysSSE(x *exchange, status int, media string) bool {
+	return status == 200 && media == "text/event-stream" && x.managed
 }
 
 func (x *exchange) acceptFrame(f protocol.Frame, canRetry bool, stopFirst func()) (bool, error) {

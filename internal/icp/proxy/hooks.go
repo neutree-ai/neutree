@@ -13,7 +13,6 @@ import (
 type RequestContext struct {
 	Request                                       *http.Request
 	Config                                        *state.ConfigSnapshot
-	Endpoint                                      string
 	Wire                                          protocol.ID
 	Envelope                                      protocol.Envelope
 	ID                                            string
@@ -33,13 +32,15 @@ func (rc *RequestContext) Defer(fn func()) { rc.cleanup = append(rc.cleanup, fn)
 
 type Attempt struct {
 	Request          *RequestContext
-	Target           state.PodTarget
+	Target           AttemptTarget
 	UpstreamProtocol protocol.ID
 	// CanRetry allows another attempt after a retryable failure with a replayable body.
 	CanRetry bool
 	Number   int
 	Err      error
 }
+
+type AttemptTarget struct{ URL string }
 
 type Plugin func(*RequestContext) any
 

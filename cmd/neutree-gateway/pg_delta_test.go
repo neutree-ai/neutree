@@ -164,7 +164,6 @@ func TestPostgresDeltaSync(t *testing.T) {
 	require.NotContains(t, store.Config().Routes, "removed")
 	require.Contains(t, store.Config().Routes, "static")
 	require.Equal(t, []string{"openai.responses", "openai.chat"}, store.Config().Routes["changed"].SupportedProtocols)
-	require.Equal(t, "roundrobin", store.Config().Routes["changed"].RoutingLogic)
 	require.NotContains(t, store.Config().Routes, "key")
 	// Direct inserts deliberately omit NOTIFY to exercise periodic reconciliation.
 	_, err = db.Exec(`INSERT INTO neutree_gateway.config_deltas(resource,op,key,payload) VALUES ('route','upsert','key','{}')`)

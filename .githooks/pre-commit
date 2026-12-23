@@ -8,6 +8,7 @@
 #   5. migration hygiene           — immutable history, pairs, unique versions, seed-owned reload (scripts/check-migrations.sh)
 #   6. golangci-lint (full)        — CI-equivalent lint for non-test/non-mock files
 #   7. go test -short              — affected packages only
+#   8. code ownership              — every file has one owner, CODEOWNERS up to date (scripts/codeowner/ownership.py)
 #
 # Skip with `git commit --no-verify` only in emergencies.
 set -e
@@ -16,7 +17,7 @@ ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 
 # ── Gate 1: controlplane images list ──
-echo "[1/7] controlplane images list..."
+echo "[1/8] controlplane images list..."
 IMAGE_SOURCE_PATTERN='^(deploy/chart/neutree/.*|scripts/builder/sync-controlplane-images\.sh|scripts/builder/image-lists/controlplane/images\.txt|Makefile)$'
 IMAGE_SOURCE_CHANGES=$(git diff --cached --name-only --diff-filter=ACMRD | grep -E "$IMAGE_SOURCE_PATTERN" || true)
 if [ -n "$IMAGE_SOURCE_CHANGES" ]; then
@@ -43,7 +44,7 @@ else
 fi
 
 # ── Gate 2: gofmt ──
-echo "[2/7] gofmt..."
+echo "[2/8] gofmt..."
 FMT=$(gofmt -l . 2>/dev/null | grep -vE '^(vendor|bin|out|tmp|.*/mocks)/' || true)
 if [ -n "$FMT" ]; then
   echo "❌ gofmt violations:"
@@ -53,7 +54,7 @@ if [ -n "$FMT" ]; then
 fi
 
 # ── Gate 3: go vet ──
-echo "[3/7] go vet..."
+echo "[3/8] go vet..."
 if ! go vet ./... >/tmp/neutree-vet.log 2>&1; then
   echo "❌ go vet failed:"
   sed 's/^/   /' /tmp/neutree-vet.log
@@ -62,25 +63,22 @@ if ! go vet ./... >/tmp/neutree-vet.log 2>&1; then
 fi
 
 # ── Gate 4: architecture boundaries ──
-echo "[4/7] architecture boundaries..."
+echo "[4/8] architecture boundaries..."
 bash scripts/check-boundaries.sh
 
 # ── Gate 5: migration hygiene ──
-echo "[5/7] migration hygiene..."
+echo "[5/8] migration hygiene..."
 if git diff --cached --name-only -- db/migrations/ | grep -q .; then
   bash scripts/check-migrations.sh --update-latest
 fi
 bash scripts/check-migrations.sh
 
 # ── Gate 6: golangci-lint (full) ──
-echo "[6/7] golangci-lint (full)..."
+echo "[6/8] golangci-lint (full)..."
 CHANGED_GO=$(git diff --cached --name-only --diff-filter=ACMR -- '*.go' || true)
 CHANGED_LINT_GO=$(echo "$CHANGED_GO" | grep -Ev '(^|/)mock_[^/]*\.go$|_test\.go$' | grep -v '/mocks/' || true)
 if [ -n "$CHANGED_LINT_GO" ]; then
-  if [ ! -x ./bin/golangci-lint ]; then
-    echo "   installing ./bin/golangci-lint..."
-    make golangci-lint
-  fi
+  make golangci-lint
 
   if ! env GOOS=linux CGO_ENABLED=1 ./bin/golangci-lint run; then
     echo "   ✅ FIX: see contributing/coding-standards.md#lint-error-cheatsheet"
@@ -89,7 +87,7 @@ if [ -n "$CHANGED_LINT_GO" ]; then
 fi
 
 # ── Gate 7: go test -short on affected packages ──
-echo "[7/7] go test -short on affected packages..."
+echo "[7/8] go test -short on affected packages..."
 if [ -n "$CHANGED_GO" ]; then
   PKGS=$(echo "$CHANGED_GO" | while IFS= read -r file; do
     [ -z "$file" ] && continue
@@ -113,6 +111,14 @@ if [ -n "$CHANGED_GO" ]; then
       exit 1
     fi
   fi
+fi
+
+# ── Gate 8: code ownership ──
+echo "[8/8] code ownership..."
+if python3 -c 'import tomllib' 2>/dev/null; then
+  python3 scripts/codeowner/ownership.py check
+else
+  echo "   skipped: needs Python 3.11+; CI runs it"
 fi
 
 echo "✅ pre-commit OK"

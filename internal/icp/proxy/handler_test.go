@@ -17,13 +17,12 @@ import (
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
-	"github.com/neutree-ai/neutree/internal/icp/router"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
-func appFor(t *testing.T, mode, url string, flags ...string) *Server {
+func appFor(t *testing.T, url string, flags ...string) *Server {
 	t.Helper()
-	o, err := ParseOptions(append([]string{"--mode=" + mode}, flags...))
+	o, err := ParseOptions(flags)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +30,7 @@ func appFor(t *testing.T, mode, url string, flags ...string) *Server {
 	if err = cfg.Apply(state.ConfigReplaceEvent(state.ConfigSnapshot{Kong: url})); err != nil {
 		t.Fatal(err)
 	}
-	app := NewServer(o, cfg, state.NewBackend(1))
+	app := NewServer(o, cfg)
 	t.Cleanup(app.transport.CloseIdleConnections)
 	return app
 }
@@ -91,7 +90,7 @@ func TestFrontOwnsMeteringAndIdentity(t *testing.T) {
 				records <- rec
 			}))
 			defer vector.Close()
-			app := appFor(t, Front, kong.URL)
+			app := appFor(t, kong.URL)
 			app.Sink = NewVectorSink(vector.URL, 2)
 			payload := `{"model":"client-model","stream":true}`
 			if tc.clientUsage {
@@ -150,16 +149,6 @@ func TestMultipartGuardsBeforeForwarding(t *testing.T) {
 
 }
 
-type orderedPicker struct{}
-
-func (orderedPicker) Pick(ctx router.PickContext, v state.BackendView) (state.PodTarget, error) {
-	for _, p := range v.Pods {
-		if p.UID != ctx.ExcludeUID() {
-			return p, nil
-		}
-	}
-	return state.PodTarget{}, router.ErrNoBackend
-}
 
 type recorderHook struct {
 	id    string
@@ -178,118 +167,7 @@ func (h recorderHook) OnAttemptResponse(*Attempt, *http.Response) error {
 
 func (h recorderHook) OnAttemptDone(*Attempt) { h.add("done") }
 
-func TestClusterRetryCommitAndHooks(t *testing.T) {
-	for _, failure := range []string{"first-timeout", "first-error", "committed"} {
-		committed := failure == "committed"
-		t.Run(failure, func(t *testing.T) {
-			var hits atomic.Int32
-			first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				for k := range r.Header {
-					if strings.HasPrefix(k, internal) {
-						t.Error("Pod received internal header", k)
-					}
-				}
-				if r.URL.Path != "/v1/completions" {
-					t.Error(r.URL.Path)
-				}
-				w.Header().Set(internal+"Secret", "pod")
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.WriteHeader(200)
-				w.(http.Flusher).Flush()
-				if committed {
-					io.WriteString(w, "data: {\"choices\":[]}\n\n")
-					w.(http.Flusher).Flush()
-					io.WriteString(w, "data: unfinished")
-					w.(http.Flusher).Flush()
-					panic(http.ErrAbortHandler)
-				}
-				io.WriteString(w, ": ping\n\n")
-				w.(http.Flusher).Flush()
-				if failure == "first-error" {
-					io.WriteString(w, "event: error\ndata: {}\n\n")
-					return
-				}
-				<-r.Context().Done()
-			}))
-			defer first.Close()
-			next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				hits.Add(1)
-				w.Header().Set("Content-Type", "text/event-stream")
-				io.WriteString(w, "data: {}\n\ndata: [DONE]\n\n")
-			}))
-			defer next.Close()
-			s := appFor(t, Cluster, "")
-			s.Options.First = 100 * time.Millisecond
-			s.Pickers["new"] = orderedPicker{}
-			ps := []state.PodTarget{{UID: "a", URL: first.URL, RoutingLogic: "new"}, {UID: "b", URL: next.URL, RoutingLogic: "new"}}
-			s.Backends.Apply(state.EndpointTargetsEvent("ws/ep", ps))
-			var order []string
-			for _, id := range []string{"1", "2"} {
-				s.Plugins = append(s.Plugins, func(*RequestContext) any { return recorderHook{id, &order} })
-			}
-			rec := httptest.NewRecorder()
-			r := post("/ws/ep/v1/completions", `{"model":"v","stream":true}`)
-			var aborted any
-			func() {
-				defer func() { aborted = recover() }()
-				s.ServeHTTP(rec, r)
-			}()
-			if committed && aborted != http.ErrAbortHandler || !committed && aborted != nil {
-				t.Fatalf("abort = %v", aborted)
-			}
-			if rec.Header().Get(internal+"Secret") != "" || rec.Code != 200 {
-				t.Fatal(rec.Header(), rec.Code)
-			}
-			text := rec.Body.String()
-			if committed {
-				if hits.Load() != 0 || text != "data: {\"choices\":[]}\n\ndata: unfinished" {
-					t.Fatal(text, hits.Load())
-				}
-			} else if hits.Load() != 1 || text != "data: {}\n\ndata: [DONE]\n\n" {
-				t.Fatal(text, hits.Load())
-			}
-			want := []string{"1start", "2start"}
-			if !committed {
-				want = append(want, "2done", "1done", "1start", "2start")
-			}
-			want = append(want, "1response", "2response", "2done", "1done", "1complete", "2complete")
-			if !slices.Equal(order, want) {
-				t.Fatal(order)
-			}
-		})
-	}
-}
 
-func TestDisconnectReleasesBackend(t *testing.T) {
-	canceled := make(chan struct{})
-	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		io.WriteString(w, "data: {\"choices\":[]}\n\n")
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-		close(canceled)
-	}))
-	defer pod.Close()
-	s := appFor(t, Cluster, "")
-	s.Backends.Apply(state.EndpointTargetsEvent("ws/ep", []state.PodTarget{{UID: "p", URL: pod.URL}}))
-	load := s.Backends.View("ws/ep").Pods[0].Load
-	server := httptest.NewServer(s)
-	defer server.Close()
-	resp, err := http.Post(server.URL+"/ws/ep/v1/chat/completions", "application/json", strings.NewReader(`{"model":"v","stream":true}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	select {
-	case <-canceled:
-	case <-time.After(time.Second):
-		t.Fatal("Pod still running")
-	}
-	server.Close()
-	if load.Inflight.Load() != 0 {
-		t.Fatal("backend slot leaked")
-	}
-}
 
 type rejectingHook struct {
 	recorderHook
@@ -316,7 +194,7 @@ func TestRejectedHookOnlyUnwindsEnteredHooks(t *testing.T) {
 	} {
 		t.Run(tc.phase, func(t *testing.T) {
 			var order []string
-			app := appFor(t, Front, "")
+			app := appFor(t, "")
 			app.Plugins = []Plugin{
 				func(*RequestContext) any { return nil },
 				func(*RequestContext) any { return recorderHook{"A", &order} },
@@ -354,7 +232,7 @@ func TestFrontSSETerminalDrainsConnection(t *testing.T) {
 		}
 	}))
 	defer kong.Close()
-	app := appFor(t, Front, kong.URL)
+	app := appFor(t, kong.URL)
 	for i, query := range []string{"", "", "?hang=1"} {
 		rec := httptest.NewRecorder()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -396,7 +274,7 @@ func TestFrontInterruptedFrame(t *testing.T) {
 			}))
 			defer kong.Close()
 			rec := httptest.NewRecorder()
-			s := appFor(t, Front, kong.URL)
+			s := appFor(t, kong.URL)
 			if tc.name == "withheld" {
 				delete(s.Codecs, protocol.OpenAIChat) // Exercise the native frame window.
 				s.Plugins = []Plugin{func(*RequestContext) any { return &windowHook{} }}
@@ -442,7 +320,7 @@ func TestProxyResponseRequestID(t *testing.T) {
 				io.WriteString(w, tc.body)
 			}))
 			defer upstream.Close()
-			s := appFor(t, Front, upstream.URL)
+			s := appFor(t, upstream.URL)
 			records := make(recordSink, 1)
 			s.Sink = records
 			rec := httptest.NewRecorder()
@@ -505,7 +383,7 @@ func TestFrontManagedInferenceRoutes(t *testing.T) {
 				io.WriteString(w, tc.reply)
 			}))
 			defer kong.Close()
-			s := appFor(t, Front, kong.URL)
+			s := appFor(t, kong.URL)
 			s.Options.First = 100 * time.Millisecond
 			s.Options.Idle = time.Second
 			logs := make(recordSink, 1)
@@ -580,12 +458,12 @@ func TestEarlyRejectionLifecycle(t *testing.T) {
 		{"invalid plugin", "v1/responses", "", protocol.OpenAIResponses, 500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := appFor(t, Front, "")
+			s := appFor(t, "")
 			var order []string
 			s.Plugins = []Plugin{
 				func(rc *RequestContext) any {
-					if rc.Wire != tc.wire || rc.Endpoint != "ws/测试" {
-						t.Fatalf("early route %v %v", rc.Wire, rc.Endpoint)
+					if rc.Wire != tc.wire {
+						t.Fatalf("early route %v", rc.Wire)
 					}
 					if tc.status == 500 {
 						return struct{}{}
