@@ -31,8 +31,8 @@ type Cluster struct {
 }
 
 type ClusterSpec struct {
-	Nodes *[]ClusterNodeSpec `json:"nodes,omitempty" yaml:"nodes,omitempty"`
-	Cache *ClusterCacheSpec  `json:"cache,omitempty" yaml:"cache,omitempty"`
+	Nodes []ClusterNodeSpec `json:"nodes,omitempty" yaml:"nodes,omitempty"`
+	Cache *ClusterCacheSpec `json:"cache,omitempty" yaml:"cache,omitempty"`
 	// currently supports "ssh" and "kubernetes" cluster types
 	Type                      string                         `json:"type"`
 	Config                    *ClusterConfig                 `json:"config"`
@@ -45,7 +45,7 @@ type ClusterSpec struct {
 type ClusterNodeSpec struct {
 	Name          string   `json:"name" yaml:"name"`
 	Disable       bool     `json:"disable,omitempty" yaml:"disable,omitempty"`
-	CordonDevices []string `json:"cordon_devices" yaml:"cordon_devices"`
+	CordonDevices []string `json:"cordon_devices,omitempty" yaml:"cordon_devices,omitempty"`
 }
 
 type ClusterUpgradeStrategy struct {
@@ -77,7 +77,6 @@ type AcceleratorVirtualizationSpec struct {
 type AcceleratorVirtualizationStatus struct {
 	Mode               AcceleratorVirtualizationMode `json:"mode,omitempty"`
 	SupportedResources []string                      `json:"supported_resources,omitempty"`
-	CordonError        string                        `json:"cordon_error,omitempty"`
 }
 
 func (s *ClusterSpec) AcceleratorVirtualizationEnabled() bool {

@@ -114,10 +114,6 @@ func (h *HAMiComponent) Delete() error {
 	// resources are still terminating, so delaying scope cleanup until every
 	// manifest is gone can leave stale vGPU labels behind.
 	if ownsNodeScope {
-		if err := ClearDeviceCordons(context.Background(), h.cluster, h.ctrlClient); err != nil {
-			return errors.Wrap(err, "failed to clear GPU cordons")
-		}
-
 		if err := h.DisableNodeScope(context.Background()); err != nil {
 			return errors.Wrap(err, "failed to disable HAMi node scope")
 		}

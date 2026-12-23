@@ -1412,7 +1412,7 @@ func TestHAMiOfflineImages(t *testing.T) {
 	}
 
 	t.Run("hami", func(t *testing.T) {
-		assert.ElementsMatch(t, []string{hamiImagePrefix + clusterversion.HAMiP1ImageTag, hamiImagePrefix + clusterversion.HAMiCordonImageTag, devicePluginImage}, hamiImages)
+		assert.ElementsMatch(t, []string{hamiImagePrefix + clusterversion.HAMiP1ImageTag, hamiImagePrefix + clusterversion.HAMiP2ImageTag, devicePluginImage}, hamiImages)
 	})
 
 	expectedSchedulerImages := make([]string, 0, len(clusterversion.KubeSchedulerVersionsByMinor))
@@ -1467,7 +1467,7 @@ func TestHAMiClusterVersionCompatibility(test *testing.T) {
 			deployment := findObject(test, resources.Items, "Deployment", SchedulerName)
 			assert.Equal(test, "hami-"+strings.TrimPrefix(testCase.hamiVersion, "v"), deployment.GetLabels()["helm.sh/chart"])
 			extender := findContainer(test, resources.Items, "Deployment", SchedulerName, "vgpu-scheduler-extender")
-			profile := clusterversion.HAMiImageProfileForVersion(testCase.hamiVersion)
+			profile := clusterversion.HAMiImageProfileForVersion(testCase.hamiVersion, cluster.GetVersion())
 			assert.Equal(test, "registry.example.com/neutree/"+profile.ExtenderRepository+":"+profile.ExtenderTag, extender["image"])
 			devicePlugin := findContainer(test, resources.Items, "DaemonSet", DevicePluginDaemonSetName, "device-plugin")
 			assert.Equal(test, "registry.example.com/neutree/"+profile.DevicePluginRepository+":"+profile.DevicePluginTag, devicePlugin["image"])
@@ -1583,7 +1583,7 @@ func TestHAMiReconcileClusterVersionUpgrade(test *testing.T) {
 			for _, container := range deployment.Spec.Template.Spec.Containers {
 				containerImages[container.Name] = container.Image
 			}
-			profile := clusterversion.HAMiImageProfileForVersion(step.hamiVersion)
+			profile := clusterversion.HAMiImageProfileForVersion(step.hamiVersion, cluster.GetVersion())
 			assert.Equal(test, "docker.io/"+profile.ExtenderRepository+":"+profile.ExtenderTag, containerImages["vgpu-scheduler-extender"])
 			assert.Equal(test, "registry.k8s.io/kube-scheduler:"+step.schedulerVersion, containerImages["kube-scheduler"])
 			require.NoError(test, fakeClient.Get(ctx, secretKey, secret))

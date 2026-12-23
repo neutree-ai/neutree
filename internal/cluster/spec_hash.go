@@ -4,13 +4,15 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
-// ComputeClusterSpecHash excludes credentials and scheduling policies that change without a cluster rollout.
+// ComputeClusterSpecHash excludes credentials and normalizes unordered scheduling policies.
 func ComputeClusterSpecHash(spec *v1.ClusterSpec) string {
 	specJSON, err := json.Marshal(spec)
 	if err != nil {
@@ -25,7 +27,13 @@ func ComputeClusterSpecHash(spec *v1.ClusterSpec) string {
 		return ""
 	}
 
-	specCopy.Nodes = nil
+	slices.SortFunc(specCopy.Nodes, func(left, right v1.ClusterNodeSpec) int {
+		return strings.Compare(left.Name, right.Name)
+	})
+
+	for _, node := range specCopy.Nodes {
+		slices.Sort(node.CordonDevices)
+	}
 
 	// Exclude connection credentials - rotation should not trigger Updating
 	if specCopy.Config != nil && specCopy.Config.KubernetesConfig != nil {

@@ -104,20 +104,23 @@ func TestNodeCordonReconcileAndCleanup(t *testing.T) {
 	manual := newNode("manual", false, nil, nil)
 	worker := newNode("worker", true, nil, nil)
 	worker.Annotations = map[string]string{"hami.io/device-cordon": "GPU-a"}
-	cluster.Spec.Nodes = &[]v1.ClusterNodeSpec{
+	cluster.Spec.Nodes = []v1.ClusterNodeSpec{
 		{Name: "worker", Disable: true, CordonDevices: []string{"GPU-a"}},
 		{Name: "missing", Disable: true},
 	}
 	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(manual, worker).Build()
 	state := &ReconcileContext{Ctx: context.Background(), Cluster: cluster, ctrClient: writer}
-	failures := syncNodeCordons(state, false)
-	require.Equal(t, map[string]string{"missing": "node not found"}, failures)
+	manager := newNodeManager(cluster, false)
+	require.ErrorContains(t, manager.restrict(state), "node missing not found")
+	require.NoError(t, manager.restore(state, newDeviceManager(nil)))
 	for _, node := range []*corev1.Node{manual, worker} {
 		require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(node), node))
 	}
 	require.False(t, manual.Spec.Unschedulable)
 	require.True(t, worker.Spec.Unschedulable)
-	require.Empty(t, syncNodeCordons(state, true))
+	cleanup := newNodeManager(cluster, true)
+	require.NoError(t, cleanup.restrict(state))
+	require.NoError(t, cleanup.restore(state, newDeviceManager(nil)))
 	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
 	require.False(t, worker.Spec.Unschedulable)
 	require.Equal(t, "GPU-a", worker.Annotations["hami.io/device-cordon"])
@@ -125,13 +128,27 @@ func TestNodeCordonReconcileAndCleanup(t *testing.T) {
 
 func TestNodeCordonSkipsOlderClusters(t *testing.T) {
 	cluster := &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.3.0"}, Status: &v1.ClusterStatus{Version: "v1.3.0"}}
+	require.Nil(t, newNodeManager(cluster, false))
+	require.Nil(t, newNodeManager(cluster, true))
+}
+
+func TestNodeRestoreWaitsForDeviceConfirmation(t *testing.T) {
+	cluster := &v1.Cluster{Status: &v1.ClusterStatus{Version: "v1.4.0"}, Spec: &v1.ClusterSpec{
+		Nodes: []v1.ClusterNodeSpec{{Name: "worker", CordonDevices: []string{"GPU-a"}}},
+	}}
 	worker := newNode("worker", false, nil, nil)
 	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker).Build()
 	state := &ReconcileContext{Ctx: context.Background(), Cluster: cluster, ctrClient: writer}
-	require.Empty(t, syncNodeCordons(state, false))
-	require.Empty(t, syncNodeCordons(state, true))
+	nodes := newNodeManager(cluster, false)
+	devices := newDeviceManager(nil)
+	require.NoError(t, nodes.restrict(state))
+	require.NoError(t, nodes.restore(state, devices))
 	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
 	require.True(t, worker.Spec.Unschedulable)
+	devices.confirmed["worker"] = true
+	require.NoError(t, nodes.restore(state, devices))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.False(t, worker.Spec.Unschedulable)
 }
 
 func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {

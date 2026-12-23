@@ -28,7 +28,7 @@ func TestClusterCordonPermissions(t *testing.T) {
 			role := customRole(t, db, test.permissions...)
 			var id int
 			err := asUser(t, db, user, func(tx *sql.Tx) {
-				_, err := insertRoleAssignment(tx, roleAssignment{UserID: user, Workspace: "default", Role: role, SubjectKind: "User"})
+				_, err := insertRoleAssignment(tx, roleAssignment{UserID: user, Global: true, Role: role, SubjectKind: "User"})
 				require.NoError(t, err)
 				require.NoError(t, tx.QueryRow(`INSERT INTO api.clusters (api_version, kind, metadata, spec)
 					VALUES ('v1', 'Cluster', json_populate_record(NULL::api.metadata, json_build_object('name',$1::text,'workspace','default')),
@@ -77,21 +77,20 @@ func TestClusterCordonSpecReplacement(t *testing.T) {
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE cordon_updates (spec api.cluster_spec);
-		CREATE TRIGGER preserve_cluster_nodes BEFORE UPDATE OF spec ON cordon_updates
-		FOR EACH ROW EXECUTE FUNCTION api.preserve_cluster_nodes();
 		INSERT INTO cordon_updates SELECT json_populate_record(NULL::api.cluster_spec,
 			'{"nodes":[{"name":"worker","cordon_devices":["GPU-a"]}]}'::json)`)
 	require.NoError(t, err)
 
 	for _, test := range []struct{ spec, expected string }{
-		{`{"version":"v1.3.2"}`, `[{"name":"worker","cordon_devices":["GPU-a"]}]`},
-		{`{"version":"v1.3.2","nodes":null}`, `[{"name":"worker","cordon_devices":["GPU-a"]}]`},
+		{`{"version":"v1.3.2"}`, `null`},
+		{`{"version":"v1.3.2","nodes":null}`, `null`},
 		{`{"version":"v1.3.2","nodes":[]}`, `[]`},
+		{`{"version":"v1.3.2","nodes":[{"name":"worker","disable":true}]}`, `[{"name":"worker","disable":true}]`},
 	} {
 		var nodes, version string
 		err = tx.QueryRowContext(ctx, `UPDATE cordon_updates
 			SET spec=json_populate_record(NULL::api.cluster_spec, $1::json)
-			RETURNING (spec).nodes, (spec).version`, test.spec).Scan(&nodes, &version)
+			RETURNING COALESCE((spec).nodes, 'null'::json), (spec).version`, test.spec).Scan(&nodes, &version)
 		require.NoError(t, err)
 		require.JSONEq(t, test.expected, nodes)
 		require.Equal(t, "v1.3.2", version)

@@ -45,14 +45,15 @@ on `services/proxy` in the installation namespace. The device plugin and monitor
 stay on upstream 2.10.0.
 
 The cluster's optional `spec.nodes` list pairs each Kubernetes node `name`
-with its `cordon_devices` array of NVIDIA GPU UUIDs. Send the complete spec
-and filter the cluster PATCH by ID and `metadata->>update_timestamp` from
-the last read. Omission preserves stored policies. An empty list clears them.
+with `disable` for node scheduling and `cordon_devices` for NVIDIA GPU UUIDs.
+PATCH replaces the complete `spec` when supplied. Omitting `nodes` from a new
+spec or sending `null` or `[]` clears all policies. A metadata-only PATCH
+preserves them. A timestamp filter can guard a read-modify-write operation.
 Neutree is the sole writer of `hami.io/device-cordon` on nodes with
 `neutree.ai/nvidia-vgpu-enabled=true`. It reconciles the entire UUID list
 and removes the annotation when the list is empty. Manual edits on these
 nodes can be overwritten. Restoring a device only affects future allocations.
-Check the observed `usable` flag and `status.accelerator_virtualization.cordon_error`
+Check the observed `usable` flag, cluster phase and `status.error_message`
 before maintenance. Running replicas keep their allocations.
 
 ## Legacy 2.9.0 Chart

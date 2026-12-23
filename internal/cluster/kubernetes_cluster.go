@@ -48,20 +48,6 @@ func NewNativeKubernetesClusterReconciler(
 }
 
 func (c *NativeKubernetesClusterReconciler) Reconcile(ctx context.Context, cluster *v1.Cluster) (err error) {
-	if cluster.Status != nil && cluster.Status.ResourceInfo != nil {
-		for _, node := range cluster.Status.ResourceInfo.NodeResources {
-			if node == nil {
-				continue
-			}
-
-			for _, device := range node.Devices {
-				if device != nil {
-					device.Usable = nil
-				}
-			}
-		}
-	}
-
 	WriteEarlyStatus(cluster, c.storage)
 
 	reconcileCtx := &ReconcileContext{
@@ -81,13 +67,6 @@ func (c *NativeKubernetesClusterReconciler) Reconcile(ctx context.Context, clust
 }
 
 func (c *NativeKubernetesClusterReconciler) generateConfig(reconcileCtx *ReconcileContext) error {
-	imageRegistry, err := getUsedImageRegistries(reconcileCtx.Cluster, c.storage)
-	if err != nil {
-		return errors.Wrap(err, "failed to get used image registries")
-	}
-
-	reconcileCtx.ImageRegistry = imageRegistry
-
 	config, err := util.ParseKubernetesClusterConfig(reconcileCtx.Cluster)
 	if err != nil {
 		return errors.Wrap(err, "failed to parse kubernetes cluster config")
@@ -105,8 +84,64 @@ func (c *NativeKubernetesClusterReconciler) generateConfig(reconcileCtx *Reconci
 	return nil
 }
 
-func (c *NativeKubernetesClusterReconciler) reconcile(reconcileCtx *ReconcileContext) error {
-	resources := c.reconcileNodeResources(reconcileCtx)
+func (c *NativeKubernetesClusterReconciler) reconcile(reconcileCtx *ReconcileContext) (result error) {
+	cluster := reconcileCtx.Cluster
+	if cluster.Status == nil {
+		cluster.Status = &v1.ClusterStatus{}
+	}
+
+	nodes := newNodeManager(cluster, false)
+	devices := newDeviceManager(c.acceleratorMgr)
+	var errs []error
+
+	defer func() {
+		resources, err := c.calculateResources(reconcileCtx)
+		if err != nil {
+			if nodes != nil && (len(nodes.targets) > 0 || len(nodes.resume) > 0 || devices.pending) {
+				errs = append(errs, errors.Wrap(err, "confirm scheduling policy"))
+			} else {
+				klog.Warningf("failed to calculate cluster resources for %s: %v", cluster.Key(), err)
+			}
+		} else {
+			devices.project(resources)
+			cluster.Status.ResourceInfo = resources
+		}
+
+		result = utilerrors.NewAggregate(append(errs, result))
+		if result == nil && nodes != nil && (devices.pending || (resources != nil && nodes.pending(resources))) {
+			result = ErrSchedulingPending
+		}
+	}()
+
+	if nodes != nil {
+		errs = append(errs, nodes.restrict(reconcileCtx))
+	}
+
+	componentErr := c.syncComponents(reconcileCtx)
+
+	if nodes == nil && supportsScheduling(cluster) {
+		nodes = newNodeManager(cluster, false)
+		errs = append(errs, nodes.restrict(reconcileCtx))
+	}
+
+	if nodes != nil {
+		if cluster.Spec.AcceleratorVirtualizationEnabled() {
+			errs = append(errs, devices.sync(reconcileCtx, nodes.targets, false))
+		}
+
+		errs = append(errs, nodes.restore(reconcileCtx, devices))
+	}
+
+	return componentErr
+}
+
+func (c *NativeKubernetesClusterReconciler) syncComponents(reconcileCtx *ReconcileContext) error {
+	imageRegistry, err := getUsedImageRegistries(reconcileCtx.Cluster, c.storage)
+	if err != nil {
+		return errors.Wrap(err, "failed to get used image registries")
+	}
+
+	reconcileCtx.ImageRegistry = imageRegistry
 	ns := generateInstallNs(reconcileCtx.Cluster)
 
 	imagePullSecret, err := generateImagePullSecret(ns.Name, reconcileCtx.ImageRegistry)
@@ -165,14 +200,6 @@ func (c *NativeKubernetesClusterReconciler) reconcile(reconcileCtx *ReconcileCon
 		cluster.Status.Version = cluster.GetVersion()
 	}
 
-	if err := hami.ReconcileDeviceCordons(reconcileCtx.Ctx, cluster, reconcileCtx.ctrClient, resources); err != nil {
-		klog.Errorf("Failed to reconcile GPU cordons for cluster %s: %v", cluster.Metadata.WorkspaceName(), err)
-
-		if status := cluster.Status.AcceleratorVirtualization; status != nil {
-			status.CordonError = err.Error()
-		}
-	}
-
 	return nil
 }
 
@@ -205,6 +232,13 @@ func (c *NativeKubernetesClusterReconciler) reconcileComponents(reconcileCtx *Re
 		err = comp.Reconcile()
 		if err != nil {
 			errs = append(errs, err)
+		}
+	}
+
+	if len(reconcileDeleteComps) > 0 && shouldDeleteAcceleratorVirtualizationComponent(reconcileCtx.Cluster) &&
+		supportsScheduling(reconcileCtx.Cluster) {
+		if err := newDeviceManager(c.acceleratorMgr).sync(reconcileCtx, nil, true); err != nil {
+			return utilerrors.NewAggregate(append(errs, err))
 		}
 	}
 
@@ -370,8 +404,18 @@ func (c *NativeKubernetesClusterReconciler) ReconcileDelete(ctx context.Context,
 }
 
 func (c *NativeKubernetesClusterReconciler) reconcileDelete(reconcileCtx *ReconcileContext) error {
-	if failures := syncNodeCordons(reconcileCtx, true); len(failures) > 0 {
-		return errors.Errorf("failed to restore node scheduling: %v", failures)
+	if nodes := newNodeManager(reconcileCtx.Cluster, true); nodes != nil {
+		devices := newDeviceManager(c.acceleratorMgr)
+		var errs []error
+
+		if shouldDeleteAcceleratorVirtualizationComponent(reconcileCtx.Cluster) {
+			errs = append(errs, devices.sync(reconcileCtx, nil, true))
+		}
+
+		errs = append(errs, nodes.restrict(reconcileCtx), nodes.restore(reconcileCtx, devices))
+		if err := utilerrors.NewAggregate(errs); err != nil {
+			return err
+		}
 	}
 
 	ns := generateInstallNs(reconcileCtx.Cluster)
@@ -380,12 +424,6 @@ func (c *NativeKubernetesClusterReconciler) reconcileDelete(reconcileCtx *Reconc
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			// Namespace deletion does not remove cluster-scoped Operator dependencies.
-			if shouldDeleteAcceleratorVirtualizationComponent(reconcileCtx.Cluster) {
-				if err := hami.ClearDeviceCordons(reconcileCtx.Ctx, reconcileCtx.Cluster, reconcileCtx.ctrClient); err != nil {
-					return err
-				}
-			}
-
 			return c.deleteAcceleratorOperators(reconcileCtx)
 		}
 
@@ -394,6 +432,13 @@ func (c *NativeKubernetesClusterReconciler) reconcileDelete(reconcileCtx *Reconc
 
 	if ns.DeletionTimestamp != nil {
 		return errors.New("waiting for namespace deletion")
+	}
+
+	if reconcileCtx.Cluster.Status != nil && reconcileCtx.Cluster.Status.Cache != nil {
+		reconcileCtx.ImageRegistry, err = getUsedImageRegistries(reconcileCtx.Cluster, c.storage)
+		if err != nil {
+			return errors.Wrap(err, "get image registry for cache cleanup")
+		}
 	}
 
 	if err := c.deleteCache(reconcileCtx); err != nil {

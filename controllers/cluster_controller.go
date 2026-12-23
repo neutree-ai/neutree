@@ -112,7 +112,9 @@ func (controller *ClusterController) reconcileNormal(c *v1.Cluster) error {
 	}
 
 	reconcileErr = r.Reconcile(context.Background(), c)
-	if reconcileErr != nil {
+	schedulingPending := errors.Is(reconcileErr, cluster.ErrSchedulingPending)
+
+	if reconcileErr != nil && !schedulingPending {
 		reconcileErr = errors.Wrapf(reconcileErr, "failed to reconcile cluster %s", c.Metadata.WorkspaceName())
 		return reconcileErr
 	}
@@ -128,6 +130,10 @@ func (controller *ClusterController) reconcileNormal(c *v1.Cluster) error {
 	if err := controller.syncInternalMetricsMonitor(c); err != nil {
 		reconcileErr = errors.Wrapf(err, "failed to sync internal metrics monitor for cluster %s", c.Metadata.WorkspaceName())
 		return reconcileErr
+	}
+
+	if schedulingPending {
+		reconcileErr = cluster.ErrSchedulingPending
 	}
 
 	return nil
@@ -223,6 +229,13 @@ func (controller *ClusterController) updateClusterStatus(
 	}
 
 	phase := cluster.DetermineClusterPhase(reconcileErr == nil, c)
+	if errors.Is(reconcileErr, cluster.ErrSchedulingPending) {
+		if phase != v1.ClusterPhaseInitializing && phase != v1.ClusterPhaseUpgrading {
+			phase = v1.ClusterPhaseUpdating
+		}
+
+		reconcileErr = nil
+	}
 
 	// Set ObservedSpecHash when Running
 	if phase == v1.ClusterPhaseRunning {

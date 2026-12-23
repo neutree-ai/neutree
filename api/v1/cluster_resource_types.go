@@ -42,8 +42,7 @@ type ClusterResources struct {
 	// NodeResources contains per-node resource information.
 	// Key: node identifier (IP address for SSH clusters, node name for Kubernetes clusters).
 	// Value: NodeResourceStatus for that node.
-	NodeResources    map[string]*NodeResourceStatus `json:"node_resources,omitempty"`
-	NodeCordonErrors map[string]string              `json:"node_cordon_errors,omitempty"`
+	NodeResources map[string]*NodeResourceStatus `json:"node_resources,omitempty"`
 }
 
 type ResourceStatus struct {

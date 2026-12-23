@@ -15,7 +15,10 @@ const (
 	HAMiImageRepository   = "projecthami/hami"
 	HAMiP1ImageRepository = "neutree/hami"
 	HAMiP1ImageTag        = "v2.10.0-p1"
-	HAMiCordonImageTag    = "v2.10.0-p2"
+	// P2 retains P1's init-container fix, backports HAMi #3332 for live
+	// annotation refresh, and exposes the scheduler's NVIDIA
+	// cordon decisions through the leader-only /device-cordons snapshot.
+	HAMiP2ImageTag = "v2.10.0-p2"
 )
 
 type HAMiImageProfile struct {
@@ -45,8 +48,12 @@ var hamiImageProfiles = map[string]HAMiImageProfile{
 	},
 }
 
-func HAMiImageProfileForVersion(hamiVersion string) HAMiImageProfile {
+func HAMiImageProfileForVersion(hamiVersion, clusterVersion string) HAMiImageProfile {
 	if profile, ok := hamiImageProfiles[hamiVersion]; ok {
+		if hamiVersion == component.V130HAMI && SupportsCordon(clusterVersion) {
+			profile.ExtenderTag = HAMiP2ImageTag
+		}
+
 		return profile
 	}
 

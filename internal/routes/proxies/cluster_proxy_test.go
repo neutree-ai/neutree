@@ -333,7 +333,7 @@ func TestValidateClusterSoftDelete(t *testing.T) {
 	})
 }
 
-func TestClusterPatchPreservesCordonIntent(t *testing.T) {
+func TestClusterPatchForwardsSchedulingPolicies(t *testing.T) {
 	const timestamp = "2026-12-16T10:00:00+00:00"
 	const policy = `[{"name":"worker","cordon_devices":["GPU-a"]}]`
 	const config = `{"kubernetes_config":{"kubeconfig":"existing"}}`
@@ -341,7 +341,7 @@ func TestClusterPatchPreservesCordonIntent(t *testing.T) {
 		name, nodes string
 		conditional bool
 	}{
-		{name: "unrelated edit drops echoed policy", nodes: policy},
+		{name: "unrelated edit retains echoed policy", nodes: policy},
 		{name: "conditional restore forwards explicit empty array", nodes: `[]`, conditional: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -349,7 +349,7 @@ func TestClusterPatchPreservesCordonIntent(t *testing.T) {
 				if request.Method == http.MethodGet {
 					writer.Header().Set("Content-Type", "application/json")
 					_, _ = fmt.Fprintf(writer, `[{"id":1,"metadata":{"workspace":"default","name":"example","update_timestamp":%q},
-						"spec":{"version":"v1.3.1","type":"kubernetes","image_registry":"registry","config":%s,"accelerator_virtualization":{"enabled":true},"nodes":%s}}]`, timestamp, config, policy)
+						"status":{"version":"v1.3.1"},"spec":{"version":"v1.3.1","type":"kubernetes","image_registry":"registry","config":%s,"accelerator_virtualization":{"enabled":true},"nodes":%s}}]`, timestamp, config, policy)
 					return
 				}
 				var body struct {
@@ -361,7 +361,7 @@ func TestClusterPatchPreservesCordonIntent(t *testing.T) {
 					assert.Equal(t, "eq."+timestamp, request.URL.Query().Get("metadata->>update_timestamp"))
 					assert.JSONEq(t, "[]", string(body.Spec["nodes"]))
 				} else {
-					assert.NotContains(t, body.Spec, "nodes")
+					assert.JSONEq(t, policy, string(body.Spec["nodes"]))
 				}
 				writer.WriteHeader(http.StatusNoContent)
 			}))
