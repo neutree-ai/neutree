@@ -71,10 +71,6 @@ func ValidatePolicyScope(scope string, chain PolicyChain) error {
 
 	for _, stage := range policyStages {
 		group := chain.Stage(stage)
-		if len(group) > 4 {
-			return errors.New("policy stage has more than 4 items")
-		}
-
 		seen := map[string]bool{}
 
 		for _, item := range group {
