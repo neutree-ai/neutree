@@ -177,7 +177,9 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 			return nil, errors.Wrap(err, "failed to create the alert probe key")
 		}
 
-		c.AlertRules = append(c.AlertRules, rules.NewEndpointUnavailable(s, probeGatewayURL, probeKey))
+		c.NewAlertRules = func(probesReady <-chan struct{}) []alert.Rule {
+			return []alert.Rule{rules.NewEndpointUnavailable(s, probeGatewayURL, probeKey, probesReady)}
+		}
 	} else {
 		klog.Infof("Endpoint probe alert rule is off: --gateway-internal-proxy-url is not set")
 	}

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/neutree-ai/neutree/controllers"
+	"github.com/neutree-ai/neutree/internal/alert"
 	mockgateway "github.com/neutree-ai/neutree/internal/gateway/mocks"
 )
 
@@ -121,6 +123,64 @@ func TestAppRunRetriesGatewayInitWithoutExiting(t *testing.T) {
 	select {
 	case err := <-done:
 		t.Fatalf("App.Run() returned while gateway init was retrying: %v", err)
+	default:
+	}
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
+// evalRecorder is an alert rule that records its first evaluation.
+type evalRecorder struct {
+	once      sync.Once
+	evaluated chan struct{}
+}
+
+func (r *evalRecorder) Name() string            { return "recorder" }
+func (r *evalRecorder) Interval() time.Duration { return time.Hour }
+
+func (r *evalRecorder) Evaluate(context.Context, func([]alert.Alert)) error {
+	r.once.Do(func() { close(r.evaluated) })
+	return nil
+}
+
+// The gateway check must run while Gateway.Init keeps failing, or a gateway
+// that is down as the leader starts never raises GatewayUnreachable.
+func TestAppRunEvaluatesAlertRulesWhileGatewayInitFails(t *testing.T) {
+	gatewayInitBackoffMin = 10 * time.Millisecond
+	t.Cleanup(func() { gatewayInitBackoffMin = 2 * time.Second })
+
+	cfg := newTestCoreConfig(t, freePort(t))
+	cfg.LeaderElector = fakeElector{lead: true}
+
+	gw := mockgateway.NewMockGateway(t)
+	gw.EXPECT().Init().Return(errors.New("kong down")).Maybe()
+	cfg.Gateway = gw
+
+	rule := &evalRecorder{evaluated: make(chan struct{})}
+
+	var probesReady <-chan struct{}
+
+	cfg.NewAlertRules = func(ready <-chan struct{}) []alert.Rule {
+		probesReady = ready
+		return []alert.Rule{rule}
+	}
+
+	app := NewApp(cfg, map[string]controllers.Controller{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- app.Run(ctx) }()
+
+	select {
+	case <-rule.evaluated:
+	case <-time.After(2 * time.Second):
+		t.Error("alert rules did not run while gateway init was failing")
+	}
+
+	select {
+	case <-probesReady:
+		t.Error("endpoint probes were told the gateway is ready while its init fails")
 	default:
 	}
 

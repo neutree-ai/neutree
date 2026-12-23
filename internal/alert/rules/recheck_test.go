@@ -146,7 +146,7 @@ func newRecheckRule(t *testing.T, gw *scriptedGateway) (*EndpointUnavailable, *c
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("ep", v1.TextGenerationModelTask, nil)}}
 	clock := clocktesting.NewFakeClock(time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC))
 
-	rule := NewEndpointUnavailable(store, srv.URL, "")
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
 	rule.now = clock.Now
 	rule.after = clock.After
 

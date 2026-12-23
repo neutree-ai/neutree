@@ -66,6 +66,9 @@ type EndpointUnavailable struct {
 	gatewayURL string
 	// probeKey authenticates as the gateway's unmetered probe consumer.
 	probeKey string
+	// probesReady closes once the probe consumer exists; until then only the
+	// gateway is checked. nil means ready.
+	probesReady <-chan struct{}
 
 	client       *http.Client
 	now          func() time.Time
@@ -78,11 +81,12 @@ type EndpointUnavailable struct {
 	gateway         *probeTracker
 }
 
-func NewEndpointUnavailable(store EndpointProbeStorage, gatewayURL, probeKey string) *EndpointUnavailable {
+func NewEndpointUnavailable(store EndpointProbeStorage, gatewayURL, probeKey string, probesReady <-chan struct{}) *EndpointUnavailable {
 	return &EndpointUnavailable{
 		storage:         store,
 		gatewayURL:      strings.TrimRight(gatewayURL, "/"),
 		probeKey:        probeKey,
+		probesReady:     probesReady,
 		client:          &http.Client{Timeout: probeTimeout, Transport: probeTransport()},
 		now:             time.Now,
 		after:           time.After,
@@ -135,6 +139,11 @@ func (r *EndpointUnavailable) Evaluate(ctx context.Context, report func([]alert.
 	var alerts []alert.Alert
 	if gatewayAlert != nil {
 		alerts = append(alerts, *gatewayAlert)
+	}
+
+	if !r.probesAreReady() {
+		report(alerts)
+		return nil
 	}
 
 	endpoints, err := r.storage.ListEndpoint(storage.ListOption{})
@@ -221,6 +230,19 @@ func (r *EndpointUnavailable) awaitGateway(ctx context.Context, report func([]al
 	}
 
 	return r.gateway.observe(endpointRef{}, ""), true
+}
+
+func (r *EndpointUnavailable) probesAreReady() bool {
+	if r.probesReady == nil {
+		return true
+	}
+
+	select {
+	case <-r.probesReady:
+		return true
+	default:
+		return false
+	}
 }
 
 // wait sleeps for d and reports whether a recheck should follow: false when

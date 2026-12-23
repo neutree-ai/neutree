@@ -87,7 +87,7 @@ func TestGatewayResolvesOnFirstSuccess(t *testing.T) {
 	srv := httptest.NewServer(gw)
 	defer srv.Close()
 
-	rule := NewEndpointUnavailable(&fakeProbeStorage{}, srv.URL, "")
+	rule := NewEndpointUnavailable(&fakeProbeStorage{}, srv.URL, "", nil)
 	rule.recheckInterval = 0
 
 	alerts, err := evaluate(rule, context.Background())
@@ -101,6 +101,44 @@ func TestGatewayResolvesOnFirstSuccess(t *testing.T) {
 	require.Len(t, alerts, 1)
 	assert.Equal(t, AlertGatewayUnreachable, alerts[0].Labels[alert.LabelAlertName])
 	assert.True(t, isResolve(&alerts[0]))
+}
+
+// Until the probe consumer is ready only the gateway is checked, so a gateway
+// that is down as the leader starts still fires GatewayUnreachable.
+func TestEndpointUnavailableChecksTheGatewayBeforeProbesAreReady(t *testing.T) {
+	gw := &fakeGateway{status: map[string]int{}, down: true}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+
+	ready := make(chan struct{})
+	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("ep", v1.TextGenerationModelTask, nil)}}
+	rule := NewEndpointUnavailable(store, srv.URL, "", ready)
+	rule.recheckInterval = 0
+
+	var alerts []alert.Alert
+
+	for range probeFailureThreshold {
+		var err error
+		alerts, err = evaluate(rule, context.Background())
+		require.NoError(t, err)
+	}
+
+	require.Len(t, alerts, 1)
+	assert.Equal(t, AlertGatewayUnreachable, alerts[0].Labels[alert.LabelAlertName])
+	assert.False(t, alerts[0].Resolved)
+
+	gw.setDown(false)
+
+	alerts, err := evaluate(rule, context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, []string{AlertGatewayUnreachable + ":"}, keys(byName(alerts)))
+	assert.Empty(t, gw.requests, "no endpoint is probed before the probe consumer is ready")
+
+	close(ready)
+
+	_, err = evaluate(rule, context.Background())
+	require.NoError(t, err)
+	assert.Len(t, gw.requests, 1)
 }
 
 func intPtr(i int) *int { return &i }
@@ -291,7 +329,7 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 	}}
 
 	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
-	rule := NewEndpointUnavailable(store, srv.URL+"/", "probe-key")
+	rule := NewEndpointUnavailable(store, srv.URL+"/", "probe-key", nil)
 	rule.recheckInterval = 0
 	rule.now = func() time.Time { return now }
 
@@ -397,7 +435,7 @@ func TestEndpointUnavailableResolvesOrphans(t *testing.T) {
 		openAlerts: []storage.Alert{{Labels: orphanLabels}, {Labels: liveLabels}},
 	}
 
-	rule := NewEndpointUnavailable(store, srv.URL, "")
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
 	rule.recheckInterval = 0
 	now := time.Now()
 	rule.now = func() time.Time { return now }
@@ -424,7 +462,7 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 	defer srv.Close()
 
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("bad", v1.TextGenerationModelTask, nil)}}
-	rule := NewEndpointUnavailable(store, srv.URL, "")
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
 	rule.recheckInterval = 0
 	ctx := context.Background()
 
@@ -509,7 +547,7 @@ func TestEndpointUnavailableProbeBudget(t *testing.T) {
 		endpoint("b", v1.TextGenerationModelTask, nil),
 		endpoint("c", v1.TextGenerationModelTask, nil),
 	}}
-	rule := NewEndpointUnavailable(store, srv.URL, "")
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
 	rule.recheckInterval = 0
 	rule.concurrency = 1
 	rule.probeTimeout = 400 * time.Millisecond
@@ -536,7 +574,7 @@ func TestEndpointUnavailableRefreshesUnprobedFiring(t *testing.T) {
 	defer srv.Close()
 
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("bad", v1.TextGenerationModelTask, nil)}}
-	rule := NewEndpointUnavailable(store, srv.URL, "")
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
 	rule.recheckInterval = 0
 
 	for i := 0; i < probeFailureThreshold; i++ {

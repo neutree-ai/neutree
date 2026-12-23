@@ -94,8 +94,10 @@ type CoreConfig struct {
 	// log sink delivery config
 	LogSinkConfig *LogSinkConfig
 
-	// AlertRules run on the leader once the gateway is initialized.
-	AlertRules []alert.Rule
+	// NewAlertRules builds the alert rules of one leadership term, so their
+	// state starts empty with each term. probesReady closes once the gateway
+	// is initialized; only rules that probe through it wait for it.
+	NewAlertRules func(probesReady <-chan struct{}) []alert.Rule
 	// AlertOptions configure notification delivery.
 	AlertOptions alert.Options
 

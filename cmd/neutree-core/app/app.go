@@ -150,7 +150,7 @@ var (
 func (a *App) startLeaderWork(ctx context.Context) {
 	klog.Infof("Starting leader-only background work")
 
-	// Alert rules probe through the gateway, so they wait for its probe consumer.
+	// Endpoint probes authenticate as the gateway's probe consumer, so they wait for it.
 	gatewayReady := make(chan struct{})
 
 	if a.config.Gateway != nil {
@@ -169,7 +169,12 @@ func (a *App) startLeaderWork(ctx context.Context) {
 
 	go cron.StartCrons(ctx, a.config.Storage) //nolint:errcheck
 
-	alert.Start(ctx, a.config.Storage, gatewayReady, a.config.AlertOptions, a.config.AlertRules...)
+	var alertRules []alert.Rule
+	if a.config.NewAlertRules != nil {
+		alertRules = a.config.NewAlertRules(gatewayReady)
+	}
+
+	alert.Start(ctx, a.config.Storage, a.config.AlertOptions, alertRules...)
 
 	if a.config.LeaseCleaner != nil {
 		go wait.UntilWithContext(ctx, func(ctx context.Context) {

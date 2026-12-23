@@ -36,28 +36,15 @@ type Options struct {
 }
 
 // Start runs alerting until ctx ends: the notification outbox, stale marking,
-// history cleanup, and rules, which start once rulesReady is closed. Run it on
-// one replica only.
-func Start(ctx context.Context, rpc cron.RPCCaller, rulesReady <-chan struct{}, opts Options, rules ...Rule) {
+// history cleanup, and rules. Run it on one replica only.
+func Start(ctx context.Context, rpc cron.RPCCaller, opts Options, rules ...Rule) {
 	go NewDispatcher(rpc, opts).Start(ctx)
 	go every(ctx, staleInterval, func() { markStale(rpc) })
 	go every(ctx, cleanupInterval, func() { cleanupHistory(rpc) })
 
-	if len(rules) == 0 {
-		return
+	for _, rule := range rules {
+		go RunRule(ctx, rpc, rule)
 	}
-
-	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-rulesReady:
-		}
-
-		for _, rule := range rules {
-			go RunRule(ctx, rpc, rule)
-		}
-	}()
 }
 
 // every runs f each interval, the first time one interval after the start.
