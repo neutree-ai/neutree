@@ -38,15 +38,12 @@ func run(args []string) error {
 	defer func() { cancel(); workers.Wait() }()
 
 	store := &state.Store{}
-	rt := state.NewRuntime(opts.Connections)
-	app := proxy.NewServer(opts, store, rt)
+	app := proxy.NewServer(opts, store)
 	var calloutPlugin *callout.Plugin
 
-	if opts.Mode == proxy.Front {
-		calloutPlugin = callout.New(calloutOpts)
-		app.Plugins = append(app.Plugins, calloutPlugin.Factory())
-		app.MetricsWriters = append(app.MetricsWriters, calloutPlugin.WriteMetrics)
-	}
+	calloutPlugin = callout.New(calloutOpts)
+	app.Plugins = append(app.Plugins, calloutPlugin.Factory())
+	app.MetricsWriters = append(app.MetricsWriters, calloutPlugin.WriteMetrics)
 
 	initial := make(chan error, 1)
 	start := func(src event.Source, emit event.Emit) {
@@ -99,22 +96,6 @@ func run(args []string) error {
 		return nil
 	})
 
-	if opts.Mode == proxy.Cluster {
-		pods, err := source.NewInCluster(opts.Namespace, opts.Selector)
-		if err != nil {
-			return err
-		}
-
-		app.PodsReady = pods.Ready.Load
-		start(pods, func(_ context.Context, e event.Event) error {
-			rt.Apply(e)
-			return nil
-		})
-		workers.Add(1)
-
-		go func() { defer workers.Done(); rt.Run(background) }()
-	}
-
 	select {
 	case <-ctx.Done():
 		return nil
@@ -129,9 +110,7 @@ func run(args []string) error {
 		return err
 	}
 
-	if opts.Mode == proxy.Front {
-		app.Sink = proxy.NewVectorSink(opts.Vector, opts.VectorQueueSize)
-	}
+	app.Sink = proxy.NewVectorSink(opts.Vector, opts.VectorQueueSize)
 
 	return serve(ctx, listener, app)
 }

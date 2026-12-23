@@ -9,8 +9,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
-// Select the wire after attempt hooks have chosen the upstream. Cluster and
-// opaque requests retain their original body and path.
+// Select the wire after attempt hooks have chosen the upstream.
 func (s *Server) attemptRequest(ctx context.Context, out *http.Request, x *exchange, a *Attempt, path, suffix string, route state.Route) (*http.Request, error) {
 	if !x.managed {
 		return upstreamRequest(out, ctx, a.Target.URL, path, x.replay)

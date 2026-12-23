@@ -35,7 +35,9 @@ type inboxStore struct {
 
 func (s *inboxStore) EnsureInbox() error { return bentoml.EnsureInbox(s.home) }
 
-func (s *inboxStore) CleanupInbox(now time.Time) error { return bentoml.CleanupResidue(s.home, now) }
+func (s *inboxStore) UploadRoot() (string, error) { return s.home, nil }
+
+func (s *inboxStore) CleanupUploads(now time.Time) error { return bentoml.CleanupStore(s.home, now, 0) }
 
 func (s *inboxStore) ListInbox(ctx context.Context) ([]bentoml.InboxEntry, error) {
 	if s.fail != nil {

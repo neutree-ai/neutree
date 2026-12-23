@@ -17,6 +17,7 @@ import (
 	"github.com/golang-jwt/jwt/v4"
 	"k8s.io/klog/v2"
 
+	"github.com/neutree-ai/neutree/pkg/callerlookup"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -146,7 +147,7 @@ func Auth(deps Dependencies) gin.HandlerFunc {
 				return
 			}
 
-			c.Set("postgrest_token", postgrestToken)
+			c.Set(callerlookup.PostgrestTokenKey, postgrestToken)
 		}
 
 		c.Next()
@@ -472,12 +473,5 @@ func GetUserID(c *gin.Context) (string, bool) {
 
 // GetPostgrestToken extracts postgrest token from Gin context
 func GetPostgrestToken(c *gin.Context) (string, bool) {
-	token, exists := c.Get("postgrest_token")
-	if !exists {
-		return "", false
-	}
-
-	tokenStr, ok := token.(string)
-
-	return tokenStr, ok
+	return callerlookup.PostgrestToken(c)
 }

@@ -1,0 +1,547 @@
+# Code ownership rules. See contributing/code-ownership.md.
+#
+# Every tracked file resolves to one unit or is ignored. A framework unit wins
+# over a domain unit; two units of the same kind matching one file is a
+# conflict. Patterns are root-anchored: '*' stays inside one directory, '**'
+# crosses directories, a trailing '/' means the whole directory.
+# `migrations = [13]` is shorthand for "db/migrations/013_*".
+# After editing, run `make codeowners` and commit .github/CODEOWNERS too.
+
+ignore = [
+  "**/mocks/**",
+  "**/*_mock.go",
+  "**/testdata/**",
+  "observability/grafana/dashboards/**",
+  "deploy/chart/neutree/charts/**",
+  "assets/**",
+  "LICENSE",
+  "go.sum",
+  "db/migrations/LATEST",
+]
+
+# Git author name -> GitHub handle, for owner candidate stats only.
+[aliases]
+"yz-yu" = "Yuyz0112"
+"zerong" = "ZeroLiu2018"
+
+# ---------------------------------------------------------------- layers
+# Layers only feed the report matrix. First match wins.
+
+[layers]
+api        = ["api/**"]
+db         = ["db/**", "scripts/check-migrations.sh"]
+apiserver  = ["cmd/neutree-api/**", "internal/routes/**", "internal/middleware/**", "internal/auth/**", "pkg/storage/**", "internal/utils/request/**"]
+controller = ["controllers/**", "cmd/neutree-core/**", "internal/cron/**", "pkg/scheme/**", "internal/leader/**", "internal/lease/**"]
+gateway    = ["internal/gateway/**", "internal/icp/**", "gateway/**"]
+cli        = ["cmd/neutree-cli/**", "internal/cli/**", "pkg/client/**"]
+runtime    = ["cluster-image-builder/**", "python/**", "cmd/neutree-node-agent/**", "pkg/nodeagent/**"]
+adapters   = ["internal/**", "pkg/**"]
+delivery   = ["deploy/**", "observability/**", "scripts/**", "Dockerfile*", ".github/workflows/release*", ".github/workflows/daily-build.yaml", ".github/workflows/cleanup-nightly.yaml"]
+e2e        = ["tests/**"]
+
+# ------------------------------------------------------------ framework
+# Framework units own only the skeleton of one layer.
+
+[[unit]]
+id = "fw-api"
+kind = "framework"
+title = "Resource model skeleton: shared types, naming, registration, conversion"
+owners = ["Levi080513", "Yuyz0112"]
+paths = [
+  "api/v1/basic_types*.go",
+  "api/v1/resource_converter*.go",
+  "api/v1/resource_name*.go",
+  "api/v1/register.go",
+  "api/v1/api_gen.go",
+  "api/v1/constants.go",
+]
+
+[[unit]]
+id = "fw-db"
+kind = "framework"
+title = "Database skeleton: RBAC core, resource table conventions, soft delete, validation, test harness, migration guard"
+owners = ["Yuyz0112"]
+migrations = [1, 3, 4, 19, 22, 27, 29, 35, 37, 44, 93, 116, 126]
+paths = [
+  "db/docker-compose.test.yml",
+  "db/init-scripts/",
+  "db/seed/",
+  "scripts/check-migrations.sh",
+  "db/dbtest/helper.go",
+  "db/dbtest/postgrest_helper.go",
+  "db/dbtest/basic_test.go",
+  "db/dbtest/validation_test.go",
+  "db/dbtest/soft_delete_test.go",
+  "db/dbtest/metadata_*_test.go",
+  "db/dbtest/has_permission_*_test.go",
+]
+
+[[unit]]
+id = "fw-apiserver"
+kind = "framework"
+title = "API server skeleton: startup, router, middleware, generic proxies, storage client"
+owners = ["Levi080513", "Yuyz0112"]
+paths = [
+  "cmd/neutree-api/",
+  "internal/routes/router.go",
+  "internal/middleware/",
+  "internal/routes/credentials/",
+  "internal/routes/proxies/proxies*.go",
+  "internal/routes/proxies/resource_proxy*.go",
+  "internal/routes/proxies/postgrest_errors*.go",
+  "internal/routes/proxies/caller_lookup*.go",
+  "internal/routes/proxies/caller_visibility_test.go",
+  "internal/routes/proxies/sensitive_query*.go",
+  "internal/routes/proxies/validation_error*.go",
+  "internal/routes/proxies/path_escaping_test.go",
+  "pkg/storage/",
+  "internal/utils/request/",
+  "pkg/callerlookup/",
+  "internal/lifecycle/",
+]
+
+[[unit]]
+id = "fw-controller"
+kind = "framework"
+title = "Controller skeleton: core startup, base controller, scheduling, scheme"
+owners = ["Levi080513"]
+paths = [
+  "cmd/neutree-core/",
+  "controllers/base_controller*.go",
+  "controllers/controller.go",
+  "controllers/force_delete*_test.go",
+  "controllers/.mockery.yaml",
+  "internal/cron/",
+  "pkg/scheme/",
+]
+
+[[unit]]
+id = "fw-dataplane"
+kind = "framework"
+title = "Data plane skeleton: orchestrator and resource client interfaces, command runners, K8s helpers"
+owners = ["Levi080513"]
+paths = [
+  "internal/orchestrator/orchestrator.go",
+  "internal/resource/resource_client.go",
+  "internal/resource/resource_client_test.go",
+  "pkg/command_runner/",
+  "pkg/command/",
+  "internal/util/k8s*.go",
+]
+
+[[unit]]
+id = "fw-gateway"
+kind = "framework"
+title = "Gateway skeleton: Kong admin client, sync entry, plugin priorities, plugin test harness"
+owners = ["ZeroLiu2018", "Yuyz0112"]
+paths = [
+  "internal/gateway/gateway.go",
+  "internal/gateway/kong_admin_client*.go",
+  "internal/gateway/kong_plugin_priority_test.go",
+  "internal/gateway/.mockery.yaml",
+  "gateway/kong/plugins/neutree-ai-gateway/spec/Dockerfile",
+  "gateway/kong/plugins/neutree-ai-gateway/spec/run.sh",
+  "gateway/kong/cluster_events/",
+]
+
+[[unit]]
+id = "fw-cli"
+kind = "framework"
+title = "CLI skeleton: command framework, generic resource commands, Go client"
+owners = ["Levi080513", "Yuyz0112"]
+paths = [
+  "cmd/neutree-cli/neutree-cli.go",
+  "cmd/neutree-cli/app/cmd/cmd.go",
+  "cmd/neutree-cli/app/cmd/version.go",
+  "cmd/neutree-cli/app/cmd/global/",
+  "cmd/neutree-cli/app/cmd/get/",
+  "cmd/neutree-cli/app/cmd/apply/",
+  "cmd/neutree-cli/app/cmd/delete/",
+  "cmd/neutree-cli/app/cmd/wait/",
+  "cmd/neutree-cli/app/cmd/resource/",
+  "cmd/neutree-cli/app/constants/",
+  "cmd/neutree-cli/app/util/",
+  "pkg/client/client*.go",
+  "pkg/client/errors*.go",
+  "pkg/client/generic*.go",
+  "pkg/client/resource*.go",
+  "docs/cli-design.md",
+  "docs/cli-e2e-testing.md",
+]
+
+[[unit]]
+id = "fw-test"
+kind = "framework"
+title = "E2E skeleton: suite, config, shared helpers, test case reporting"
+owners = ["Levi080513", "Yuyz0112", "ZeroLiu2018"]
+paths = [
+  "tests/e2e/e2e_suite_test.go",
+  "tests/e2e/helpers*.go",
+  "tests/e2e/config.go",
+  "tests/e2e/profile*",
+  "tests/e2e/testrail.go",
+  "tests/e2e/.env.example",
+  "tests/e2e/k8s_helper.go",
+  "tests/e2e/ray_helper.go",
+  "tests/e2e/mock_upstream.go",
+]
+
+[[unit]]
+id = "fw-repo"
+kind = "framework"
+title = "Repository: build, CI, lint, dependencies, contributor docs, shared utilities, ownership rules"
+owners = ["Levi080513", "Yuyz0112", "ZeroLiu2018"]
+paths = [
+  "Makefile",
+  "go.mod",
+  "requirements.txt",
+  "vendir.yml",
+  "vendir.lock.yml",
+  ".golangci.yaml",
+  ".gitignore",
+  ".dockerignore",
+  ".githooks/",
+  ".dewhale/",
+  ".github/pull_request_template.md",
+  ".github/workflows/ci.yaml",
+  ".github/workflows/ownership-comment.yaml",
+  ".github/workflows/dewhale-issue-trigger.yaml",
+  "CLAUDE.md",
+  "README.md",
+  "contributing/",
+  "docs/architecture.md",
+  "scripts/check-boundaries.sh",
+  "scripts/codeowner/",
+  ".github/ownership.toml",
+  ".github/CODEOWNERS",
+  "internal/util/.mockery.yaml",
+  "internal/util/deep_copy*.go",
+  "internal/util/hash*.go",
+  "internal/util/http_client*.go",
+  "internal/util/json*.go",
+  "internal/util/time*.go",
+  "internal/util/url*.go",
+  "internal/util/render*.go",
+  "internal/util/namespace*.go",
+  "internal/semver/",
+  "internal/version/",
+  "pkg/util/",
+]
+
+# --------------------------------------------------------------- domains
+# Domain units own a capability across all layers.
+
+[[unit]]
+id = "cluster"
+kind = "domain"
+title = "Clusters and compute: cluster, static node, accelerators, image registry, runtime images"
+owners = ["Levi080513"]
+migrations = [
+  14, 15, 20, 23, 31, 32, 38, 41, 43, 49, 55, 67, 73, 74, 75, 76, 77, 85, 94, 103,
+]
+paths = [
+  "api/v1/accelerator_plugin.go",
+  "api/v1/accelerator_profile_test.go",
+  "api/v1/cluster_*.go",
+  "api/v1/ray_types.go",
+  "api/v1/static_node_*.go",
+  "api/v1/cache_types*.go",
+  "api/v1/image_registry_types*.go",
+  "controllers/cluster_*.go",
+  "controllers/static_node*.go",
+  "controllers/image_registry_controller*.go",
+  "internal/cluster/*.go",
+  "internal/cluster/.mockery.yaml",
+  "internal/cluster/component/*.go",
+  "internal/cluster/component/hami/",
+  "internal/cluster/component/router/",
+  "internal/cluster/staticcluster/components*.go",
+  "internal/cluster/staticcluster/helpers*.go",
+  "internal/cluster/staticcluster/planner*.go",
+  "internal/cluster/staticcluster/status*.go",
+  "internal/cluster/staticcluster/upgrade*.go",
+  "internal/cluster/staticcomponent/",
+  "internal/cluster/staticnode/",
+  "internal/cluster/validation/",
+  "internal/cluster/version/",
+  "internal/accelerator/",
+  "internal/resource/*.go",
+  "internal/ray/",
+  "internal/registry/",
+  "pkg/accelerator/",
+  "pkg/clustercache/",
+  "pkg/nodeagent/",
+  "cmd/neutree-node-agent/",
+  "internal/util/cluster*.go",
+  "internal/util/image*.go",
+  "internal/util/ssh_key*.go",
+  "internal/routes/clusters/",
+  "internal/routes/images/",
+  "internal/routes/proxies/cluster_*.go",
+  "internal/routes/proxies/image_registry_proxy*.go",
+  "internal/routes/proxies/static_node_*.go",
+  "cmd/neutree-cli/app/cmd/image/",
+  "internal/cli/image/",
+  "pkg/client/image_registry*.go",
+  "cluster-image-builder/Dockerfile",
+  "cluster-image-builder/Dockerfile.rocm",
+  "cluster-image-builder/Makefile",
+  "cluster-image-builder/start.py",
+  "cluster-image-builder/accelerator/",
+  "cluster-image-builder/requirements/",
+  ".github/workflows/release-neutree-runtime.yaml",
+  ".github/workflows/release-neutree-node-agent.yaml",
+  "tests/e2e/cluster_*.go",
+  "tests/e2e/accelerator_*.go",
+  "tests/e2e/image_registry_test.go",
+  "docs/cluster-management.md",
+  "docs/ssh-cluster-multi-engine-version.md",
+  "docs/design/cluster-version-upgrade.md",
+  "db/dbtest/cache_test.go",
+  "db/dbtest/static_node_rbac_test.go",
+]
+
+[[unit]]
+id = "endpoint"
+kind = "domain"
+title = "Inference endpoints and engines: endpoint, engine, orchestrators, serve apps"
+owners = ["Levi080513", "Yuyz0112", "ZeroLiu2018"]
+migrations = [13, 24, 25, 26, 51, 56, 68, 69, 83, 90, 91, 100, 109, 118]
+paths = [
+  "api/v1/endpoint_types*.go",
+  "api/v1/engine_types*.go",
+  "controllers/endpoint_*.go",
+  "controllers/engine_controller*.go",
+  "internal/orchestrator/*.go",
+  "internal/orchestrator/.mockery.yaml",
+  "internal/engine/",
+  "pkg/kvcache/",
+  "pkg/cacheobservations/",
+  "internal/utils/endpoint*.go",
+  "internal/util/engine*.go",
+  "internal/routes/proxies/endpoint_*.go",
+  "internal/routes/proxies/engine_proxy*.go",
+  "internal/routes/logs/endpoint_logs*.go",
+  "cmd/neutree-cli/app/cmd/engine/",
+  "pkg/client/engine*.go",
+  "cluster-image-builder/Dockerfile.engine-*",
+  "cluster-image-builder/serve/",
+  ".github/workflows/release-engine-*.yaml",
+  ".github/workflows/release-serve.yaml",
+  "tests/e2e/endpoint_*.go",
+  "tests/e2e/engine_test.go",
+  "docs/online-inference.md",
+  "db/dbtest/endpoint_*_test.go",
+]
+
+[[unit]]
+id = "model"
+kind = "domain"
+title = "Models and artifacts: model registry, catalog, recipe, alias, inbox, downloader"
+owners = ["Yuyz0112"]
+migrations = [6, 7, 17, 30, 42, 45, 72, 81, 82, 84, 86, 88, 98, 101, 145]
+paths = [
+  "api/v1/model_*.go",
+  "api/v1/recipe_*.go",
+  "controllers/model_*.go",
+  "controllers/workspace_model_registry*.go",
+  "internal/model_registry/",
+  "internal/nfs/",
+  "internal/recipe/",
+  "internal/routes/models/",
+  "internal/routes/proxies/builtin_model_registry*.go",
+  "internal/routes/proxies/model_*.go",
+  "cmd/neutree-cli/app/cmd/model/",
+  "internal/cli/model/",
+  "pkg/client/model*.go",
+  "python/",
+  "tests/e2e/model_test.go",
+  "docs/model-registry.md",
+  "db/dbtest/model_alias_test.go",
+  "db/dbtest/model_catalog_*_test.go",
+  "db/dbtest/model_registry_*_test.go",
+  "db/dbtest/model_source_*_test.go",
+]
+
+[[unit]]
+id = "gateway"
+kind = "domain"
+title = "Gateway data plane: request auth and routing, external endpoints, Kong plugins, config sync"
+owners = ["Yuyz0112", "ZeroLiu2018"]
+migrations = [5, 52, 53, 57, 58, 59, 80, 95, 134, 140, 153]
+paths = [
+  "api/v1/external_endpoint_*.go",
+  "controllers/external_endpoint_controller*.go",
+  "internal/gateway/",
+  "internal/icp/",
+  "gateway/kong/plugins/",
+  "internal/utils/model_discovery*.go",
+  "internal/routes/proxies/external_endpoint_*.go",
+  "tests/e2e/external_endpoint_test.go",
+  "db/dbtest/gateway_acl_permission_test.go",
+  "db/dbtest/model_invoke_test.go",
+  "db/dbtest/service_account_gateway_test.go",
+]
+
+[[unit]]
+id = "operations"
+kind = "domain"
+title = "Operations: API key lifecycle, limits and quota policies, usage, billing"
+owners = ["Yuyz0112"]
+migrations = [
+  12, 18, 46, 54, 62, 63, 64, 65, 66, 70, 71, 78, 79, 92, 96, 99, 113, 133, 136, 137,
+  138, 141, 142, 143, 144, 146, 147, 148, 149, 150, 151, 152, 154, 155, 156,
+]
+paths = [
+  "api/v1/api_key_*.go",
+  "api/v1/group_policy_types*.go",
+  "controllers/api_key_controller*.go",
+  "internal/routes/proxies/api_key_*.go",
+  "db/dbtest/api_key_*_test.go",
+  "db/dbtest/group_policy_test.go",
+  "db/dbtest/group_token_pool_test.go",
+  "db/dbtest/subject_policy_test.go",
+  "pkg/billing/",
+  "cmd/neutree-cli/app/cmd/export/",
+  "pkg/client/usage*.go",
+  "db/dbtest/billing_*_test.go",
+  "db/dbtest/group_daily_usage_test.go",
+  "db/dbtest/record_api_usage_*_test.go",
+  "db/dbtest/sync_api_key_usage_test.go",
+  "db/dbtest/usage_*_test.go",
+  "internal/routes/billing/",
+  "pkg/client/cost*.go",
+  "pkg/costcsv/",
+]
+
+[[unit]]
+id = "identity"
+kind = "domain"
+title = "Identity and tenancy: users, workspaces, roles, identity sources, org units, service accounts"
+owners = ["Yuyz0112"]
+migrations = [
+  2, 11, 16, 21, 28, 33, 34, 36, 39, 40, 47, 48, 50, 102, 104, 105, 106, 107, 108,
+  110, 111, 112, 119, 120, 121, 122, 123, 124, 125, 127, 128, 129, 130, 131, 132, 139,
+]
+paths = [
+  "api/v1/role_*.go",
+  "api/v1/user_profile_types*.go",
+  "api/v1/workspace_types*.go",
+  "api/v1/identity_source_types*.go",
+  "api/v1/org_unit_types*.go",
+  "api/v1/team_types*.go",
+  "api/v1/service_account_types*.go",
+  "controllers/role_*.go",
+  "controllers/user_profile_controller*.go",
+  "controllers/workspace_controller*.go",
+  "controllers/identity_source_controller*.go",
+  "internal/auth/",
+  "internal/identitysource/",
+  "internal/identitysync/",
+  "pkg/identity/",
+  "internal/routes/auth/",
+  "internal/routes/proxies/identity_source_proxy*.go",
+  "internal/routes/proxies/org_proxy*.go",
+  "internal/routes/proxies/role_*.go",
+  "internal/routes/proxies/user_profile_proxy*.go",
+  "internal/routes/proxies/workspace_proxy*.go",
+  "docs/rbac.md",
+  "docs/user-management.md",
+  "db/dbtest/app_api_key_helper_test.go",
+  "db/dbtest/custom_admin_password_test.go",
+  "db/dbtest/external_identities_test.go",
+  "db/dbtest/gotrue_contract_test.go",
+  "db/dbtest/group_role_assignment_test.go",
+  "db/dbtest/identity_source*_test.go",
+  "db/dbtest/manual_team_test.go",
+  "db/dbtest/org_*_test.go",
+  "db/dbtest/preset_*_test.go",
+  "db/dbtest/role_*_test.go",
+  "db/dbtest/service_account_rbac_test.go",
+  "db/dbtest/service_account_test.go",
+  "db/dbtest/session_*_test.go",
+  "db/dbtest/team_*_test.go",
+  "db/dbtest/user_profile_*_test.go",
+  "db/dbtest/workspace_*_test.go",
+]
+
+[[unit]]
+id = "observability"
+kind = "domain"
+title = "Observability: metrics, logs, traces, performance views"
+owners = ["Levi080513"]
+migrations = [60, 61, 114, 115, 117, 135]
+paths = [
+  "api/v1/log_sink_types*.go",
+  "api/v1/monitor.go",
+  "controllers/log_sink_controller*.go",
+  "internal/observability/",
+  "internal/component/",
+  "internal/cluster/component/metrics/",
+  "internal/cluster/staticcluster/metrics_components*.go",
+  "internal/cluster/staticcluster/external_target_test.go",
+  "pkg/tracecsv/",
+  "pkg/metricsconfig/",
+  "internal/routes/logs/ai_trace*.go",
+  "internal/routes/logs/trace_store*.go",
+  "internal/routes/observations/",
+  "internal/routes/proxies/log_sink_*.go",
+  "pkg/client/ai_trace*.go",
+  "observability/",
+  "scripts/dashboard/",
+  "tests/e2e/node_agent_observability_helper.go",
+  "docs/cluster-monitoring.md",
+  "db/dbtest/log_sink_test.go",
+]
+
+[[unit]]
+id = "install"
+kind = "domain"
+title = "Install and upgrade: control plane deployment, offline packages, PG migration, release pipelines"
+owners = ["Levi080513"]
+exclude = [
+  "deploy/chart/neutree/values-ha.yaml",
+  "deploy/chart/neutree/templates/ha-*.yaml",
+]
+paths = [
+  "deploy/",
+  "Dockerfile.*",
+  "internal/deploy/",
+  "cmd/neutree-cli/app/cmd/launch/",
+  "cmd/neutree-cli/app/cmd/cleanup/",
+  "cmd/neutree-cli/app/cmd/packageimport/",
+  "internal/cli/packageimport/",
+  "db/pg-migration/",
+  "scripts/builder/",
+  "scripts/deploy-remote.sh",
+  ".github/workflows/release.yaml",
+  ".github/workflows/daily-build.yaml",
+  ".github/workflows/cleanup-nightly.yaml",
+  "tests/e2e/cp_*.go",
+  "tests/e2e/cli_test.go",
+]
+
+[[unit]]
+id = "ha"
+kind = "domain"
+title = "High availability: leader election, leases, HA deployment"
+owners = ["Yuyz0112"]
+paths = [
+  "internal/lease/",
+  "internal/leader/",
+  "docs/high-availability.md",
+  "deploy/chart/neutree/values-ha.yaml",
+  "deploy/chart/neutree/templates/ha-*.yaml",
+]
+
+[[unit]]
+id = "system-settings"
+kind = "domain"
+title = "System settings: OEM configuration, system information"
+owners = ["ZeroLiu2018", "Yuyz0112"]
+migrations = [8, 9, 10, 87, 89]
+paths = [
+  "api/v1/oem_config_types*.go",
+  "internal/routes/proxies/oem_config_proxy*.go",
+  "internal/routes/system/",
+]

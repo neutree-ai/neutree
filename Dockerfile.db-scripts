@@ -1,6 +1,6 @@
 ARG ARCH
 
-FROM --platform=linux/${ARCH} ubuntu:22.04
+FROM --platform=linux/${ARCH} ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
 
 WORKDIR /
 # Copy db scripts
