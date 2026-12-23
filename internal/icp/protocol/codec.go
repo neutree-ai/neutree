@@ -13,9 +13,8 @@ type Block struct {
 
 type Delta struct {
 	Kind, Text, ID, Name string
-	Data                 json.RawMessage
-	Source               ID
-	Signature            string
+	Arguments            string
+	Opaque               Opaque
 }
 
 type Image struct {
@@ -154,22 +153,9 @@ func ErrorEnvelope(wire ID, status int, code, message string) []byte {
 	body := map[string]any{"error": detail}
 
 	if wire == AnthropicMessages {
-		kind := "invalid_request_error"
+		body["type"] = evError
 
-		switch {
-		case status == 401:
-			kind = "authentication_error"
-		case status == 403:
-			kind = permissionError
-		case status == 429:
-			kind = "rate_limit_error"
-		case status >= 500:
-			kind = "api_error"
-		}
-
-		body["type"] = "error"
-
-		detail["type"] = kind
+		detail["type"] = httpErrorType(status, "invalid_request_error")
 		if code != "unsupported_feature" {
 			delete(detail, "code")
 		}
