@@ -1,6 +1,7 @@
 package alert
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"syscall"
@@ -128,10 +130,50 @@ func (p *AddressPolicy) control(_, address string, _ syscall.RawConn) error {
 	return p.Check(addrPort.Addr())
 }
 
+// checkHost refuses host when any address it resolves to here is denied. A
+// host that does not resolve here passes: a proxy may still resolve it.
+func (p *AddressPolicy) checkHost(ctx context.Context, host string) error {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return p.Check(addr)
+	}
+
+	addrs, err := lookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil
+	}
+
+	for _, addr := range addrs {
+		if err := p.Check(addr); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+var (
+	proxyFromEnvironment = http.ProxyFromEnvironment
+	lookupNetIP          = net.DefaultResolver.LookupNetIP
+)
+
+// ProxyConfigured reports whether webhooks go through a proxy from the
+// environment (HTTP_PROXY, HTTPS_PROXY), where the address check is best effort.
+func ProxyConfigured() bool {
+	for _, scheme := range []string{"http", "https"} {
+		req := &http.Request{URL: &url.URL{Scheme: scheme, Host: "receiver.example"}}
+		if u, err := proxyFromEnvironment(req); err == nil && u != nil {
+			return true
+		}
+	}
+
+	return false
+}
+
 // newWebhookClient returns the client deliveries use. Redirects are not
 // followed: a redirected POST would be replayed as a GET. Every connection is
-// checked against policy (nil means the default denials only). With a proxy
-// configured in the environment, the check applies to the proxy's address.
+// checked against policy (nil means the default denials only). Through a
+// proxy the connection only reaches the proxy, so the target host is resolved
+// and checked before the request is sent to it.
 func newWebhookClient(policy *AddressPolicy, tlsConfig *tls.Config) *http.Client {
 	if policy == nil {
 		policy = &AddressPolicy{}
@@ -145,6 +187,18 @@ func newWebhookClient(policy *AddressPolicy, tlsConfig *tls.Config) *http.Client
 
 	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck
 	transport.DialContext = dialer.DialContext
+	transport.Proxy = func(req *http.Request) (*url.URL, error) {
+		proxyURL, err := proxyFromEnvironment(req)
+		if err != nil || proxyURL == nil {
+			return proxyURL, err
+		}
+
+		if err := policy.checkHost(req.Context(), req.URL.Hostname()); err != nil {
+			return nil, err
+		}
+
+		return proxyURL, nil
+	}
 	transport.TLSClientConfig = tlsConfig
 
 	return &http.Client{

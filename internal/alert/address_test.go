@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"testing"
 	"time"
 
@@ -103,4 +104,58 @@ func TestWebhookClientBlocksResolvedLoopback(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Delivered, outcome)
 	assert.Equal(t, 1, hits)
+}
+
+// With a proxy the dial only reaches the proxy, so the target host is checked
+// before the request goes to it; a host that does not resolve here is left to
+// the proxy.
+func TestWebhookClientChecksTheTargetBehindAProxy(t *testing.T) {
+	var proxied []string
+
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied = append(proxied, r.URL.Host)
+	}))
+	defer proxy.Close()
+
+	proxyURL, err := url.Parse(proxy.URL)
+	require.NoError(t, err)
+
+	origProxy, origLookup := proxyFromEnvironment, lookupNetIP
+	proxyFromEnvironment = func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+	lookupNetIP = func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		if host == "metadata.test" {
+			return []netip.Addr{netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("169.254.169.254")}, nil
+		}
+
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+
+	t.Cleanup(func() { proxyFromEnvironment, lookupNetIP = origProxy, origLookup })
+
+	// The proxy itself listens on loopback.
+	client := newWebhookClient(&AddressPolicy{Allow: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}}, nil)
+
+	post := func(target string) error {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, target, nil)
+		require.NoError(t, err)
+
+		resp, err := client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+
+		return err
+	}
+
+	var blocked *blockedAddressError
+
+	for _, target := range []string{"http://169.254.169.254/latest", "http://[::1]:8080/", "http://metadata.test/latest"} {
+		err := post(target)
+		require.ErrorAs(t, err, &blocked, target)
+	}
+
+	require.NoError(t, post("http://192.0.2.10/hook"))
+	require.NoError(t, post("http://no-such-host.invalid/hook"))
+	assert.Equal(t, []string{"192.0.2.10", "no-such-host.invalid"}, proxied)
+	assert.True(t, ProxyConfigured())
 }

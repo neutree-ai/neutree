@@ -166,6 +166,11 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 
 	c.AlertOptions = alert.Options{ConsoleURL: o.Alert.ConsoleExternalURL, AddressPolicy: policy}
 
+	if alert.ProxyConfigured() {
+		klog.Warningf("Alert webhooks go through the proxy set in the environment: the webhook address check " +
+			"resolves receiver hosts here and lets a host that does not resolve here through to the proxy, so it is best effort")
+	}
+
 	// The one place that turns the endpoint probe on; an empty key means off.
 	var probeKey string
 
