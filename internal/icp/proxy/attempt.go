@@ -53,13 +53,13 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	ctx, cancel := context.WithCancelCause(out.Context())
 	defer cancel(nil)
 
+	defer func() { a.finish(err) }()
+
 	for _, h := range x.hooks {
 		if hook, ok := h.(AttemptHook); ok {
-			if err := hook.OnAttemptStart(a); err != nil {
+			if err = hook.OnAttemptStart(a); err != nil {
 				return false, err
 			}
-
-			defer func() { a.Err = err; hook.OnAttemptDone(a) }()
 		}
 	}
 
