@@ -7,6 +7,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSupportsCordon(t *testing.T) {
+	for _, version := range []string{"", "invalid", "v1.3.0-rc.1", "v1.3.0", "v1.3.0+build.1"} {
+		assert.False(t, SupportsCordon(version), version)
+	}
+	assert.True(t, SupportsCordon("v1.3.1-rc.1"))
+	assert.True(t, SupportsCordon("1.3.1"))
+}
+
 func TestSupportsVirtualizationClusterVersion(t *testing.T) {
 	tt := []struct {
 		name      string

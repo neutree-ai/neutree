@@ -333,6 +333,55 @@ func TestValidateClusterSoftDelete(t *testing.T) {
 	})
 }
 
+func TestClusterPatchPreservesCordonIntent(t *testing.T) {
+	const timestamp = "2026-12-16T10:00:00+00:00"
+	const policy = `[{"name":"worker","cordon_devices":["GPU-a"]}]`
+	const config = `{"kubernetes_config":{"kubeconfig":"existing"}}`
+	for _, test := range []struct {
+		name, nodes string
+		conditional bool
+	}{
+		{name: "unrelated edit drops echoed policy", nodes: policy},
+		{name: "conditional restore forwards explicit empty array", nodes: `[]`, conditional: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if request.Method == http.MethodGet {
+					writer.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprintf(writer, `[{"id":1,"metadata":{"workspace":"default","name":"example","update_timestamp":%q},
+						"spec":{"version":"v1.3.1","type":"kubernetes","image_registry":"registry","config":%s,"accelerator_virtualization":{"enabled":true},"nodes":%s}}]`, timestamp, config, policy)
+					return
+				}
+				var body struct {
+					Spec map[string]json.RawMessage `json:"spec"`
+				}
+				assert.NoError(t, json.NewDecoder(request.Body).Decode(&body))
+				assert.JSONEq(t, config, string(body.Spec["config"]))
+				if test.conditional {
+					assert.Equal(t, "eq."+timestamp, request.URL.Query().Get("metadata->>update_timestamp"))
+					assert.JSONEq(t, "[]", string(body.Spec["nodes"]))
+				} else {
+					assert.NotContains(t, body.Spec, "nodes")
+				}
+				writer.WriteHeader(http.StatusNoContent)
+			}))
+			defer upstream.Close()
+			router := gin.New()
+			RegisterClusterRoutes(router.Group("/api/v1"), nil, &Dependencies{StorageAccessURL: upstream.URL})
+			path := "/api/v1/clusters?id=eq.1"
+			if test.conditional {
+				path += "&metadata->>update_timestamp=eq." + url.QueryEscape(timestamp)
+			}
+			body := fmt.Sprintf(`{"spec":{"version":"v1.3.1","type":"kubernetes","image_registry":"registry","config":{"kubernetes_config":{}},"accelerator_virtualization":{"enabled":true},"nodes":%s}}`, test.nodes)
+			req := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			recorder := newCloseNotifyRecorder()
+			router.ServeHTTP(recorder, req)
+			assert.Equal(t, http.StatusNoContent, recorder.Code, recorder.Body.String())
+		})
+	}
+}
+
 func TestValidateClusterRequestMiddleware(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

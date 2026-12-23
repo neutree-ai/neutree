@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
 // resourceService provides common CRUD operations for API resources
@@ -144,6 +146,10 @@ func (s *resourceService) update(id string, data interface{}) error {
 	params := url.Values{}
 	params.Add("id", "eq."+id)
 
+	if cluster, ok := data.(*v1.Cluster); ok && cluster.Spec != nil && cluster.Spec.Nodes != nil && cluster.Metadata != nil {
+		params.Set("metadata->>update_timestamp", "eq."+cluster.Metadata.UpdateTimestamp)
+	}
+
 	url := s.baseUrl + "?" + params.Encode()
 
 	jsonData, err := json.Marshal(data)
@@ -158,6 +164,10 @@ func (s *resourceService) update(id string, data interface{}) error {
 
 	req.Header.Set("Content-Type", "application/json")
 
+	if params.Has("metadata->>update_timestamp") {
+		req.Header.Set("Prefer", "return=representation")
+	}
+
 	resp, err := s.client.do(req)
 	if err != nil {
 		return err
@@ -166,6 +176,17 @@ func (s *resourceService) update(id string, data interface{}) error {
 
 	if err := expectStatus(resp, http.StatusOK, http.StatusNoContent); err != nil {
 		return err
+	}
+
+	if params.Has("metadata->>update_timestamp") {
+		var rows []json.RawMessage
+		if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
+			return fmt.Errorf("verify cluster update: %w", err)
+		}
+
+		if len(rows) != 1 {
+			return fmt.Errorf("cluster changed concurrently, refresh and retry")
+		}
 	}
 
 	return nil

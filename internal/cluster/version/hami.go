@@ -15,6 +15,7 @@ const (
 	HAMiImageRepository   = "projecthami/hami"
 	HAMiP1ImageRepository = "neutree/hami"
 	HAMiP1ImageTag        = "v2.10.0-p1"
+	HAMiCordonImageTag    = "v2.10.0-p2"
 )
 
 type HAMiImageProfile struct {

@@ -48,6 +48,20 @@ func NewNativeKubernetesClusterReconciler(
 }
 
 func (c *NativeKubernetesClusterReconciler) Reconcile(ctx context.Context, cluster *v1.Cluster) (err error) {
+	if cluster.Status != nil && cluster.Status.ResourceInfo != nil {
+		for _, node := range cluster.Status.ResourceInfo.NodeResources {
+			if node == nil {
+				continue
+			}
+
+			for _, device := range node.Devices {
+				if device != nil {
+					device.Usable = nil
+				}
+			}
+		}
+	}
+
 	WriteEarlyStatus(cluster, c.storage)
 
 	reconcileCtx := &ReconcileContext{
@@ -92,6 +106,7 @@ func (c *NativeKubernetesClusterReconciler) generateConfig(reconcileCtx *Reconci
 }
 
 func (c *NativeKubernetesClusterReconciler) reconcile(reconcileCtx *ReconcileContext) error {
+	resources := c.reconcileNodeResources(reconcileCtx)
 	ns := generateInstallNs(reconcileCtx.Cluster)
 
 	imagePullSecret, err := generateImagePullSecret(ns.Name, reconcileCtx.ImageRegistry)
@@ -150,12 +165,12 @@ func (c *NativeKubernetesClusterReconciler) reconcile(reconcileCtx *ReconcileCon
 		cluster.Status.Version = cluster.GetVersion()
 	}
 
-	// Calculate resources (best-effort)
-	resources, err := c.calculateResources(reconcileCtx)
-	if err != nil {
-		klog.Warningf("failed to calculate cluster resources for %s: %v", cluster.Metadata.WorkspaceName(), err)
-	} else {
-		cluster.Status.ResourceInfo = resources
+	if err := hami.ReconcileDeviceCordons(reconcileCtx.Ctx, cluster, reconcileCtx.ctrClient, resources); err != nil {
+		klog.Errorf("Failed to reconcile GPU cordons for cluster %s: %v", cluster.Metadata.WorkspaceName(), err)
+
+		if status := cluster.Status.AcceleratorVirtualization; status != nil {
+			status.CordonError = err.Error()
+		}
 	}
 
 	return nil
@@ -355,12 +370,22 @@ func (c *NativeKubernetesClusterReconciler) ReconcileDelete(ctx context.Context,
 }
 
 func (c *NativeKubernetesClusterReconciler) reconcileDelete(reconcileCtx *ReconcileContext) error {
+	if failures := syncNodeCordons(reconcileCtx, true); len(failures) > 0 {
+		return errors.Errorf("failed to restore node scheduling: %v", failures)
+	}
+
 	ns := generateInstallNs(reconcileCtx.Cluster)
 
 	err := reconcileCtx.ctrClient.Get(reconcileCtx.Ctx, client.ObjectKey{Name: ns.Name}, ns)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			// Namespace deletion does not remove cluster-scoped Operator dependencies.
+			if shouldDeleteAcceleratorVirtualizationComponent(reconcileCtx.Cluster) {
+				if err := hami.ClearDeviceCordons(reconcileCtx.Ctx, reconcileCtx.Cluster, reconcileCtx.ctrClient); err != nil {
+					return err
+				}
+			}
+
 			return c.deleteAcceleratorOperators(reconcileCtx)
 		}
 

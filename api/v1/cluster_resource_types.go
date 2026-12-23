@@ -42,7 +42,8 @@ type ClusterResources struct {
 	// NodeResources contains per-node resource information.
 	// Key: node identifier (IP address for SSH clusters, node name for Kubernetes clusters).
 	// Value: NodeResourceStatus for that node.
-	NodeResources map[string]*NodeResourceStatus `json:"node_resources,omitempty"`
+	NodeResources    map[string]*NodeResourceStatus `json:"node_resources,omitempty"`
+	NodeCordonErrors map[string]string              `json:"node_cordon_errors,omitempty"`
 }
 
 type ResourceStatus struct {
@@ -55,8 +56,9 @@ type ResourceStatus struct {
 type NodeResourceStatus struct {
 	ResourceStatus `json:",inline"`
 
-	Ready        *bool `json:"ready,omitempty"`
-	ControlPlane *bool `json:"control_plane,omitempty"`
+	Ready         *bool `json:"ready,omitempty"`
+	ControlPlane  *bool `json:"control_plane,omitempty"`
+	Unschedulable *bool `json:"unschedulable,omitempty"`
 
 	// Devices contains per-device resource details when the accelerator
 	// plugin can expose a card-level view.
@@ -149,6 +151,7 @@ type DeviceResource struct {
 	UUID        string              `json:"uuid"`
 	Product     string              `json:"product"`
 	Health      bool                `json:"health"`
+	Usable      *bool               `json:"usable,omitempty"`
 	MinorNumber *int                `json:"minor_number,omitempty"`
 	Order       *int                `json:"order,omitempty"`
 	Allocatable *DeviceResourcePool `json:"allocatable,omitempty"`

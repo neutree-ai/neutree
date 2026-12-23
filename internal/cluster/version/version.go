@@ -2,6 +2,7 @@ package version
 
 import (
 	"fmt"
+	"strings"
 
 	mastermindssemver "github.com/Masterminds/semver/v3"
 
@@ -18,6 +19,11 @@ const (
 	// Kubernetes 1.35; each selection function documents its own rule.
 	HAMiV210UpgradeGate = "v1.3.0"
 )
+
+func SupportsCordon(clusterVersion string) bool {
+	supported, err := semver.LessThan("v1.3.0", strings.TrimSpace(clusterVersion))
+	return err == nil && supported
+}
 
 func IsStaticNodeClusterFlowVersion(version string) (bool, error) {
 	useStaticNodeFlow, err := semver.LessThan(StaticNodeClusterFlowVersionGate, version)

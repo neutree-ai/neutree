@@ -10,8 +10,7 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
-// ComputeClusterSpecHash computes a SHA256 hash of the ClusterSpec, excluding connection
-// credentials (Kubeconfig, SSHPrivateKey) so that credential rotation does not trigger Updating.
+// ComputeClusterSpecHash excludes credentials and scheduling policies that change without a cluster rollout.
 func ComputeClusterSpecHash(spec *v1.ClusterSpec) string {
 	specJSON, err := json.Marshal(spec)
 	if err != nil {
@@ -25,6 +24,8 @@ func ComputeClusterSpecHash(spec *v1.ClusterSpec) string {
 		klog.Warningf("ComputeClusterSpecHash: failed to unmarshal spec copy: %v", err)
 		return ""
 	}
+
+	specCopy.Nodes = nil
 
 	// Exclude connection credentials - rotation should not trigger Updating
 	if specCopy.Config != nil && specCopy.Config.KubernetesConfig != nil {

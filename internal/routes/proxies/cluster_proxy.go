@@ -167,6 +167,18 @@ func validateClusterRequest(s storage.Storage, cacheProviders *clustercache.Prov
 			return
 		}
 
+		if err := validateClusterCordons(input); err != nil {
+			c.AbortWithStatusJSON(http.StatusBadRequest, clusterConfigurationUpdateError(err))
+			return
+		}
+
+		if input.Operation == clusterValidationPatch && input.Patch.Spec != nil && input.Patch.Spec.Nodes != nil {
+			if err := forwardCordons(c, input.RawPayload, input.New.Spec.Nodes); err != nil {
+				c.AbortWithStatusJSON(http.StatusBadRequest, invalidClusterPayloadError(err))
+				return
+			}
+		}
+
 		c.Next()
 	}
 }
@@ -262,6 +274,10 @@ func prepareClusterValidationInput(c *gin.Context, storageURL string, input *Val
 
 	input.Current = current
 	input.New = newCluster
+
+	if newCluster.Spec != nil && newCluster.Spec.Nodes == nil {
+		newCluster.Spec.Nodes = current.Spec.Nodes
+	}
 
 	return nil
 }

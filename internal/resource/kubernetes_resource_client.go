@@ -105,15 +105,12 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		annotations         map[string]string
 		ready               bool
 		controlPlane        bool
+		unschedulable       bool
 		pods                []resourceparser.KubernetesPodResourceContext
 	}
 	nodesByID := make(map[string]*nodeResourceInfo)
 
 	for _, node := range nodeList.Items {
-		if node.Spec.Unschedulable {
-			continue
-		}
-
 		nodesByID[node.Name] = &nodeResourceInfo{
 			allocatableResource: node.Status.Allocatable.DeepCopy(),
 			availableResource:   node.Status.Allocatable.DeepCopy(),
@@ -121,6 +118,7 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 			annotations:         node.Annotations,
 			ready:               nodeReady(node),
 			controlPlane:        nodeControlPlane(node),
+			unschedulable:       node.Spec.Unschedulable,
 		}
 	}
 
@@ -176,6 +174,7 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		node := resourceNodeFromStatus(nodeID, resourceStatus)
 		node.Status.Ready = ptr.To(nodeInfo.ready)
 		node.Status.ControlPlane = ptr.To(nodeInfo.controlPlane)
+		node.Status.Unschedulable = ptr.To(nodeInfo.unschedulable)
 
 		if node.Status != nil && len(devices) > 0 {
 			node.Status.Devices = devices

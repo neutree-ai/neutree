@@ -99,6 +99,41 @@ func newPodWithAnnotations(
 	}
 }
 
+func TestNodeCordonReconcileAndCleanup(t *testing.T) {
+	cluster := &v1.Cluster{ID: 1, Metadata: &v1.Metadata{Name: "cluster"}, Spec: &v1.ClusterSpec{Version: "v1.4.0"}, Status: &v1.ClusterStatus{Version: "v1.4.0"}}
+	manual := newNode("manual", false, nil, nil)
+	worker := newNode("worker", true, nil, nil)
+	worker.Annotations = map[string]string{"hami.io/device-cordon": "GPU-a"}
+	cluster.Spec.Nodes = &[]v1.ClusterNodeSpec{
+		{Name: "worker", Disable: true, CordonDevices: []string{"GPU-a"}},
+		{Name: "missing", Disable: true},
+	}
+	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(manual, worker).Build()
+	state := &ReconcileContext{Ctx: context.Background(), Cluster: cluster, ctrClient: writer}
+	failures := syncNodeCordons(state, false)
+	require.Equal(t, map[string]string{"missing": "node not found"}, failures)
+	for _, node := range []*corev1.Node{manual, worker} {
+		require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(node), node))
+	}
+	require.False(t, manual.Spec.Unschedulable)
+	require.True(t, worker.Spec.Unschedulable)
+	require.Empty(t, syncNodeCordons(state, true))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.False(t, worker.Spec.Unschedulable)
+	require.Equal(t, "GPU-a", worker.Annotations["hami.io/device-cordon"])
+}
+
+func TestNodeCordonSkipsOlderClusters(t *testing.T) {
+	cluster := &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.3.0"}, Status: &v1.ClusterStatus{Version: "v1.3.0"}}
+	worker := newNode("worker", false, nil, nil)
+	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker).Build()
+	state := &ReconcileContext{Ctx: context.Background(), Cluster: cluster, ctrClient: writer}
+	require.Empty(t, syncNodeCordons(state, false))
+	require.Empty(t, syncNodeCordons(state, true))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.True(t, worker.Spec.Unschedulable)
+}
+
 func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 	tests := []struct {
 		name                             string
@@ -155,8 +190,9 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 				},
 				NodeResources: map[string]*v1.NodeResourceStatus{
 					"node-1": {
-						Ready:        ptr.To(false),
-						ControlPlane: ptr.To(false),
+						Ready:         ptr.To(false),
+						ControlPlane:  ptr.To(false),
+						Unschedulable: ptr.To(false),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{
@@ -188,9 +224,9 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 			},
 		},
 		{
-			name: "Single node with NVIDIA GPU, Pod is Succeeded",
+			name: "Unschedulable node retains its GPUs and ignores succeeded pods",
 			nodes: []client.Object{
-				newNode("node-1", true, map[corev1.ResourceName]resource.Quantity{
+				newNode("node-1", false, map[corev1.ResourceName]resource.Quantity{
 					plugin.NvidiaGPUKubernetesResource: resource.MustParse("2"),
 					corev1.ResourceCPU:                 resource.MustParse("16"),
 					corev1.ResourceMemory:              resource.MustParse("64Gi"),
@@ -235,8 +271,9 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 				},
 				NodeResources: map[string]*v1.NodeResourceStatus{
 					"node-1": {
-						Ready:        ptr.To(false),
-						ControlPlane: ptr.To(false),
+						Ready:         ptr.To(false),
+						ControlPlane:  ptr.To(false),
+						Unschedulable: ptr.To(true),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{
@@ -263,39 +300,6 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 								Memory: 64,
 							},
 						},
-					},
-				},
-			},
-		},
-		{
-			name: "Single node with NVIDIA GPU, Node is unschedulable",
-			nodes: []client.Object{
-				newNode("node-1", false, map[corev1.ResourceName]resource.Quantity{
-					plugin.NvidiaGPUKubernetesResource: resource.MustParse("2"),
-					corev1.ResourceCPU:                 resource.MustParse("16"),
-					corev1.ResourceMemory:              resource.MustParse("64Gi"),
-				}, map[string]string{
-					plugin.NvidiaGPUKubernetesNodeSelectorKey: "NVIDIA_A100",
-				}),
-			},
-			pods: []client.Object{
-				newPod("pod-1", "node-1", map[corev1.ResourceName]resource.Quantity{
-					plugin.NvidiaGPUKubernetesResource: resource.MustParse("1"),
-					corev1.ResourceCPU:                 resource.MustParse("4"),
-					corev1.ResourceMemory:              resource.MustParse("16Gi"),
-				}, corev1.PodSucceeded), // Succeeded pod should not count against used resources
-			},
-			expectedResources: v1.ClusterResources{
-				ResourceStatus: v1.ResourceStatus{
-					Allocatable: &v1.ResourceInfo{
-						AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{},
-						CPU:               0,
-						Memory:            0,
-					},
-					Available: &v1.ResourceInfo{
-						AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{},
-						CPU:               0,
-						Memory:            0,
 					},
 				},
 			},
@@ -389,8 +393,9 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 				},
 				NodeResources: map[string]*v1.NodeResourceStatus{
 					"node-1": {
-						Ready:        ptr.To(false),
-						ControlPlane: ptr.To(false),
+						Ready:         ptr.To(false),
+						ControlPlane:  ptr.To(false),
+						Unschedulable: ptr.To(false),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{
@@ -510,8 +515,9 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 				},
 				NodeResources: map[string]*v1.NodeResourceStatus{
 					"node-1": {
-						Ready:        ptr.To(false),
-						ControlPlane: ptr.To(false),
+						Ready:         ptr.To(false),
+						ControlPlane:  ptr.To(false),
+						Unschedulable: ptr.To(false),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{

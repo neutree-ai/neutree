@@ -10,7 +10,33 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
 )
+
+func TestConditionalClusterUpdateRequiresMatchedRow(t *testing.T) {
+	const timestamp = "2026-12-16T10:00:00+00:00"
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method == http.MethodGet {
+			_, _ = fmt.Fprintf(writer, `[{"id":12,"metadata":{"update_timestamp":%q}}]`, timestamp)
+			return
+		}
+		assert.Equal(t, "eq."+timestamp, request.URL.Query().Get("metadata->>update_timestamp"))
+		assert.Equal(t, "return=representation", request.Header.Get("Prefer"))
+		_, _ = writer.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+	service := NewClient(server.URL).Generic
+	result, err := service.Exists("Cluster", "default", "cluster")
+	if !assert.NoError(t, err) {
+		return
+	}
+	err = service.Update("Cluster", result.ID, &v1.Cluster{
+		Metadata: &v1.Metadata{UpdateTimestamp: result.UpdateTimestamp},
+		Spec:     &v1.ClusterSpec{Nodes: &[]v1.ClusterNodeSpec{}},
+	})
+	assert.ErrorContains(t, err, "changed concurrently")
+}
 
 func TestExtractPhase(t *testing.T) {
 	tests := []struct {

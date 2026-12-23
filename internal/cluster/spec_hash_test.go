@@ -8,6 +8,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestComputeClusterSpecHashIgnoresSchedulingPolicies(t *testing.T) {
+	spec := &v1.ClusterSpec{Type: v1.KubernetesClusterType, Version: "v1.3.1",
+		AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: true}}
+	original := ComputeClusterSpecHash(spec)
+	spec.Nodes = &[]v1.ClusterNodeSpec{{Name: "worker", Disable: true, CordonDevices: []string{"GPU-a"}}}
+	assert.Equal(t, original, ComputeClusterSpecHash(spec))
+	spec.AcceleratorVirtualization.Enabled = false
+	assert.NotEqual(t, original, ComputeClusterSpecHash(spec))
+}
+
 func TestComputeClusterSpecHash_Deterministic(t *testing.T) {
 	spec := &v1.ClusterSpec{
 		Type:          "ssh",

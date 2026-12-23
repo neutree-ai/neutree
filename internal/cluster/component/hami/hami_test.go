@@ -1412,7 +1412,7 @@ func TestHAMiOfflineImages(t *testing.T) {
 	}
 
 	t.Run("hami", func(t *testing.T) {
-		assert.ElementsMatch(t, []string{hamiImagePrefix + clusterversion.HAMiP1ImageTag, devicePluginImage}, hamiImages)
+		assert.ElementsMatch(t, []string{hamiImagePrefix + clusterversion.HAMiP1ImageTag, hamiImagePrefix + clusterversion.HAMiCordonImageTag, devicePluginImage}, hamiImages)
 	})
 
 	expectedSchedulerImages := make([]string, 0, len(clusterversion.KubeSchedulerVersionsByMinor))
