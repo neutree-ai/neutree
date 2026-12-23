@@ -16,6 +16,7 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/auth"
 	"github.com/neutree-ai/neutree/internal/jobrunner"
+	"github.com/neutree-ai/neutree/pkg/scheme"
 	"github.com/neutree-ai/neutree/pkg/storage"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
@@ -463,6 +464,41 @@ func TestJobSync_NoTimeoutWithoutObservation(t *testing.T) {
 
 	assert.Zero(t, r.stopped)
 	assert.Equal(t, v1.JobPhaseRUNNING, capturedStatus(t, s).Phase)
+}
+
+func TestJobReaderListsOnlyJobsWithWorkLeft(t *testing.T) {
+	job := func(id int, phase v1.JobPhase, deletedAt string) v1.Job {
+		return v1.Job{ID: id, Metadata: &v1.Metadata{DeletionTimestamp: deletedAt}, Status: &v1.JobStatus{Phase: phase}}
+	}
+
+	sch := scheme.NewScheme()
+	require.NoError(t, v1.AddToScheme(sch))
+
+	store := storagemocks.NewMockObjectStorage(t)
+	store.On("List", mock.Anything, storage.ListOption{}).Run(func(args mock.Arguments) {
+		args.Get(0).(*v1.JobList).Items = []v1.Job{
+			{ID: 1},
+			job(2, v1.JobPhasePENDING, ""),
+			job(3, v1.JobPhaseRUNNING, ""),
+			job(4, v1.JobPhaseSUCCEEDED, ""),
+			job(5, v1.JobPhaseFAILED, ""),
+			job(6, v1.JobPhaseCANCELLED, ""),
+			job(7, v1.JobPhaseSUCCEEDED, "2026-11-28T10:00:00Z"),
+			job(8, v1.JobPhaseDELETED, "2026-11-28T10:00:00Z"),
+		}
+	}).Return(nil)
+
+	c := NewController("job", WithObjectReader(NewJobReader(store, sch)))
+	require.NoError(t, c.reconcileAll())
+
+	var queued []string
+
+	for c.queue.Len() > 0 {
+		id, _ := c.queue.Get()
+		queued = append(queued, id.(string))
+	}
+
+	assert.ElementsMatch(t, []string{"1", "2", "3", "7", "8"}, queued)
 }
 
 // Time spent pending does not count: the clock starts at the first Running.

@@ -456,9 +456,7 @@ func NewJobControllerFactory() ControllerFactory {
 			controllers.WithBeforeReconcileHook(opts.beforeHooks),
 			controllers.WithAfterReconcileHook(opts.afterHooks),
 			controllers.WithReconciler(jobController),
-			controllers.WithObject(&v1.Job{}),
-			controllers.WithScheme(opts.scheme),
-			controllers.WithStorage(opts.storage),
+			controllers.WithObjectReader(controllers.NewJobReader(opts.storage, opts.scheme)),
 		)
 
 		return ctrl, nil

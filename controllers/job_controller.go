@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/internal/auth"
 	"github.com/neutree-ai/neutree/internal/jobrunner"
+	"github.com/neutree-ai/neutree/pkg/scheme"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -56,6 +58,32 @@ func NewJobController(option *JobControllerOption) (*JobController, error) {
 	c.syncHandler = c.sync
 
 	return c, nil
+}
+
+type jobReader struct {
+	objectReader
+}
+
+// NewJobReader returns a reader that lists only the jobs with work left.
+// Finished jobs are kept as history, so reconciling them all would cost one
+// request per job on every sync.
+func NewJobReader(s storage.ObjectStorage, sch *scheme.Scheme) ObjectReader {
+	return &jobReader{objectReader{storage: s, obj: &v1.Job{}, scheme: sch}}
+}
+
+func (r *jobReader) List() (scheme.ObjectList, error) {
+	list, err := r.objectReader.List()
+	if err != nil {
+		return nil, err
+	}
+
+	list.SetItems(slices.DeleteFunc(list.GetItems(), func(obj scheme.Object) bool {
+		job, ok := obj.(*v1.Job)
+
+		return ok && job.GetDeletionTimestamp() == "" && job.Status != nil && job.Status.Phase.IsTerminal()
+	}))
+
+	return list, nil
 }
 
 func (c *JobController) Reconcile(obj interface{}) error {
