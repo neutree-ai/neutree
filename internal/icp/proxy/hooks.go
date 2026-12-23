@@ -19,13 +19,10 @@ type RequestContext struct {
 	Model, ResponseModel, MessageID, FinishReason string
 	Consumer, Upstream, UpstreamModel             string
 	Usage                                         *protocol.Usage
-	excludeUID                                    string
 	cleanup                                       []func()
 	Status                                        int
 	Err                                           error
 }
-
-func (rc *RequestContext) ExcludeUID() string { return rc.excludeUID }
 
 // Defer schedules request-scoped cleanup before completion observers run.
 func (rc *RequestContext) Defer(fn func()) { rc.cleanup = append(rc.cleanup, fn) }
