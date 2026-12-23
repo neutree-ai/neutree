@@ -143,6 +143,7 @@ func (w *frameWriter) chat(delta wireObject, finish any, generated int) {
 func (w *frameWriter) chunk(ev Event) {
 	d := ev.Delta
 	sig, sameWire := d.Opaque.For(w.wire)
+
 	if (d.Kind == blockRedacted && w.wire != AnthropicMessages) ||
 		(d.Kind == blockThink && d.Text == "" && d.Opaque.Data != "" && !sameWire) {
 		return
