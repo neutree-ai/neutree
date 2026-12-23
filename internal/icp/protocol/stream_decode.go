@@ -171,7 +171,7 @@ func (d *streamDecoder) metadata(id, model string, usage json.RawMessage, finalF
 		d.meta.Model = model
 	}
 
-	if len(usage) > 0 && !bytes.Equal(usage, []byte("null")) {
+	if !isNull(usage) {
 		u, hasOutput, err := decodeUsage(d.wire, usage, d.meta.Usage)
 		if err != nil {
 			return Event{}, err
@@ -371,6 +371,7 @@ type responseChunk struct {
 	Item                            struct {
 		Type, Name, Arguments string
 		CallID                string `json:"call_id"`
+		Encrypted             string `json:"encrypted_content"`
 	}
 	Index   int `json:"output_index"`
 	Part    int `json:"content_index"`
@@ -459,6 +460,21 @@ func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 		b = Delta{Kind: blockCall, Data: json.RawMessage(r.Arguments)}
 	case "response.output_item.done":
 		var events []Event
+
+		if r.Item.Type == itemReason && r.Item.Encrypted != "" {
+			b = Delta{Kind: blockThink, Signature: r.Item.Encrypted}
+			var index int
+
+			if it != nil && len(it.parts) > 0 {
+				parts := slices.Sorted(maps.Keys(it.parts))
+				index = it.parts[parts[0]]
+			} else {
+				index = d.part(r.Index, r.Summary)
+			}
+
+			events = append(events, d.block(index, b))
+			it = d.items[r.Index]
+		}
 
 		if r.Item.Type == itemCall && !hasArgs && (it == nil || r.Item.Arguments != "") {
 			b = Delta{Kind: blockCall, ID: r.Item.CallID, Name: r.Item.Name, Data: json.RawMessage(r.Item.Arguments)}

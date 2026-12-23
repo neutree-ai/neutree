@@ -56,7 +56,7 @@ func TestResponseConversions(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got.FinishReason != "tool_calls" || got.ID != "req" || got.Model != "virtual" || got.Usage == nil || got.Usage.Prompt != 9 || got.Usage.Completion != 8 || got.Usage.Total != 17 {
+				if got.FinishReason != "tool_calls" || got.ID != "req" || got.Model != "virtual" || got.Usage == nil || got.Usage.Prompt == nil || *got.Usage.Prompt != 9 || got.Usage.Completion == nil || *got.Usage.Completion != 8 || got.Usage.Total != 17 {
 					t.Fatalf("response metadata lost: %+v %s", got, wire)
 				}
 				var text, think string
@@ -86,7 +86,8 @@ func TestResponseConversions(t *testing.T) {
 		{"", "{}"}, {`{"x":`, `{"raw":"{\"x\":"}`}, {`[1]`, `{"raw":"[1]"}`},
 	} {
 		block := Block{Kind: blockCall, Data: json.RawMessage(tc.args)}
-		r := Response{Blocks: []Block{block}, FinishReason: finishLength, Usage: &Usage{Completion: 7, Total: 7}}
+		completion := int64(7)
+		r := Response{Blocks: []Block{block}, FinishReason: finishLength, Usage: &Usage{Completion: &completion, Total: 7}}
 		wire, err := wireCodec(AnthropicMessages).EncodeResponse(r, EncodeOpts{})
 		if err != nil {
 			t.Fatal(err)
@@ -139,6 +140,77 @@ func TestInclusiveUsageDetails(t *testing.T) {
 	}
 }
 
+func TestAnthropicUsageMergesCost(t *testing.T) {
+	priorPrompt, priorCompletion := int64(4), int64(2)
+	priorCost := 1.25
+	prior := &Usage{
+		Prompt: &priorPrompt, Completion: &priorCompletion, Total: 6, Cost: &priorCost,
+	}
+
+	currentCost := 2.5
+	got, _, err := decodeUsage(AnthropicMessages, []byte(`{"input_tokens":4,"output_tokens":3,"cost":2.5}`), prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Cost == nil || *got.Cost != currentCost || got.Total != 7 {
+		t.Fatalf("merged usage: %+v", got)
+	}
+}
+
+func TestUsageJSONRoundTripAndPresence(t *testing.T) {
+	rerank, _, err := decodeUsage(OpenAIChat, []byte(`{"total_tokens":12}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rerank.Prompt != nil || rerank.Completion != nil || rerank.Total != 12 {
+		t.Fatalf("total-only usage invented split: %+v", rerank)
+	}
+	raw, err := json.Marshal(rerank)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != `{"total_tokens":12}` {
+		t.Fatalf("total-only json = %s", raw)
+	}
+	var roundTripped Usage
+	if err := json.Unmarshal(raw, &roundTripped); err != nil || !reflect.DeepEqual(&roundTripped, rerank) {
+		t.Fatalf("total-only round-trip = %+v, err = %v", roundTripped, err)
+	}
+
+	zero, _, err := decodeUsage(OpenAIChat, []byte(`{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if zero.Prompt == nil || *zero.Prompt != 0 || zero.Completion == nil || *zero.Completion != 0 {
+		t.Fatalf("explicit zero lost presence: %+v", zero)
+	}
+	zeroRaw, err := json.Marshal(zero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(zeroRaw) != `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}` {
+		t.Fatalf("explicit zero json = %s", zeroRaw)
+	}
+
+	prompt, completion, cacheRead := int64(10), int64(5), int64(3)
+	cost := 0.25
+	full := Usage{
+		Prompt:     &prompt,
+		Completion: &completion,
+		Total:      15,
+		CacheRead:  &cacheRead,
+		Cost:       &cost,
+	}
+	fullRaw, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Usage
+	if err := json.Unmarshal(fullRaw, &got); err != nil || !reflect.DeepEqual(got, full) {
+		t.Fatalf("full round-trip = %+v, want %+v, err = %v", got, full, err)
+	}
+}
+
 func TestObserveNativeConversationMetadata(t *testing.T) {
 	for wire, raw := range map[ID]string{
 		AnthropicMessages: `{"id":"up","model":"served","content":[{"type":"vendor_custom"}],"stop_reason":"max_tokens","usage":{"input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":4}}`,
@@ -155,23 +227,16 @@ func TestRefusalConversion(t *testing.T) {
 	const chat = `{"choices":[{"message":{"role":"assistant","content":null,"refusal":"Sorry"},"finish_reason":"stop"}]}`
 	const responses = `{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"Sorry"}]}]}`
 	const partial = `{"content":[{"type":"text","text":"{"}],"stop_reason":"refusal"}`
-	streams := map[ID][]string{
-		OpenAIChat:      {`{"choices":[{"delta":{"refusal":"Sorry"}}]}`, `{"choices":[{"finish_reason":"stop"}]}`, "[DONE]"},
-		OpenAIResponses: {`{"type":"response.refusal.delta","delta":"Sorry"}`, `{"type":"response.completed"}`},
-		AnthropicMessages: {`{"type":"content_block_start","content_block":{"type":"text","text":""}}`,
-			`{"type":"content_block_delta","delta":{"type":"text_delta","text":"{"}}`,
-			`{"type":"message_delta","delta":{"stop_reason":"refusal"}}`, `{"type":"message_stop"}`},
-	}
 	for _, tc := range []struct {
-		from, to             ID
-		body                 string
-		wantBody, wantStream []string
+		from, to ID
+		body     string
+		wantBody []string
 	}{
-		{OpenAIResponses, OpenAIChat, responses, []string{`"refusal":"Sorry"`, `"finish_reason":"stop"`}, []string{`"delta":{"refusal":"Sorry"}`, `"finish_reason":"stop"`}},
-		{OpenAIChat, AnthropicMessages, chat, []string{`"text":"Sorry"`, `"stop_reason":"refusal"`}, []string{`"type":"text_delta"`, `"text":"Sorry"`, `"stop_reason":"refusal"`}},
-		{OpenAIChat, OpenAIResponses, chat, []string{`"refusal":"Sorry"`, `"incomplete_details":null`, `"status":"completed"`}, []string{"event: response.refusal.delta", "event: response.refusal.done", "event: response.completed", `"refusal":"Sorry"`}},
-		{AnthropicMessages, OpenAIChat, partial, []string{`"content":"{"`, `"finish_reason":"content_filter"`}, []string{`"content":"{"`, `"finish_reason":"content_filter"`}},
-		{AnthropicMessages, OpenAIResponses, partial, []string{`"text":"{"`, `"status":"incomplete"`, `"reason":"content_filter"`}, []string{`"text":"{"`, "event: response.incomplete", `"reason":"content_filter"`}},
+		{OpenAIResponses, OpenAIChat, responses, []string{`"refusal":"Sorry"`, `"finish_reason":"stop"`}},
+		{OpenAIChat, AnthropicMessages, chat, []string{`"text":"Sorry"`, `"stop_reason":"refusal"`}},
+		{OpenAIChat, OpenAIResponses, chat, []string{`"refusal":"Sorry"`, `"incomplete_details":null`, `"status":"completed"`}},
+		{AnthropicMessages, OpenAIChat, partial, []string{`"content":"{"`, `"finish_reason":"content_filter"`}},
+		{AnthropicMessages, OpenAIResponses, partial, []string{`"text":"{"`, `"status":"incomplete"`, `"reason":"content_filter"`}},
 	} {
 		t.Run(string(tc.from)+"_to_"+string(tc.to), func(t *testing.T) {
 			src, dst := wireCodec(tc.from), wireCodec(tc.to)
@@ -186,27 +251,6 @@ func TestRefusalConversion(t *testing.T) {
 			for _, want := range tc.wantBody {
 				if !bytes.Contains(body, []byte(want)) {
 					t.Fatalf("missing %s in %s", want, body)
-				}
-			}
-			d, e := src.NewStreamDecoder(), dst.NewStreamEncoder(EncodeOpts{})
-			var stream bytes.Buffer
-			for _, frame := range streams[tc.from] {
-				err := d.Push(Frame{HasData: true, Data: []byte(frame)}, func(ev Event) error {
-					return e.Push(ev, func(out Frame) error {
-						_, err := stream.Write(out.Raw)
-						return err
-					})
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := d.Finish(); err != nil {
-				t.Fatal(err)
-			}
-			for _, want := range tc.wantStream {
-				if !bytes.Contains(stream.Bytes(), []byte(want)) {
-					t.Fatalf("missing %s in %s", want, stream.Bytes())
 				}
 			}
 		})

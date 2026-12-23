@@ -23,6 +23,100 @@ const acceleratorTypeCPU = "cpu"
 
 var vllmHumanReadableIntPattern = regexp.MustCompile(`^(\d+(?:\.\d+)?)([kKmMgGtT])$`)
 
+func findEngineVersion(engine *v1.Engine, version string) *v1.EngineVersion {
+	if engine == nil || engine.Spec == nil {
+		return nil
+	}
+
+	for _, candidate := range engine.Spec.Versions {
+		if candidate != nil && candidate.Version == version {
+			return candidate
+		}
+	}
+
+	return nil
+}
+
+func setEngineObservabilityArgs(args map[string]interface{}, engineName, clusterType string, version *v1.EngineVersion) error {
+	const (
+		metrics   = "enable_metrics"
+		kvMetrics = "kv_cache_metrics"
+		kvSample  = "kv_cache_metrics_sample"
+	)
+
+	var keys []string
+
+	switch {
+	case engineName == v1.EngineNameVLLM && version != nil:
+		keys = []string{"enable_force_include_usage", "enable_prompt_tokens_details", kvMetrics, kvSample}
+	case engineName == v1.EngineNameSGLang:
+		keys = []string{metrics}
+		if version != nil {
+			keys = append(keys, "stream_response_default_include_usage", "enable_cache_report")
+		}
+	default:
+		return nil
+	}
+
+	var properties map[string]interface{}
+	if version != nil {
+		properties, _ = version.ValuesSchema["properties"].(map[string]interface{})
+	}
+
+	schemaDefault := func(key string) interface{} {
+		property, _ := properties[key].(map[string]interface{})
+		return property["default"]
+	}
+
+	for _, key := range keys {
+		dashKey := strings.ReplaceAll(key, "_", "-")
+		value, hasKey := args[key]
+		dashValue, hasDash := args[dashKey]
+
+		if !hasKey && !hasDash {
+			switch {
+			case key == kvSample:
+				sample, _ := schemaDefault(key).(float64)
+				if schemaDefault(kvMetrics) == true && sample > 0 && sample <= 1 {
+					args[key] = sample
+				}
+			case key == metrics || schemaDefault(key) == true:
+				args[key] = true
+			}
+
+			continue
+		}
+
+		// Compare aliases as text so false and "false" agree. Reject conflicting
+		// values before collapsing both spellings into a single argument.
+		if hasDash && hasKey && fmt.Sprint(value) != fmt.Sprint(dashValue) {
+			return errors.Errorf("conflicting %s engine arguments %s and %s", engineName, key, dashKey)
+		}
+
+		// Kubernetes can pass a lone hyphenated flag directly to the CLI.
+		// Ray passes Python keyword arguments, which require underscore names.
+		if clusterType == v1.KubernetesClusterType && !hasKey {
+			continue
+		}
+
+		if !hasKey {
+			value = dashValue
+		}
+
+		// Python treats the string "false" as truthy. Convert only boolean
+		// flags and leave the numeric sampling rate to the engine.
+		if clusterType == v1.SSHClusterType && key != kvSample && (value == "true" || value == "false") {
+			value = value == "true"
+		}
+
+		delete(args, dashKey)
+
+		args[key] = value
+	}
+
+	return nil
+}
+
 // normalizeVLLMEngineArgs converts vLLM's human-readable KV-cache size to the
 // native integer expected by its Python API, canonicalizing the hyphenated CLI
 // flag form to the underscore field name AsyncEngineArgs accepts. Callers must

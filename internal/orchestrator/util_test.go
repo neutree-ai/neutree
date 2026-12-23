@@ -291,6 +291,43 @@ func TestParseVLLMHumanReadableIntRejectsInvalidValues(t *testing.T) {
 	}
 }
 
+func TestSetEngineObservabilityArgs(t *testing.T) {
+	t.Run("imported version uses its own defaults", func(t *testing.T) {
+		engine := builtinEngineForTest(t, v1.EngineNameVLLM)
+		engine.Spec.Versions = append(engine.Spec.Versions, &v1.EngineVersion{
+			Version: "v0.32.0-custom",
+			ValuesSchema: map[string]interface{}{"properties": map[string]interface{}{
+				"enable_prompt_tokens_details": map[string]interface{}{"default": true},
+				"kv_cache_metrics":             map[string]interface{}{"default": false},
+				"kv_cache_metrics_sample":      map[string]interface{}{"default": 0.01},
+			}},
+		})
+		args := map[string]interface{}{}
+		version := findEngineVersion(engine, "v0.32.0-custom")
+		require.NoError(t, setEngineObservabilityArgs(args, v1.EngineNameVLLM, v1.KubernetesClusterType, version))
+		assert.Equal(t, map[string]interface{}{"enable_prompt_tokens_details": true}, args)
+	})
+
+	t.Run("equal aliases and explicit zero are preserved", func(t *testing.T) {
+		version := findEngineVersion(builtinEngineForTest(t, v1.EngineNameVLLM), "v0.32.0")
+		args := map[string]interface{}{
+			"kv-cache-metrics":        "false",
+			"kv_cache_metrics":        false,
+			"kv_cache_metrics_sample": 0.0,
+		}
+		require.NoError(t, setEngineObservabilityArgs(args, v1.EngineNameVLLM, v1.SSHClusterType, version))
+		assert.NotContains(t, args, "kv-cache-metrics")
+		assert.Equal(t, false, args["kv_cache_metrics"])
+		assert.Equal(t, 0.0, args["kv_cache_metrics_sample"])
+	})
+
+	t.Run("conflicting aliases fail", func(t *testing.T) {
+		args := map[string]interface{}{"enable_metrics": false, "enable-metrics": true}
+		err := setEngineObservabilityArgs(args, v1.EngineNameSGLang, v1.KubernetesClusterType, nil)
+		require.ErrorContains(t, err, "enable_metrics and enable-metrics")
+	})
+}
+
 func TestNormalizeVLLMEngineArgs_HyphenatedKey(t *testing.T) {
 	args := map[string]interface{}{"kv-cache-memory-bytes": "8G"}
 	require.NoError(t, normalizeVLLMEngineArgs(args))

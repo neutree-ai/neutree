@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -504,7 +505,7 @@ var _ = Describe("K8s Endpoint Config", Ordered, Label("endpoint", "k8s", "confi
 		})
 
 		It("should deploy with all schema data types", Label("C2642246", "C2724892"), func() {
-			yamlPath := applyEndpoint(schemaEpName, clusterName, withEngineArgs(allSchemaTypesEngineArgs()))
+			yamlPath := applyEndpoint(schemaEpName, clusterName, withEngineArgs(allSchemaTypesEngineArgs(v1.KubernetesClusterType)))
 			defer os.Remove(yamlPath)
 
 			waitEndpointRunning(schemaEpName)
@@ -532,6 +533,12 @@ var _ = Describe("K8s Endpoint Config", Ordered, Label("endpoint", "k8s", "confi
 				Expect(argsStr).To(ContainSubstring("--max_model_len"), "integer")
 				Expect(argsStr).To(ContainSubstring("--gpu_memory_utilization"), "number/float")
 				Expect(argsStr).To(ContainSubstring("--enforce_eager"), "boolean true (flag-only)")
+				Expect(allArgs).To(ContainElements("--enable_prompt_tokens_details", "--kv_cache_metrics"))
+				Expect(allArgs).NotTo(ContainElement("--enable_force_include_usage"))
+				sample := slices.Index(allArgs, "--kv_cache_metrics_sample")
+				Expect(sample).To(BeNumerically(">=", 0))
+				Expect(len(allArgs)).To(BeNumerically(">", sample+1))
+				Expect(allArgs[sample+1]).To(Equal("0.02"))
 				Expect(argsStr).To(ContainSubstring("--seed"), "integer")
 				Expect(argsStr).To(ContainSubstring("--override_generation_config"), "object/JSON")
 
@@ -632,6 +639,9 @@ var _ = Describe("K8s Endpoint Config", Ordered, Label("endpoint", "k8s", "confi
 				Expect(argsStr).To(ContainSubstring("--tp-size"), "integer")
 				Expect(argsStr).To(ContainSubstring("--mem-fraction-static"), "number/float")
 				Expect(argsStr).To(ContainSubstring("--disable-cuda-graph"), "boolean true (flag-only)")
+				if profileEngineVersionFor(v1.EngineNameSGLang) == maintainedSGLangVersion {
+					Expect(allArgs).To(ContainElements("--enable-metrics", "--enable-cache-report", "--stream-response-default-include-usage"))
+				}
 				Expect(argsStr).To(ContainSubstring("--dtype"), "string enum")
 				Expect(argsStr).To(ContainSubstring("--chunked-prefill-size"), "integer")
 				Expect(argsStr).To(ContainSubstring("--served-model-name"), "string")

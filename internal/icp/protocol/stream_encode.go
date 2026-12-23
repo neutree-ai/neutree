@@ -8,11 +8,11 @@ import (
 )
 
 type streamBlock struct {
-	kind, callID, name, signature string
-	source                        ID
-	position, toolIndex           int
-	text                          strings.Builder // final Responses items and pending parallel Anthropic calls
-	closed, hasArgs               bool
+	kind, callID, name, signature, status string
+	source                                ID
+	position, toolIndex                   int
+	text                                  strings.Builder // final Responses items and pending parallel Anthropic calls
+	closed, hasArgs                       bool
 }
 
 type streamEncoder struct {
@@ -26,6 +26,8 @@ type streamEncoder struct {
 	blocks            map[int]*streamBlock
 	order             []*streamBlock
 	anthActive        int
+	finishing         bool
+	incomplete        bool
 }
 
 func (c wireCodec) NewStreamEncoder(opts EncodeOpts) StreamEncoder {
@@ -140,7 +142,8 @@ func (w *frameWriter) chat(delta wireObject, finish any, generated int) {
 
 func (w *frameWriter) chunk(ev Event) {
 	d := ev.Delta
-	if d.Kind == blockRedacted && w.wire != AnthropicMessages {
+	if (d.Kind == blockRedacted && w.wire != AnthropicMessages) ||
+		(d.Kind == blockThink && d.Text == "" && d.Signature != "" && d.Source != w.wire) {
 		return
 	}
 
@@ -299,6 +302,13 @@ func (w *frameWriter) closeBlock(b *streamBlock) {
 			w.anthActive++
 		}
 	case OpenAIResponses:
+		if b.status == "" {
+			b.status = statusComplete
+			if w.finishing && w.incomplete {
+				b.status = statusIncomplete
+			}
+		}
+
 		w.responseClose(b)
 	}
 }
@@ -308,17 +318,21 @@ func (w *frameWriter) finishStream() {
 		w.chunk(Event{Delta: Delta{Kind: blockText}})
 	}
 
+	reason := encodeFinish(w.wire, w.finish)
+	w.finishing = true
+	w.incomplete = w.wire == OpenAIResponses && reason == statusIncomplete
+
 	for _, b := range w.order {
 		if !b.closed {
 			w.closeBlock(b)
 		}
 	}
 
+	w.finishing = false
+
 	if w.err != nil {
 		return
 	}
-
-	reason := encodeFinish(w.wire, w.finish)
 
 	switch w.wire {
 	case AnthropicMessages:
