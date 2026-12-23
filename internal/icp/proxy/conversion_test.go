@@ -66,7 +66,7 @@ func TestConvertedStreamMeteringAndTermination(t *testing.T) {
 		trace := ai["trace"].(Record)
 		if strings.Contains(tc.path, "cut") {
 			u := ai["statistics"].(Record)["usage"].(*protocol.Usage)
-			if u.Prompt != 11 || u.Completion != 2 || u.Total != 13 {
+			if u.Prompt == nil || *u.Prompt != 11 || u.Completion == nil || *u.Completion != 2 || u.Total != 13 {
 				t.Fatal(u)
 			}
 			if !strings.Contains(data, `"answer"`) || strings.Contains(data, "event: response.completed") || strings.Contains(data, "event: message_stop") {
@@ -328,7 +328,7 @@ func TestAnthropicInterruptedUsage(t *testing.T) {
 			}
 			if ok {
 				u := stats["usage"].(*protocol.Usage)
-				if u.Prompt != 8 || u.Completion != tc.completion || u.Total != 8+tc.completion || u.CacheRead == nil || *u.CacheRead != 5 {
+				if u.Prompt == nil || *u.Prompt != 8 || u.Completion == nil || *u.Completion != tc.completion || u.Total != 8+tc.completion || u.CacheRead == nil || *u.CacheRead != 5 {
 					t.Fatal(u)
 				}
 			}

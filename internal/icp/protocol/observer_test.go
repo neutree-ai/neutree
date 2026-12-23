@@ -6,6 +6,8 @@ import (
 	"testing"
 )
 
+func int64Ptr(v int64) *int64 { return &v }
+
 func TestObserveNativeResponse(t *testing.T) {
 	observers := Observers()
 	for _, tc := range []struct {
@@ -14,14 +16,11 @@ func TestObserveNativeResponse(t *testing.T) {
 		raw  string
 		want Response
 	}{
-		{"chat", OpenAIChat, `{"id":"chat","model":"served","choices":[{"finish_reason":"stop","message":{"content":[{"type":"vendor"}]}}],"usage":{"prompt_tokens":4,"completion_tokens":2}}`, Response{ID: "chat", Model: "served", FinishReason: "stop", Blocks: []Block{{Kind: "message", Data: []byte(`[{"type":"vendor"}]`)}}, Usage: &Usage{Prompt: 4, Completion: 2, Total: 6}}},
+		{"chat", OpenAIChat, `{"id":"chat","model":"served","choices":[{"finish_reason":"stop","message":{"content":[{"type":"vendor"}]}}],"usage":{"prompt_tokens":4,"completion_tokens":2}}`, Response{ID: "chat", Model: "served", FinishReason: "stop", Usage: &Usage{Prompt: int64Ptr(4), Completion: int64Ptr(2), Total: 6}}},
 		{"completions", OpenAICompletions, `{"choices":[{"finish_reason":"length","text":"partial"}]}`, Response{FinishReason: "length"}},
-		{"embeddings", OpenAIEmbeddings, `{"usage":{"prompt_tokens":3,"total_tokens":3},"data":[{"embedding":[1]}]}`, Response{Usage: &Usage{Prompt: 3, Total: 3}}},
+		{"embeddings", OpenAIEmbeddings, `{"usage":{"prompt_tokens":3,"total_tokens":3},"data":[{"embedding":[1]}]}`, Response{Usage: &Usage{Prompt: int64Ptr(3), Total: 3}}},
 		{"rerank", OpenAIRerank, `{"usage":{"total_tokens":12}}`, Response{Usage: &Usage{Total: 12}}},
-		{"verbose audio", "", "{\"duration\":1.75}", Response{Usage: &Usage{Measures: []Measure{{"audio_duration", "seconds", 1.75}}}}},
-		{"duration", "", "{\"duration\":12,\"usage\":{\"type\":\"duration\",\"seconds\":1.5}}", Response{Usage: &Usage{Measures: []Measure{{"audio_duration", "seconds", 1.5}}}}},
-		{"audio tokens", "", `{"id":"a","model":"whisper","usage":{"type":"tokens","input_tokens":3,"output_tokens":2}}`, Response{ID: "a", Model: "whisper", Usage: &Usage{Prompt: 3, Completion: 2, Total: 5}}},
-		{"images", "", `{"usage":{"image_count":2}}`, Response{Usage: &Usage{Measures: []Measure{{"image_count", "images", 2}}}}},
+		{"audio tokens", "", `{"id":"a","model":"whisper","usage":{"type":"tokens","input_tokens":3,"output_tokens":2}}`, Response{ID: "a", Model: "whisper", Usage: &Usage{Prompt: int64Ptr(3), Completion: int64Ptr(2), Total: 5}}},
 		{"unknown", "", "{\"vendor\":23}", Response{}}, {"not JSON", "", "invalid", Response{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -136,7 +136,7 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 		err = cause
 	}
 
-	if err != nil && x.committed && !(stream && x.managed) && x.downstream.Err() == nil {
+	if err != nil && x.committed && !stream && x.downstream.Err() == nil {
 		x.Err = err
 		// net/http must not produce a clean chunked EOF after a partial binary/JSON body.
 		panic(http.ErrAbortHandler)
@@ -214,42 +214,31 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 		return nil
 	}
 
-	var reader io.Reader = body
-
 	switch {
 	case stream:
 		resp.Header.Del("Content-Length")
 
 		frames := protocol.NewFrameReader(body)
+		x.streaming = true
 
-		if x.managed {
-			x.streaming = true
-
-			if len(x.streamHooks) > 0 {
-				a.CanRetry = false
-			}
-
-			releases, err := x.openStreamHooks()
-			if err != nil {
-				return err
-			}
-
-			if len(releases) > 0 {
-				defer func() {
-					for i := len(releases) - 1; i >= 0; i-- {
-						releases[i]()
-					}
-				}()
-			}
-
-			return x.streamResponse(w, body, frames, stopFirst, a, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
+		if len(x.streamHooks) > 0 {
+			a.CanRetry = false
 		}
 
-		if err := x.writeFirstFrame(frames, a.CanRetry, stopFirst, deliver); err != nil {
+		releases, err := x.openStreamHooks()
+		if err != nil {
 			return err
 		}
 
-		reader = frames.Reader
+		if len(releases) > 0 {
+			defer func() {
+				for i := len(releases) - 1; i >= 0; i-- {
+					releases[i]()
+				}
+			}()
+		}
+
+		return x.streamResponse(w, body, frames, stopFirst, a, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
 	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode/100 != 2:
 		b, err := readBounded(body, 16<<20)
 		if err != nil {
@@ -279,7 +268,7 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 		return err
 	}
 
-	return copyBody(reader, commit, deliver)
+	return copyBody(body, commit, deliver)
 }
 
 // openStreamHooks gives stream plugins one chance to acquire request-scoped resources.
@@ -363,26 +352,4 @@ func (x *exchange) acceptFrame(f protocol.Frame, canRetry bool, stopFirst func()
 	stopFirst()
 
 	return true, nil
-}
-
-func (x *exchange) writeFirstFrame(frames *protocol.FrameReader, canRetry bool, stopFirst func(), deliver func([]byte, bool) error) error {
-	for {
-		frame, err := frames.Next()
-		if err == io.EOF {
-			return io.ErrUnexpectedEOF
-		}
-
-		if err != nil {
-			return err
-		}
-
-		ok, err := x.acceptFrame(frame, canRetry, stopFirst)
-		if err != nil {
-			return err
-		}
-
-		if ok {
-			return deliver(frame.Raw, true)
-		}
-	}
 }

@@ -880,12 +880,12 @@
       }
     },
     "kv_cache_metrics": {
-      "default": false,
+      "default": true,
       "description": "Enable KV cache metrics",
       "type": "boolean"
     },
     "kv_cache_metrics_sample": {
-      "default": 0.0,
+      "default": 0.01,
       "description": "KV cache metrics sampling rate",
       "type": "number"
     },
@@ -1243,7 +1243,7 @@
       "description": "Max number of prompt characters or prompt ID numbers being printed in log. The default of None means unlimited."
     },
     "enable_prompt_tokens_details": {
-      "default": false,
+      "default": true,
       "description": "Enable prompt tokens details in response",
       "type": "boolean"
     },
@@ -1253,7 +1253,7 @@
       "type": "boolean"
     },
     "enable_force_include_usage": {
-      "default": false,
+      "default": true,
       "description": "Include usage on every request",
       "type": "boolean"
     },
