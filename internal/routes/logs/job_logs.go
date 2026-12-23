@@ -8,7 +8,6 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -82,8 +81,7 @@ func handleGetJobLogs(deps *Dependencies) gin.HandlerFunc {
 			switch {
 			case errors.Is(err, jobrunner.ErrNotFound):
 				c.JSON(http.StatusNotFound, gin.H{"error": "logs are no longer available: the job's runtime object is gone from the cluster"})
-			case apierrors.IsBadRequest(err):
-				// Kubernetes answers 400 while the container has not started yet.
+			case errors.Is(err, jobrunner.ErrLogsNotReady):
 				c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			default:
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

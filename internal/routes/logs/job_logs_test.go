@@ -3,6 +3,7 @@ package logs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/jobrunner"
@@ -169,7 +169,7 @@ func TestJobLogs_RunnerErrors(t *testing.T) {
 		msg    string
 	}{
 		{name: "runtime gone", err: jobrunner.ErrNotFound, status: http.StatusNotFound, msg: "no longer available"},
-		{name: "container not started", err: apierrors.NewBadRequest("container \"job\" is waiting to start"),
+		{name: "container not started", err: fmt.Errorf("container is waiting to start: %w", jobrunner.ErrLogsNotReady),
 			status: http.StatusConflict, msg: "waiting to start"},
 		{name: "other", err: io.ErrUnexpectedEOF, status: http.StatusInternalServerError, msg: "unexpected EOF"},
 	}

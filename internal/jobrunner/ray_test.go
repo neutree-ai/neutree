@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"k8s.io/utils/ptr"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator/mocks"
@@ -40,6 +41,21 @@ func reqErr(code int, body string) error {
 	return &dashboard.RequestError{StatusCode: code, Status: "x", Body: body}
 }
 
+// submitRay submits job and returns the request that Ray got.
+func submitRay(t *testing.T, r *rayRunner, svc *dashmocks.MockDashboardService, job *v1.Job, env map[string]string) dashboard.JobSubmitRequest {
+	t.Helper()
+
+	var got dashboard.JobSubmitRequest
+
+	svc.On("SubmitJob", mock.Anything).Run(func(a mock.Arguments) { got = a.Get(0).(dashboard.JobSubmitRequest) }).Return(nil)
+
+	ref, err := r.Submit(context.Background(), job, env)
+	require.NoError(t, err)
+	assert.Equal(t, "job-42", ref)
+
+	return got
+}
+
 func TestShellJoin(t *testing.T) {
 	assert.Equal(t, "echo ok", shellJoin([]string{"echo", "ok"}))
 	assert.Equal(t, `sh -c 'echo "a b"; exit 3'`, shellJoin([]string{"sh", "-c", `echo "a b"; exit 3`}))
@@ -51,13 +67,7 @@ func TestRaySubmitRendersRequest(t *testing.T) {
 	job := testJob()
 	job.Spec.Command = []string{"python", "-c", "print('hi')"}
 
-	var got dashboard.JobSubmitRequest
-
-	svc.On("SubmitJob", mock.Anything).Run(func(a mock.Arguments) { got = a.Get(0).(dashboard.JobSubmitRequest) }).Return(nil)
-
-	ref, err := r.Submit(context.Background(), job, nil)
-	require.NoError(t, err)
-	assert.Equal(t, "job-42", ref)
+	got := submitRay(t, r, svc, job, nil)
 	assert.Equal(t, "job-42", got.SubmissionID)
 	assert.Equal(t, `python -c 'print('\''hi'\'')'`, got.Entrypoint)
 	assert.NotContains(t, got.RuntimeEnv, "env_vars")
@@ -73,12 +83,7 @@ func TestRaySubmitSetsPlatformEnv(t *testing.T) {
 	job := testJob()
 	job.Spec.Env["CONTROL_PLANE_ARTIFACT_TOKEN"] = "user-set"
 
-	var got dashboard.JobSubmitRequest
-
-	svc.On("SubmitJob", mock.Anything).Run(func(a mock.Arguments) { got = a.Get(0).(dashboard.JobSubmitRequest) }).Return(nil)
-
-	_, err := r.Submit(context.Background(), job, map[string]string{"CONTROL_PLANE_ARTIFACT_URL": "http://api/x", "CONTROL_PLANE_ARTIFACT_TOKEN": "tok"})
-	require.NoError(t, err)
+	got := submitRay(t, r, svc, job, map[string]string{"CONTROL_PLANE_ARTIFACT_URL": "http://api/x", "CONTROL_PLANE_ARTIFACT_TOKEN": "tok"})
 	assert.Equal(t, []string{
 		"--env", "A=1", "--env", "B=2", "--env", "CONTROL_PLANE_ARTIFACT_TOKEN=tok", "--env", "CONTROL_PLANE_ARTIFACT_URL=http://api/x",
 	}, rayRunOptions(got)[:8])
@@ -103,12 +108,7 @@ func TestRayEnvSurvivesTheShell(t *testing.T) {
 		"LINES": "a\nb\n", "BACKSLASH": `a\b\'`, "CHINESE": "中文，值", "EMPTY": "", "GLOB": "* ; & | > #", "EQUALS": "a=b=c",
 	}
 
-	var got dashboard.JobSubmitRequest
-
-	svc.On("SubmitJob", mock.Anything).Run(func(a mock.Arguments) { got = a.Get(0).(dashboard.JobSubmitRequest) }).Return(nil)
-
-	_, err = r.Submit(context.Background(), job, nil)
-	require.NoError(t, err)
+	got := submitRay(t, r, svc, job, nil)
 
 	out, err := exec.Command(bash, "-c", `printf '%s\0' `+strings.Join(rayRunOptions(got), " ")).Output()
 	require.NoError(t, err)
@@ -135,16 +135,11 @@ func TestRaySubmitGPUResources(t *testing.T) {
 	r, svc := newTestRay(mgr)
 	job := testJob()
 	job.Spec.Resources = &v1.ResourceSpec{
-		CPU: ptr("2"), Memory: ptr("4"), GPU: ptr("1"),
+		CPU: ptr.To("2"), Memory: ptr.To("4"), GPU: ptr.To("1"),
 		Accelerator: map[string]string{v1.AcceleratorTypeKey: accType, v1.AcceleratorProductKey: "L40S"},
 	}
 
-	var got dashboard.JobSubmitRequest
-
-	svc.On("SubmitJob", mock.Anything).Run(func(a mock.Arguments) { got = a.Get(0).(dashboard.JobSubmitRequest) }).Return(nil)
-
-	_, err := r.Submit(context.Background(), job, nil)
-	require.NoError(t, err)
+	got := submitRay(t, r, svc, job, nil)
 
 	assert.Equal(t, float64(1), got.EntrypointNumGPUs)
 	assert.Equal(t, float64(2), got.EntrypointNumCPUs)
@@ -220,6 +215,9 @@ func TestRayStatusMapping(t *testing.T) {
 	}{
 		{"pending", dashboard.JobDetails{Status: "PENDING"}, nil, Status{Phase: v1.JobPhasePENDING}},
 		{"running", dashboard.JobDetails{Status: "RUNNING"}, nil, Status{Phase: v1.JobPhaseRUNNING}},
+		{"running within the timeout", dashboard.JobDetails{Status: "RUNNING"}, ptr.To(3600), Status{Phase: v1.JobPhaseRUNNING}},
+		{"running past the timeout", dashboard.JobDetails{Status: "RUNNING"}, ptr.To(10),
+			Status{Phase: v1.JobPhaseRUNNING, DeadlineExceeded: true, ErrorMessage: "the job exceeded its timeout of 10 seconds"}},
 		{"succeeded", dashboard.JobDetails{Status: "SUCCEEDED", DriverExitCode: &zero, EndTime: endMs}, nil,
 			Status{Phase: v1.JobPhaseSUCCEEDED, ExitCode: &zero, CompletionTime: "2026-11-28T10:00:00Z"}},
 		{"exit code", dashboard.JobDetails{Status: "FAILED", ErrorType: dashboard.JobErrorTypeCommandError, DriverExitCode: &three, Message: "failed with exit code 3\nboom"}, nil,
@@ -234,7 +232,7 @@ func TestRayStatusMapping(t *testing.T) {
 			Status{Phase: v1.JobPhaseFAILED, Reason: v1.JobReasonRuntimeSetup, ErrorMessage: "pull failed"}},
 		{"start error", dashboard.JobDetails{Status: "FAILED", ErrorType: "JOB_ENTRYPOINT_COMMAND_START_ERROR", Message: "x"}, nil,
 			Status{Phase: v1.JobPhaseFAILED, Reason: v1.JobReasonRuntimeSetup, ErrorMessage: "x"}},
-		{"stopped after the timeout, also after a controller restart", dashboard.JobDetails{Status: "STOPPED"}, ptr(10),
+		{"stopped after the timeout, also after a controller restart", dashboard.JobDetails{Status: "STOPPED"}, ptr.To(10),
 			Status{Phase: v1.JobPhaseFAILED, Reason: v1.JobReasonTimeout, ErrorMessage: "the job exceeded its timeout of 10 seconds"}},
 	}
 
@@ -264,10 +262,10 @@ func TestRayStoppedAttribution(t *testing.T) {
 		start   string
 		want    string
 	}{
-		{"stopped after the timeout", ptr(10), ago(30 * time.Second), v1.JobReasonTimeout},
-		{"stopped before the timeout", ptr(60), ago(5 * time.Second), v1.JobReasonRuntimeSetup},
+		{"stopped after the timeout", ptr.To(10), ago(30 * time.Second), v1.JobReasonTimeout},
+		{"stopped before the timeout", ptr.To(60), ago(5 * time.Second), v1.JobReasonRuntimeSetup},
 		{"stopped without a timeout", nil, ago(30 * time.Second), v1.JobReasonRuntimeSetup},
-		{"stopped without a start time", ptr(10), "", v1.JobReasonRuntimeSetup},
+		{"stopped without a start time", ptr.To(10), "", v1.JobReasonRuntimeSetup},
 	}
 
 	for _, tt := range tests {
@@ -411,24 +409,10 @@ func TestRayCleanup(t *testing.T) {
 func TestRayStartTimeFallback(t *testing.T) {
 	startMs := time.Date(2026, 11, 28, 9, 59, 0, 0, time.UTC).UnixMilli()
 
-	tests := []struct {
-		name     string
-		status   string
-		existing string
-		want     string
-	}{
-		{"terminal and never observed Running", "SUCCEEDED", "", "2026-11-28T09:59:00Z"},
-		{"terminal with a start time is not overwritten", "SUCCEEDED", "2026-11-28T10:00:00Z", ""},
-		{"not terminal", "RUNNING", "", ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			job := testJob()
-			job.Status = &v1.JobStatus{StartTime: tt.existing}
-
-			got := statusFromRay(&dashboard.JobDetails{Status: tt.status, StartTime: startMs}, job)
-			assert.Equal(t, tt.want, got.StartTime)
+	for status, want := range map[string]string{"SUCCEEDED": "2026-11-28T09:59:00Z", "RUNNING": ""} {
+		t.Run(status, func(t *testing.T) {
+			got := statusFromRay(&dashboard.JobDetails{Status: status, StartTime: startMs}, testJob())
+			assert.Equal(t, want, got.StartTime)
 		})
 	}
 }
@@ -459,7 +443,7 @@ func TestRayLogs(t *testing.T) {
 	got, _ := io.ReadAll(rc)
 	assert.Equal(t, "one\ntwo\nthree\n", string(got))
 
-	rc, err = r.Logs(context.Background(), testJob(), LogOptions{TailLines: ptr(int64(1))})
+	rc, err = r.Logs(context.Background(), testJob(), LogOptions{TailLines: ptr.To(int64(1))})
 	require.NoError(t, err)
 	got, _ = io.ReadAll(rc)
 	assert.Equal(t, "three\n", string(got))

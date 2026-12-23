@@ -10,6 +10,7 @@ import (
 
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/ptr"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator"
@@ -28,7 +29,6 @@ const (
 
 type JobController struct {
 	storage        storage.Storage
-	acceleratorMgr accelerator.Manager
 	jwtSecret      string
 	apiExternalURL string
 	newRunner      func(cluster *v1.Cluster) (jobrunner.Runner, error)
@@ -47,12 +47,11 @@ type JobControllerOption struct {
 
 func NewJobController(option *JobControllerOption) (*JobController, error) {
 	c := &JobController{
-		storage: option.Storage, acceleratorMgr: option.AcceleratorMgr,
-		jwtSecret: option.JwtSecret, apiExternalURL: strings.TrimSuffix(option.APIExternalURL, "/"),
-	}
-
-	c.newRunner = func(cluster *v1.Cluster) (jobrunner.Runner, error) {
-		return jobrunner.New(cluster, c.acceleratorMgr)
+		storage: option.Storage, jwtSecret: option.JwtSecret,
+		apiExternalURL: strings.TrimSuffix(option.APIExternalURL, "/"),
+		newRunner: func(cluster *v1.Cluster) (jobrunner.Runner, error) {
+			return jobrunner.New(cluster, option.AcceleratorMgr)
+		},
 	}
 	c.syncHandler = c.sync
 
@@ -139,8 +138,8 @@ func (c *JobController) sync(job *v1.Job) error {
 		return c.reportTransient(job, err)
 	}
 
-	if observed.Phase == v1.JobPhaseRUNNING && c.timeoutIsOurs(cluster) && c.timedOut(job) {
-		return c.timeout(ctx, job, runner)
+	if observed.DeadlineExceeded {
+		return c.timeout(ctx, job, runner, observed.ErrorMessage)
 	}
 
 	return c.writeObserved(job, ref, observed)
@@ -165,52 +164,29 @@ func (c *JobController) artifactEnv(job *v1.Job) (map[string]string, error) {
 	}, nil
 }
 
-// timeoutIsOurs is true where the runtime has no deadline of its own. Ray has
-// none; Kubernetes enforces activeDeadlineSeconds.
-func (c *JobController) timeoutIsOurs(cluster *v1.Cluster) bool {
-	return cluster.Spec != nil && cluster.Spec.Type == v1.SSHClusterType
-}
-
-// timedOut counts from the first observed Running, so queueing is not counted.
-func (c *JobController) timedOut(job *v1.Job) bool {
-	if job.Spec.TimeoutSeconds == nil || *job.Spec.TimeoutSeconds <= 0 || job.Status == nil || job.Status.StartTime == "" {
-		return false
-	}
-
-	start, err := time.Parse(time.RFC3339, job.Status.StartTime)
-	if err != nil {
-		return false
-	}
-
-	return time.Since(start) >= time.Duration(*job.Spec.TimeoutSeconds)*time.Second
-}
-
 // timeout fails the job only after the runtime confirms it stopped, so a job
 // reported as timed out is not still using the cluster.
-func (c *JobController) timeout(ctx context.Context, job *v1.Job, runner jobrunner.Runner) error {
+func (c *JobController) timeout(ctx context.Context, job *v1.Job, runner jobrunner.Runner, message string) error {
 	if err := runner.Stop(ctx, job); err != nil {
 		return c.reportTransient(job, errors.Wrap(err, "timeout reached"))
 	}
 
-	return c.fail(job, v1.JobReasonTimeout, "the job exceeded its timeout of "+strconv.Itoa(*job.Spec.TimeoutSeconds)+" seconds")
+	return c.fail(job, v1.JobReasonTimeout, message)
 }
 
 func (c *JobController) cancel(ctx context.Context, job *v1.Job, cluster *v1.Cluster) error {
-	// Nothing to stop if the cluster is gone.
-	if cluster != nil {
-		runner, err := c.newRunner(cluster)
+	runner, err := c.runnerIfAny(cluster)
+	if err != nil {
+		return c.reportTransient(job, err)
+	}
 
-		switch {
-		case err == nil:
-			if err := runner.Stop(ctx, job); err != nil {
-				// The phase stays until the runtime confirms the stop; see ErrStopping.
-				if errors.Is(err, jobrunner.ErrStopping) {
-					err = errors.Wrap(err, "cancelling")
-				}
-
-				return c.reportTransient(job, err)
+	if runner != nil {
+		if err := runner.Stop(ctx, job); err != nil {
+			// The phase stays until the runtime confirms the stop; see ErrStopping.
+			if errors.Is(err, jobrunner.ErrStopping) {
+				err = errors.Wrap(err, "cancelling")
 			}
-		case !errors.Is(err, jobrunner.ErrInvalidInput):
+
 			return c.reportTransient(job, err)
 		}
 	}
@@ -318,12 +294,8 @@ func (c *JobController) updateStatus(job *v1.Job, status *v1.JobStatus) error {
 }
 
 func sameJobStatus(a, b *v1.JobStatus) bool {
-	if (a.ExitCode == nil) != (b.ExitCode == nil) || (a.ExitCode != nil && *a.ExitCode != *b.ExitCode) {
-		return false
-	}
-
 	return a.Phase == b.Phase && a.Reason == b.Reason && a.ErrorMessage == b.ErrorMessage &&
-		a.StartTime == b.StartTime && a.CompletionTime == b.CompletionTime && a.RuntimeRef == b.RuntimeRef
+		ptr.Equal(a.ExitCode, b.ExitCode) && a.StartTime == b.StartTime && a.CompletionTime == b.CompletionTime && a.RuntimeRef == b.RuntimeRef
 }
 
 func (c *JobController) handleDeletion(job *v1.Job) error {
@@ -370,8 +342,6 @@ func (c *JobController) handleDeletion(job *v1.Job) error {
 	return nil
 }
 
-// cleanupRuntime treats a missing cluster as nothing to clean, so a deleted
-// cluster cannot block deleting its jobs.
 func (c *JobController) cleanupRuntime(job *v1.Job) error {
 	if job.Spec == nil {
 		return nil
@@ -382,16 +352,8 @@ func (c *JobController) cleanupRuntime(job *v1.Job) error {
 		return err
 	}
 
-	if cluster == nil {
-		return nil
-	}
-
-	runner, err := c.newRunner(cluster)
-	if err != nil {
-		if errors.Is(err, jobrunner.ErrInvalidInput) {
-			return nil
-		}
-
+	runner, err := c.runnerIfAny(cluster)
+	if err != nil || runner == nil {
 		return err
 	}
 
@@ -399,6 +361,21 @@ func (c *JobController) cleanupRuntime(job *v1.Job) error {
 	defer cancel()
 
 	return runner.Cleanup(ctx, job)
+}
+
+// runnerIfAny returns nil, nil when nothing can be running: the cluster is gone
+// or cannot run jobs. Neither may block cancelling or deleting a job.
+func (c *JobController) runnerIfAny(cluster *v1.Cluster) (jobrunner.Runner, error) {
+	if cluster == nil {
+		return nil, nil
+	}
+
+	runner, err := c.newRunner(cluster)
+	if errors.Is(err, jobrunner.ErrInvalidInput) {
+		return nil, nil
+	}
+
+	return runner, err
 }
 
 // getCluster returns nil, nil when the cluster does not exist.

@@ -55,6 +55,10 @@ func new(dashboardURL string) DashboardService {
 }
 
 func (c *Client) doRequest(method, path string, body, result interface{}) error {
+	return c.doRequestContext(context.Background(), method, path, body, result)
+}
+
+func (c *Client) doRequestContext(ctx context.Context, method, path string, body, result interface{}) error {
 	var reqBody io.Reader
 
 	if body != nil {
@@ -66,7 +70,7 @@ func (c *Client) doRequest(method, path string, body, result interface{}) error 
 		reqBody = bytes.NewBuffer(jsonData)
 	}
 
-	req, err := http.NewRequest(method, c.dashboardURL+path, reqBody)
+	req, err := http.NewRequestWithContext(ctx, method, c.dashboardURL+path, reqBody)
 	if err != nil {
 		return err
 	}

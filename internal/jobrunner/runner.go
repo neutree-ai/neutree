@@ -25,6 +25,9 @@ var (
 	// ErrStopping means a stop was requested but the cluster has not confirmed
 	// that the job ended. The caller keeps the phase and retries.
 	ErrStopping = errors.New("job is still stopping")
+	// ErrLogsNotReady means the job's container has not started, so it has no
+	// logs yet.
+	ErrLogsNotReady = errors.New("job logs are not ready")
 )
 
 // Status is what the cluster observed. Phase is never Cancelled or Deleted;
@@ -36,6 +39,9 @@ type Status struct {
 	StartTime      string
 	CompletionTime string
 	ExitCode       *int
+	// DeadlineExceeded asks the caller to stop a job that still runs past its
+	// timeout; ErrorMessage then says so. Kubernetes enforces the timeout itself.
+	DeadlineExceeded bool
 }
 
 // LogOptions selects the part of the job output to read.
@@ -56,7 +62,7 @@ type Runner interface {
 	// Cleanup removes the runtime object. A missing object is not an error.
 	Cleanup(ctx context.Context, job *v1.Job) error
 	// Logs returns the job's output. It returns ErrNotFound if the cluster no
-	// longer has it.
+	// longer has it, and ErrLogsNotReady if there is none yet.
 	Logs(ctx context.Context, job *v1.Job, opts LogOptions) (io.ReadCloser, error)
 }
 

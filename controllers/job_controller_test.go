@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"k8s.io/utils/ptr"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/auth"
@@ -20,10 +21,11 @@ import (
 )
 
 type fakeRunner struct {
-	submitErr error
-	statusErr error
-	stopErr   error
-	status    *jobrunner.Status
+	submitErr  error
+	statusErr  error
+	stopErr    error
+	cleanupErr error
+	status     *jobrunner.Status
 
 	submitted, stopped, cleaned int
 	submittedEnv                map[string]string
@@ -41,7 +43,7 @@ func (f *fakeRunner) GetStatus(context.Context, *v1.Job) (*jobrunner.Status, err
 }
 
 func (f *fakeRunner) Stop(context.Context, *v1.Job) error    { f.stopped++; return f.stopErr }
-func (f *fakeRunner) Cleanup(context.Context, *v1.Job) error { f.cleaned++; return nil }
+func (f *fakeRunner) Cleanup(context.Context, *v1.Job) error { f.cleaned++; return f.cleanupErr }
 
 func (f *fakeRunner) Logs(context.Context, *v1.Job, jobrunner.LogOptions) (io.ReadCloser, error) {
 	return nil, jobrunner.ErrNotFound
@@ -76,11 +78,13 @@ func expectCluster(s *storagemocks.MockStorage, found bool) {
 	s.On("ListCluster", mock.Anything).Return(clusters, nil)
 }
 
-func expectClusterOfType(s *storagemocks.MockStorage, clusterType string) {
-	s.On("ListCluster", mock.Anything).Return([]v1.Cluster{{
-		Metadata: &v1.Metadata{Name: "k8s", Workspace: "default"},
-		Spec:     &v1.ClusterSpec{Type: clusterType},
-	}}, nil)
+// newJobStore answers the cluster lookup and accepts status updates.
+func newJobStore(clusterFound bool) *storagemocks.MockStorage {
+	s := &storagemocks.MockStorage{}
+	expectCluster(s, clusterFound)
+	s.On("UpdateJob", "7", mock.Anything).Return(nil)
+
+	return s
 }
 
 func capturedStatus(t *testing.T, s *storagemocks.MockStorage) *v1.JobStatus {
@@ -125,9 +129,7 @@ func TestJobSync_SubmitAndObserve(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &storagemocks.MockStorage{}
-			expectCluster(s, true)
-			s.On("UpdateJob", "7", mock.Anything).Return(nil)
+			s := newJobStore(true)
 
 			r := &fakeRunner{status: tt.status}
 			require.NoError(t, newJobTestController(s, r, nil).sync(testJobObj("")))
@@ -143,16 +145,14 @@ func TestJobSync_SubmitAndObserve(t *testing.T) {
 }
 
 func TestJobSync_SubmitSetsArtifactEnv(t *testing.T) {
-	s := &storagemocks.MockStorage{}
-	expectCluster(s, true)
-	s.On("UpdateJob", "7", mock.Anything).Return(nil)
+	s := newJobStore(true)
 
 	r := &fakeRunner{status: &jobrunner.Status{Phase: v1.JobPhasePENDING}}
 	c, _ := NewJobController(&JobControllerOption{Storage: s, JwtSecret: "secret", APIExternalURL: "https://cp.example.com/"})
 	c.newRunner = func(*v1.Cluster) (jobrunner.Runner, error) { return r, nil }
 
 	job := testJobObj("")
-	job.Spec.TimeoutSeconds = ptrInt(600)
+	job.Spec.TimeoutSeconds = ptr.To(600)
 	require.NoError(t, c.sync(job))
 
 	assert.Equal(t, "https://cp.example.com/api/v1/jobs/default/train/artifacts", r.submittedEnv["CONTROL_PLANE_ARTIFACT_URL"])
@@ -170,7 +170,7 @@ func TestJobSync_SubmitSetsArtifactEnv(t *testing.T) {
 func TestJobSync_ArtifactTokenFixedTTL(t *testing.T) {
 	c, _ := NewJobController(&JobControllerOption{JwtSecret: "secret", APIExternalURL: "http://api:3000"})
 
-	for _, timeout := range []*int{nil, ptrInt(60), ptrInt(30 * 24 * 3600)} {
+	for _, timeout := range []*int{nil, ptr.To(60), ptr.To(30 * 24 * 3600)} {
 		job := testJobObj("")
 		job.Spec.TimeoutSeconds = timeout
 
@@ -192,12 +192,10 @@ func TestJobSync_NoArtifactEnvWithoutAPIURL(t *testing.T) {
 }
 
 func TestJobSync_KeepsStartTimeAndSkipsSubmit(t *testing.T) {
-	s := &storagemocks.MockStorage{}
-	expectCluster(s, true)
-	s.On("UpdateJob", "7", mock.Anything).Return(nil)
+	s := newJobStore(true)
 
 	r := &fakeRunner{status: &jobrunner.Status{Phase: v1.JobPhaseFAILED, Reason: v1.JobReasonExitCode,
-		ExitCode: ptrInt(3), ErrorMessage: "boom"}}
+		ExitCode: ptr.To(3), ErrorMessage: "boom"}}
 	require.NoError(t, newJobTestController(s, r, nil).sync(testJobObj(v1.JobPhaseRUNNING)))
 
 	assert.Equal(t, 0, r.submitted)
@@ -242,9 +240,7 @@ func TestJobSync_TerminalIsFinal(t *testing.T) {
 }
 
 func TestJobSync_RuntimeObjectDisappeared(t *testing.T) {
-	s := &storagemocks.MockStorage{}
-	expectCluster(s, true)
-	s.On("UpdateJob", "7", mock.Anything).Return(nil)
+	s := newJobStore(true)
 
 	r := &fakeRunner{statusErr: jobrunner.ErrNotFound}
 	require.NoError(t, newJobTestController(s, r, nil).sync(testJobObj(v1.JobPhaseRUNNING)))
@@ -256,9 +252,7 @@ func TestJobSync_RuntimeObjectDisappeared(t *testing.T) {
 
 func TestJobSync_InvalidInput(t *testing.T) {
 	t.Run("unsupported cluster type", func(t *testing.T) {
-		s := &storagemocks.MockStorage{}
-		expectCluster(s, true)
-		s.On("UpdateJob", "7", mock.Anything).Return(nil)
+		s := newJobStore(true)
 
 		err := newJobTestController(s, nil, errors.Wrap(jobrunner.ErrInvalidInput, "not supported")).sync(testJobObj(""))
 		require.NoError(t, err)
@@ -270,9 +264,7 @@ func TestJobSync_InvalidInput(t *testing.T) {
 	})
 
 	t.Run("submit rejects input", func(t *testing.T) {
-		s := &storagemocks.MockStorage{}
-		expectCluster(s, true)
-		s.On("UpdateJob", "7", mock.Anything).Return(nil)
+		s := newJobStore(true)
 
 		r := &fakeRunner{submitErr: errors.Wrap(jobrunner.ErrInvalidInput, "bad quantity")}
 		require.NoError(t, newJobTestController(s, r, nil).sync(testJobObj("")))
@@ -281,9 +273,7 @@ func TestJobSync_InvalidInput(t *testing.T) {
 	})
 
 	t.Run("cluster missing", func(t *testing.T) {
-		s := &storagemocks.MockStorage{}
-		expectCluster(s, false)
-		s.On("UpdateJob", "7", mock.Anything).Return(nil)
+		s := newJobStore(false)
 
 		require.NoError(t, newJobTestController(s, nil, nil).sync(testJobObj("")))
 
@@ -292,9 +282,7 @@ func TestJobSync_InvalidInput(t *testing.T) {
 }
 
 func TestJobSync_TransientErrorRetriesWithoutFailing(t *testing.T) {
-	s := &storagemocks.MockStorage{}
-	expectCluster(s, true)
-	s.On("UpdateJob", "7", mock.Anything).Return(nil)
+	s := newJobStore(true)
 
 	r := &fakeRunner{submitErr: errors.New("connection refused")}
 	err := newJobTestController(s, r, nil).sync(testJobObj(""))
@@ -307,9 +295,7 @@ func TestJobSync_TransientErrorRetriesWithoutFailing(t *testing.T) {
 }
 
 func TestJobSync_Cancel(t *testing.T) {
-	s := &storagemocks.MockStorage{}
-	expectCluster(s, true)
-	s.On("UpdateJob", "7", mock.Anything).Return(nil)
+	s := newJobStore(true)
 
 	r := &fakeRunner{}
 	j := testJobObj(v1.JobPhaseRUNNING)
@@ -326,9 +312,7 @@ func TestJobSync_Cancel(t *testing.T) {
 }
 
 func TestJobSync_CancelWithoutCluster(t *testing.T) {
-	s := &storagemocks.MockStorage{}
-	expectCluster(s, false)
-	s.On("UpdateJob", "7", mock.Anything).Return(nil)
+	s := newJobStore(false)
 
 	j := testJobObj(v1.JobPhasePENDING)
 	j.Spec.Cancel = true
@@ -346,9 +330,7 @@ func deletingJob(phase v1.JobPhase) *v1.Job {
 
 func TestJobDeletion(t *testing.T) {
 	t.Run("cleans up then marks deleted", func(t *testing.T) {
-		s := &storagemocks.MockStorage{}
-		expectCluster(s, true)
-		s.On("UpdateJob", "7", mock.Anything).Return(nil)
+		s := newJobStore(true)
 
 		r := &fakeRunner{}
 		require.NoError(t, newJobTestController(s, r, nil).sync(deletingJob(v1.JobPhaseSUCCEEDED)))
@@ -361,9 +343,7 @@ func TestJobDeletion(t *testing.T) {
 	})
 
 	t.Run("cluster already gone does not block", func(t *testing.T) {
-		s := &storagemocks.MockStorage{}
-		expectCluster(s, false)
-		s.On("UpdateJob", "7", mock.Anything).Return(nil)
+		s := newJobStore(false)
 
 		require.NoError(t, newJobTestController(s, nil, nil).sync(deletingJob(v1.JobPhaseFAILED)))
 
@@ -371,9 +351,7 @@ func TestJobDeletion(t *testing.T) {
 	})
 
 	t.Run("unsupported cluster type does not block", func(t *testing.T) {
-		s := &storagemocks.MockStorage{}
-		expectCluster(s, true)
-		s.On("UpdateJob", "7", mock.Anything).Return(nil)
+		s := newJobStore(true)
 
 		err := newJobTestController(s, nil, errors.Wrap(jobrunner.ErrInvalidInput, "x")).sync(deletingJob(v1.JobPhaseFAILED))
 		require.NoError(t, err)
@@ -390,9 +368,7 @@ func TestJobDeletion(t *testing.T) {
 	})
 
 	t.Run("force delete ignores cleanup error", func(t *testing.T) {
-		s := &storagemocks.MockStorage{}
-		expectCluster(s, true)
-		s.On("UpdateJob", "7", mock.Anything).Return(nil)
+		s := newJobStore(true)
 
 		j := deletingJob(v1.JobPhaseFAILED)
 		j.Metadata.Annotations = v1.WithForceDeleteAnnotation(nil)
@@ -432,66 +408,70 @@ func TestWorkspaceSoftDeletesFinishedJobs(t *testing.T) {
 	s.AssertExpectations(t)
 }
 
-func ptrInt(i int) *int { return &i }
+func TestJobSync_DeadlineExceeded(t *testing.T) {
+	const message = "the job exceeded its timeout of 10 seconds"
 
-func timeoutJob(startedAgo time.Duration) *v1.Job {
-	j := testJobObj(v1.JobPhaseRUNNING)
-	j.Spec.TimeoutSeconds = ptrInt(10)
-	j.Status.StartTime = time.Now().Add(-startedAgo).UTC().Format(time.RFC3339)
-
-	return j
-}
-
-func TestJobSync_RayTimeout(t *testing.T) {
 	tests := []struct {
 		name        string
-		clusterType string
-		startedAgo  time.Duration
+		exceeded    bool
 		stopErr     error
 		wantStops   int
 		wantPhase   v1.JobPhase
 		wantReason  string
+		wantMessage string
 	}{
-		{"within the limit", v1.SSHClusterType, 5 * time.Second, nil, 0, v1.JobPhaseRUNNING, ""},
-		{"past the limit", v1.SSHClusterType, 11 * time.Second, nil, 1, v1.JobPhaseFAILED, v1.JobReasonTimeout},
-		{"stop not confirmed keeps Running", v1.SSHClusterType, 11 * time.Second, jobrunner.ErrStopping, 1, v1.JobPhaseRUNNING, ""},
-		{"kubernetes enforces its own deadline", v1.KubernetesClusterType, 11 * time.Second, nil, 0, v1.JobPhaseRUNNING, ""},
+		{"within the limit", false, nil, 0, v1.JobPhaseRUNNING, "", ""},
+		{"past the limit", true, nil, 1, v1.JobPhaseFAILED, v1.JobReasonTimeout, message},
+		{"stop not confirmed keeps Running", true, jobrunner.ErrStopping, 1, v1.JobPhaseRUNNING, "",
+			"timeout reached: job is still stopping"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &storagemocks.MockStorage{}
-			expectClusterOfType(s, tt.clusterType)
-			s.On("UpdateJob", "7", mock.Anything).Return(nil)
+			s := newJobStore(true)
 
 			r := &fakeRunner{stopErr: tt.stopErr, status: &jobrunner.Status{Phase: v1.JobPhaseRUNNING}}
-			err := newJobTestController(s, r, nil).sync(timeoutJob(tt.startedAgo))
+			if tt.exceeded {
+				r.status.DeadlineExceeded = true
+				r.status.ErrorMessage = message
+			}
 
-			require.NoError(t, err)
+			// Without a stored start time every case writes the status.
+			job := testJobObj(v1.JobPhaseRUNNING)
+			job.Status.StartTime = ""
+
+			require.NoError(t, newJobTestController(s, r, nil).sync(job))
 			assert.Equal(t, tt.wantStops, r.stopped)
 
-			if len(s.Calls) > 1 {
-				st := capturedStatus(t, s)
-				assert.Equal(t, tt.wantPhase, st.Phase)
-				assert.Equal(t, tt.wantReason, st.Reason)
-
-				if tt.stopErr != nil {
-					assert.Contains(t, st.ErrorMessage, "timeout reached")
-				}
-			}
+			st := capturedStatus(t, s)
+			assert.Equal(t, tt.wantPhase, st.Phase)
+			assert.Equal(t, tt.wantReason, st.Reason)
+			assert.Equal(t, tt.wantMessage, st.ErrorMessage)
 		})
 	}
 }
 
+// Without an observation the job may have finished, so the timeout waits.
+func TestJobSync_NoTimeoutWithoutObservation(t *testing.T) {
+	s := newJobStore(true)
+
+	job := testJobObj(v1.JobPhaseRUNNING)
+	job.Spec.TimeoutSeconds = ptr.To(10)
+
+	r := &fakeRunner{statusErr: errors.New("connection refused")}
+	require.Error(t, newJobTestController(s, r, nil).sync(job))
+
+	assert.Zero(t, r.stopped)
+	assert.Equal(t, v1.JobPhaseRUNNING, capturedStatus(t, s).Phase)
+}
+
 // Time spent pending does not count: the clock starts at the first Running.
 func TestJobSync_RayStartTimeFromFirstRunning(t *testing.T) {
-	s := &storagemocks.MockStorage{}
-	expectClusterOfType(s, v1.SSHClusterType)
-	s.On("UpdateJob", "7", mock.Anything).Return(nil)
+	s := newJobStore(true)
 
 	j := testJobObj(v1.JobPhasePENDING)
 	j.Status.StartTime = ""
-	j.Spec.TimeoutSeconds = ptrInt(10)
+	j.Spec.TimeoutSeconds = ptr.To(10)
 
 	r := &fakeRunner{status: &jobrunner.Status{Phase: v1.JobPhaseRUNNING}}
 	require.NoError(t, newJobTestController(s, r, nil).sync(j))
@@ -505,9 +485,7 @@ func TestJobSync_RayStartTimeFromFirstRunning(t *testing.T) {
 
 // Cancelled is written only once the runtime confirms the stop.
 func TestJobSync_CancelWaitsForStop(t *testing.T) {
-	s := &storagemocks.MockStorage{}
-	expectClusterOfType(s, v1.SSHClusterType)
-	s.On("UpdateJob", "7", mock.Anything).Return(nil)
+	s := newJobStore(true)
 
 	r := &fakeRunner{stopErr: jobrunner.ErrStopping}
 	j := testJobObj(v1.JobPhaseRUNNING)
@@ -526,16 +504,10 @@ func TestJobSync_DeleteWaitsForStop(t *testing.T) {
 	s := &storagemocks.MockStorage{}
 	expectCluster(s, true)
 
-	c := newJobTestController(s, &fakeRunner{}, nil)
-	c.newRunner = func(*v1.Cluster) (jobrunner.Runner, error) { return &stoppingCleanupRunner{}, nil }
-
-	require.NoError(t, c.sync(deletingJob(v1.JobPhaseRUNNING)))
+	r := &fakeRunner{cleanupErr: jobrunner.ErrStopping}
+	require.NoError(t, newJobTestController(s, r, nil).sync(deletingJob(v1.JobPhaseRUNNING)))
 	s.AssertNotCalled(t, "UpdateJob", mock.Anything, mock.Anything)
 }
-
-type stoppingCleanupRunner struct{ fakeRunner }
-
-func (*stoppingCleanupRunner) Cleanup(context.Context, *v1.Job) error { return jobrunner.ErrStopping }
 
 func TestJobSync_StartTimeFromRunner(t *testing.T) {
 	const fallback = "2026-11-28T09:59:00Z"
@@ -551,9 +523,7 @@ func TestJobSync_StartTimeFromRunner(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &storagemocks.MockStorage{}
-			expectClusterOfType(s, v1.SSHClusterType)
-			s.On("UpdateJob", "7", mock.Anything).Return(nil)
+			s := newJobStore(true)
 
 			j := testJobObj(v1.JobPhasePENDING)
 			j.Status.StartTime = tt.existing

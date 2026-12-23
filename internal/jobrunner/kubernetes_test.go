@@ -2,7 +2,11 @@ package jobrunner
 
 import (
 	"context"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,8 +18,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -24,8 +31,6 @@ import (
 	"github.com/neutree-ai/neutree/internal/accelerator/plugin"
 	"github.com/neutree-ai/neutree/internal/util"
 )
-
-func ptr[T any](v T) *T { return &v }
 
 func testCluster() *v1.Cluster {
 	return &v1.Cluster{
@@ -88,8 +93,8 @@ func TestSubmitSetsPlatformEnv(t *testing.T) {
 func TestSubmitRendersJob(t *testing.T) {
 	r, _ := newTestRunner(t, nil)
 	job := testJob()
-	job.Spec.TimeoutSeconds = ptr(90)
-	job.Spec.Resources = &v1.ResourceSpec{CPU: ptr("2"), Memory: ptr("4")}
+	job.Spec.TimeoutSeconds = ptr.To(90)
+	job.Spec.Resources = &v1.ResourceSpec{CPU: ptr.To("2"), Memory: ptr.To("4")}
 
 	ref, err := r.Submit(context.Background(), job, nil)
 	require.NoError(t, err)
@@ -135,7 +140,7 @@ func TestSubmitGPUResources(t *testing.T) {
 	r, _ := newTestRunner(t, mgr)
 	job := testJob()
 	job.Spec.Resources = &v1.ResourceSpec{
-		GPU:         ptr("1"),
+		GPU:         ptr.To("1"),
 		Accelerator: map[string]string{v1.AcceleratorTypeKey: string(v1.AcceleratorTypeNVIDIAGPU), v1.AcceleratorProductKey: "L40S"},
 	}
 
@@ -313,8 +318,14 @@ func TestGetStatusMapping(t *testing.T) {
 
 			r, _ := newTestRunner(t, nil, objs...)
 
-			st, err := r.GetStatus(context.Background(), testJob())
+			// Past its timeout: Kubernetes enforces it, so the runner never asks for a stop.
+			job := testJob()
+			job.Spec.TimeoutSeconds = ptr.To(10)
+			job.Status = &v1.JobStatus{StartTime: "2026-11-28T09:59:00Z"}
+
+			st, err := r.GetStatus(context.Background(), job)
 			require.NoError(t, err)
+			assert.False(t, st.DeadlineExceeded)
 			tt.check(t, st)
 		})
 	}
@@ -401,7 +412,7 @@ func TestLogsReadsNewestPod(t *testing.T) {
 	)
 	r := &kubernetesRunner{clientset: cs, namespace: "ns"}
 
-	rc, err := r.Logs(context.Background(), testJob(), LogOptions{TailLines: ptr(int64(5))})
+	rc, err := r.Logs(context.Background(), testJob(), LogOptions{TailLines: ptr.To(int64(5))})
 	require.NoError(t, err)
 	defer rc.Close()
 
@@ -435,4 +446,44 @@ func TestLogsNoPod(t *testing.T) {
 
 	_, err := r.Logs(context.Background(), testJob(), LogOptions{})
 	assert.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestLogsNotReady(t *testing.T) {
+	r := &kubernetesRunner{namespace: "ns", clientset: k8sClientset(t, http.StatusBadRequest)}
+
+	_, err := r.Logs(context.Background(), testJob(), LogOptions{})
+	require.ErrorIs(t, err, ErrLogsNotReady)
+	assert.EqualError(t, err, `failed to read logs of pod job-42-a: container "job" is waiting to start`)
+}
+
+// k8sClientset talks to an API server with one pod, whose logs fail with code.
+// The fake clientset cannot make GetLogs fail.
+func k8sClientset(t *testing.T, code int) kubernetes.Interface {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		if !strings.HasSuffix(req.URL.Path, "/log") {
+			_ = json.NewEncoder(w).Encode(corev1.PodList{
+				TypeMeta: metav1.TypeMeta{Kind: "PodList", APIVersion: "v1"},
+				Items:    []corev1.Pod{*jobPod("job-42-a", time.Now(), "42")},
+			})
+
+			return
+		}
+
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(metav1.Status{
+			TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
+			Status:   metav1.StatusFailure, Code: int32(code), Reason: metav1.StatusReasonBadRequest,
+			Message: `container "job" is waiting to start`,
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	cs, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	require.NoError(t, err)
+
+	return cs
 }

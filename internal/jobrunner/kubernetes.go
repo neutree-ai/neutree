@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -224,15 +224,8 @@ func parseQuantities(in map[string]string) (corev1.ResourceList, error) {
 }
 
 func sortedEnv(env map[string]string) []corev1.EnvVar {
-	keys := make([]string, 0, len(env))
-	for key := range env {
-		keys = append(keys, key)
-	}
-
-	sort.Strings(keys)
-
-	out := make([]corev1.EnvVar, 0, len(keys))
-	for _, key := range keys {
+	out := make([]corev1.EnvVar, 0, len(env))
+	for _, key := range slices.Sorted(maps.Keys(env)) {
 		out = append(out, corev1.EnvVar{Name: key, Value: env[key]})
 	}
 
@@ -476,11 +469,24 @@ func (k *kubernetesRunner) Logs(ctx context.Context, job *v1.Job, opts LogOption
 			return nil, ErrNotFound
 		}
 
-		return nil, errors.Wrapf(err, "failed to read logs of pod %s", newest.Name)
+		err = errors.Wrapf(err, "failed to read logs of pod %s", newest.Name)
+
+		// Kubernetes answers 400 while the container has not started yet.
+		if apierrors.IsBadRequest(err) {
+			return nil, logsNotReadyError{err}
+		}
+
+		return nil, err
 	}
 
 	return stream, nil
 }
+
+// logsNotReadyError is ErrLogsNotReady with the text of the Kubernetes error,
+// which says what the container is waiting for.
+type logsNotReadyError struct{ error }
+
+func (logsNotReadyError) Is(target error) bool { return target == ErrLogsNotReady }
 
 func newestPod(pods []corev1.Pod) *corev1.Pod {
 	newest := &pods[0]

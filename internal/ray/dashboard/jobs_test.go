@@ -121,4 +121,10 @@ func TestClient_GetJobLogs(t *testing.T) {
 
 	require.True(t, errors.As(err, &reqErr))
 	assert.Equal(t, http.StatusNotFound, reqErr.StatusCode)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = c.GetJobLogs(ctx, "j1")
+	assert.ErrorIs(t, err, context.Canceled)
 }

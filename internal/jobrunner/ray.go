@@ -210,13 +210,18 @@ func shellJoin(args []string) string {
 	return strings.Join(parts, " ")
 }
 
-func (r *rayRunner) GetStatus(_ context.Context, job *v1.Job) (*Status, error) {
+func (r *rayRunner) getJob(job *v1.Job) (*dashboard.JobDetails, error) {
 	details, err := r.dashboard.GetJob(runtimeRef(job))
-	if err != nil {
-		if isNotFound(err) {
-			return nil, ErrNotFound
-		}
+	if isNotFound(err) {
+		return nil, ErrNotFound
+	}
 
+	return details, err
+}
+
+func (r *rayRunner) GetStatus(_ context.Context, job *v1.Job) (*Status, error) {
+	details, err := r.getJob(job)
+	if err != nil {
 		return nil, err
 	}
 
@@ -226,7 +231,8 @@ func (r *rayRunner) GetStatus(_ context.Context, job *v1.Job) (*Status, error) {
 // statusFromRay leaves StartTime empty while the job is not finished: Ray's
 // start_time is the submission time, and the controller counts the timeout
 // from the first observed Running. Ray has no field closer to the real start,
-// so it is only a fallback for jobs that finished between two syncs.
+// so it is only a fallback for jobs that finished between two syncs; the
+// controller keeps a start time it already has.
 func statusFromRay(d *dashboard.JobDetails, job *v1.Job) *Status {
 	st := &Status{}
 
@@ -234,7 +240,7 @@ func statusFromRay(d *dashboard.JobDetails, job *v1.Job) *Status {
 		st.CompletionTime = time.UnixMilli(d.EndTime).UTC().Format(time.RFC3339)
 	}
 
-	if d.IsTerminal() && d.StartTime > 0 && (job.Status == nil || job.Status.StartTime == "") {
+	if d.IsTerminal() && d.StartTime > 0 {
 		st.StartTime = time.UnixMilli(d.StartTime).UTC().Format(time.RFC3339)
 	}
 
@@ -243,6 +249,11 @@ func statusFromRay(d *dashboard.JobDetails, job *v1.Job) *Status {
 		st.Phase = v1.JobPhasePENDING
 	case dashboard.JobStatusRunning:
 		st.Phase = v1.JobPhaseRUNNING
+
+		if timedOut(job) {
+			st.DeadlineExceeded = true
+			st.ErrorMessage = timeoutMessage(job)
+		}
 	case dashboard.JobStatusSucceeded:
 		zero := 0
 		st.Phase = v1.JobPhaseSUCCEEDED
@@ -253,9 +264,9 @@ func statusFromRay(d *dashboard.JobDetails, job *v1.Job) *Status {
 		// apart by run time survives a controller restart.
 		st.Phase = v1.JobPhaseFAILED
 
-		if t := job.Spec.TimeoutSeconds; t != nil && *t > 0 && ranLongerThan(job, time.Duration(*t)*time.Second) {
+		if timedOut(job) {
 			st.Reason = v1.JobReasonTimeout
-			st.ErrorMessage = fmt.Sprintf("the job exceeded its timeout of %d seconds", *t)
+			st.ErrorMessage = timeoutMessage(job)
 		} else {
 			st.Reason = v1.JobReasonRuntimeSetup
 			st.ErrorMessage = "stopped outside the control plane"
@@ -279,14 +290,20 @@ func statusFromRay(d *dashboard.JobDetails, job *v1.Job) *Status {
 	return st
 }
 
-func ranLongerThan(job *v1.Job, d time.Duration) bool {
-	if job.Status == nil || job.Status.StartTime == "" {
+// timedOut counts from the first observed Running, so queueing is not counted.
+func timedOut(job *v1.Job) bool {
+	t := job.Spec.TimeoutSeconds
+	if t == nil || *t <= 0 || job.Status == nil || job.Status.StartTime == "" {
 		return false
 	}
 
 	start, err := time.Parse(time.RFC3339, job.Status.StartTime)
 
-	return err == nil && time.Since(start) >= d
+	return err == nil && time.Since(start) >= time.Duration(*t)*time.Second
+}
+
+func timeoutMessage(job *v1.Job) string {
+	return fmt.Sprintf("the job exceeded its timeout of %d seconds", *job.Spec.TimeoutSeconds)
 }
 
 // lastLine returns the last non-empty line of s, cut to maxLastLineRunes.
@@ -321,60 +338,49 @@ func tail(s string, max int) string {
 // gets resources.
 func (r *rayRunner) Stop(_ context.Context, job *v1.Job) error {
 	details, err := r.requestStop(job)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+
 	if err != nil {
 		return err
 	}
 
-	if details != nil && details.Status == dashboard.JobStatusRunning {
+	if details.Status == dashboard.JobStatusRunning {
 		return ErrStopping
 	}
 
 	return nil
 }
 
-// requestStop returns the job state after the request; nil means the job is
-// gone.
+// requestStop returns the job state after the request, or ErrNotFound if the
+// job is gone.
 func (r *rayRunner) requestStop(job *v1.Job) (*dashboard.JobDetails, error) {
-	id := runtimeRef(job)
+	details, err := r.getJob(job)
+	if err != nil || details.IsTerminal() {
+		return details, err
+	}
 
-	details, err := r.dashboard.GetJob(id)
-	if err != nil {
-		if isNotFound(err) {
-			return nil, nil
-		}
-
+	if err := r.dashboard.StopJob(runtimeRef(job)); err != nil {
 		return nil, err
 	}
 
-	if details.IsTerminal() {
-		return details, nil
-	}
-
-	if err := r.dashboard.StopJob(id); err != nil {
-		return nil, err
-	}
-
-	details, err = r.dashboard.GetJob(id)
-	if err != nil {
-		if isNotFound(err) {
-			return nil, nil
-		}
-
-		return nil, err
-	}
-
-	return details, nil
+	return r.getJob(job)
 }
 
 // Cleanup removes Ray's record. Ray refuses to delete a job that is not
 // terminal, so the job is stopped first and ErrStopping is returned until it is.
 func (r *rayRunner) Cleanup(_ context.Context, job *v1.Job) error {
 	details, err := r.requestStop(job)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+
 	if err != nil {
 		return err
 	}
 
-	if details != nil && !details.IsTerminal() {
+	if !details.IsTerminal() {
 		return ErrStopping
 	}
 
