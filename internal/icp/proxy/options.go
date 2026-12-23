@@ -42,17 +42,21 @@ func ParseOptions(args []string) (Options, error) {
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
+
 	if f.NArg() > 0 {
 		return o, fmt.Errorf("unexpected argument %q", f.Arg(0))
 	}
+
 	if o.MultipartPrefixLimit <= 0 || o.MultipartSpillSlots <= 0 || multipartTimeout <= 0 {
 		return o, fmt.Errorf("multipart limits and timeout must be positive")
 	}
+
 	if o.Port < 0 || o.Port > 65535 || o.VectorQueueSize <= 0 {
 		return o, fmt.Errorf("port and audit queue limit are invalid")
 	}
 	set := map[string]bool{}
 	f.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
+
 	if !set["connect-timeout-seconds"] {
 		connect = 10
 	}
@@ -67,6 +71,7 @@ func ParseOptions(args []string) (Options, error) {
 			return o, fmt.Errorf("invalid timeout %v", v)
 		}
 	}
+
 	o.Connect = time.Duration(connect * 1e9)
 	o.Dial = time.Duration(dial * 1e9)
 	o.Idle = time.Duration(read * 1e9)
