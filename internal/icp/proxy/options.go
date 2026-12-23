@@ -19,7 +19,7 @@ type Options struct {
 	MultipartModelTimeout                        time.Duration
 	PGDSN                                        string
 	Host, ConfigFile, Kong, Vector               string
-	Port                                         int
+	Port, VectorQueueSize                        int
 	Connect, Dial, First, Idle, Total, KeepAlive time.Duration
 }
 
@@ -42,6 +42,7 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
 	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration")
 	f.StringVar(&o.ConfigFile, "config", "", "optional route config JSON")
+	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 1024, "maximum queued audit records")
 
 	for _, extra := range extras {
 		if extra != nil {
@@ -61,8 +62,8 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 		return o, fmt.Errorf("multipart limits and timeout must be positive")
 	}
 
-	if o.Port < 0 || o.Port > 65535 {
-		return o, fmt.Errorf("port is invalid")
+	if o.Port < 0 || o.Port > 65535 || o.VectorQueueSize <= 0 {
+		return o, fmt.Errorf("port and audit queue limit are invalid")
 	}
 
 	for _, v := range []float64{connect, dial, read, total, keepAlive, multipartTimeout} {
