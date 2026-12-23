@@ -29,6 +29,36 @@ func (s *JobsService) Logs(workspace, name string, tailLines int64) (io.ReadClos
 		reqURL += "?tail_lines=" + strconv.FormatInt(tailLines, 10)
 	}
 
+	return s.get(reqURL)
+}
+
+// ListArtifacts returns the artifacts a job uploaded, sorted by name.
+func (s *JobsService) ListArtifacts(workspace, name string) ([]v1.JobArtifact, error) {
+	body, err := s.get(s.artifactsURL(workspace, name))
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+
+	var artifacts []v1.JobArtifact
+	if err := json.NewDecoder(body).Decode(&artifacts); err != nil {
+		return nil, fmt.Errorf("failed to decode artifacts: %w", err)
+	}
+
+	return artifacts, nil
+}
+
+// DownloadArtifact returns the content of one artifact; the caller closes it.
+func (s *JobsService) DownloadArtifact(workspace, name, file string) (io.ReadCloser, error) {
+	return s.get(s.artifactsURL(workspace, name) + "/" + url.PathEscape(file))
+}
+
+func (s *JobsService) artifactsURL(workspace, name string) string {
+	return fmt.Sprintf("%s/api/v1/jobs/%s/%s/artifacts", s.client.baseURL, url.PathEscape(workspace), url.PathEscape(name))
+}
+
+// get returns the response body of a successful request; the caller closes it.
+func (s *JobsService) get(reqURL string) (io.ReadCloser, error) {
 	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, err
@@ -45,53 +75,4 @@ func (s *JobsService) Logs(workspace, name string, tailLines int64) (io.ReadClos
 	}
 
 	return resp.Body, nil
-}
-
-// ListArtifacts returns the artifacts a job uploaded, sorted by name.
-func (s *JobsService) ListArtifacts(workspace, name string) ([]v1.JobArtifact, error) {
-	req, err := http.NewRequest(http.MethodGet, s.artifactsURL(workspace, name), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := s.client.do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if err := expectStatus(resp, http.StatusOK); err != nil {
-		return nil, err
-	}
-
-	var artifacts []v1.JobArtifact
-	if err := json.NewDecoder(resp.Body).Decode(&artifacts); err != nil {
-		return nil, fmt.Errorf("failed to decode artifacts: %w", err)
-	}
-
-	return artifacts, nil
-}
-
-// DownloadArtifact returns the content of one artifact; the caller closes it.
-func (s *JobsService) DownloadArtifact(workspace, name, file string) (io.ReadCloser, error) {
-	req, err := http.NewRequest(http.MethodGet, s.artifactsURL(workspace, name)+"/"+url.PathEscape(file), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := s.client.do(req)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := expectStatus(resp, http.StatusOK); err != nil {
-		resp.Body.Close()
-		return nil, err
-	}
-
-	return resp.Body, nil
-}
-
-func (s *JobsService) artifactsURL(workspace, name string) string {
-	return fmt.Sprintf("%s/api/v1/jobs/%s/%s/artifacts", s.client.baseURL, url.PathEscape(workspace), url.PathEscape(name))
 }

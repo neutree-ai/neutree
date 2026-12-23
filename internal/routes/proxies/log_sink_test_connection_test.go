@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"k8s.io/utils/ptr"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/pkg/storage"
@@ -121,19 +122,19 @@ func TestLogSinkTestConnection(t *testing.T) {
 			name:       "spec only succeeds",
 			body:       logSinkTestConnectionRequest{Spec: vlSpec(vl.URL, &v1.LogSinkAuth{Type: v1.LogSinkAuthTypeBearer, Token: "good-token"})},
 			permission: "log_sink:create", granted: true,
-			wantCode: http.StatusOK, wantOK: ptr(true),
+			wantCode: http.StatusOK, wantOK: ptr.To(true),
 		},
 		{
 			name:       "spec only with wrong token is ok=false",
 			body:       logSinkTestConnectionRequest{Spec: vlSpec(vl.URL, &v1.LogSinkAuth{Type: v1.LogSinkAuthTypeBearer, Token: "bad"})},
 			permission: "log_sink:create", granted: true,
-			wantCode: http.StatusOK, wantOK: ptr(false), wantMsg: "authenticated query failed: status 401",
+			wantCode: http.StatusOK, wantOK: ptr.To(false), wantMsg: "authenticated query failed: status 401",
 		},
 		{
 			name:       "unreachable URL is ok=false",
 			body:       logSinkTestConnectionRequest{Spec: vlSpec("http://127.0.0.1:1", nil)},
 			permission: "log_sink:create", granted: true,
-			wantCode: http.StatusOK, wantOK: ptr(false), wantMsg: "health check failed",
+			wantCode: http.StatusOK, wantOK: ptr.To(false), wantMsg: "health check failed",
 		},
 		{
 			name:       "spec only needs create",
@@ -167,7 +168,7 @@ func TestLogSinkTestConnection(t *testing.T) {
 			name:       "id only tests stored sink",
 			body:       logSinkTestConnectionRequest{ID: &id},
 			permission: "log_sink:read", granted: true, stored: storedBearer,
-			wantCode: http.StatusOK, wantOK: ptr(true),
+			wantCode: http.StatusOK, wantOK: ptr.To(true),
 		},
 		{
 			name:       "id only needs read",
@@ -192,28 +193,28 @@ func TestLogSinkTestConnection(t *testing.T) {
 			body: logSinkTestConnectionRequest{ID: &id,
 				Spec: vlSpec(vl.URL, &v1.LogSinkAuth{Type: v1.LogSinkAuthTypeBearer})},
 			permission: "log_sink:update", granted: true, stored: storedBearer,
-			wantCode: http.StatusOK, wantOK: ptr(true),
+			wantCode: http.StatusOK, wantOK: ptr.To(true),
 		},
 		{
 			name: "id and spec backfills blank password",
 			body: logSinkTestConnectionRequest{ID: &id,
 				Spec: vlSpec(vl.URL+"/", &v1.LogSinkAuth{Type: v1.LogSinkAuthTypeBasic, Username: "writer"})},
 			permission: "log_sink:update", granted: true, stored: storedBasic,
-			wantCode: http.StatusOK, wantOK: ptr(true),
+			wantCode: http.StatusOK, wantOK: ptr.To(true),
 		},
 		{
 			name: "id and spec keeps a supplied token",
 			body: logSinkTestConnectionRequest{ID: &id,
 				Spec: vlSpec(vl.URL, &v1.LogSinkAuth{Type: v1.LogSinkAuthTypeBearer, Token: "bad"})},
 			permission: "log_sink:update", granted: true, stored: storedBearer,
-			wantCode: http.StatusOK, wantOK: ptr(false), wantMsg: "status 401",
+			wantCode: http.StatusOK, wantOK: ptr.To(false), wantMsg: "status 401",
 		},
 		{
 			name: "id and spec does not backfill across auth types",
 			body: logSinkTestConnectionRequest{ID: &id,
 				Spec: vlSpec(vl.URL, &v1.LogSinkAuth{Type: v1.LogSinkAuthTypeBasic, Username: "writer"})},
 			permission: "log_sink:update", granted: true, stored: storedBearer,
-			wantCode: http.StatusOK, wantOK: ptr(false), wantMsg: "status 401",
+			wantCode: http.StatusOK, wantOK: ptr.To(false), wantMsg: "status 401",
 		},
 		{
 			name: "id and spec with blank token and stored basic is 400",
@@ -270,7 +271,6 @@ func TestLogSinkTestConnection(t *testing.T) {
 	}
 }
 
-func ptr[T any](v T) *T { return &v }
 
 // newS3Stub accepts requests signed with access key "good-ak" and rejects the
 // rest as a wrong secret key would be.

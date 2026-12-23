@@ -29,6 +29,8 @@ const (
 	maxJobArtifacts     = 32
 
 	defaultArtifactContentType = "application/octet-stream"
+
+	jobEndedMessage = "the job has ended or is being deleted; artifacts can only be uploaded while it runs"
 )
 
 var artifactNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -91,8 +93,8 @@ func handlePutJobArtifact(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
-		if jobEnded(job) {
-			c.JSON(http.StatusConflict, gin.H{"error": "the job has ended or is being deleted; artifacts can only be uploaded while it runs"})
+		if job.Ended() {
+			c.JSON(http.StatusConflict, gin.H{"error": jobEndedMessage})
 			return
 		}
 
@@ -150,7 +152,7 @@ func handlePutJobArtifact(deps *Dependencies) gin.HandlerFunc {
 		case "not_found":
 			c.JSON(http.StatusNotFound, gin.H{"error": "job not found"})
 		case "conflict":
-			c.JSON(http.StatusConflict, gin.H{"error": "the job has ended or is being deleted; artifacts can only be uploaded while it runs"})
+			c.JSON(http.StatusConflict, gin.H{"error": jobEndedMessage})
 		case "too_many_files":
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": fmt.Sprintf("a job can have at most %d artifacts", maxJobArtifacts)})
 		case "quota_exceeded":
@@ -241,14 +243,6 @@ func handleGetJobArtifact(deps *Dependencies) gin.HandlerFunc {
 
 func validArtifactName(name string) bool {
 	return artifactNamePattern.MatchString(name) && name != "." && !strings.Contains(name, "..")
-}
-
-func jobEnded(job *v1.Job) bool {
-	if job.Metadata != nil && job.Metadata.DeletionTimestamp != "" {
-		return true
-	}
-
-	return job.Status != nil && (job.Status.Phase.IsTerminal() || job.Status.Phase == v1.JobPhaseDELETED)
 }
 
 func tooLargeMessage() string {

@@ -91,6 +91,15 @@ func (p JobPhase) IsTerminal() bool {
 	}
 }
 
+// Ended reports whether the job has finished or is being deleted.
+func (obj *Job) Ended() bool {
+	if obj.GetDeletionTimestamp() != "" {
+		return true
+	}
+
+	return obj.Status != nil && (obj.Status.Phase.IsTerminal() || obj.Status.Phase == JobPhaseDELETED)
+}
+
 func (obj *Job) GetName() string {
 	if obj.Metadata == nil {
 		return ""

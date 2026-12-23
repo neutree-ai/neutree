@@ -1,17 +1,15 @@
 package proxies
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"reflect"
 	"slices"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"k8s.io/utils/ptr"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/jobrunner"
@@ -33,12 +31,13 @@ func validateJob(storageURL string, store storage.Storage) gin.HandlerFunc {
 			return
 		}
 
-		body, validationErr := readJobBody(c)
-		if validationErr != nil {
-			rejectValidation(c, validationErr)
+		body, err := readAndRestoreBody(c.Request)
+		if err != nil {
+			rejectValidation(c, invalidJobPayloadError(err))
 			return
 		}
 
+		var validationErr *validationError
 		if c.Request.Method == http.MethodPost {
 			validationErr = validateJobCreate(store, body)
 		} else {
@@ -52,23 +51,6 @@ func validateJob(storageURL string, store storage.Storage) gin.HandlerFunc {
 
 		c.Next()
 	}
-}
-
-func readJobBody(c *gin.Context) ([]byte, *validationError) {
-	body, err := io.ReadAll(c.Request.Body)
-	if err != nil {
-		return nil, invalidJobPayloadError(err)
-	}
-
-	if err := c.Request.Body.Close(); err != nil {
-		return nil, invalidJobPayloadError(err)
-	}
-
-	c.Request.Body = io.NopCloser(bytes.NewReader(body))
-	c.Request.ContentLength = int64(len(body))
-	c.Request.Header.Set("Content-Length", strconv.Itoa(len(body)))
-
-	return body, nil
 }
 
 func validateJobCreate(store storage.Storage, body []byte) *validationError {
@@ -156,7 +138,7 @@ func validateJobPatch(c *gin.Context, storageURL string, body []byte) *validatio
 		return nil
 	}
 
-	var patchSpec *v1.JobSpec
+	var patchSpec v1.JobSpec
 	if err := json.Unmarshal(specRaw, &patchSpec); err != nil {
 		return invalidJobPayloadError(err)
 	}
@@ -171,11 +153,7 @@ func validateJobPatch(c *gin.Context, storageURL string, body []byte) *validatio
 		oldSpec = &v1.JobSpec{}
 	}
 
-	if patchSpec == nil {
-		patchSpec = &v1.JobSpec{}
-	}
-
-	if field := jobImmutableFieldChanged(oldSpec, patchSpec); field != "" {
+	if field := jobImmutableFieldChanged(oldSpec, &patchSpec); field != "" {
 		return &validationError{
 			Code:    "10343",
 			Message: "job spec is immutable",
@@ -209,7 +187,7 @@ func jobImmutableFieldChanged(oldSpec, newSpec *v1.JobSpec) string {
 		return "env"
 	case !jobResourcesEqual(oldSpec.Resources, newSpec.Resources):
 		return "resources"
-	case !jobTimeoutEqual(oldSpec.TimeoutSeconds, newSpec.TimeoutSeconds):
+	case !ptr.Equal(oldSpec.TimeoutSeconds, newSpec.TimeoutSeconds):
 		return "timeout_seconds"
 	}
 
@@ -231,14 +209,6 @@ func jobResourcesEqual(a, b *v1.ResourceSpec) bool {
 	}
 
 	return reflect.DeepEqual(normalize(a), normalize(b))
-}
-
-func jobTimeoutEqual(a, b *int) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-
-	return *a == *b
 }
 
 // resolveJobPatch reads the PATCH target as the caller, so a row the caller
@@ -267,15 +237,9 @@ func countActiveJobs(s storage.Storage, filters []storage.Filter) (int, error) {
 	count := 0
 
 	for i := range jobs {
-		if jobs[i].GetDeletionTimestamp() != "" {
-			continue
+		if !jobs[i].Ended() {
+			count++
 		}
-
-		if jobs[i].Status != nil && jobs[i].Status.Phase.IsTerminal() {
-			continue
-		}
-
-		count++
 	}
 
 	return count, nil

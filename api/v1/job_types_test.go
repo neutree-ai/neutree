@@ -18,6 +18,14 @@ func TestJobPhaseIsTerminal(t *testing.T) {
 	assert.False(t, JobPhase("").IsTerminal())
 }
 
+func TestJobEnded(t *testing.T) {
+	assert.False(t, (&Job{}).Ended())
+	assert.False(t, (&Job{Status: &JobStatus{Phase: JobPhaseRUNNING}}).Ended())
+	assert.True(t, (&Job{Status: &JobStatus{Phase: JobPhaseFAILED}}).Ended())
+	assert.True(t, (&Job{Status: &JobStatus{Phase: JobPhaseDELETED}}).Ended())
+	assert.True(t, (&Job{Metadata: &Metadata{DeletionTimestamp: "x"}, Status: &JobStatus{Phase: JobPhaseRUNNING}}).Ended())
+}
+
 func TestJobJSONRoundTrip(t *testing.T) {
 	raw := `{
 		"id": 3,
