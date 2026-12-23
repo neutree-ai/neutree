@@ -214,11 +214,11 @@ func TestNativeResponsesInterrupted(t *testing.T) {
 
 type textWindow struct{ pending *protocol.Event }
 
-func (h *textWindow) OnCanonicalResponse(r *protocol.Response) error {
+func (h *textWindow) OnCanonicalResponse(_ *RequestContext, r *protocol.Response) error {
 	r.Blocks[0].Text = "edited"
 	return nil
 }
-func (h *textWindow) OnStreamEvent(ev *protocol.Event, emit func(protocol.Event) error) error {
+func (h *textWindow) OnStreamEvent(rc *RequestContext, ev *protocol.Event, emit func(protocol.Event) error) error {
 	switch ev.Kind {
 	case "block":
 		if ev.Delta.Text != "" {
@@ -228,13 +228,13 @@ func (h *textWindow) OnStreamEvent(ev *protocol.Event, emit func(protocol.Event)
 			return nil
 		}
 	case "block_end":
-		if err := h.OnStreamEnd(emit); err != nil {
+		if err := h.OnStreamEnd(rc, emit); err != nil {
 			return err
 		}
 	}
 	return emit(*ev)
 }
-func (h *textWindow) OnStreamEnd(emit func(protocol.Event) error) error {
+func (h *textWindow) OnStreamEnd(_ *RequestContext, emit func(protocol.Event) error) error {
 	if h.pending == nil {
 		return nil
 	}
@@ -278,7 +278,7 @@ func TestProtocolHookDelivery(t *testing.T) {
 				if err := s.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(src.wire)}})); err != nil {
 					t.Fatal(err)
 				}
-				s.Plugins = []Plugin{func(*RequestContext) any { return &textWindow{} }}
+				s.Plugins = []Plugin{func(*IngressContext) any { return &textWindow{} }}
 				for _, stream := range []bool{false, true} {
 					rec := httptest.NewRecorder()
 					path := prefix + dst.wire.Path()
@@ -455,7 +455,7 @@ func TestProtocolFailover(t *testing.T) {
 			logs := make(recordSink, 1)
 			s.Sink = logs
 			attempts := 0
-			s.Plugins = []Plugin{func(*RequestContext) any {
+			s.Plugins = []Plugin{func(*IngressContext) any {
 				return planAttempt(func(a *Attempt) error {
 					attempts++
 					if a.Number == 1 {
@@ -463,8 +463,6 @@ func TestProtocolFailover(t *testing.T) {
 						return nil
 					}
 					assert.Empty(t, a.Request.Consumer)
-					assert.Empty(t, a.Request.Upstream)
-					assert.Nil(t, a.Request.Usage)
 					a.Target.URL, a.UpstreamProtocol = backup.URL, protocol.OpenAIChat
 					return nil
 				})
