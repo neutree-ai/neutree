@@ -2,6 +2,8 @@ package alert
 
 import (
 	"context"
+	"encoding/json"
+	stderrors "errors"
 	"strings"
 	"sync"
 	"time"
@@ -78,34 +80,98 @@ func (d *Dispatcher) Start(ctx context.Context) {
 // RunOnce claims one batch of due notifications, delivers them concurrently
 // and records each result. It returns how many it claimed.
 func (d *Dispatcher) RunOnce(ctx context.Context) (int, error) {
-	var claimed []Notification
-
-	err := d.rpc.CallDatabaseFunction("claim_alert_notifications", map[string]interface{}{
-		"p_limit":         dispatchBatch,
-		"p_lease_seconds": int(claimLease / time.Second),
-		"p_max_attempts":  MaxAttempts,
-	}, &claimed)
+	claimed, err := d.claim()
 	if err != nil {
-		return 0, errors.Wrap(err, "failed to claim alert notifications")
+		return 0, err
 	}
 
 	var wg sync.WaitGroup
 
-	for i := range claimed {
+	for _, raw := range claimed {
 		wg.Add(1)
 
-		go func(n *Notification) {
+		go func(raw json.RawMessage) {
 			defer wg.Done()
 
-			if err := d.deliver(ctx, n); err != nil {
-				klog.Errorf("Failed to record the delivery of alert notification %d: %v", n.ID, err)
+			if err := d.deliverRaw(ctx, raw); err != nil {
+				klog.Errorf("Failed to record the delivery of an alert notification: %v", err)
 			}
-		}(&claimed[i])
+		}(raw)
 	}
 
 	wg.Wait()
 
 	return len(claimed), nil
+}
+
+// verbatim keeps a response body as it is. Its UnmarshalJSON never fails, so
+// the storage client never quotes the body in a decode error.
+type verbatim []byte
+
+func (v *verbatim) UnmarshalJSON(data []byte) error {
+	*v = append((*v)[:0], data...)
+	return nil
+}
+
+// claim leases due notifications and returns them one raw row each. The
+// response holds decrypted webhook secrets, so no error quotes any of it.
+func (d *Dispatcher) claim() ([]json.RawMessage, error) {
+	var body verbatim
+
+	err := d.rpc.CallDatabaseFunction("claim_alert_notifications", map[string]interface{}{
+		"p_limit":         dispatchBatch,
+		"p_lease_seconds": int(claimLease / time.Second),
+		"p_max_attempts":  MaxAttempts,
+	}, &body)
+	if err != nil {
+		// Only the innermost cause: the storage client's wrapping can quote the body.
+		return nil, errors.Wrap(errors.Cause(err), "failed to claim alert notifications")
+	}
+
+	var rows []json.RawMessage
+	if json.Unmarshal(body, &rows) == nil {
+		return rows, nil
+	}
+
+	// The RPC client hands back PostgREST's error body as the result.
+	var rpcErr struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+
+	if json.Unmarshal(body, &rpcErr) == nil && rpcErr.Code != "" {
+		return nil, errors.Errorf("failed to claim alert notifications: %s (code %s)", rpcErr.Message, rpcErr.Code)
+	}
+
+	return nil, errors.New("failed to claim alert notifications: the response is not a list of notifications")
+}
+
+// deliverRaw decodes one claimed row and delivers it. A row that does not
+// decode is made dead on its own, with an error that names the field only.
+func (d *Dispatcher) deliverRaw(ctx context.Context, raw json.RawMessage) error {
+	var n Notification
+
+	decodeErr := json.Unmarshal(raw, &n)
+	if decodeErr == nil {
+		return d.deliver(ctx, &n)
+	}
+
+	var row struct {
+		ID int64 `json:"id"`
+	}
+
+	if err := json.Unmarshal(raw, &row); err != nil || row.ID == 0 {
+		return errors.New("a claimed notification has no id")
+	}
+
+	msg := "the claimed notification cannot be read"
+
+	var typeErr *json.UnmarshalTypeError
+	if stderrors.As(decodeErr, &typeErr) {
+		msg += ": " + typeErr.Field + " is not a " + typeErr.Type.String()
+	}
+
+	return d.record(row.ID, map[string]interface{}{"p_status": "dead", "p_error": msg})
 }
 
 func (d *Dispatcher) deliver(ctx context.Context, n *Notification) error {
@@ -117,7 +183,7 @@ func (d *Dispatcher) deliver(ctx context.Context, n *Notification) error {
 		outcome, deliverErr = Deliver(ctx, client, n, d.consoleURL, d.now())
 	}
 
-	params := map[string]interface{}{"p_id": n.ID}
+	params := map[string]interface{}{}
 
 	switch outcome {
 	case Delivered:
@@ -146,9 +212,20 @@ func (d *Dispatcher) deliver(ctx context.Context, n *Notification) error {
 		klog.V(2).Infof("Alert notification %d to receiver %s: %s", n.ID, n.ReceiverName, msg)
 	}
 
+	return d.record(n.ID, params)
+}
+
+// record stores the result of an attempt of notification id.
+func (d *Dispatcher) record(id int64, params map[string]interface{}) error {
+	params["p_id"] = id
+
 	// The RPC client hands back PostgREST's error body as the result, which does
 	// not decode into a bool. False means the lease was lost, which is no error.
 	var recorded bool
 
-	return d.rpc.CallDatabaseFunction("complete_alert_notification", params, &recorded)
+	if err := d.rpc.CallDatabaseFunction("complete_alert_notification", params, &recorded); err != nil {
+		return errors.Wrapf(err, "notification %d", id)
+	}
+
+	return nil
 }

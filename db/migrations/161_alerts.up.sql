@@ -73,7 +73,8 @@ REVOKE ALL ON api.alert_receiver_secrets FROM PUBLIC, api_user, anonymous, servi
 
 ALTER TABLE api.alert_receiver_secrets ENABLE ROW LEVEL SECURITY;
 
--- Normalizes the row: no workspace, enabled defaults to true.
+-- Normalizes the row: no workspace, enabled defaults to true, and spec.webhook
+-- holds only the settings neutree-core reads, each with the type it decodes.
 CREATE OR REPLACE FUNCTION api.validate_alert_receiver_spec()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -201,7 +202,14 @@ BEGIN
     END IF;
 
     v_secret := NULLIF(hook->>'secret', '');
-    spec.webhook := hook - 'secret';
+    -- Other keys would reach neutree-core too, whose JSON decoding matches
+    -- keys case-insensitively, so they are dropped rather than kept.
+    spec.webhook := jsonb_strip_nulls(jsonb_build_object(
+        'url', hook->'url',
+        'timeout_seconds', CASE WHEN jsonb_typeof(timeout) = 'number' THEN to_jsonb((timeout #>> '{}')::numeric::integer) END,
+        'ca_cert', hook->'ca_cert',
+        'insecure_skip_verify', hook->'insecure_skip_verify'
+    ));
     NEW.spec := spec;
 
     IF v_secret IS NOT NULL THEN
@@ -625,6 +633,9 @@ SET search_path = pg_catalog, public
 AS $$
 DECLARE
     v_key TEXT := current_setting('app.settings.jwt_secret', true);
+    v_ids BIGINT[];
+    v_receiver RECORD;
+    v_hooks JSONB := '{}'::jsonb;
 BEGIN
     IF COALESCE(v_key, '') = '' THEN
         RAISE sqlstate 'PGRST'
@@ -650,7 +661,6 @@ BEGIN
       AND n.next_attempt_at <= now()
       AND n.attempts >= p_max_attempts;
 
-    RETURN QUERY
     WITH due AS (
         SELECT n.id
         FROM api.alert_notifications n
@@ -664,23 +674,38 @@ BEGIN
             next_attempt_at = now() + make_interval(secs => p_lease_seconds)
         FROM due
         WHERE n.id = due.id
-        RETURNING n.id, n.alert_id, n.event, n.payload, n.attempts, n.receiver_id
-    ), receivers AS MATERIALIZED (
-        -- Decrypt once per receiver, not once per claimed row.
-        SELECT r.id AS rid,
-               (r.metadata).name AS rname,
-               (r.spec).locale AS rlocale,
-               CASE WHEN s.webhook_secret IS NULL THEN (r.spec).webhook
-                    ELSE (r.spec).webhook || jsonb_build_object('secret', pgp_sym_decrypt(s.webhook_secret, v_key))
-               END AS rwebhook
+        RETURNING n.id
+    )
+    SELECT COALESCE(array_agg(c.id), '{}') INTO v_ids FROM claimed c;
+
+    -- Decrypt once per receiver. A secret that does not decrypt, as after the
+    -- key changed, fails only its own receiver's notifications.
+    FOR v_receiver IN
+        SELECT r.id, (r.spec).webhook AS hook, s.webhook_secret
         FROM api.alert_receivers r
         LEFT JOIN api.alert_receiver_secrets s ON s.receiver_id = r.id
-        WHERE r.id IN (SELECT c.receiver_id FROM claimed c)
-    )
-    SELECT c.id, c.alert_id, c.event, c.payload, c.attempts, c.receiver_id, rc.rname, rc.rlocale, rc.rwebhook
-    FROM claimed c
-    JOIN receivers rc ON rc.rid = c.receiver_id
-    ORDER BY c.id;
+        WHERE r.id IN (SELECT n.receiver_id FROM api.alert_notifications n WHERE n.id = ANY (v_ids))
+    LOOP
+        BEGIN
+            v_hooks := v_hooks || jsonb_build_object(v_receiver.id::text,
+                CASE WHEN v_receiver.webhook_secret IS NULL THEN v_receiver.hook
+                     ELSE v_receiver.hook || jsonb_build_object('secret', pgp_sym_decrypt(v_receiver.webhook_secret, v_key))
+                END);
+        EXCEPTION WHEN others THEN
+            UPDATE api.alert_notifications n
+            SET status = 'dead',
+                last_error = 'the webhook secret cannot be decrypted; set the receiver''s secret again'
+            WHERE n.id = ANY (v_ids) AND n.receiver_id = v_receiver.id;
+        END;
+    END LOOP;
+
+    RETURN QUERY
+    SELECT n.id, n.alert_id, n.event, n.payload, n.attempts, n.receiver_id,
+           (r.metadata).name, (r.spec).locale, v_hooks -> n.receiver_id::text
+    FROM api.alert_notifications n
+    JOIN api.alert_receivers r ON r.id = n.receiver_id
+    WHERE n.id = ANY (v_ids) AND n.status = 'pending'
+    ORDER BY n.id;
 END;
 $$;
 

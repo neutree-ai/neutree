@@ -768,6 +768,120 @@ func TestAlertOutbox_GivesUpWhenResultsAreNotRecorded(t *testing.T) {
 	}
 }
 
+// deliveryCounter is a webhook that answers 200 and counts requests per path.
+type deliveryCounter struct {
+	mu   sync.Mutex
+	hits map[string]int
+}
+
+func (c *deliveryCounter) ServeHTTP(_ http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.hits[r.URL.Path]++
+}
+
+func (c *deliveryCounter) count(path string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.hits[path]
+}
+
+// notificationOf returns the status and last_error of a receiver's only notification.
+func notificationOf(t *testing.T, receiver int) (string, string) {
+	t.Helper()
+
+	var status, lastError string
+	if err := GetTestDB(t).QueryRow(`SELECT status, COALESCE(last_error, '') FROM api.alert_notifications
+		WHERE receiver_id = $1`, receiver).Scan(&status, &lastError); err != nil {
+		t.Fatalf("read notification: %v", err)
+	}
+
+	return status, lastError
+}
+
+// A receiver row that neutree-core cannot decode, written past the trigger,
+// makes only its own notification dead; the claim response, which holds the
+// decrypted secrets, appears in no error.
+func TestAlertOutbox_UndecodableReceiverOnlyFailsItself(t *testing.T) {
+	name := newAlertName("undecodable")
+	db := GetTestDB(t)
+	hook := &deliveryCounter{hits: map[string]int{}}
+	srv := newPrivateAddressServer(t, hook)
+	defer srv.Close()
+
+	good := createReceiver(t, srv.URL+"/good", map[string]string{"alertname": name}, name)
+	bad := createReceiver(t, srv.URL+"/bad", map[string]string{"alertname": name}, name)
+
+	if err := execWithContext(t, db, []SetContextFunc{func(tx *sql.Tx) error {
+		_, err := tx.Exec(`SET LOCAL session_replication_role = replica`)
+		return err
+	}}, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE api.alert_receivers SET spec.webhook = (spec).webhook || '{"timeout_seconds": 10.5}'
+			WHERE id = $1`, bad)
+		return err
+	}); err != nil {
+		t.Fatalf("corrupt receiver: %v", err)
+	}
+
+	ingestAsService(t, alertJSON(newFingerprint(t), map[string]string{"alertname": name}))
+
+	n, err := alert.NewDispatcher(NewTestStorage(t), alert.Options{}).RunOnce(context.Background())
+	if err != nil && strings.Contains(err.Error(), "whsec_") {
+		t.Fatalf("RunOnce error holds a webhook secret")
+	}
+
+	if err != nil || n != 2 {
+		t.Fatalf("RunOnce = %d, %v; want 2 claimed", n, err)
+	}
+
+	if status, _ := notificationOf(t, good); status != "delivered" || hook.count("/good") != 1 {
+		t.Errorf("good receiver notification = %s, %d deliveries; want delivered once", status, hook.count("/good"))
+	}
+
+	status, lastError := notificationOf(t, bad)
+	if status != "dead" || hook.count("/bad") != 0 || lastError == "" || strings.Contains(lastError, "whsec_") {
+		t.Errorf("bad receiver notification = %s (%q), %d deliveries; want dead with a reason and no secret",
+			status, lastError, hook.count("/bad"))
+	}
+}
+
+// A secret that no longer decrypts, as after the key changed, makes only that
+// receiver's notifications dead.
+func TestAlertOutbox_UndecryptableSecretOnlyFailsItsReceiver(t *testing.T) {
+	name := newAlertName("undecryptable")
+	db := GetTestDB(t)
+	hook := &deliveryCounter{hits: map[string]int{}}
+	srv := newPrivateAddressServer(t, hook)
+	defer srv.Close()
+
+	good := createReceiver(t, srv.URL+"/good", map[string]string{"alertname": name}, name)
+	bad := createReceiver(t, srv.URL+"/bad", map[string]string{"alertname": name}, name)
+
+	if _, err := db.Exec(`UPDATE api.alert_receiver_secrets
+		SET webhook_secret = pgp_sym_encrypt('whsec_b3RoZXI=', 'another-key') WHERE receiver_id = $1`, bad); err != nil {
+		t.Fatalf("re-encrypt secret: %v", err)
+	}
+
+	ingestAsService(t, alertJSON(newFingerprint(t), map[string]string{"alertname": name}))
+
+	n, err := alert.NewDispatcher(NewTestStorage(t), alert.Options{}).RunOnce(context.Background())
+	if err != nil || n != 1 {
+		t.Fatalf("RunOnce = %d, %v; want the good receiver's notification claimed", n, err)
+	}
+
+	if status, _ := notificationOf(t, good); status != "delivered" || hook.count("/good") != 1 {
+		t.Errorf("good receiver notification = %s, %d deliveries; want delivered once", status, hook.count("/good"))
+	}
+
+	status, lastError := notificationOf(t, bad)
+	if status != "dead" || hook.count("/bad") != 0 || !strings.Contains(lastError, "decrypt") || strings.Contains(lastError, "whsec_") {
+		t.Errorf("bad receiver notification = %s (%q), %d deliveries; want dead, saying the secret cannot be decrypted",
+			status, lastError, hook.count("/bad"))
+	}
+}
+
 func TestAlertCleanup_KeepsActiveAlerts(t *testing.T) {
 	name := newAlertName("cleanup")
 	db := GetTestDB(t)
@@ -972,6 +1086,42 @@ func TestAlertReceiver_Validation(t *testing.T) {
 		http.MethodPost, "/alert_receivers", receiver(newAlertName("ro"),
 			map[string]any{"type": "webhook", "webhook": webhook(nil)})); code < 400 {
 		t.Errorf("a user without alert_receiver:create = HTTP %d %s, want a rejection", code, raw)
+	}
+}
+
+// The trigger keeps only the webhook settings neutree-core knows, with the
+// types it decodes, so no stored receiver can fail a delivery batch.
+func TestAlertReceiver_WebhookNormalized(t *testing.T) {
+	token := adminToken(t)
+	db := GetTestDB(t)
+	name := newAlertName("normalized")
+
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM api.alert_receivers WHERE (metadata).name = $1`, name)
+	})
+
+	code, raw := postgrestAs(t, token, http.MethodPost, "/alert_receivers", `{"api_version": "v1", "kind": "AlertReceiver",
+		"metadata": {"name": "`+name+`"}, "spec": {"type": "webhook", "locale": "`+i18n.Fallback+`", "webhook": {
+		"url": "https://hooks.example.com/x", "URL": 1, "Timeout_Seconds": "x", "timeout_seconds": 10.0,
+		"insecure_skip_verify": null, "ca_cert": "", "extra": {"a": 1}}}}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create = HTTP %d %s, want 201", code, raw)
+	}
+
+	var stored string
+	if err := db.QueryRow(`SELECT (spec).webhook::text FROM api.alert_receivers WHERE (metadata).name = $1`,
+		name).Scan(&stored); err != nil {
+		t.Fatalf("read spec: %v", err)
+	}
+
+	var got map[string]any
+	if err := json.Unmarshal([]byte(stored), &got); err != nil {
+		t.Fatalf("decode %s: %v", stored, err)
+	}
+
+	want := map[string]any{"url": "https://hooks.example.com/x", "timeout_seconds": float64(10), "ca_cert": ""}
+	if fmt.Sprint(got) != fmt.Sprint(want) || strings.Contains(stored, "10.0") {
+		t.Errorf("stored webhook = %s, want %v", stored, want)
 	}
 }
 
