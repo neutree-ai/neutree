@@ -189,12 +189,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func requestRoute(path string) (suffix, key string, err error) {
 	suffix = path
 	p := strings.SplitN(strings.TrimPrefix(path, "/"), "/", 5)
+
 	if len(p) == 5 && p[0] == "workspace" && (p[2] == "endpoint" || p[2] == "external-endpoint") {
 		suffix = "/" + p[4]
 		p[1], err = url.PathUnescape(p[1])
+
 		if err == nil {
 			p[3], err = url.PathUnescape(p[3])
 		}
+
 		key = "/" + strings.Join(p[:4], "/")
 	}
 
@@ -255,13 +258,16 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route) error {
 	canReplay := x.replay != nil || out.Body == nil || out.Body == http.NoBody
 	consumer := x.Consumer
+
 	for n := 1; ; n++ {
 		a := Attempt{Request: &x.RequestContext, Number: n, Target: AttemptTarget{URL: x.Config.Kong}}
 		a.UpstreamProtocol = x.targetWire(nil, route)
 		again, err := s.attempt(w, out, x, &a, path, suffix, route, canReplay)
+
 		if !again || out.Context().Err() != nil {
 			return err
 		}
+
 		x.resetResponse(consumer)
 	}
 }
