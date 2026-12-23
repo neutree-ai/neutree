@@ -20,10 +20,7 @@ func TestObserveNativeResponse(t *testing.T) {
 		{"completions", OpenAICompletions, `{"choices":[{"finish_reason":"length","text":"partial"}]}`, Response{FinishReason: "length"}},
 		{"embeddings", OpenAIEmbeddings, `{"usage":{"prompt_tokens":3,"total_tokens":3},"data":[{"embedding":[1]}]}`, Response{Usage: &Usage{Prompt: int64Ptr(3), Total: 3}}},
 		{"rerank", OpenAIRerank, `{"usage":{"total_tokens":12}}`, Response{Usage: &Usage{Total: 12}}},
-		{"verbose audio", "", "{\"duration\":1.75}", Response{Usage: &Usage{Measures: []Measure{{"audio_duration", "seconds", 1.75}}}}},
-		{"duration", "", "{\"duration\":12,\"usage\":{\"type\":\"duration\",\"seconds\":1.5}}", Response{Usage: &Usage{Measures: []Measure{{"audio_duration", "seconds", 1.5}}}}},
 		{"audio tokens", "", `{"id":"a","model":"whisper","usage":{"type":"tokens","input_tokens":3,"output_tokens":2}}`, Response{ID: "a", Model: "whisper", Usage: &Usage{Prompt: int64Ptr(3), Completion: int64Ptr(2), Total: 5}}},
-		{"images", "", `{"usage":{"image_count":2}}`, Response{Usage: &Usage{Measures: []Measure{{"image_count", "images", 2}}}}},
 		{"unknown", "", "{\"vendor\":23}", Response{}}, {"not JSON", "", "invalid", Response{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

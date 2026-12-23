@@ -38,30 +38,6 @@ func Observers() map[ID]Observer {
 type nativeResult struct {
 	ID, Model string
 	Usage     json.RawMessage
-	Duration  *float64
-}
-
-func (m nativeResult) response(u *Usage) Response {
-	if m.Duration != nil {
-		if u == nil {
-			u = &Usage{}
-		}
-
-		hasDuration := false
-
-		for _, measure := range u.Measures {
-			if measure.Metric == "audio_duration" {
-				hasDuration = true
-				break
-			}
-		}
-
-		if !hasDuration {
-			u.Measures = append(u.Measures, Measure{"audio_duration", "seconds", *m.Duration})
-		}
-	}
-
-	return Response{ID: m.ID, Model: m.Model, Usage: u}
 }
 
 func (m nativeResult) decodeResponse() (Response, bool) {
@@ -70,7 +46,7 @@ func (m nativeResult) decodeResponse() (Response, bool) {
 		return Response{}, false
 	}
 
-	return m.response(u), true
+	return Response{ID: m.ID, Model: m.Model, Usage: u}, true
 }
 
 func (RawJSONObserver) ObserveResponse(b []byte) (Response, error) {
@@ -172,7 +148,7 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 			}
 		}
 
-		ev.ID, ev.Model, ev.Usage = chunk.ID, chunk.Model, chunk.response(u).Usage
+		ev.ID, ev.Model, ev.Usage = chunk.ID, chunk.Model, u
 		if len(chunk.Choices) > 0 {
 			ev.FinishReason = chunk.Choices[0].Finish
 		}
