@@ -297,10 +297,17 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 }
 
 func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route) error {
-	a := Attempt{Request: &x.RequestContext, Number: 1, Target: AttemptTarget{URL: x.Config.Kong}}
-	a.UpstreamProtocol = x.targetWire(nil, route)
-	_, err := s.attempt(w, out, x, &a, path, suffix, route, false)
-	return err
+	canReplay := x.replay != nil || out.Body == nil || out.Body == http.NoBody
+	consumer := x.Consumer
+	for n := 1; ; n++ {
+		a := Attempt{Request: &x.RequestContext, Number: n, Target: AttemptTarget{URL: x.Config.Kong}}
+		a.UpstreamProtocol = x.targetWire(nil, route)
+		again, err := s.attempt(w, out, x, &a, path, suffix, route, canReplay)
+		if !again || out.Context().Err() != nil {
+			return err
+		}
+		x.resetResponse(consumer)
+	}
 }
 
 func (x *exchange) targetWire(provider []string, route state.Route) protocol.ID {
