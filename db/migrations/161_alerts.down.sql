@@ -1,7 +1,7 @@
 DROP FUNCTION IF EXISTS api.cleanup_alert_notifications(INTERVAL, INTEGER);
 DROP FUNCTION IF EXISTS api.cleanup_resolved_alerts(INTERVAL, INTEGER);
 DROP FUNCTION IF EXISTS api.complete_alert_notification(BIGINT, TEXT, TEXT, TIMESTAMPTZ);
-DROP FUNCTION IF EXISTS api.claim_alert_notifications(INTEGER, INTEGER, INTEGER);
+DROP FUNCTION IF EXISTS api.claim_alert_notifications(INTEGER, INTEGER, INTEGER, INTEGER, JSONB);
 DROP FUNCTION IF EXISTS api.mark_stale_alerts(INTEGER);
 DROP FUNCTION IF EXISTS api.ingest_alerts(JSONB, TEXT);
 DROP FUNCTION IF EXISTS api.enqueue_alert_notifications(api.alerts, TEXT);

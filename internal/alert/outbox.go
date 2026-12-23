@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/pkg/errors"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/internal/cron"
@@ -23,9 +23,13 @@ const (
 	retryMaxDelay  = 10 * time.Minute
 
 	dispatchInterval = 5 * time.Second
-	// dispatchBatch rows are delivered at once, so one batch takes at most one
-	// webhook timeout (60s at most), well inside the claim lease.
-	dispatchBatch = 32
+	// dispatchWorkers bounds concurrent deliveries. Each is claimed just before
+	// it starts and takes at most one webhook timeout (60s at most), well
+	// inside the claim lease.
+	dispatchWorkers = 32
+	// receiverSlots is the most deliveries one receiver holds at once, so a
+	// hung receiver cannot take every worker.
+	receiverSlots = 4
 	claimLease    = 5 * time.Minute
 	// maxErrorLength bounds last_error.
 	maxErrorLength = 1024
@@ -53,55 +57,143 @@ type Dispatcher struct {
 	clients    *WebhookClients
 	consoleURL string
 	now        func() time.Time
+	// interval is how often due notifications are looked for; zero is dispatchInterval.
+	interval time.Duration
+
+	mu sync.Mutex
+	// busy counts the deliveries in flight per receiver id.
+	busy     map[int]int
+	inFlight int
+	wg       sync.WaitGroup
+	// freed wakes Start when a delivery ends.
+	freed chan struct{}
 }
 
 func NewDispatcher(rpc cron.RPCCaller, opts Options) *Dispatcher {
 	return &Dispatcher{rpc: rpc, clients: NewWebhookClients(opts.AddressPolicy), consoleURL: opts.ConsoleURL, now: time.Now}
 }
 
-// Start delivers due notifications every few seconds until ctx ends.
+// Start delivers due notifications until ctx ends, claiming whenever a worker
+// is free, and returns once the deliveries in flight have ended.
 func (d *Dispatcher) Start(ctx context.Context) {
-	wait.UntilWithContext(ctx, func(ctx context.Context) {
-		for ctx.Err() == nil {
-			n, err := d.RunOnce(ctx)
-			if err != nil {
-				klog.Errorf("Failed to deliver alert notifications: %v", err)
-				return
-			}
-
-			// A full batch means more may be due now.
-			if n < dispatchBatch {
-				return
-			}
-		}
-	}, dispatchInterval)
-}
-
-// RunOnce claims one batch of due notifications, delivers them concurrently
-// and records each result. It returns how many it claimed.
-func (d *Dispatcher) RunOnce(ctx context.Context) (int, error) {
-	claimed, err := d.claim()
-	if err != nil {
-		return 0, err
+	interval := d.interval
+	if interval <= 0 {
+		interval = dispatchInterval
 	}
 
-	var wg sync.WaitGroup
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	defer d.wg.Wait()
 
-	for _, raw := range claimed {
-		wg.Add(1)
+	for {
+		// A claim that fills every slot it asked for may have left more due.
+		for ctx.Err() == nil {
+			claimed, asked, err := d.claimAndDeliver(ctx)
+			if err != nil {
+				klog.Errorf("Failed to deliver alert notifications: %v", err)
+				break
+			}
 
-		go func(raw json.RawMessage) {
-			defer wg.Done()
+			if claimed < asked || asked == 0 {
+				break
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		case <-d.freedCh():
+		}
+	}
+}
+
+// RunOnce claims what the free workers allow, delivers it, and waits for
+// every delivery in flight. It returns how many it claimed.
+func (d *Dispatcher) RunOnce(ctx context.Context) (int, error) {
+	claimed, _, err := d.claimAndDeliver(ctx)
+	d.wg.Wait()
+
+	return claimed, err
+}
+
+func (d *Dispatcher) freedCh() chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.freed == nil {
+		d.freed = make(chan struct{}, 1)
+	}
+
+	return d.freed
+}
+
+// claimAndDeliver claims up to the free workers' worth of notifications,
+// none for a receiver beyond its free slots, and starts their deliveries.
+func (d *Dispatcher) claimAndDeliver(ctx context.Context) (claimed, asked int, err error) {
+	d.mu.Lock()
+	asked = dispatchWorkers - d.inFlight
+	busy := make(map[string]int, len(d.busy))
+
+	for id, n := range d.busy {
+		busy[strconv.Itoa(id)] = n
+	}
+	d.mu.Unlock()
+
+	if asked <= 0 {
+		return 0, 0, nil
+	}
+
+	rows, err := d.claim(asked, busy)
+	if err != nil {
+		return 0, asked, err
+	}
+
+	freed := d.freedCh()
+
+	for _, raw := range rows {
+		var head struct {
+			ReceiverID int `json:"receiver_id"`
+		}
+
+		_ = json.Unmarshal(raw, &head)
+
+		d.take(head.ReceiverID, 1)
+		d.wg.Add(1)
+
+		go func(raw json.RawMessage, receiver int) {
+			defer d.wg.Done()
 
 			if err := d.deliverRaw(ctx, raw); err != nil {
 				klog.Errorf("Failed to record the delivery of an alert notification: %v", err)
 			}
-		}(raw)
+
+			d.take(receiver, -1)
+
+			select {
+			case freed <- struct{}{}:
+			default:
+			}
+		}(raw, head.ReceiverID)
 	}
 
-	wg.Wait()
+	return len(rows), asked, nil
+}
 
-	return len(claimed), nil
+// take adds n deliveries in flight for receiver; a negative n ends them.
+func (d *Dispatcher) take(receiver, n int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.busy == nil {
+		d.busy = map[int]int{}
+	}
+
+	d.inFlight += n
+
+	if d.busy[receiver] += n; d.busy[receiver] <= 0 {
+		delete(d.busy, receiver)
+	}
 }
 
 // verbatim keeps a response body as it is. Its UnmarshalJSON never fails, so
@@ -113,15 +205,18 @@ func (v *verbatim) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// claim leases due notifications and returns them one raw row each. The
-// response holds decrypted webhook secrets, so no error quotes any of it.
-func (d *Dispatcher) claim() ([]json.RawMessage, error) {
+// claim leases up to limit due notifications, given what each receiver id
+// already holds, and returns them one raw row each. The response holds
+// decrypted webhook secrets, so no error quotes any of it.
+func (d *Dispatcher) claim(limit int, busy map[string]int) ([]json.RawMessage, error) {
 	var body verbatim
 
 	err := d.rpc.CallDatabaseFunction("claim_alert_notifications", map[string]interface{}{
-		"p_limit":         dispatchBatch,
-		"p_lease_seconds": int(claimLease / time.Second),
-		"p_max_attempts":  MaxAttempts,
+		"p_limit":          limit,
+		"p_lease_seconds":  int(claimLease / time.Second),
+		"p_max_attempts":   MaxAttempts,
+		"p_receiver_limit": receiverSlots,
+		"p_busy":           busy,
 	}, &body)
 	if err != nil {
 		// Only the innermost cause: the storage client's wrapping can quote the body.

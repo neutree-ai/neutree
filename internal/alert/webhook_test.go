@@ -329,7 +329,7 @@ func TestDispatcherRunOnce(t *testing.T) {
 	rpc := &lockedRPC{fn: func(name string, params map[string]interface{}) (string, error) {
 		switch name {
 		case "claim_alert_notifications":
-			assert.Equal(t, dispatchBatch, params["p_limit"])
+			assert.Equal(t, dispatchWorkers, params["p_limit"])
 			assert.Equal(t, 300, params["p_lease_seconds"])
 			assert.Equal(t, MaxAttempts, params["p_max_attempts"])
 

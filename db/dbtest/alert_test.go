@@ -975,6 +975,114 @@ func TestAlertOutbox_DeliversAFingerprintsEventsInOrder(t *testing.T) {
 	}
 }
 
+// A receiver that hangs holds only a few delivery slots, and a notification
+// for another receiver that arrives meanwhile is delivered without waiting.
+func TestAlertOutbox_HungReceiverDoesNotDelayOthers(t *testing.T) {
+	name := newAlertName("hung")
+	db := GetTestDB(t)
+
+	var (
+		mu               sync.Mutex
+		hanging, maxHung int
+		fastAt           time.Time
+	)
+
+	release := make(chan struct{})
+	srv := newPrivateAddressServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fast" {
+			mu.Lock()
+			fastAt = time.Now()
+			mu.Unlock()
+
+			return
+		}
+
+		mu.Lock()
+		hanging++
+		maxHung = max(maxHung, hanging)
+		mu.Unlock()
+
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+
+		mu.Lock()
+		hanging--
+		mu.Unlock()
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	slow := createReceiver(t, srv.URL+"/slow", map[string]string{"alertname": name, "to": "slow"}, name)
+	createReceiver(t, srv.URL+"/fast", map[string]string{"alertname": name, "to": "fast"}, name)
+
+	if _, err := db.Exec(`UPDATE api.alert_receivers SET spec.webhook = (spec).webhook || '{"timeout_seconds": 30}'
+		WHERE id = $1`, slow); err != nil {
+		t.Fatalf("set timeout: %v", err)
+	}
+
+	for range 10 {
+		ingestAsService(t, alertJSON(newFingerprint(t), map[string]string{"alertname": name, "to": "slow"}))
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+
+	go func() {
+		alert.NewDispatcher(NewTestStorage(t), alert.Options{}).Start(ctx)
+		close(stopped)
+	}()
+
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		mu.Lock()
+		h := hanging
+		mu.Unlock()
+
+		if h > 0 {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the slow receiver got no request")
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	sent := time.Now()
+	ingestAsService(t, alertJSON(newFingerprint(t), map[string]string{"alertname": name, "to": "fast"}))
+
+	for {
+		mu.Lock()
+		at := fastAt
+		mu.Unlock()
+
+		if !at.IsZero() {
+			break
+		}
+
+		if time.Since(sent) > 15*time.Second {
+			t.Fatal("the fast receiver waited for the hung one")
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if maxHung > 4 {
+		t.Errorf("the hung receiver held %d slots at once, want at most 4", maxHung)
+	}
+}
+
 func TestAlertCleanup_KeepsActiveAlerts(t *testing.T) {
 	name := newAlertName("cleanup")
 	db := GetTestDB(t)

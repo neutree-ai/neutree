@@ -621,14 +621,18 @@ $$;
 -- a claimed row is due again only if its result is never recorded. Only the
 -- oldest pending row of a (receiver, fingerprint) is taken, so a receiver
 -- never gets an event before an earlier one of the same alert, even one in
--- backoff or leased; the next goes once it is delivered or dead. Rows whose
+-- backoff or leased; the next goes once it is delivered or dead. A receiver
+-- gets no more rows than p_receiver_limit minus what p_busy (receiver id ->
+-- deliveries in flight in the caller) says it already holds. Rows whose
 -- receiver is deleted or disabled, and rows already claimed p_max_attempts
 -- times, are made dead instead of being returned; the latter bounds the
 -- attempts even when recording a result keeps failing.
 CREATE OR REPLACE FUNCTION api.claim_alert_notifications(
     p_limit INTEGER DEFAULT 32,
     p_lease_seconds INTEGER DEFAULT 300,
-    p_max_attempts INTEGER DEFAULT 12
+    p_max_attempts INTEGER DEFAULT 12,
+    p_receiver_limit INTEGER DEFAULT 4,
+    p_busy JSONB DEFAULT '{}'::jsonb
 )
 RETURNS TABLE (
     id BIGINT,
@@ -675,8 +679,9 @@ BEGIN
       AND n.next_attempt_at <= now()
       AND n.attempts >= p_max_attempts;
 
-    WITH due AS (
-        SELECT n.id
+    WITH heads AS (
+        SELECT n.id, n.receiver_id, n.next_attempt_at,
+               row_number() OVER (PARTITION BY n.receiver_id ORDER BY n.next_attempt_at, n.id) AS nth
         FROM api.alert_notifications n
         WHERE n.status = 'pending' AND n.next_attempt_at <= now()
           AND NOT EXISTS (
@@ -686,8 +691,17 @@ BEGIN
                 AND o.fingerprint = n.fingerprint
                 AND o.id < n.id
           )
-        ORDER BY n.next_attempt_at, n.id
+    ), picked AS (
+        SELECT h.id
+        FROM heads h
+        WHERE h.nth <= p_receiver_limit - COALESCE((p_busy ->> h.receiver_id::text)::integer, 0)
+        ORDER BY h.next_attempt_at, h.id
         LIMIT p_limit
+    ), due AS (
+        -- Row locks are not allowed with the window above, so they are taken here.
+        SELECT n.id
+        FROM api.alert_notifications n
+        WHERE n.id IN (SELECT p.id FROM picked p) AND n.status = 'pending' AND n.next_attempt_at <= now()
         FOR UPDATE SKIP LOCKED
     ), claimed AS (
         UPDATE api.alert_notifications n
@@ -820,13 +834,13 @@ $$;
 REVOKE ALL ON FUNCTION api.ingest_alerts(JSONB, TEXT) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.enqueue_alert_notifications(api.alerts, TEXT) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.mark_stale_alerts(INTEGER) FROM PUBLIC, anonymous, api_user;
-REVOKE ALL ON FUNCTION api.claim_alert_notifications(INTEGER, INTEGER, INTEGER) FROM PUBLIC, anonymous, api_user;
+REVOKE ALL ON FUNCTION api.claim_alert_notifications(INTEGER, INTEGER, INTEGER, INTEGER, JSONB) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.complete_alert_notification(BIGINT, TEXT, TEXT, TIMESTAMPTZ) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.cleanup_resolved_alerts(INTERVAL, INTEGER) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.cleanup_alert_notifications(INTERVAL, INTEGER) FROM PUBLIC, anonymous, api_user;
 GRANT EXECUTE ON FUNCTION api.ingest_alerts(JSONB, TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION api.mark_stale_alerts(INTEGER) TO service_role;
-GRANT EXECUTE ON FUNCTION api.claim_alert_notifications(INTEGER, INTEGER, INTEGER) TO service_role;
+GRANT EXECUTE ON FUNCTION api.claim_alert_notifications(INTEGER, INTEGER, INTEGER, INTEGER, JSONB) TO service_role;
 GRANT EXECUTE ON FUNCTION api.complete_alert_notification(BIGINT, TEXT, TEXT, TIMESTAMPTZ) TO service_role;
 GRANT EXECUTE ON FUNCTION api.cleanup_resolved_alerts(INTERVAL, INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION api.cleanup_alert_notifications(INTERVAL, INTEGER) TO service_role;
