@@ -346,9 +346,9 @@ func (c *DatasetController) finishBuild(dataset *v1.Dataset, status *v1.DatasetS
 }
 
 // cleanUpBuild removes the job of a Ready dataset. job_id is kept until then,
-// so an interrupted cleanup is repeated. A failed job stays for its logs.
+// so an interrupted cleanup is repeated.
 func (c *DatasetController) cleanUpBuild(dataset *v1.Dataset, status *v1.DatasetStatus) error {
-	if status.Phase != v1.DatasetPhaseREADY || status.JobID == 0 {
+	if datasetFinished(status) {
 		return nil
 	}
 

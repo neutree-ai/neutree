@@ -505,9 +505,7 @@ func NewDatasetControllerFactory() ControllerFactory {
 			controllers.WithBeforeReconcileHook(opts.beforeHooks),
 			controllers.WithAfterReconcileHook(opts.afterHooks),
 			controllers.WithReconciler(datasetController),
-			controllers.WithObject(&v1.Dataset{}),
-			controllers.WithScheme(opts.scheme),
-			controllers.WithStorage(opts.storage),
+			controllers.WithObjectReader(controllers.NewDatasetReader(opts.storage, opts.scheme)),
 		)
 
 		return ctrl, nil
