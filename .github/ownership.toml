@@ -1,9 +1,10 @@
 # Code ownership rules. See contributing/code-ownership.md.
 #
-# Every tracked file resolves to one unit or is ignored. A framework unit wins
-# over a domain unit; two units of the same kind matching one file is a
-# conflict. Patterns are root-anchored: '*' stays inside one directory, '**'
-# crosses directories, a trailing '/' means the whole directory.
+# Every tracked file resolves to one unit or is ignored. `ignore` wins over all
+# units, and a framework unit wins over a domain unit; two units of the same
+# kind matching one file is a conflict. Patterns are root-anchored: '*' stays
+# inside one directory, '**' crosses directories, a trailing '/' means the
+# whole directory.
 # After editing, run `make codeowners` and commit .github/CODEOWNERS too.
 
 ignore = [
@@ -305,7 +306,7 @@ paths = [
 id = "endpoint"
 kind = "domain"
 title = "Inference endpoints and engines: endpoint, engine, orchestrators, serve apps"
-owners = ["Levi080513", "Yuyz0112", "ZeroLiu2018"]
+owners = ["Levi080513", "Yuyz0112"]
 paths = [
   "api/v1/endpoint_types*.go",
   "api/v1/engine_types*.go",

@@ -17,7 +17,7 @@ Framework owners also keep the conventions of their layer written down, so that 
 
 1. A framework unit wins over a domain unit.
 2. Two framework units, or two domain units, matching one file is a conflict.
-3. A file that matches no unit must be listed in `ignore`. The two rule files, `ownership.toml` and `CODEOWNERS`, are ignored: most PRs that add files edit them, and `ownership-check` verifies them.
+3. A file that matches no unit must be listed in `ignore`. `ignore` wins over all units: a mock inside a directory that a unit owns has no owner. The two rule files, `ownership.toml` and `CODEOWNERS`, are ignored: most PRs that add files edit them, and `ownership-check` verifies them.
 
 ### Why migrations have no owner
 
