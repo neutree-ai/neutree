@@ -16,6 +16,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
 	"github.com/neutree-ai/neutree/internal/routes/gatewaypolicies"
+	"github.com/neutree-ai/neutree/internal/routes/grafana"
 	"github.com/neutree-ai/neutree/internal/routes/images"
 	"github.com/neutree-ai/neutree/internal/routes/logs"
 	"github.com/neutree-ai/neutree/internal/routes/models"
@@ -84,12 +85,23 @@ type SystemRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFu
 
 func SystemRouteFactory(register SystemRegisterFunc) RouteFactory {
 	return func(deps *RouteOptions) error {
-		register(deps.Group, deps.Middlewares, &system.Dependencies{
+		proxy, err := grafana.NewProxy(deps.Config.GrafanaURL)
+		if err != nil {
+			return err
+		}
+
+		systemDeps := &system.Dependencies{
 			ClusterCacheProviders: deps.Config.ClusterCacheProviders,
-			GrafanaURL:            deps.Config.GrafanaURL,
 			Version:               deps.Config.Version,
 			AuthConfig:            deps.Config.AuthConfig,
-		})
+		}
+
+		if proxy != nil {
+			grafana.RegisterRoutes(deps.Group, proxy)
+			systemDeps.GrafanaURL = grafana.ProxyPath
+		}
+
+		register(deps.Group, deps.Middlewares, systemDeps)
 
 		return nil
 	}

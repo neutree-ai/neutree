@@ -287,7 +287,7 @@ func TestFrontInterruptedFrame(t *testing.T) {
 			if ok {
 				u := stats["usage"].(*protocol.Usage)
 				want := tc.visible + string(protocol.ErrorFrame(protocol.OpenAIChat, 0, "upstream stream interrupted"))
-				if u.Prompt != tc.prompt || u.Completion != tc.completion || u.Total != tc.prompt+tc.completion || rec.Body.String() != want {
+				if u.Prompt == nil || *u.Prompt != tc.prompt || u.Completion == nil || *u.Completion != tc.completion || u.Total != tc.prompt+tc.completion || rec.Body.String() != want {
 					t.Fatal(u, rec.Body.String())
 				}
 			}

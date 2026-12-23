@@ -78,66 +78,32 @@
 /docs/design/cluster-version-upgrade.md @Levi080513
 /db/dbtest/cache_test.go @Levi080513
 /db/dbtest/static_node_rbac_test.go @Levi080513
-/db/migrations/014_* @Levi080513
-/db/migrations/015_* @Levi080513
-/db/migrations/020_* @Levi080513
-/db/migrations/023_* @Levi080513
-/db/migrations/031_* @Levi080513
-/db/migrations/032_* @Levi080513
-/db/migrations/038_* @Levi080513
-/db/migrations/041_* @Levi080513
-/db/migrations/043_* @Levi080513
-/db/migrations/049_* @Levi080513
-/db/migrations/055_* @Levi080513
-/db/migrations/067_* @Levi080513
-/db/migrations/073_* @Levi080513
-/db/migrations/074_* @Levi080513
-/db/migrations/075_* @Levi080513
-/db/migrations/076_* @Levi080513
-/db/migrations/077_* @Levi080513
-/db/migrations/085_* @Levi080513
-/db/migrations/094_* @Levi080513
-/db/migrations/103_* @Levi080513
 
 # endpoint: Inference endpoints and engines: endpoint, engine, orchestrators, serve apps
-/api/v1/endpoint_types*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/api/v1/engine_types*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/controllers/endpoint_*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/controllers/engine_controller*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/orchestrator/*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/orchestrator/.mockery.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/engine/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/pkg/kvcache/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/pkg/cacheobservations/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/utils/endpoint*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/util/engine*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/routes/proxies/endpoint_*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/routes/proxies/engine_proxy*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/routes/logs/endpoint_logs*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/cmd/neutree-cli/app/cmd/engine/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/pkg/client/engine*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/cluster-image-builder/Dockerfile.engine-* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/cluster-image-builder/serve/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.github/workflows/release-engine-*.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.github/workflows/release-serve.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/tests/e2e/endpoint_*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/tests/e2e/engine_test.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/docs/online-inference.md @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/dbtest/endpoint_*_test.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/013_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/024_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/025_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/026_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/051_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/056_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/068_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/069_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/083_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/090_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/091_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/100_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/109_* @Levi080513 @Yuyz0112 @ZeroLiu2018
-/db/migrations/118_* @Levi080513 @Yuyz0112 @ZeroLiu2018
+/api/v1/endpoint_types*.go @Levi080513 @Yuyz0112
+/api/v1/engine_types*.go @Levi080513 @Yuyz0112
+/controllers/endpoint_*.go @Levi080513 @Yuyz0112
+/controllers/engine_controller*.go @Levi080513 @Yuyz0112
+/internal/orchestrator/*.go @Levi080513 @Yuyz0112
+/internal/orchestrator/.mockery.yaml @Levi080513 @Yuyz0112
+/internal/engine/ @Levi080513 @Yuyz0112
+/pkg/kvcache/ @Levi080513 @Yuyz0112
+/pkg/cacheobservations/ @Levi080513 @Yuyz0112
+/internal/utils/endpoint*.go @Levi080513 @Yuyz0112
+/internal/util/engine*.go @Levi080513 @Yuyz0112
+/internal/routes/proxies/endpoint_*.go @Levi080513 @Yuyz0112
+/internal/routes/proxies/engine_proxy*.go @Levi080513 @Yuyz0112
+/internal/routes/logs/endpoint_logs*.go @Levi080513 @Yuyz0112
+/cmd/neutree-cli/app/cmd/engine/ @Levi080513 @Yuyz0112
+/pkg/client/engine*.go @Levi080513 @Yuyz0112
+/cluster-image-builder/Dockerfile.engine-* @Levi080513 @Yuyz0112
+/cluster-image-builder/serve/ @Levi080513 @Yuyz0112
+/.github/workflows/release-engine-*.yaml @Levi080513 @Yuyz0112
+/.github/workflows/release-serve.yaml @Levi080513 @Yuyz0112
+/tests/e2e/endpoint_*.go @Levi080513 @Yuyz0112
+/tests/e2e/engine_test.go @Levi080513 @Yuyz0112
+/docs/online-inference.md @Levi080513 @Yuyz0112
+/db/dbtest/endpoint_*_test.go @Levi080513 @Yuyz0112
 
 # model: Models and artifacts: model registry, catalog, recipe, alias, inbox, downloader
 /api/v1/model_*.go @Yuyz0112
@@ -160,21 +126,6 @@
 /db/dbtest/model_catalog_*_test.go @Yuyz0112
 /db/dbtest/model_registry_*_test.go @Yuyz0112
 /db/dbtest/model_source_*_test.go @Yuyz0112
-/db/migrations/006_* @Yuyz0112
-/db/migrations/007_* @Yuyz0112
-/db/migrations/017_* @Yuyz0112
-/db/migrations/030_* @Yuyz0112
-/db/migrations/042_* @Yuyz0112
-/db/migrations/045_* @Yuyz0112
-/db/migrations/072_* @Yuyz0112
-/db/migrations/081_* @Yuyz0112
-/db/migrations/082_* @Yuyz0112
-/db/migrations/084_* @Yuyz0112
-/db/migrations/086_* @Yuyz0112
-/db/migrations/088_* @Yuyz0112
-/db/migrations/098_* @Yuyz0112
-/db/migrations/101_* @Yuyz0112
-/db/migrations/145_* @Yuyz0112
 
 # gateway: Gateway data plane: request auth and routing, external endpoints, Kong plugins, config sync
 /api/v1/external_endpoint_*.go @Yuyz0112 @ZeroLiu2018
@@ -188,17 +139,6 @@
 /db/dbtest/gateway_acl_permission_test.go @Yuyz0112 @ZeroLiu2018
 /db/dbtest/model_invoke_test.go @Yuyz0112 @ZeroLiu2018
 /db/dbtest/service_account_gateway_test.go @Yuyz0112 @ZeroLiu2018
-/db/migrations/005_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/052_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/053_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/057_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/058_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/059_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/080_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/095_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/134_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/140_* @Yuyz0112 @ZeroLiu2018
-/db/migrations/153_* @Yuyz0112 @ZeroLiu2018
 
 # operations: Operations: API key lifecycle, limits and quota policies, usage, billing
 /api/v1/api_key_*.go @Yuyz0112
@@ -220,41 +160,6 @@
 /internal/routes/billing/ @Yuyz0112
 /pkg/client/cost*.go @Yuyz0112
 /pkg/costcsv/ @Yuyz0112
-/db/migrations/012_* @Yuyz0112
-/db/migrations/018_* @Yuyz0112
-/db/migrations/046_* @Yuyz0112
-/db/migrations/054_* @Yuyz0112
-/db/migrations/062_* @Yuyz0112
-/db/migrations/063_* @Yuyz0112
-/db/migrations/064_* @Yuyz0112
-/db/migrations/065_* @Yuyz0112
-/db/migrations/066_* @Yuyz0112
-/db/migrations/070_* @Yuyz0112
-/db/migrations/071_* @Yuyz0112
-/db/migrations/078_* @Yuyz0112
-/db/migrations/079_* @Yuyz0112
-/db/migrations/092_* @Yuyz0112
-/db/migrations/096_* @Yuyz0112
-/db/migrations/099_* @Yuyz0112
-/db/migrations/113_* @Yuyz0112
-/db/migrations/133_* @Yuyz0112
-/db/migrations/136_* @Yuyz0112
-/db/migrations/137_* @Yuyz0112
-/db/migrations/138_* @Yuyz0112
-/db/migrations/141_* @Yuyz0112
-/db/migrations/142_* @Yuyz0112
-/db/migrations/143_* @Yuyz0112
-/db/migrations/144_* @Yuyz0112
-/db/migrations/146_* @Yuyz0112
-/db/migrations/147_* @Yuyz0112
-/db/migrations/148_* @Yuyz0112
-/db/migrations/149_* @Yuyz0112
-/db/migrations/150_* @Yuyz0112
-/db/migrations/151_* @Yuyz0112
-/db/migrations/152_* @Yuyz0112
-/db/migrations/154_* @Yuyz0112
-/db/migrations/155_* @Yuyz0112
-/db/migrations/156_* @Yuyz0112
 
 # identity: Identity and tenancy: users, workspaces, roles, identity sources, org units, service accounts
 /api/v1/role_*.go @Yuyz0112
@@ -296,42 +201,6 @@
 /db/dbtest/team_*_test.go @Yuyz0112
 /db/dbtest/user_profile_*_test.go @Yuyz0112
 /db/dbtest/workspace_*_test.go @Yuyz0112
-/db/migrations/002_* @Yuyz0112
-/db/migrations/011_* @Yuyz0112
-/db/migrations/016_* @Yuyz0112
-/db/migrations/021_* @Yuyz0112
-/db/migrations/028_* @Yuyz0112
-/db/migrations/033_* @Yuyz0112
-/db/migrations/034_* @Yuyz0112
-/db/migrations/036_* @Yuyz0112
-/db/migrations/039_* @Yuyz0112
-/db/migrations/040_* @Yuyz0112
-/db/migrations/047_* @Yuyz0112
-/db/migrations/048_* @Yuyz0112
-/db/migrations/050_* @Yuyz0112
-/db/migrations/102_* @Yuyz0112
-/db/migrations/104_* @Yuyz0112
-/db/migrations/105_* @Yuyz0112
-/db/migrations/106_* @Yuyz0112
-/db/migrations/107_* @Yuyz0112
-/db/migrations/108_* @Yuyz0112
-/db/migrations/110_* @Yuyz0112
-/db/migrations/111_* @Yuyz0112
-/db/migrations/112_* @Yuyz0112
-/db/migrations/119_* @Yuyz0112
-/db/migrations/120_* @Yuyz0112
-/db/migrations/121_* @Yuyz0112
-/db/migrations/122_* @Yuyz0112
-/db/migrations/123_* @Yuyz0112
-/db/migrations/124_* @Yuyz0112
-/db/migrations/125_* @Yuyz0112
-/db/migrations/127_* @Yuyz0112
-/db/migrations/128_* @Yuyz0112
-/db/migrations/129_* @Yuyz0112
-/db/migrations/130_* @Yuyz0112
-/db/migrations/131_* @Yuyz0112
-/db/migrations/132_* @Yuyz0112
-/db/migrations/139_* @Yuyz0112
 
 # observability: Observability: metrics, logs, traces, performance views
 /api/v1/log_sink_types*.go @Levi080513
@@ -347,6 +216,7 @@
 /internal/routes/logs/ai_trace*.go @Levi080513
 /internal/routes/logs/trace_store*.go @Levi080513
 /internal/routes/observations/ @Levi080513
+/internal/routes/grafana/ @Levi080513
 /internal/routes/proxies/log_sink_*.go @Levi080513
 /pkg/client/ai_trace*.go @Levi080513
 /observability/ @Levi080513
@@ -354,12 +224,6 @@
 /tests/e2e/node_agent_observability_helper.go @Levi080513
 /docs/cluster-monitoring.md @Levi080513
 /db/dbtest/log_sink_test.go @Levi080513
-/db/migrations/060_* @Levi080513
-/db/migrations/061_* @Levi080513
-/db/migrations/114_* @Levi080513
-/db/migrations/115_* @Levi080513
-/db/migrations/117_* @Levi080513
-/db/migrations/135_* @Levi080513
 
 # ha: High availability: leader election, leases, HA deployment
 /internal/lease/ @Yuyz0112
@@ -372,11 +236,6 @@
 /api/v1/oem_config_types*.go @ZeroLiu2018 @Yuyz0112
 /internal/routes/proxies/oem_config_proxy*.go @ZeroLiu2018 @Yuyz0112
 /internal/routes/system/ @ZeroLiu2018 @Yuyz0112
-/db/migrations/008_* @ZeroLiu2018 @Yuyz0112
-/db/migrations/009_* @ZeroLiu2018 @Yuyz0112
-/db/migrations/010_* @ZeroLiu2018 @Yuyz0112
-/db/migrations/087_* @ZeroLiu2018 @Yuyz0112
-/db/migrations/089_* @ZeroLiu2018 @Yuyz0112
 
 # fw-api: Resource model skeleton: shared types, naming, registration, conversion
 /api/v1/basic_types*.go @Levi080513 @Yuyz0112
@@ -386,7 +245,7 @@
 /api/v1/api_gen.go @Levi080513 @Yuyz0112
 /api/v1/constants.go @Levi080513 @Yuyz0112
 
-# fw-db: Database skeleton: RBAC core, resource table conventions, soft delete, validation, test harness, migration guard
+# fw-db: Database skeleton: test harness, init scripts, seed data, migration guard
 /db/docker-compose.test.yml @Yuyz0112
 /db/init-scripts/ @Yuyz0112
 /db/seed/ @Yuyz0112
@@ -398,19 +257,6 @@
 /db/dbtest/soft_delete_test.go @Yuyz0112
 /db/dbtest/metadata_*_test.go @Yuyz0112
 /db/dbtest/has_permission_*_test.go @Yuyz0112
-/db/migrations/001_* @Yuyz0112
-/db/migrations/003_* @Yuyz0112
-/db/migrations/004_* @Yuyz0112
-/db/migrations/019_* @Yuyz0112
-/db/migrations/022_* @Yuyz0112
-/db/migrations/027_* @Yuyz0112
-/db/migrations/029_* @Yuyz0112
-/db/migrations/035_* @Yuyz0112
-/db/migrations/037_* @Yuyz0112
-/db/migrations/044_* @Yuyz0112
-/db/migrations/093_* @Yuyz0112
-/db/migrations/116_* @Yuyz0112
-/db/migrations/126_* @Yuyz0112
 
 # fw-apiserver: API server skeleton: startup, router, middleware, generic proxies, storage client
 /cmd/neutree-api/ @Levi080513 @Yuyz0112
@@ -486,38 +332,49 @@
 /tests/e2e/ray_helper.go @Levi080513 @Yuyz0112 @ZeroLiu2018
 /tests/e2e/mock_upstream.go @Levi080513 @Yuyz0112 @ZeroLiu2018
 
-# fw-repo: Repository: build, CI, lint, dependencies, contributor docs, shared utilities, ownership rules
-/Makefile @Levi080513 @Yuyz0112 @ZeroLiu2018
-/go.mod @Levi080513 @Yuyz0112 @ZeroLiu2018
-/requirements.txt @Levi080513 @Yuyz0112 @ZeroLiu2018
-/vendir.yml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/vendir.lock.yml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.golangci.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.gitignore @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.dockerignore @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.githooks/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.dewhale/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.github/pull_request_template.md @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.github/workflows/ci.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.github/workflows/ownership-comment.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.github/workflows/dewhale-issue-trigger.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/CLAUDE.md @Levi080513 @Yuyz0112 @ZeroLiu2018
-/README.md @Levi080513 @Yuyz0112 @ZeroLiu2018
-/contributing/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/docs/architecture.md @Levi080513 @Yuyz0112 @ZeroLiu2018
-/scripts/check-boundaries.sh @Levi080513 @Yuyz0112 @ZeroLiu2018
-/scripts/codeowner/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.github/ownership.toml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/.github/CODEOWNERS @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/util/.mockery.yaml @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/util/deep_copy*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/util/hash*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/util/http_client*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/util/json*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/util/time*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/util/url*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/util/render*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/util/namespace*.go @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/semver/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/internal/version/ @Levi080513 @Yuyz0112 @ZeroLiu2018
-/pkg/util/ @Levi080513 @Yuyz0112 @ZeroLiu2018
+# fw-repo: Repository: build, CI, lint, dependencies, contributor docs, shared utilities, ownership tool
+/Makefile @Levi080513 @Yuyz0112
+/go.mod @Levi080513 @Yuyz0112
+/requirements.txt @Levi080513 @Yuyz0112
+/vendir.yml @Levi080513 @Yuyz0112
+/vendir.lock.yml @Levi080513 @Yuyz0112
+/.golangci.yaml @Levi080513 @Yuyz0112
+/.gitignore @Levi080513 @Yuyz0112
+/.dockerignore @Levi080513 @Yuyz0112
+/.githooks/ @Levi080513 @Yuyz0112
+/.dewhale/ @Levi080513 @Yuyz0112
+/.github/pull_request_template.md @Levi080513 @Yuyz0112
+/.github/workflows/ci.yaml @Levi080513 @Yuyz0112
+/.github/workflows/ownership-comment.yaml @Levi080513 @Yuyz0112
+/.github/workflows/dewhale-issue-trigger.yaml @Levi080513 @Yuyz0112
+/CLAUDE.md @Levi080513 @Yuyz0112
+/README.md @Levi080513 @Yuyz0112
+/contributing/ @Levi080513 @Yuyz0112
+/docs/architecture.md @Levi080513 @Yuyz0112
+/scripts/check-boundaries.sh @Levi080513 @Yuyz0112
+/scripts/codeowner/ @Levi080513 @Yuyz0112
+/internal/util/.mockery.yaml @Levi080513 @Yuyz0112
+/internal/util/deep_copy*.go @Levi080513 @Yuyz0112
+/internal/util/hash*.go @Levi080513 @Yuyz0112
+/internal/util/http_client*.go @Levi080513 @Yuyz0112
+/internal/util/json*.go @Levi080513 @Yuyz0112
+/internal/util/time*.go @Levi080513 @Yuyz0112
+/internal/util/url*.go @Levi080513 @Yuyz0112
+/internal/util/render*.go @Levi080513 @Yuyz0112
+/internal/util/namespace*.go @Levi080513 @Yuyz0112
+/internal/semver/ @Levi080513 @Yuyz0112
+/internal/version/ @Levi080513 @Yuyz0112
+/pkg/util/ @Levi080513 @Yuyz0112
+
+# ignored: no owner
+/**/mocks/**
+/**/*_mock.go
+/**/testdata/**
+/observability/grafana/dashboards/**
+/deploy/chart/neutree/charts/**
+/assets/**
+/LICENSE
+/go.sum
+/db/migrations/**
+/.github/ownership.toml
+/.github/CODEOWNERS

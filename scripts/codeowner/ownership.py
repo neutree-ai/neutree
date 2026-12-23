@@ -2,6 +2,7 @@
 """Code ownership for the neutree repo, from .github/ownership.toml.
 
 Every tracked file resolves to exactly one unit, or is ignored:
+  - An ignored file has no owner, even inside a directory that a unit owns.
   - A framework unit (the skeleton of one layer) wins over a domain unit.
   - Two framework units, or two domain units, matching one file is a conflict.
 .github/CODEOWNERS is generated from the rules and must not be edited by hand.
@@ -60,16 +61,14 @@ class Rules:
     def __init__(self, path):
         data = tomllib.loads(Path(path).read_text())
         self.aliases = data.get("aliases", {})
-        self.ignore = [compile_glob(p) for p in data.get("ignore", [])]
+        self.ignore_paths = data.get("ignore", [])
+        self.ignore = [compile_glob(p) for p in self.ignore_paths]
         self.layers = [(lid, [compile_glob(p) for p in paths])
                        for lid, paths in data.get("layers", {}).items()]
         self.units = []
         for u in data.get("unit", []):
             if u["kind"] not in ("framework", "domain"):
                 sys.exit(f"unit {u['id']}: kind must be framework or domain")
-            # `migrations = [13, 24]` is shorthand for "db/migrations/013_*".
-            u["paths"] = u.get("paths", []) + [
-                f"db/migrations/{n:03d}_*" for n in u.get("migrations", [])]
             u["_re"] = [(p, compile_glob(p)) for p in u["paths"]]
             u["_ex"] = [compile_glob(p) for p in u.get("exclude", [])]
             self.units.append(u)
@@ -93,6 +92,8 @@ class Rules:
 
     def resolve(self, f):
         """Return (unit or None, conflicting units)."""
+        if self.ignored(f):
+            return None, []
         fw = self.matches(f, "framework")
         dom = self.matches(f, "domain")
         if len(fw) > 1:
@@ -103,12 +104,15 @@ class Rules:
 
     def emit_order(self):
         # GitHub applies the last matching line and has no excludes, so units
-        # with excludes go first and framework units go last.
+        # with excludes go first and framework units go last. The ignore rules
+        # follow all units.
         dom = [u for u in self.units if u["kind"] == "domain"]
         fw = [u for u in self.units if u["kind"] == "framework"]
         return [u for u in dom if u["_ex"]] + [u for u in dom if not u["_ex"]] + fw
 
     def github_resolve(self, f):
+        if self.ignored(f):
+            return None
         hit = None
         for u in self.emit_order():
             if any(r.match(f) for _, r in u["_re"]):
@@ -153,6 +157,9 @@ def render_codeowners(rules):
         owners = " ".join("@" + o.lstrip("@") for o in u.get("owners", []))
         out.append(f"\n# {u['id']}: {u.get('title', '')}\n")
         out.extend(f"/{p} {owners}".rstrip() + "\n" for p in u["paths"])
+    # Last, so that they take ignored files out of the directories above.
+    out.append("\n# ignored: no owner\n")
+    out.extend(f"/{p}\n" for p in rules.ignore_paths)
     return "".join(out)
 
 
@@ -165,11 +172,7 @@ def cmd_check(args, rules):
             errors.append(f"{f}: conflict between "
                           + ", ".join(u["id"] for u in r["conflict"]))
         elif not r["unit"] and not r["ignored"]:
-            hint = ""
-            m = re.match(r"db/migrations/(\d+)_", f)
-            if m:
-                hint = f" (add {int(m.group(1))} to the migrations of its unit)"
-            errors.append(f"{f}: unowned{hint}")
+            errors.append(f"{f}: unowned")
         elif r["unit"] and rules.github_resolve(f) is not r["unit"]:
             gh = rules.github_resolve(f)
             errors.append(f"{f}: resolves to {r['unit']['id']}, but GitHub "
@@ -187,7 +190,7 @@ def cmd_check(args, rules):
               "explain <path>` to see which rules match a file.")
         return 1
     print(f"ok: {sum(1 for r in rows if r['unit'])} files owned, "
-          f"{sum(1 for r in rows if r['ignored'] and not r['unit'])} ignored")
+          f"{sum(1 for r in rows if r['ignored'])} ignored")
     return 0
 
 
@@ -242,10 +245,10 @@ def cmd_explain(args, rules):
     for f in args.paths:
         unit, conflict = rules.resolve(f)
         res = (f"CONFLICT {[u['id'] for u in conflict]}" if conflict
-               else unit["id"] if unit else "UNOWNED")
-        ign = " [ignored]" if rules.ignored(f) else ""
+               else unit["id"] if unit
+               else "ignored" if rules.ignored(f) else "UNOWNED")
         owners = " ".join(unit.get("owners", [])) if unit else ""
-        print(f"{f}: {res}{ign}  layer={rules.layer(f)}  owners={owners or '-'}")
+        print(f"{f}: {res}  layer={rules.layer(f)}  owners={owners or '-'}")
         for u in rules.units:
             for p, rx in u["_re"]:
                 if rx.match(f):

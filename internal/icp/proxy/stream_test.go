@@ -193,7 +193,7 @@ func TestStreamDeadlines(t *testing.T) {
 					t.Fatal(ai)
 				}
 				u := ai["statistics"].(Record)["usage"].(*protocol.Usage)
-				if u.Prompt != 1 || u.Completion != 2 || strings.Contains(ai["trace"].(Record)["response_body"].(string), ": ping") {
+				if u.Prompt == nil || *u.Prompt != 1 || u.Completion == nil || *u.Completion != 2 || strings.Contains(ai["trace"].(Record)["response_body"].(string), ": ping") {
 					t.Fatal(ai)
 				}
 			case <-time.After(time.Second):

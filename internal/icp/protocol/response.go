@@ -89,7 +89,7 @@ func (h *responseHeader) metadata(wire ID) (Response, error) {
 		}
 	}
 
-	u, _, err := decodeUsage(wire, h.Usage, nil)
+	u, err := decodeUsage(wire, h.Usage, nil)
 
 	return Response{ID: h.ID, Model: h.Model, FinishReason: decodeFinish(reason), Usage: u}, err
 }

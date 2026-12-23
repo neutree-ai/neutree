@@ -100,6 +100,10 @@ type EndpointResourceStatus struct {
 }
 
 type ReplicaDeviceAllocation struct {
+	// CPUCores and MemoryGiB are scheduler reservations in cores and GiB, not live usage or limits.
+	// Nil means unknown; zero means no reservation for that resource.
+	CPUCores           *float64           `json:"cpu_cores,omitempty"`
+	MemoryGiB          *float64           `json:"memory_gib,omitempty"`
 	InstanceID         string             `json:"instance_id"`
 	ReplicaID          string             `json:"replica_id,omitempty"`
 	NodeID             string             `json:"node_id,omitempty"`

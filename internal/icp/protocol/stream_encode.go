@@ -8,11 +8,11 @@ import (
 )
 
 type streamBlock struct {
-	kind, callID, name, signature string
-	source                        ID
-	position, toolIndex           int
-	text                          strings.Builder // final Responses items and pending parallel Anthropic calls
-	closed, hasArgs               bool
+	kind, callID, name, status string
+	opaque                     Opaque
+	position, toolIndex        int
+	text                       strings.Builder // final Responses items and pending parallel Anthropic calls
+	closed, hasArgs            bool
 }
 
 type streamEncoder struct {
@@ -26,6 +26,8 @@ type streamEncoder struct {
 	blocks            map[int]*streamBlock
 	order             []*streamBlock
 	anthActive        int
+	finishing         bool
+	incomplete        bool
 }
 
 func (c wireCodec) NewStreamEncoder(opts EncodeOpts) StreamEncoder {
@@ -140,7 +142,10 @@ func (w *frameWriter) chat(delta wireObject, finish any, generated int) {
 
 func (w *frameWriter) chunk(ev Event) {
 	d := ev.Delta
-	if d.Kind == blockRedacted && w.wire != AnthropicMessages {
+	sig, sameWire := d.Opaque.For(w.wire)
+
+	if (d.Kind == blockRedacted && w.wire != AnthropicMessages) ||
+		(d.Kind == blockThink && d.Text == "" && d.Opaque.Data != "" && !sameWire) {
 		return
 	}
 
@@ -152,7 +157,7 @@ func (w *frameWriter) chunk(ev Event) {
 			w.closeBlock(w.order[w.anthActive])
 		}
 
-		b = &streamBlock{kind: d.Kind, source: d.Source, callID: d.ID, name: d.Name, position: len(w.order), toolIndex: w.tools}
+		b = &streamBlock{kind: d.Kind, callID: d.ID, name: d.Name, position: len(w.order), toolIndex: w.tools}
 
 		if d.Kind == blockCall {
 			w.tools++
@@ -169,12 +174,13 @@ func (w *frameWriter) chunk(ev Event) {
 
 	delta := d.Text
 	if b.kind == blockCall {
-		delta = string(d.Data)
+		delta = d.Arguments
 		b.hasArgs = b.hasArgs || delta != ""
 	}
 
-	if d.Signature != "" {
-		b.signature += d.Signature
+	if sig != "" {
+		b.opaque.Wire = w.wire
+		b.opaque.Data += sig
 	}
 
 	switch w.wire {
@@ -197,7 +203,7 @@ func (w *frameWriter) chunk(ev Event) {
 				w.anthOpen(b)
 			}
 
-			w.anthDelta(b, delta, d.Signature)
+			w.anthDelta(b, delta, sig)
 		} else {
 			b.text.WriteString(delta)
 		}
@@ -235,7 +241,7 @@ func (w *frameWriter) anthOpen(b *streamBlock) {
 	case blockThink:
 		cb = wireObject{"type": blockThink, blockThink: ""}
 	case blockRedacted:
-		cb = wireObject{"type": b.kind, "data": b.signature}
+		cb = wireObject{"type": b.kind, "data": b.opaque.Data}
 	case blockCall:
 		cb = wireObject{"type": b.kind, "id": b.callID, "name": b.name, "input": wireObject{}}
 	default:
@@ -257,7 +263,7 @@ func (w *frameWriter) anthDelta(b *streamBlock, delta, signature string) {
 		w.sendDelta("content_block_delta", wireObject{"index": b.position, "delta": wireObject{"type": kind, key: delta}}, len(delta))
 	}
 
-	if b.kind == blockThink && b.source == AnthropicMessages && signature != "" {
+	if b.kind == blockThink && signature != "" {
 		w.send("content_block_delta", wireObject{"index": b.position, "delta": wireObject{"type": "signature_delta", "signature": signature}})
 	}
 }
@@ -287,7 +293,8 @@ func (w *frameWriter) closeBlock(b *streamBlock) {
 		for w.anthActive < len(w.order) {
 			next := w.order[w.anthActive]
 			w.anthOpen(next)
-			w.anthDelta(next, next.text.String(), next.signature)
+			nextSig, _ := next.opaque.For(AnthropicMessages)
+			w.anthDelta(next, next.text.String(), nextSig)
 			next.text.Reset()
 
 			if !next.closed {
@@ -299,6 +306,13 @@ func (w *frameWriter) closeBlock(b *streamBlock) {
 			w.anthActive++
 		}
 	case OpenAIResponses:
+		if b.status == "" {
+			b.status = statusComplete
+			if w.finishing && w.incomplete {
+				b.status = statusIncomplete
+			}
+		}
+
 		w.responseClose(b)
 	}
 }
@@ -308,17 +322,21 @@ func (w *frameWriter) finishStream() {
 		w.chunk(Event{Delta: Delta{Kind: blockText}})
 	}
 
+	reason := encodeFinish(w.wire, w.finish)
+	w.finishing = true
+	w.incomplete = w.wire == OpenAIResponses && reason == statusIncomplete
+
 	for _, b := range w.order {
 		if !b.closed {
 			w.closeBlock(b)
 		}
 	}
 
+	w.finishing = false
+
 	if w.err != nil {
 		return
 	}
-
-	reason := encodeFinish(w.wire, w.finish)
 
 	switch w.wire {
 	case AnthropicMessages:
