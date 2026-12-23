@@ -31,12 +31,12 @@ func mediaPart(wire ID, b Block, role string) wireObject {
 
 			return part
 		default:
-			im := wireObject{"url": b.Image.DataURL()}
+			image := wireObject{"url": b.Image.DataURL()}
 			if b.Image.Detail != "" {
-				im["detail"] = b.Image.Detail
+				image["detail"] = b.Image.Detail
 			}
 
-			return wireObject{"type": "image_url", "image_url": im}
+			return wireObject{"type": "image_url", "image_url": image}
 		}
 	}
 
@@ -84,16 +84,18 @@ func toolOutput(wire ID, b Block) any {
 	return text.String()
 }
 
-func anthropicHistoryBlock(b Block) (wireObject, error) {
+func anthropicHistoryBlock(b Block, history bool) (wireObject, error) {
 	switch b.Kind {
 	case blockThink:
-		signature, ok := b.Opaque.For(AnthropicMessages)
-		if !ok {
+		signature, signed := b.Opaque.For(AnthropicMessages)
+		if history && !signed {
 			return nil, nil
 		}
 
 		o := wireObject{"type": blockThink, "thinking": b.Text}
-		o["signature"] = signature
+		if signed {
+			o["signature"] = signature
+		}
 
 		return o, nil
 	case blockRedacted:
@@ -107,10 +109,14 @@ func anthropicHistoryBlock(b Block) (wireObject, error) {
 		data := bytes.TrimSpace(b.Data)
 		var input any = b.Data
 
-		if len(data) == 0 {
+		if len(data) == 0 && !history {
 			input = wireObject{}
 		} else if !json.Valid(data) || data[0] != '{' {
-			return nil, errors.New("tool_use input must be a JSON object")
+			if history {
+				return nil, errors.New("tool_use input must be a JSON object")
+			}
+
+			input = wireObject{"raw": string(b.Data)}
 		}
 
 		return wireObject{"type": blockCall, "id": b.ID, "name": b.Name, "input": input}, nil
@@ -243,7 +249,7 @@ func renderResponseItems(m Message) []wireObject {
 	return out
 }
 
-func renderAnthropic(msgs []Message) ([]wireObject, error) {
+func renderAnthropic(msgs []Message, history bool) ([]wireObject, error) {
 	out := []wireObject{}
 	var content []wireObject
 	var prevRole string
@@ -258,7 +264,7 @@ func renderAnthropic(msgs []Message) ([]wireObject, error) {
 		var parts []wireObject
 
 		for _, b := range m.Blocks {
-			p, err := anthropicHistoryBlock(b)
+			p, err := anthropicHistoryBlock(b, history)
 			if err != nil {
 				return nil, err
 			}
@@ -286,9 +292,9 @@ func renderAnthropic(msgs []Message) ([]wireObject, error) {
 	return out, nil
 }
 
-func renderMessages(wire ID, msgs []Message) ([]wireObject, error) {
+func renderMessages(wire ID, msgs []Message, history bool) ([]wireObject, error) {
 	if wire == AnthropicMessages {
-		return renderAnthropic(msgs)
+		return renderAnthropic(msgs, history)
 	}
 
 	out := []wireObject{}

@@ -483,6 +483,57 @@ func TestPrepareNeutreeCoreDeployConfigRendersAlertFlags(t *testing.T) {
 	assert.Contains(t, command, "--alert-webhook-allow-cidrs=127.0.0.0/8")
 }
 
+func TestResolveAPIExternalURL(t *testing.T) {
+	got, err := resolveAPIExternalURL("", "192.168.1.1")
+	require.NoError(t, err)
+	assert.Equal(t, "http://192.168.1.1:3000", got)
+
+	got, err = resolveAPIExternalURL("https://neutree.example.com/", "192.168.1.1")
+	require.NoError(t, err)
+	assert.Equal(t, "https://neutree.example.com", got)
+
+	_, err = resolveAPIExternalURL("neutree.example.com", "192.168.1.1")
+	require.ErrorContains(t, err, "invalid --api-external-url")
+}
+
+func TestPrepareNeutreeCoreDeployConfigRendersAPIExternalURL(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "defaults to node ip", want: "--api-external-url=http://192.168.1.1:3000"},
+		{name: "renders override", value: "https://neutree.example.com/", want: "--api-external-url=https://neutree.example.com"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			workDir := t.TempDir()
+			options := neutreeCoreInstallOptions{
+				commonOptions: &commonOptions{
+					workDir:    workDir,
+					nodeIP:     "192.168.1.1",
+					deployType: constants.DeployTypeLocal,
+					deployMode: constants.DeployModeSingle,
+				},
+				jwtSecret:      "test-secret",
+				version:        "v1.0.0",
+				apiExternalURL: tt.value,
+			}
+
+			require.NoError(t, prepareNeutreeCoreDeployConfig(options))
+			project, err := cli.ProjectFromOptions(&cli.ProjectOptions{
+				ConfigPaths: []string{filepath.Join(workDir, "neutree-core", "docker-compose.yml")},
+			})
+			require.NoError(t, err)
+
+			service, err := project.GetService("neutree-core")
+			require.NoError(t, err)
+			assert.Contains(t, []string(service.Command), tt.want)
+		})
+	}
+}
+
 func TestPrepareNeutreeCoreDeployConfigRendersKongWorkerProcesses(t *testing.T) {
 	tests := []struct {
 		name        string

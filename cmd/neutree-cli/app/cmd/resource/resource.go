@@ -26,6 +26,7 @@ var KindPriority = map[string]int{
 	"OEMConfig":        1,
 	"Cluster":          2,
 	"Endpoint":         3,
+	"Job":              3,
 	"ExternalEndpoint": 3,
 	"ModelCatalog":     3,
 	"RoleAssignment":   3,

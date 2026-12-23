@@ -30,6 +30,7 @@ type neutreeCoreInstallOptions struct {
 	metricsQueryURL       string
 	grafanaURL            string
 	gatewayExternalURL    string
+	apiExternalURL        string
 	version               string
 	adminPassword         string
 
@@ -84,8 +85,9 @@ Configuration Options:
   --jwt-secret             JWT secret for authentication
   --metrics-query-url Prometheus query URL (defaults to the local obs-stack when no external remote write is configured)
   --metrics-remote-write-url Remote metrics storage URL
-  --grafana-url            Grafana dashboard URL for system info API
+  --grafana-url            Grafana base URL reachable from the API server, excluding /api/v1/grafana
   --gateway-external-url   URL users call the inference gateway at (default: http://<node-ip>:80)
+  --api-external-url       URL jobs on clusters reach neutree-api at to upload artifacts (default: http://<node-ip>:3000)
   --kong-worker-processes  Kong Nginx workers: positive integer or auto; auto follows host CPU and can increase PostgreSQL connection pressure
   --version                Component version (default: CLI release version, or v0.0.1 for non-release/local builds)
   --victorialogs-retention-period VictoriaLogs log retention period (default: 30d; e.g. 30d, 90d, 1y)
@@ -118,6 +120,10 @@ Examples:
 				return err
 			}
 
+			if _, err := resolveAPIExternalURL(options.apiExternalURL, ""); err != nil {
+				return err
+			}
+
 			err := resolveNodeIP(cmd.OutOrStdout(), options.commonOptions, util.GetHostIP)
 			if err != nil {
 				return err
@@ -132,9 +138,11 @@ Examples:
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.metricsQueryURL, "metrics-query-url", "",
 		"Prometheus query URL reachable from the API container (distinct from remote write)")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.metricsRemoteWriteURL, "metrics-remote-write-url", "", "metrics remote write url")
-	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.grafanaURL, "grafana-url", "", "grafana dashboard url for system info API")
+	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.grafanaURL, "grafana-url", "", "Grafana base URL reachable from the API server, excluding /api/v1/grafana")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.gatewayExternalURL, "gateway-external-url", "",
 		"URL users call the inference gateway at, shown as the endpoint service URL (default: http://<node-ip>:80)")
+	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.apiExternalURL, "api-external-url", "",
+		"URL jobs on clusters reach neutree-api at to upload artifacts (default: http://<node-ip>:3000)")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.kongWorkerProcesses, "kong-worker-processes", defaultKongWorkerProcesses,
 		`Kong Nginx worker processes ("auto" or a positive integer; "auto" follows host CPU and can increase PostgreSQL connection pressure)`)
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.version, "version", defaultNeutreeCoreVersion(), "neutree core version")
@@ -247,6 +255,11 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 		return err
 	}
 
+	apiExternalURL, err := resolveAPIExternalURL(options.apiExternalURL, options.nodeIP)
+	if err != nil {
+		return err
+	}
+
 	renderedCoreWorkDir := filepath.Join(outputWorkDir, "neutree-core")
 
 	// extract neutree core deploy manifests
@@ -324,6 +337,7 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 		"MetricsQueryURL":              metricsQueryURL,
 		"GrafanaURL":                   options.grafanaURL,
 		"GatewayExternalURL":           gatewayExternalURL,
+		"APIExternalURL":               apiExternalURL,
 		"VictoriaMetricsVersion":       component.VictoriaMetrics,
 		"VictoriaLogsRetentionPeriod":  options.victorialogsRetentionPeriod,
 		"NeutreeVersion":               options.version,
@@ -370,10 +384,24 @@ func resolveGatewayExternalURL(value, nodeIP string) (string, error) {
 		return fmt.Sprintf("http://%s:80", nodeIP), nil
 	}
 
+	return normalizeExternalURL("--gateway-external-url", value)
+}
+
+// resolveAPIExternalURL returns the address jobs upload artifacts to. Without
+// an override it is neutree-api's host port.
+func resolveAPIExternalURL(value, nodeIP string) (string, error) {
+	if value == "" {
+		return fmt.Sprintf("http://%s:3000", nodeIP), nil
+	}
+
+	return normalizeExternalURL("--api-external-url", value)
+}
+
+func normalizeExternalURL(flag, value string) (string, error) {
 	parsed, err := url.Parse(value)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
 		parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", fmt.Errorf("invalid --gateway-external-url value %q: must be an http or https URL without query or fragment", value)
+		return "", fmt.Errorf("invalid %s value %q: must be an http or https URL without query or fragment", flag, value)
 	}
 
 	return strings.TrimSuffix(value, "/"), nil

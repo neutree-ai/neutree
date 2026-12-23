@@ -1,9 +1,10 @@
 # Code ownership rules. See contributing/code-ownership.md.
 #
-# Every tracked file resolves to one unit or is ignored. A framework unit wins
-# over a domain unit; two units of the same kind matching one file is a
-# conflict. Patterns are root-anchored: '*' stays inside one directory, '**'
-# crosses directories, a trailing '/' means the whole directory.
+# Every tracked file resolves to one unit or is ignored. `ignore` wins over all
+# units, and a framework unit wins over a domain unit; two units of the same
+# kind matching one file is a conflict. Patterns are root-anchored: '*' stays
+# inside one directory, '**' crosses directories, a trailing '/' means the
+# whole directory.
 # After editing, run `make codeowners` and commit .github/CODEOWNERS too.
 
 ignore = [
@@ -38,7 +39,7 @@ api        = ["api/**"]
 db         = ["db/**", "scripts/check-migrations.sh"]
 apiserver  = ["cmd/neutree-api/**", "internal/routes/**", "internal/middleware/**", "internal/auth/**", "pkg/storage/**", "internal/utils/request/**"]
 controller = ["controllers/**", "cmd/neutree-core/**", "internal/cron/**", "pkg/scheme/**", "internal/leader/**", "internal/lease/**"]
-gateway    = ["internal/gateway/**", "gateway/**"]
+gateway    = ["internal/gateway/**", "internal/icp/**", "gateway/**"]
 cli        = ["cmd/neutree-cli/**", "internal/cli/**", "pkg/client/**"]
 runtime    = ["cluster-image-builder/**", "python/**", "cmd/neutree-node-agent/**", "pkg/nodeagent/**"]
 adapters   = ["internal/**", "pkg/**"]
@@ -307,7 +308,7 @@ paths = [
 id = "endpoint"
 kind = "domain"
 title = "Inference endpoints and engines: endpoint, engine, orchestrators, serve apps"
-owners = ["Levi080513", "Yuyz0112", "ZeroLiu2018"]
+owners = ["Levi080513", "Yuyz0112"]
 paths = [
   "api/v1/endpoint_types*.go",
   "api/v1/engine_types*.go",
@@ -333,6 +334,25 @@ paths = [
   "tests/e2e/engine_test.go",
   "docs/online-inference.md",
   "db/dbtest/endpoint_*_test.go",
+]
+
+[[unit]]
+id = "job"
+kind = "domain"
+title = "Jobs: one-off container runs on clusters, their logs and artifacts"
+owners = ["Yuyz0112", "Levi080513"]
+paths = [
+  "api/v1/job_types*.go",
+  "cmd/neutree-cli/app/cmd/artifacts/",
+  "cmd/neutree-cli/app/cmd/logs/",
+  "controllers/job_controller*.go",
+  "internal/jobrunner/",
+  "internal/routes/jobs/",
+  "internal/routes/logs/job_logs*.go",
+  "internal/routes/proxies/job_*.go",
+  "pkg/client/job*.go",
+  "docs/job-artifacts.md",
+  "db/dbtest/job_*test.go",
 ]
 
 [[unit]]
@@ -475,6 +495,7 @@ paths = [
   "internal/routes/logs/ai_trace*.go",
   "internal/routes/logs/trace_store*.go",
   "internal/routes/observations/",
+  "internal/routes/grafana/",
   "internal/routes/proxies/log_sink_*.go",
   "pkg/client/ai_trace*.go",
   "observability/",
@@ -489,7 +510,7 @@ id = "alert"
 kind = "domain"
 title = "Alerting: built-in rules, alert records, receivers and webhook delivery"
 owners = ["Yuyz0112"]
-migrations = [157, 158]
+migrations = [160, 161]
 paths = [
   "api/v1/alert_*.go",
   "controllers/alert_*.go",

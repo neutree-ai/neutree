@@ -199,6 +199,7 @@ func TestIsGlobalKind(t *testing.T) {
 	assert.True(t, IsGlobalKind("LogSink"))
 	assert.True(t, IsGlobalKind("AlertReceiver"))
 	assert.False(t, IsGlobalKind("Endpoint"))
+	assert.False(t, IsGlobalKind("Job"))
 	assert.False(t, IsGlobalKind("Role"))
 }
 
@@ -211,6 +212,7 @@ func TestGenericServiceWorkspaceFilterSkippedForGlobalKinds(t *testing.T) {
 		{kind: "LogSink", path: "/api/v1/log_sinks"},
 		{kind: "Workspace", path: "/api/v1/workspaces"},
 		{kind: "Endpoint", path: "/api/v1/endpoints", wantWorkspace: true},
+		{kind: "Job", path: "/api/v1/jobs", wantWorkspace: true},
 	}
 
 	for _, tt := range tests {

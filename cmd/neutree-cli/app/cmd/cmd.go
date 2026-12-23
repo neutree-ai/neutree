@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/apply"
+	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/artifacts"
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/cleanup"
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/delete"
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/engine"
@@ -14,6 +15,7 @@ import (
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/global"
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/image"
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/launch"
+	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/logs"
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/model"
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/packageimport"
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/wait"
@@ -56,9 +58,11 @@ Examples:
 	neutreeCliCmd.AddCommand(delete.NewDeleteCmd())
 	neutreeCliCmd.AddCommand(engine.NewEngineCmd())
 	neutreeCliCmd.AddCommand(export.NewExportCmd())
+	neutreeCliCmd.AddCommand(artifacts.NewArtifactsCmd())
 	neutreeCliCmd.AddCommand(get.NewGetCmd())
 	neutreeCliCmd.AddCommand(image.NewImageCmd())
 	neutreeCliCmd.AddCommand(launch.NewLaunchCmd())
+	neutreeCliCmd.AddCommand(logs.NewLogsCmd())
 	neutreeCliCmd.AddCommand(model.NewModelCmd())
 	neutreeCliCmd.AddCommand(packageimport.NewImportCmd())
 	neutreeCliCmd.AddCommand(wait.NewWaitCmd())

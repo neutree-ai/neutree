@@ -172,6 +172,25 @@ through Kubernetes Service discovery for LoadBalancer installs.
 {{- end -}}
 
 {{/*
+URL jobs on clusters upload artifacts to. api.externalUrl wins; otherwise the
+API Ingress, or the Service, which neutree-core resolves to its NodePort or
+LoadBalancer address.
+*/}}
+{{- define "neutree.api.externalUrl" -}}
+{{- $url := printf "http://%s-api-service:3000" (include "neutree.fullname" .) -}}
+{{- if .Values.api.externalUrl -}}
+{{- $url = tpl (toString .Values.api.externalUrl) . | trimSuffix "/" -}}
+{{- else if and .Values.api.ingress.enabled .Values.api.ingress.host -}}
+{{- $scheme := "http" -}}
+{{- if gt (len .Values.api.ingress.tls) 0 -}}
+{{- $scheme = "https" -}}
+{{- end -}}
+{{- $url = printf "%s://%s" $scheme (tpl (toString .Values.api.ingress.host) .) -}}
+{{- end -}}
+{{- $url -}}
+{{- end -}}
+
+{{/*
 Choose the metrics remote-write URL for neutree-core and vmagent.
 Priority:
 1. metrics.remoteWriteUrl explicit override
@@ -280,23 +299,12 @@ When Helm reuses old values, all native replacement volumes must be supplied.
 {{- end -}}
 {{- end -}}
 
-{{/*
-Choose the Grafana URL exposed by the API system-info endpoint.
-Priority:
-1. system.grafana.url explicit override
-2. grafana.grafana.ini.server.root_url
-3. in-cluster Grafana Service URL when the dependency is enabled
-*/}}
+{{/* Grafana's root_url is a public browser path, not an upstream address. */}}
 {{- define "neutree.grafana.url" -}}
 {{- $url := .Values.system.grafana.url -}}
-{{- if and (not $url) .Values.grafana.enabled -}}
-{{- $grafanaRootURL := dig "grafana.ini" "server" "root_url" "" .Values.grafana -}}
-{{- if $grafanaRootURL -}}
-{{- $url = tpl (toString $grafanaRootURL) .Subcharts.grafana -}}
-{{- else if .Values.grafana.service.enabled -}}
+{{- if and (not $url) .Values.grafana.enabled .Values.grafana.service.enabled -}}
 {{- $port := .Values.grafana.service.port | default 80 -}}
 {{- $url = printf "http://%s:%v" (include "grafana.fullname" .Subcharts.grafana) $port -}}
-{{- end -}}
 {{- end -}}
 {{- $url -}}
 {{- end -}}

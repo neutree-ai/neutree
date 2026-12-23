@@ -31,6 +31,13 @@ type ClusterControllerConfig struct {
 	MetricsRemoteWriteURL string
 }
 
+// JobControllerConfig is what the job controller needs to let jobs upload
+// artifacts to neutree-api.
+type JobControllerConfig struct {
+	JwtSecret      string
+	APIExternalURL string
+}
+
 // ModelRegistryConfig is what this deployment provisions and offers in the way
 // of model registries.
 type ModelRegistryConfig struct {
@@ -74,6 +81,9 @@ type CoreConfig struct {
 
 	// cluster controller specific config
 	ClusterControllerConfig *ClusterControllerConfig
+
+	// job controller specific config
+	JobControllerConfig *JobControllerConfig
 
 	// core server config
 	ServerConfig *ServerConfig
