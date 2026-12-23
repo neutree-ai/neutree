@@ -1225,6 +1225,100 @@ func TestAlertReceiver_SecretEncrypted(t *testing.T) {
 	}
 }
 
+// An insert that names an existing receiver's id, or reuses its name, cannot
+// touch that receiver's secret, whatever conflict resolution it asks for.
+func TestAlertReceiver_InsertCannotReplaceAnotherSecret(t *testing.T) {
+	db := GetTestDB(t)
+	name := newAlertName("victim")
+	victim := createReceiver(t, "http://192.0.2.1/v", map[string]string{"alertname": name}, name)
+
+	var victimName string
+	if err := db.QueryRow(`SELECT (metadata).name FROM api.alert_receivers WHERE id = $1`, victim).Scan(&victimName); err != nil {
+		t.Fatalf("read receiver: %v", err)
+	}
+
+	user := rawUser(t, db, "recvcreator")
+	bindGlobal(t, db, user, customRole(t, db, "alert_receiver:create", "alert_receiver:read"))
+	token := tokenOf(t, user)
+
+	const attackerSecret = "whsec_YXR0YWNrZXIta2V5"
+
+	secret := func() string {
+		t.Helper()
+
+		var plain string
+		if err := db.QueryRow(`SELECT pgp_sym_decrypt(webhook_secret, $2) FROM api.alert_receiver_secrets
+			WHERE receiver_id = $1`, victim, TestJWTSecret).Scan(&plain); err != nil {
+			t.Fatalf("read secret: %v", err)
+		}
+
+		return plain
+	}
+
+	body := func(id int, name string) string {
+		row := map[string]any{
+			"api_version": "v1", "kind": "AlertReceiver", "metadata": map[string]any{"name": name},
+			"spec": map[string]any{"type": "webhook", "locale": i18n.Fallback,
+				"webhook": map[string]any{"url": "http://192.0.2.1/a", "secret": attackerSecret}},
+		}
+		if id != 0 {
+			row["id"] = id
+		}
+
+		return mustJSON(row)
+	}
+
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM api.alert_receivers WHERE (metadata).name LIKE 'attacker-%'`)
+	})
+
+	for _, tc := range []struct {
+		name, body, prefer string
+	}{
+		{"same id, ignore duplicates", body(victim, newAlertName("attacker")), "resolution=ignore-duplicates"},
+		{"same id, merge duplicates", body(victim, newAlertName("attacker")), "resolution=merge-duplicates"},
+		{"same id", body(victim, newAlertName("attacker")), ""},
+		{"same name, ignore duplicates", body(0, victimName), "resolution=ignore-duplicates"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, raw := postgrestPrefer(t, token, http.MethodPost, "/alert_receivers", tc.body, tc.prefer)
+			if code < 400 {
+				t.Errorf("insert = HTTP %d %s, want a rejection", code, raw)
+			}
+
+			if got := secret(); got != testWebhookSecret {
+				t.Errorf("victim's secret was replaced")
+			}
+		})
+	}
+}
+
+// postgrestPrefer is postgrestAs with extra Prefer preferences.
+func postgrestPrefer(t *testing.T, token, method, path, body, prefer string) (int, string) {
+	t.Helper()
+
+	req, err := http.NewRequest(method, GetPostgRESTURL()+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept-Profile", "api")
+	req.Header.Set("Content-Profile", "api")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Prefer", strings.Trim("return=representation,"+prefer, ","))
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	raw, _ := io.ReadAll(resp.Body)
+
+	return resp.StatusCode, string(raw)
+}
+
 func TestAlertPermissions_GrantedToAdmin(t *testing.T) {
 	var missing []string
 	if err := GetTestDB(t).QueryRow(`

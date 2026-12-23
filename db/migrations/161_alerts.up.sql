@@ -91,6 +91,14 @@ DECLARE
     v_secret TEXT;
     v_key TEXT;
 BEGIN
+    -- The secret below is written before the insert can conflict, so an insert
+    -- with ON CONFLICT DO NOTHING would replace another receiver's secret.
+    IF TG_OP = 'INSERT' AND EXISTS (SELECT 1 FROM api.alert_receivers r WHERE r.id = NEW.id) THEN
+        RAISE unique_violation USING
+            MESSAGE = format('alert receiver %s already exists', NEW.id),
+            HINT = 'Leave id out to create a receiver; update an existing one with PATCH';
+    END IF;
+
     meta := NEW.metadata;
     spec := NEW.spec;
 
