@@ -9,6 +9,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/dataset/builtin"
+	"github.com/neutree-ai/neutree/pkg/scheme"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -32,6 +33,21 @@ func NewDatasetController(option *DatasetControllerOption) (*DatasetController, 
 	c.syncHandler = c.sync
 
 	return c, nil
+}
+
+// NewDatasetReader returns a reader that lists only the datasets with work left.
+func NewDatasetReader(s storage.ObjectStorage, sch *scheme.Scheme) ObjectReader {
+	return newUnfinishedReader(s, sch, &v1.Dataset{}, func(dataset *v1.Dataset) bool {
+		return datasetFinished(dataset.Status)
+	})
+}
+
+// datasetFinished reports whether the phase is final and no build job is left
+// to remove. Only a Ready dataset removes its job; a failed job stays for its
+// logs.
+func datasetFinished(status *v1.DatasetStatus) bool {
+	return status != nil && status.Phase.IsTerminal() &&
+		(status.Phase != v1.DatasetPhaseREADY || status.JobID == 0)
 }
 
 func (c *DatasetController) Reconcile(obj interface{}) error {

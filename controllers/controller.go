@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"k8s.io/client-go/util/workqueue"
@@ -52,6 +53,40 @@ func (r *objectReader) Get(id string) (scheme.Object, error) {
 	}
 
 	return obj, nil
+}
+
+// unfinishedReader lists only the objects with work left. Finished objects are
+// kept as history, so reconciling them all would cost one request per object
+// on every sync.
+type unfinishedReader struct {
+	objectReader
+	finished func(obj scheme.Object) bool
+}
+
+// newUnfinishedReader returns a reader that leaves out the finished objects,
+// except those that are being deleted.
+func newUnfinishedReader[T scheme.Object](s storage.ObjectStorage, sch *scheme.Scheme, obj T, finished func(obj T) bool) ObjectReader {
+	return &unfinishedReader{
+		objectReader: objectReader{storage: s, obj: obj, scheme: sch},
+		finished: func(item scheme.Object) bool {
+			typed, ok := item.(T)
+
+			return ok && finished(typed)
+		},
+	}
+}
+
+func (r *unfinishedReader) List() (scheme.ObjectList, error) {
+	list, err := r.objectReader.List()
+	if err != nil {
+		return nil, err
+	}
+
+	list.SetItems(slices.DeleteFunc(list.GetItems(), func(obj scheme.Object) bool {
+		return obj.GetDeletionTimestamp() == "" && r.finished(obj)
+	}))
+
+	return list, nil
 }
 
 type Controller interface {
