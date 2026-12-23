@@ -724,6 +724,50 @@ func TestAlertOutbox_DeliveryThroughService(t *testing.T) {
 	}
 }
 
+// A notification whose results never get recorded still ends: once it has
+// had every attempt, the next claim makes it dead instead of delivering it.
+func TestAlertOutbox_GivesUpWhenResultsAreNotRecorded(t *testing.T) {
+	name := newAlertName("unrecorded")
+	db := GetTestDB(t)
+
+	var hits int
+
+	var mu sync.Mutex
+
+	hook := newPrivateAddressServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+	}))
+	defer hook.Close()
+
+	receiver := createReceiver(t, hook.URL, map[string]string{"alertname": name}, name)
+	ingestAsService(t, alertJSON(newFingerprint(t), map[string]string{"alertname": name}))
+
+	if _, err := db.Exec(`UPDATE api.alert_notifications SET attempts = $2 WHERE receiver_id = $1`,
+		receiver, alert.MaxAttempts); err != nil {
+		t.Fatalf("set attempts: %v", err)
+	}
+
+	d := alert.NewDispatcher(NewTestStorage(t), alert.Options{})
+	if n, err := d.RunOnce(context.Background()); err != nil || n != 0 {
+		t.Errorf("RunOnce = %d, %v; want nothing claimed", n, err)
+	}
+
+	var status, lastError string
+	if err := db.QueryRow(`SELECT status, COALESCE(last_error, '') FROM api.alert_notifications WHERE receiver_id = $1`,
+		receiver).Scan(&status, &lastError); err != nil {
+		t.Fatalf("read notification: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if status != "dead" || !strings.Contains(lastError, "not recorded") || hits != 0 {
+		t.Errorf("notification = %s (%q) after %d deliveries; want dead, undelivered", status, lastError, hits)
+	}
+}
+
 func TestAlertCleanup_KeepsActiveAlerts(t *testing.T) {
 	name := newAlertName("cleanup")
 	db := GetTestDB(t)

@@ -2,6 +2,7 @@ package alert
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,6 +83,7 @@ func (d *Dispatcher) RunOnce(ctx context.Context) (int, error) {
 	err := d.rpc.CallDatabaseFunction("claim_alert_notifications", map[string]interface{}{
 		"p_limit":         dispatchBatch,
 		"p_lease_seconds": int(claimLease / time.Second),
+		"p_max_attempts":  MaxAttempts,
 	}, &claimed)
 	if err != nil {
 		return 0, errors.Wrap(err, "failed to claim alert notifications")
@@ -135,7 +137,8 @@ func (d *Dispatcher) deliver(ctx context.Context, n *Notification) error {
 	if deliverErr != nil {
 		msg := deliverErr.Error()
 		if len(msg) > maxErrorLength {
-			msg = msg[:maxErrorLength]
+			// Drop a rune cut in half.
+			msg = strings.ToValidUTF8(msg[:maxErrorLength], "")
 		}
 
 		params["p_error"] = msg

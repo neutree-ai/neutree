@@ -224,6 +224,33 @@ func TestEndpointUnavailableProbeRefusedByTheGateway(t *testing.T) {
 	assert.False(t, got[0].Resolved)
 }
 
+// PostgreSQL rejects NUL in jsonb, so a gateway's answer must not carry it
+// into last_error, or the whole batch of alerts fails to record.
+func TestEndpointUnavailableLastErrorIsSafeText(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("up\x00stream\xfe"))
+		}
+	}))
+	defer srv.Close()
+
+	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("ep", v1.TextGenerationModelTask, nil)}}
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
+	rule.recheckInterval = 0
+
+	var alerts []alert.Alert
+
+	for range probeFailureThreshold {
+		var err error
+		alerts, err = evaluate(rule, context.Background())
+		require.NoError(t, err)
+	}
+
+	require.Len(t, alerts, 1)
+	assert.Equal(t, "HTTP 502: up stream\uFFFD", alerts[0].Annotations[AnnotationLastError])
+}
+
 func intPtr(i int) *int { return &i }
 
 // evaluate runs one round and returns everything it reported.

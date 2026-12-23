@@ -486,7 +486,7 @@ func (r *EndpointUnavailable) send(ctx context.Context, t *probeTarget) (bool, e
 
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, probeErrorBodyLimit))
 
-	return refusedByGateway(resp), errors.Errorf("HTTP %d: %s", resp.StatusCode, bytes.TrimSpace(snippet))
+	return refusedByGateway(resp), errors.Errorf("HTTP %d: %s", resp.StatusCode, alert.SanitizeText(string(bytes.TrimSpace(snippet))))
 }
 
 // kongUpstreamLatency is a header Kong adds only to answers it proxied from

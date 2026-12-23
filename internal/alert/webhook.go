@@ -313,5 +313,5 @@ func Deliver(ctx context.Context, client *http.Client, n *Notification, consoleU
 
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 
-	return outcome, errors.Errorf("receiver answered HTTP %d: %s", resp.StatusCode, bytes.TrimSpace(snippet))
+	return outcome, errors.Errorf("receiver answered HTTP %d: %s", resp.StatusCode, SanitizeText(string(bytes.TrimSpace(snippet))))
 }

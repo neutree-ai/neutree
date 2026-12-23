@@ -600,8 +600,14 @@ $$;
 
 -- Takes up to p_limit due notifications and leases them for p_lease_seconds:
 -- a claimed row is due again only if its result is never recorded. Rows whose
--- receiver is deleted or disabled are made dead instead of being returned.
-CREATE OR REPLACE FUNCTION api.claim_alert_notifications(p_limit INTEGER DEFAULT 32, p_lease_seconds INTEGER DEFAULT 300)
+-- receiver is deleted or disabled, and rows already claimed p_max_attempts
+-- times, are made dead instead of being returned; the latter bounds the
+-- attempts even when recording a result keeps failing.
+CREATE OR REPLACE FUNCTION api.claim_alert_notifications(
+    p_limit INTEGER DEFAULT 32,
+    p_lease_seconds INTEGER DEFAULT 300,
+    p_max_attempts INTEGER DEFAULT 12
+)
 RETURNS TABLE (
     id BIGINT,
     alert_id BIGINT,
@@ -636,6 +642,13 @@ BEGIN
             AND (r.metadata).deletion_timestamp IS NULL
             AND (r.spec).enabled IS TRUE
       );
+
+    UPDATE api.alert_notifications n
+    SET status = 'dead',
+        last_error = format('gave up after %s attempts; the result of the last one was not recorded', n.attempts)
+    WHERE n.status = 'pending'
+      AND n.next_attempt_at <= now()
+      AND n.attempts >= p_max_attempts;
 
     RETURN QUERY
     WITH due AS (
@@ -761,13 +774,13 @@ $$;
 REVOKE ALL ON FUNCTION api.ingest_alerts(JSONB, TEXT) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.enqueue_alert_notifications(api.alerts, TEXT) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.mark_stale_alerts(INTEGER) FROM PUBLIC, anonymous, api_user;
-REVOKE ALL ON FUNCTION api.claim_alert_notifications(INTEGER, INTEGER) FROM PUBLIC, anonymous, api_user;
+REVOKE ALL ON FUNCTION api.claim_alert_notifications(INTEGER, INTEGER, INTEGER) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.complete_alert_notification(BIGINT, TEXT, TEXT, TIMESTAMPTZ) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.cleanup_resolved_alerts(INTERVAL, INTEGER) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.cleanup_alert_notifications(INTERVAL, INTEGER) FROM PUBLIC, anonymous, api_user;
 GRANT EXECUTE ON FUNCTION api.ingest_alerts(JSONB, TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION api.mark_stale_alerts(INTEGER) TO service_role;
-GRANT EXECUTE ON FUNCTION api.claim_alert_notifications(INTEGER, INTEGER) TO service_role;
+GRANT EXECUTE ON FUNCTION api.claim_alert_notifications(INTEGER, INTEGER, INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION api.complete_alert_notification(BIGINT, TEXT, TEXT, TIMESTAMPTZ) TO service_role;
 GRANT EXECUTE ON FUNCTION api.cleanup_resolved_alerts(INTERVAL, INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION api.cleanup_alert_notifications(INTERVAL, INTEGER) TO service_role;

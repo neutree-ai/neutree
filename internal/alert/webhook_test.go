@@ -280,6 +280,29 @@ func TestDeliverFailures(t *testing.T) {
 	assert.Equal(t, Dead, outcome)
 }
 
+// PostgreSQL rejects NUL in text and jsonb, so a receiver's answer must not
+// carry it into last_error.
+func TestDeliverErrorIsSafeText(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("bad\x00body\xff\r\nend"))
+	}))
+	defer srv.Close()
+
+	n := testNotification(t, EventFiring)
+	n.Webhook = &v1.AlertReceiverWebhookSpec{URL: srv.URL}
+
+	outcome, err := Deliver(context.Background(), loopbackClient(), n, "", time.Now())
+	assert.Equal(t, Retry, outcome)
+	require.Error(t, err)
+	assert.Equal(t, "receiver answered HTTP 500: bad body\uFFFD  end", err.Error())
+}
+
+func TestSanitizeText(t *testing.T) {
+	assert.Equal(t, "a b\uFFFDc d e", SanitizeText("a\x00b\xffc\td\x1be"))
+	assert.Equal(t, "中文 ok", SanitizeText("中文 ok"))
+}
+
 func TestDispatcherRunOnce(t *testing.T) {
 	codes := map[string]int{"/ok": 200, "/busy": 503, "/gone": 404}
 
@@ -308,6 +331,7 @@ func TestDispatcherRunOnce(t *testing.T) {
 		case "claim_alert_notifications":
 			assert.Equal(t, dispatchBatch, params["p_limit"])
 			assert.Equal(t, 300, params["p_lease_seconds"])
+			assert.Equal(t, MaxAttempts, params["p_max_attempts"])
 
 			return string(claimBody), nil
 		case "complete_alert_notification":
