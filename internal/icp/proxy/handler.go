@@ -136,6 +136,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/metrics" {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		s.metrics(w)
+
 		return
 	}
 
@@ -159,9 +160,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	x.Wire = protocol.Detect(suffix)
 	x.RouteKey = key
 	x.PathSuffix = suffix
+
 	if parts := strings.Split(key, "/"); len(parts) >= 5 {
 		x.Workspace, x.EndpointType, x.EndpointName = parts[2], parts[3], parts[4]
 	}
+
 	media, params, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
 
 	if out.Method == http.MethodPost && key != "" {
@@ -209,6 +212,7 @@ func (rc *RequestContext) RewriteRequest(fields map[string]json.RawMessage) erro
 	if rc.rewrite == nil {
 		return errors.New("request rewrite unavailable")
 	}
+
 	return rc.rewrite(fields)
 }
 
@@ -217,16 +221,20 @@ func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+
 	env, err := protocol.Inspect(raw)
 	if err != nil {
 		return err
 	}
+
 	if !ValidModel(env.Model) {
 		return errors.New("invalid model field")
 	}
+
 	x.Envelope, x.Model = env, env.Model
 	x.replay, x.requestIR, x.encodedBody, x.encodedWire = raw, nil, nil, ""
 	x.Request.Header.Set(internal+"Model", x.Model)
+
 	return nil
 }
 
