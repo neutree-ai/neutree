@@ -76,7 +76,7 @@ jobs:
           ENGINE_PATCH_SUFFIX: ${{ github.event.inputs.engine_patch_suffix }}
   build-arm64-image:
     if: ${{ github.event.inputs.accelerator == 'nvidia' }}
-    runs-on: ["serve-builder","ARM64"]
+    runs-on: ubuntu-22.04-arm
     name: build arm64 vllm engine image
     steps:
       - uses: actions/checkout@v2

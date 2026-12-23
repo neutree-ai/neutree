@@ -44,7 +44,7 @@ jobs:
           IMAGE_REPO: ${{ secrets.SERVE_IMAGE_REPO }}
   build-arm64-image:
     if: ${{ github.event.inputs.accelerators == 'gpu' }}
-    runs-on: ["serve-builder","ARM64"]
+    runs-on: ubuntu-22.04-arm
     name: build arm64 image
     steps:
       - uses: actions/checkout@v2
