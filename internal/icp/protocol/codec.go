@@ -65,6 +65,24 @@ type Tool struct {
 	Strict      *bool           `json:"strict,omitempty"`
 }
 
+const evError = "error"
+
+type Response struct {
+	ID, Model, FinishReason string
+	Blocks                  []Block
+	Usage                   *Usage
+}
+
+type Usage struct {
+	Prompt     *int64   `json:"prompt_tokens,omitempty"`
+	Completion *int64   `json:"completion_tokens,omitempty"`
+	Total      int64    `json:"total_tokens"`
+	CacheRead  *int64   `json:"cache_read_tokens,omitempty"`
+	CacheWrite *int64   `json:"cache_creation_tokens,omitempty"`
+	Reasoning  *int64   `json:"reasoning_tokens,omitempty"`
+	Cost       *float64 `json:"cost,omitempty"`
+}
+
 type EncodeOpts struct {
 	Created      int64
 	ID, Model    string
@@ -73,3 +91,22 @@ type EncodeOpts struct {
 }
 
 type wireCodec ID
+
+// ErrorEnvelope renders a local rejection in the client's protocol.
+func ErrorEnvelope(wire ID, status int, code, message string) []byte {
+	detail := map[string]string{"code": code, "type": code, "message": message}
+	body := map[string]any{"error": detail}
+
+	if wire == AnthropicMessages {
+		body["type"] = evError
+
+		detail["type"] = httpErrorType(status, "invalid_request_error")
+		if code != "unsupported_feature" {
+			delete(detail, "code")
+		}
+	}
+
+	b, _ := json.Marshal(body)
+
+	return b
+}
