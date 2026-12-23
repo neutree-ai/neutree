@@ -206,6 +206,7 @@ func TestRayEvidenceHelpersHandleProcRoots(t *testing.T) {
 }
 
 type fakeRayDashboardService struct {
+	dashboard.DashboardService
 	nodes           []v1.NodeSummary
 	applications    *dashboard.RayServeApplicationsResponse
 	applicationsErr error
@@ -277,14 +278,4 @@ func actorWithDetail(actor dashboard.Actor, detail bool) dashboard.Actor {
 	}
 
 	return result
-}
-
-func (f *fakeRayDashboardService) SubmitJob(dashboard.JobSubmitRequest) error { return nil }
-func (f *fakeRayDashboardService) GetJob(string) (*dashboard.JobDetails, error) {
-	return nil, nil
-}
-func (f *fakeRayDashboardService) StopJob(string) error   { return nil }
-func (f *fakeRayDashboardService) DeleteJob(string) error { return nil }
-func (f *fakeRayDashboardService) GetJobLogs(context.Context, string) (string, error) {
-	return "", nil
 }
