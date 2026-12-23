@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -46,69 +45,39 @@ func (manager *deviceManager) sync(rc *ReconcileContext, targets map[string]v1.C
 	ctx, cancel := context.WithTimeout(rc.Ctx, 30*time.Second)
 	defer cancel()
 
-	nodes := &corev1.NodeList{}
-	if err := rc.ctrClient.List(ctx, nodes); err != nil {
-		return fmt.Errorf("list device scheduling nodes: %w", err)
-	}
-
 	var errs []error
-	configured := make(map[string][]string)
-	owner := -1
+	var owner accelerator.DeviceCordon
 
-	for index := range nodes.Items {
-		node := &nodes.Items[index]
-		for providerIndex, provider := range manager.providers {
-			ids, managed := provider.ConfiguredDeviceCordons(node.Labels, node.Annotations)
-			if !managed {
-				continue
+	for _, provider := range manager.providers {
+		status, err := provider.DeviceStatus(ctx, rc.Cluster)
+		if err != nil {
+			if status == nil {
+				return fmt.Errorf("discover device scheduling nodes: %w", err)
 			}
 
-			if owner >= 0 && providerIndex != owner {
-				return errors.New("multiple accelerator plugins manage device scheduling")
-			}
-
-			owner = providerIndex
-			configured[node.Name] = ids
+			errs = append(errs, err)
 		}
+
+		if len(status) == 0 {
+			continue
+		}
+
+		if owner != nil {
+			return errors.New("multiple accelerator plugins manage device scheduling")
+		}
+
+		owner = provider
+		manager.observed = status
 	}
 
 	for name, policy := range targets {
-		if _, found := configured[name]; len(policy.CordonDevices) > 0 && !found {
+		if _, found := manager.observed[name]; len(policy.CordonDevices) > 0 && !found {
 			errs = append(errs, fmt.Errorf("no device scheduling provider for node %s", name))
 		}
 	}
 
-	if owner < 0 {
-		return errors.Join(errs...)
-	}
-
-	var snapshot map[string]accelerator.NodeDeviceStatus
-
-	provider := manager.providers[owner]
-
-	if !cleanup {
-		var err error
-
-		snapshot, err = provider.DeviceStatus(ctx, rc.Cluster)
-		if err != nil {
-			errs = append(errs, err)
-		}
-	}
-
-	for index := range nodes.Items {
-		node := &nodes.Items[index]
-		ids, managed := configured[node.Name]
-
-		if !managed {
-			continue
-		}
-
-		cached := snapshot[node.Name]
-		if cached.UID != "" && cached.UID == string(node.UID) {
-			manager.observed[node.Name] = cached
-		}
-
-		if err := manager.apply(ctx, rc.Cluster, provider, node.Name, ids, targets[node.Name].CordonDevices, cleanup); err != nil {
+	for name := range manager.observed {
+		if err := manager.apply(ctx, rc.Cluster, owner, name, targets[name].CordonDevices, cleanup); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -117,9 +86,10 @@ func (manager *deviceManager) sync(rc *ReconcileContext, targets map[string]v1.C
 }
 
 func (manager *deviceManager) apply(ctx context.Context, cluster *v1.Cluster, provider accelerator.DeviceCordon,
-	name string, configured, desired []string, cleanup bool,
+	name string, desired []string, cleanup bool,
 ) error {
-	cached, registered := manager.observed[name]
+	cached := manager.observed[name]
+	registered := len(cached.Devices) > 0
 	want := sets.New(desired...)
 
 	if len(desired) > 0 {
@@ -132,7 +102,7 @@ func (manager *deviceManager) apply(ctx context.Context, cluster *v1.Cluster, pr
 		}
 	}
 
-	changed := !want.Equal(sets.New(configured...))
+	changed := !want.Equal(sets.New(cached.Configured...))
 	if changed {
 		if err := provider.SetDeviceCordons(ctx, cluster, name, desired); err != nil {
 			return err

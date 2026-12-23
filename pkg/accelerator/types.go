@@ -27,15 +27,14 @@ type PluginProvider interface {
 }
 
 type DeviceCordon interface {
-	ConfiguredDeviceCordons(labels, annotations map[string]string) ([]string, bool)
 	SetDeviceCordons(ctx context.Context, cluster *v1.Cluster, nodeName string, deviceIDs []string) error
 	DeviceStatus(ctx context.Context, cluster *v1.Cluster) (map[string]NodeDeviceStatus, error)
 }
 
 type NodeDeviceStatus struct {
-	UID      string
-	Devices  []string
-	Disabled []string
+	Configured []string
+	Devices    []string
+	Disabled   []string
 }
 
 type Matcher interface {

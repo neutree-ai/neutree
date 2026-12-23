@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -33,15 +34,7 @@ func splitDeviceIDs(value string) []string {
 	return ids
 }
 
-func (*GPUAcceleratorPlugin) ConfiguredDeviceCordons(labels, annotations map[string]string) ([]string, bool) {
-	if labels[NvidiaGPUVirtualizationLabelKey] != "true" {
-		return nil, false
-	}
-
-	return splitDeviceIDs(annotations[deviceCordonAnnotation]), true
-}
-
-func (plugin *GPUAcceleratorPlugin) SetDeviceCordons(ctx context.Context, cluster *v1.Cluster, nodeName string, deviceIDs []string) error {
+func (*GPUAcceleratorPlugin) SetDeviceCordons(ctx context.Context, cluster *v1.Cluster, nodeName string, deviceIDs []string) error {
 	writer, err := util.GetClientFromCluster(cluster)
 	if err != nil {
 		return fmt.Errorf("create device client for %s: %w", nodeName, err)
@@ -52,7 +45,7 @@ func (plugin *GPUAcceleratorPlugin) SetDeviceCordons(ctx context.Context, cluste
 		return fmt.Errorf("get node %s for device scheduling: %w", nodeName, err)
 	}
 
-	if _, managed := plugin.ConfiguredDeviceCordons(node.Labels, node.Annotations); !managed {
+	if node.Labels[NvidiaGPUVirtualizationLabelKey] != "true" {
 		return fmt.Errorf("node %s is outside device scheduling scope", nodeName)
 	}
 
@@ -94,13 +87,30 @@ func (*GPUAcceleratorPlugin) DeviceStatus(ctx context.Context, cluster *v1.Clust
 		return nil, err
 	}
 
+	managed, err := clientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{LabelSelector: NvidiaGPUVirtualizationLabelKey + "=true"})
+	if err != nil {
+		return nil, fmt.Errorf("list NVIDIA scheduling nodes: %w", err)
+	}
+
+	result := make(map[string]accelerator.NodeDeviceStatus, len(managed.Items))
+
+	for index := range managed.Items {
+		node := &managed.Items[index]
+		result[node.Name] = accelerator.NodeDeviceStatus{Configured: splitDeviceIDs(node.Annotations[deviceCordonAnnotation])}
+	}
+
+	if len(result) == 0 || !cluster.Spec.AcceleratorVirtualizationEnabled() ||
+		(cluster.Metadata != nil && cluster.Metadata.DeletionTimestamp != "") {
+		return result, nil
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
 	data, err := clientset.CoreV1().Services(util.ClusterNamespace(cluster)).
 		ProxyGet("https", "hami-scheduler", "http", "device-cordons", nil).DoRaw(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read HAMi scheduler device cache: %w", err)
+		return result, fmt.Errorf("read HAMi scheduler device cache: %w", err)
 	}
 
 	var nodes map[string]struct {
@@ -110,12 +120,21 @@ func (*GPUAcceleratorPlugin) DeviceStatus(ctx context.Context, cluster *v1.Clust
 	}
 
 	if err := json.Unmarshal(data, &nodes); err != nil {
-		return nil, fmt.Errorf("decode HAMi scheduler device cache: %w", err)
+		return result, fmt.Errorf("decode HAMi scheduler device cache: %w", err)
 	}
 
-	result := make(map[string]accelerator.NodeDeviceStatus, len(nodes))
-	for name, node := range nodes {
-		result[name] = accelerator.NodeDeviceStatus{UID: node.UID, Devices: node.Devices, Disabled: splitDeviceIDs(node.Cordon)}
+	for index := range managed.Items {
+		node := &managed.Items[index]
+		cached := nodes[node.Name]
+
+		if cached.UID == "" || cached.UID != string(node.UID) {
+			continue
+		}
+
+		status := result[node.Name]
+		status.Devices = cached.Devices
+		status.Disabled = splitDeviceIDs(cached.Cordon)
+		result[node.Name] = status
 	}
 
 	return result, nil
