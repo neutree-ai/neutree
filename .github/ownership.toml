@@ -338,8 +338,7 @@ paths = [
 id = "job"
 kind = "domain"
 title = "Jobs: one-off container runs on clusters, their logs and artifacts"
-owners = ["Yuyz0112"]
-migrations = [156, 157, 158]
+owners = ["Yuyz0112", "Levi080513"]
 paths = [
   "api/v1/job_types*.go",
   "cmd/neutree-cli/app/cmd/artifacts/",
@@ -351,6 +350,7 @@ paths = [
   "internal/routes/proxies/job_*.go",
   "pkg/client/job*.go",
   "docs/job-artifacts.md",
+  "db/dbtest/job_*test.go",
 ]
 
 [[unit]]
