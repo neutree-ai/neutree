@@ -55,8 +55,8 @@ func (e *streamEncoder) responseItem(b *streamBlock, complete bool) wireObject {
 		item["type"] = itemReason
 		item["summary"] = parts
 
-		if b.source == OpenAIResponses && b.signature != "" {
-			item["encrypted_content"] = b.signature
+		if enc, ok := b.opaque.For(OpenAIResponses); ok {
+			item["encrypted_content"] = enc
 		}
 	default:
 		item["type"] = itemMessage

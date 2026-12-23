@@ -122,7 +122,7 @@ func TestStreamConversionMatrix(t *testing.T) {
 								if ev.Delta.ID != "" {
 									calls[ev.Index] = ev.Delta.ID
 								}
-								args[calls[ev.Index]] += string(ev.Delta.Data)
+								args[calls[ev.Index]] += ev.Delta.Arguments
 							}
 						}
 						return nil
@@ -263,7 +263,7 @@ func TestResponsesEncryptedContentOnItemDone(t *testing.T) {
 			var output bytes.Buffer
 			emit := func(ev Event) error {
 				if ev.Kind == evBlock {
-					if ev.Delta.Signature == "secret" {
+					if ev.Delta.Opaque.Data == "secret" {
 						signatureEvents++
 					}
 					if tc.summary != "" && ev.Delta.Text == tc.summary {

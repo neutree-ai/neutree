@@ -13,9 +13,8 @@ type Block struct {
 
 type Delta struct {
 	Kind, Text, ID, Name string
-	Data                 json.RawMessage
-	Source               ID
-	Signature            string
+	Arguments            string
+	Opaque               Opaque
 }
 
 type Image struct {
