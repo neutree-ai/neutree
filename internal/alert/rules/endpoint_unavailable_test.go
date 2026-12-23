@@ -82,6 +82,19 @@ func TestProbeTrackerResolvesOnFirstSuccess(t *testing.T) {
 	assert.Nil(t, tr.observe(a, ""), "a failure below the threshold opened nothing")
 }
 
+// A refusal is logged once until a probe gets through again.
+func TestProbeTrackerMarksRefusalOnce(t *testing.T) {
+	tr := newProbeTracker(1, func(s *probeState) alert.Alert { return alert.Alert{} })
+	a := endpointRef{workspace: "w", name: "a"}
+
+	assert.True(t, tr.markRefused(a))
+	assert.False(t, tr.markRefused(a))
+	tr.observe(a, "e")
+	assert.True(t, tr.markRefused(a))
+	tr.observe(a, "")
+	assert.True(t, tr.markRefused(a))
+}
+
 func TestGatewayResolvesOnFirstSuccess(t *testing.T) {
 	gw := &fakeGateway{status: map[string]int{}, down: true}
 	srv := httptest.NewServer(gw)
@@ -139,6 +152,76 @@ func TestEndpointUnavailableChecksTheGatewayBeforeProbesAreReady(t *testing.T) {
 	_, err = evaluate(rule, context.Background())
 	require.NoError(t, err)
 	assert.Len(t, gw.requests, 1)
+}
+
+// A probe the gateway itself refuses says nothing about the endpoint: it
+// neither counts as a failure nor resolves, and a firing alert stays firing.
+// The same status proxied from the engine is a failure.
+func TestEndpointUnavailableProbeRefusedByTheGateway(t *testing.T) {
+	gw := &fakeGateway{status: map[string]int{"ep": http.StatusServiceUnavailable}, fromEngine: map[string]bool{}}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+
+	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("ep", v1.TextGenerationModelTask, nil)}}
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
+	rule.recheckInterval = 0
+
+	round := func() []alert.Alert {
+		t.Helper()
+
+		alerts, err := evaluate(rule, context.Background())
+		require.NoError(t, err)
+
+		var named []alert.Alert
+		for _, a := range alerts {
+			if a.Labels[alert.LabelAlertName] == AlertEndpointUnavailable {
+				named = append(named, a)
+			}
+		}
+
+		return named
+	}
+
+	setStatus := func(code int, fromEngine bool) {
+		gw.mu.Lock()
+		gw.status["ep"], gw.fromEngine["ep"] = code, fromEngine
+		gw.mu.Unlock()
+	}
+
+	round()
+	setStatus(http.StatusForbidden, false)
+
+	for range 2 * probeFailureThreshold {
+		assert.Empty(t, round(), "a refused probe is not a failure")
+	}
+
+	setStatus(http.StatusServiceUnavailable, false)
+	round()
+
+	fired := round()
+	require.Len(t, fired, 1, "the refused probes neither counted nor reset the count")
+	assert.False(t, fired[0].Resolved)
+
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		setStatus(code, false)
+
+		got := round()
+		require.Len(t, got, 1, "HTTP %d", code)
+		assert.False(t, got[0].Resolved, "a firing alert stays refreshed while the probe is refused")
+	}
+
+	setStatus(http.StatusOK, false)
+	require.Len(t, round(), 1)
+
+	setStatus(http.StatusUnauthorized, true)
+
+	for range probeFailureThreshold - 1 {
+		assert.Empty(t, round())
+	}
+
+	got := round()
+	require.Len(t, got, 1, "the engine's own 401 is a failure")
+	assert.False(t, got[0].Resolved)
 }
 
 func intPtr(i int) *int { return &i }
@@ -264,11 +347,14 @@ func (f *fakeProbeStorage) GenericQuery(table, _ string, filters []storage.Filte
 
 // fakeGateway answers probes per endpoint name; an unset name succeeds.
 type fakeGateway struct {
-	mu       sync.Mutex
-	down     bool
-	status   map[string]int
-	requests []*http.Request
-	bodies   []string
+	mu     sync.Mutex
+	down   bool
+	status map[string]int
+	// fromEngine marks the answers of these endpoints as proxied from the
+	// engine, the way Kong does.
+	fromEngine map[string]bool
+	requests   []*http.Request
+	bodies     []string
 }
 
 func (g *fakeGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -292,6 +378,10 @@ func (g *fakeGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	parts := strings.Split(r.URL.Path, "/")
 	if code, ok := g.status[parts[4]]; ok {
+		if g.fromEngine[parts[4]] {
+			w.Header().Set("X-Kong-Upstream-Latency", "1")
+		}
+
 		w.WriteHeader(code)
 		_, _ = w.Write([]byte("no healthy replica"))
 

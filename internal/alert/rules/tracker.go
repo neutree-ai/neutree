@@ -36,6 +36,8 @@ type probeState struct {
 	lastErr  string
 	// resolveSent is set once a success has been reported.
 	resolveSent bool
+	// refused is set while the gateway refuses the probe.
+	refused bool
 }
 
 func newProbeTracker(threshold int, alertOf func(s *probeState) alert.Alert) *probeTracker {
@@ -68,6 +70,7 @@ func (t *probeTracker) observe(ref endpointRef, errMsg string) *alert.Alert {
 
 	s.failures++
 	s.lastErr = errMsg
+	s.refused = false
 
 	if s.failures < t.threshold {
 		return nil
@@ -77,6 +80,21 @@ func (t *probeTracker) observe(ref endpointRef, errMsg string) *alert.Alert {
 	a := t.alertOf(s)
 
 	return &a
+}
+
+// markRefused records that ref's probe was refused and reports whether it
+// was not already; its count and firing state stay as they are.
+func (t *probeTracker) markRefused(ref endpointRef) bool {
+	s, ok := t.states[ref.key()]
+	if !ok {
+		s = &probeState{endpointRef: ref}
+		t.states[ref.key()] = s
+	}
+
+	first := !s.refused
+	s.refused = true
+
+	return first
 }
 
 func (t *probeTracker) isFiring(ref endpointRef) bool {
