@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -879,6 +880,98 @@ func TestAlertOutbox_UndecryptableSecretOnlyFailsItsReceiver(t *testing.T) {
 	if status != "dead" || hook.count("/bad") != 0 || !strings.Contains(lastError, "decrypt") || strings.Contains(lastError, "whsec_") {
 		t.Errorf("bad receiver notification = %s (%q), %d deliveries; want dead, saying the secret cannot be decrypted",
 			status, lastError, hook.count("/bad"))
+	}
+}
+
+type claimedRow struct {
+	ID         int64  `json:"id"`
+	AlertID    int64  `json:"alert_id"`
+	Event      string `json:"event"`
+	ReceiverID int    `json:"receiver_id"`
+}
+
+// claimFor claims due notifications through PostgREST and returns those of
+// receivers as "receiver:event:alert" strings.
+func claimFor(t *testing.T, svc interface {
+	CallDatabaseFunction(string, map[string]interface{}, interface{}) error
+}, receivers map[int]string, alerts map[int64]string) []string {
+	t.Helper()
+
+	var rows []claimedRow
+	if err := svc.CallDatabaseFunction("claim_alert_notifications", map[string]interface{}{
+		"p_limit": 1000, "p_lease_seconds": 300,
+	}, &rows); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+
+	var got []string
+
+	for _, r := range rows {
+		if name, ok := receivers[r.ReceiverID]; ok {
+			got = append(got, name+":"+r.Event+":"+alerts[r.AlertID])
+		}
+	}
+
+	sort.Strings(got)
+
+	return got
+}
+
+// A receiver gets the events of one fingerprint in order: a newer event waits
+// while an older one is pending, in backoff or leased, and goes once the older
+// one is delivered or dead. Other fingerprints and receivers go on meanwhile.
+func TestAlertOutbox_DeliversAFingerprintsEventsInOrder(t *testing.T) {
+	name := newAlertName("order")
+	db := GetTestDB(t)
+	svc := NewTestStorage(t)
+
+	ra := createReceiver(t, "http://192.0.2.1/a", map[string]string{"alertname": name}, name)
+	rb := createReceiver(t, "http://192.0.2.1/b", map[string]string{"alertname": name}, name)
+	receivers := map[int]string{ra: "a", rb: "b"}
+
+	fp, other := newFingerprint(t), newFingerprint(t)
+	labels := map[string]string{"alertname": name}
+
+	ingestAsService(t, alertJSON(fp, labels))
+	first := latestAlert(t, fp).ID
+	ingestAsService(t, resolveJSON(fp, labels))
+	ingestAsService(t, alertJSON(fp, labels))
+	second := latestAlert(t, fp).ID
+	ingestAsService(t, alertJSON(other, map[string]string{"alertname": name, "x": "y"}))
+	alerts := map[int64]string{first: "first", second: "second", latestAlert(t, other).ID: "other"}
+
+	// a's first firing failed once and waits for its retry.
+	if _, err := db.Exec(`UPDATE api.alert_notifications SET attempts = 1, next_attempt_at = now() + interval '1 hour'
+		WHERE receiver_id = $1 AND alert_id = $2 AND event = 'firing'`, ra, first); err != nil {
+		t.Fatalf("back off: %v", err)
+	}
+
+	want := []string{"a:firing:other", "b:firing:first", "b:firing:other"}
+	if got := claimFor(t, svc, receivers, alerts); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("first claim = %v, want %v", got, want)
+	}
+
+	// a's firing gives up and b's is delivered: both resolves are next.
+	if _, err := db.Exec(`UPDATE api.alert_notifications SET status = CASE WHEN receiver_id = $1 THEN 'dead' ELSE 'delivered' END
+		WHERE alert_id IN ($2, $3) AND event = 'firing'`, ra, first, latestAlert(t, other).ID); err != nil {
+		t.Fatalf("finish firing: %v", err)
+	}
+
+	want = []string{"a:resolved:first", "b:resolved:first"}
+	if got := claimFor(t, svc, receivers, alerts); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("second claim = %v, want %v", got, want)
+	}
+
+	// a's resolve lease runs out unrecorded: it is claimed again, still ahead
+	// of the next firing; b's resolve is still leased, so b gets nothing.
+	if _, err := db.Exec(`UPDATE api.alert_notifications SET next_attempt_at = now() - interval '1 second'
+		WHERE receiver_id = $1 AND event = 'resolved'`, ra); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+
+	want = []string{"a:resolved:first"}
+	if got := claimFor(t, svc, receivers, alerts); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("third claim = %v, want %v", got, want)
 	}
 }
 

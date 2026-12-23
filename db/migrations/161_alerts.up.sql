@@ -396,6 +396,8 @@ CREATE TABLE api.alert_notifications (
     -- NULL once the receiver is hard-deleted; such rows are dead.
     receiver_id INTEGER REFERENCES api.alert_receivers (id) ON DELETE SET NULL,
     event TEXT NOT NULL CHECK (event IN ('firing', 'stale', 'resolved')),
+    -- The alert's; a receiver gets the events of one fingerprint in order.
+    fingerprint TEXT NOT NULL,
     payload JSONB NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -412,6 +414,7 @@ CREATE INDEX alert_notifications_due_idx ON api.alert_notifications (next_attemp
 CREATE INDEX alert_notifications_finished_idx ON api.alert_notifications (created_at) WHERE status <> 'pending';
 CREATE INDEX alert_notifications_alert_id_idx ON api.alert_notifications (alert_id);
 CREATE INDEX alert_notifications_receiver_id_idx ON api.alert_notifications (receiver_id);
+CREATE INDEX alert_notifications_pending_order_idx ON api.alert_notifications (receiver_id, fingerprint, id) WHERE status = 'pending';
 
 ALTER TABLE api.alert_notifications ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON api.alert_notifications FROM api_user, anonymous;
@@ -428,8 +431,8 @@ LANGUAGE sql
 SET search_path = pg_catalog
 AS $$
     WITH ins AS (
-        INSERT INTO api.alert_notifications (alert_id, receiver_id, event, payload)
-        SELECT p_alert.id, r.id, p_event, jsonb_build_object(
+        INSERT INTO api.alert_notifications (alert_id, receiver_id, event, fingerprint, payload)
+        SELECT p_alert.id, r.id, p_event, p_alert.fingerprint, jsonb_build_object(
             'fingerprint', p_alert.fingerprint,
             'state', p_alert.state,
             'labels', p_alert.labels,
@@ -615,7 +618,10 @@ END;
 $$;
 
 -- Takes up to p_limit due notifications and leases them for p_lease_seconds:
--- a claimed row is due again only if its result is never recorded. Rows whose
+-- a claimed row is due again only if its result is never recorded. Only the
+-- oldest pending row of a (receiver, fingerprint) is taken, so a receiver
+-- never gets an event before an earlier one of the same alert, even one in
+-- backoff or leased; the next goes once it is delivered or dead. Rows whose
 -- receiver is deleted or disabled, and rows already claimed p_max_attempts
 -- times, are made dead instead of being returned; the latter bounds the
 -- attempts even when recording a result keeps failing.
@@ -673,6 +679,13 @@ BEGIN
         SELECT n.id
         FROM api.alert_notifications n
         WHERE n.status = 'pending' AND n.next_attempt_at <= now()
+          AND NOT EXISTS (
+              SELECT 1 FROM api.alert_notifications o
+              WHERE o.status = 'pending'
+                AND o.receiver_id = n.receiver_id
+                AND o.fingerprint = n.fingerprint
+                AND o.id < n.id
+          )
         ORDER BY n.next_attempt_at, n.id
         LIMIT p_limit
         FOR UPDATE SKIP LOCKED
