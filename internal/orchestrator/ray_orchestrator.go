@@ -912,20 +912,20 @@ func (o *RayOrchestrator) buildEndpointResourceStatus(
 		o.storage,
 		nil,
 		dashboardClient,
-		runningActorIDs(appStatus),
+		serveActorStates(appStatus),
 	)
 	resourceBuilder := resourceview.NewResourceViewBuilder(resourceClient)
 
 	return resourceBuilder.BuildEndpointResources(context.Background(), o.cluster, endpoint)
 }
 
-func runningActorIDs(appStatus dashboard.RayServeApplicationStatus) map[string]struct{} {
-	result := make(map[string]struct{})
+func serveActorStates(appStatus dashboard.RayServeApplicationStatus) map[string]string {
+	result := make(map[string]string)
 
 	for _, deployment := range appStatus.Deployments {
 		for _, replica := range deployment.Replicas {
-			if replica.State == dashboard.ApplicationStatusRunning && replica.ActorID != "" {
-				result[replica.ActorID] = struct{}{}
+			if replica.ActorID != "" {
+				result[replica.ActorID] = replica.State
 			}
 		}
 	}
@@ -1084,21 +1084,6 @@ func EndpointToApplication(endpoint *v1.Endpoint, deployedCluster *v1.Cluster,
 
 	maps.Copy(app.Args, endpoint.Spec.Variables)
 
-	if engineArgs, ok := app.Args["engine_args"].(map[string]interface{}); ok {
-		engineArgs = maps.Clone(engineArgs)
-		if endpoint.Spec.Engine.Engine == v1.EngineNameVLLM {
-			if err := normalizeVLLMEngineArgs(engineArgs); err != nil {
-				return dashboard.RayServeApplication{}, err
-			}
-		}
-
-		app.Args["engine_args"] = engineArgs
-	}
-
-	setDefaultSGLangEnableMetricsForApplication(endpoint, &app)
-
-	setDefaultTensorParallelSize(endpoint, &app, endpoint.Spec.Resources.GetGPUCount())
-
 	setEngineSpecialEnv(endpoint, deployedCluster, applicationEnv)
 
 	app.RuntimeEnv = map[string]interface{}{
@@ -1125,6 +1110,17 @@ func EndpointToApplication(endpoint *v1.Endpoint, deployedCluster *v1.Cluster,
 		return dashboard.RayServeApplication{}, err
 	}
 
+	var version *v1.EngineVersion
+	if isNewCluster {
+		version = findEngineVersion(engine, endpoint.Spec.Engine.Version)
+	}
+
+	if err := setApplicationEngineArgs(&app, endpoint.Spec.Engine.Engine, version); err != nil {
+		return dashboard.RayServeApplication{}, err
+	}
+
+	setDefaultTensorParallelSize(endpoint, &app, endpoint.Spec.Resources.GetGPUCount())
+
 	if isNewCluster {
 		// Inject engine identity for metrics labeling (used by NeutreeRayStatLogger / _SanitizedRayStatLogger).
 		if endpoint.Spec.Engine != nil {
@@ -1149,18 +1145,29 @@ func EndpointToApplication(endpoint *v1.Endpoint, deployedCluster *v1.Cluster,
 	return app, nil
 }
 
-func setDefaultSGLangEnableMetricsForApplication(endpoint *v1.Endpoint, app *dashboard.RayServeApplication) {
-	if endpoint.Spec.Engine == nil || endpoint.Spec.Engine.Engine != v1.EngineNameSGLang {
-		return
+func setApplicationEngineArgs(app *dashboard.RayServeApplication, engineName string, version *v1.EngineVersion) error {
+	original, _ := app.Args["engine_args"].(map[string]interface{})
+	args := maps.Clone(original)
+
+	if args == nil {
+		args = make(map[string]interface{})
 	}
 
-	engineArgs, ok := app.Args["engine_args"].(map[string]interface{})
-	if !ok {
-		engineArgs = make(map[string]interface{})
+	if engineName == v1.EngineNameVLLM {
+		if err := normalizeVLLMEngineArgs(args); err != nil {
+			return err
+		}
 	}
 
-	setDefaultSGLangEnableMetrics(endpoint.Spec.Engine.Engine, engineArgs)
-	app.Args["engine_args"] = engineArgs
+	if err := setEngineObservabilityArgs(args, engineName, v1.SSHClusterType, version); err != nil {
+		return err
+	}
+
+	if len(args) > 0 || original != nil {
+		app.Args["engine_args"] = args
+	}
+
+	return nil
 }
 
 // setDefaultTensorParallelSize auto-sets the tensor-parallel field in
@@ -1222,16 +1229,7 @@ func buildEngineContainerConfigs(endpoint *v1.Endpoint,
 		return nil, nil, errors.New("engine is required for SSH cluster")
 	}
 
-	// Find the matching engine version
-	var targetVersion *v1.EngineVersion
-
-	for _, ev := range engine.Spec.Versions {
-		if ev.Version == endpoint.Spec.Engine.Version {
-			targetVersion = ev
-			break
-		}
-	}
-
+	targetVersion := findEngineVersion(engine, endpoint.Spec.Engine.Version)
 	if targetVersion == nil {
 		return nil, nil, errors.Errorf("engine version %s not found in engine %s", endpoint.Spec.Engine.Version, engine.Metadata.Name)
 	}
