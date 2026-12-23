@@ -41,12 +41,16 @@ type nativeResult struct {
 }
 
 func (m nativeResult) decodeResponse() (Response, bool) {
-	u, _, err := decodeUsage(OpenAIChat, m.Usage, nil)
+	u, err := decodeUsage(OpenAIChat, m.Usage, nil)
 	if err != nil {
 		return Response{}, false
 	}
 
 	return Response{ID: m.ID, Model: m.Model, Usage: u}, true
+}
+
+func hasUsageOutput(u *Usage) bool {
+	return u != nil && (u.Completion != nil || (u.Prompt == nil && u.Total > 0))
 }
 
 func (RawJSONObserver) ObserveResponse(b []byte) (Response, error) {
@@ -133,12 +137,11 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 		}
 
 		var u *Usage
-		var hasOutput bool
 
 		if !isNull(chunk.Usage) {
 			var err error
 
-			u, hasOutput, err = decodeUsage(OpenAIChat, chunk.Usage, nil)
+			u, err = decodeUsage(OpenAIChat, chunk.Usage, nil)
 			if err != nil {
 				if s.strictJSON {
 					return false, err
@@ -163,7 +166,7 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 			}
 		}
 
-		ev.UsageFinal = hasOutput && finished
+		ev.UsageFinal = hasUsageOutput(u) && finished
 
 		if chunk.Type == streamError || chunk.Type == responseFailed || !isNull(chunk.Error) {
 			ev.Kind = streamError
