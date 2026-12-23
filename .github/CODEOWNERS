@@ -216,6 +216,7 @@
 /internal/routes/logs/ai_trace*.go @Levi080513
 /internal/routes/logs/trace_store*.go @Levi080513
 /internal/routes/observations/ @Levi080513
+/internal/routes/grafana/ @Levi080513
 /internal/routes/proxies/log_sink_*.go @Levi080513
 /pkg/client/ai_trace*.go @Levi080513
 /observability/ @Levi080513
