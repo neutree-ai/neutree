@@ -20,11 +20,15 @@ type RequestContext struct {
 	ID      string
 	Wire    protocol.ID
 
-	// Stage 2 — Request (populated after JSON/multipart inspection, before OnRequest):
+	// Stage 2 — Inspected request (when inspection applies, before OnRequest):
+	// Model is set for managed JSON and multipart requests; Envelope is set only
+	// for managed JSON (Envelope.Fields is nil for multipart and passthrough).
 	Model    string
 	Envelope protocol.Envelope
 
-	// Stage 3 — Upstream / Complete (populated during attempt/response, finalized before OnComplete):
+	// Stage 3 — Final outcome (finalized before OnComplete):
+	// Upstream metadata and Usage remain empty if the request is rejected before
+	// receiving an upstream response.
 	Consumer, Upstream, UpstreamModel      string
 	ResponseModel, MessageID, FinishReason string
 	Usage                                  *protocol.Usage
@@ -57,8 +61,8 @@ type AttemptTarget struct{ URL string }
 //	Request (once per client request)
 //	├── Plugin(rc)                 instantiate hooks (Stage 1 fields ready)
 //	├── OnIngress(rc)              before body read (auth, admission, rate limit)
-//	├── [inspect body]             extract Model / Envelope (Stage 2 fields ready)
-//	├── OnRequest(rc)              after body inspection (model ACL, quota, rewrite)
+//	├── [inspect body]             managed JSON -> Model+Envelope; multipart -> Model; passthrough -> skipped
+//	├── OnRequest(rc)              runs after inspection (when applicable); Stage 2 fields may be empty
 //	├── Attempt #1..N (repeatable while uncommitted and CanRetry is true)
 //	│   ├── OnAttemptStart(a)      before upstream round-trip (select target/wire/retry)
 //	│   ├── [upstream round-trip]
@@ -68,7 +72,7 @@ type AttemptTarget struct{ URL string }
 //	│   ├── [write body to client]
 //	│   └── OnAttemptDone(a)       LIFO unwind for hooks whose OnAttemptStart succeeded
 //	├── rc.Defer(...)              LIFO request-scoped resource cleanup (runs before OnComplete)
-//	└── OnComplete(rc)             unconditional FIFO outcome observer (Stage 3 fields ready)
+//	└── OnComplete(rc)             unconditional FIFO outcome observer (upstream metadata empty on early reject)
 type Plugin func(*RequestContext) any
 
 // IngressHook runs before reading the request body (Stage 1 fields ready).
@@ -76,7 +80,8 @@ type IngressHook interface {
 	OnIngress(*RequestContext) error
 }
 
-// RequestHook runs after Model and Envelope are extracted (Stage 2 fields ready).
+// RequestHook runs after request inspection when applicable. For passthrough
+// requests Model is empty; for multipart and passthrough Envelope.Fields is nil.
 type RequestHook interface {
 	OnRequest(*RequestContext) error
 }
