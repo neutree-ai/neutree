@@ -54,14 +54,17 @@ func ParseOptions(args []string) (Options, error) {
 	}
 
 	set := map[string]bool{}
+
 	f.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
 
 	if !set["connect-timeout-seconds"] {
 		connect = 10
 	}
+
 	if !set["sock-read-timeout-seconds"] {
 		read = 120
 	}
+
 	if !set["sse-keepalive-seconds"] {
 		keepAlive = 15
 	}
