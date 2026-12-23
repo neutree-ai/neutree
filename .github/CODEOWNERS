@@ -105,6 +105,19 @@
 /docs/online-inference.md @Levi080513 @Yuyz0112
 /db/dbtest/endpoint_*_test.go @Levi080513 @Yuyz0112
 
+# job: Jobs: one-off container runs on clusters, their logs and artifacts
+/api/v1/job_types*.go @Yuyz0112 @Levi080513
+/cmd/neutree-cli/app/cmd/artifacts/ @Yuyz0112 @Levi080513
+/cmd/neutree-cli/app/cmd/logs/ @Yuyz0112 @Levi080513
+/controllers/job_controller*.go @Yuyz0112 @Levi080513
+/internal/jobrunner/ @Yuyz0112 @Levi080513
+/internal/routes/jobs/ @Yuyz0112 @Levi080513
+/internal/routes/logs/job_logs*.go @Yuyz0112 @Levi080513
+/internal/routes/proxies/job_*.go @Yuyz0112 @Levi080513
+/pkg/client/job*.go @Yuyz0112 @Levi080513
+/docs/job-artifacts.md @Yuyz0112 @Levi080513
+/db/dbtest/job_*test.go @Yuyz0112 @Levi080513
+
 # model: Models and artifacts: model registry, catalog, recipe, alias, inbox, downloader
 /api/v1/model_*.go @Yuyz0112
 /api/v1/recipe_*.go @Yuyz0112

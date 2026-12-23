@@ -36,6 +36,8 @@ const (
 	EXTERNAL_IDENTITY_TABLE   = "external_identities"
 	IDENTITY_SOURCE_TABLE     = "identity_sources"
 	LOG_SINK_TABLE            = "log_sinks"
+	JOB_TABLE                 = "jobs"
+	JOB_ARTIFACT_TABLE        = "job_artifacts"
 	ORG_UNIT_TABLE            = "org_units"
 	ORG_UNIT_MEMBER_TABLE     = "org_unit_members"
 	TEAM_TABLE                = "teams"
@@ -56,6 +58,19 @@ type ImageRegistryStorage interface {
 	GetImageRegistry(id string) (*v1.ImageRegistry, error)
 	// ListImageRegistry retrieves a list of image registries with optional filters.
 	ListImageRegistry(option ListOption) ([]v1.ImageRegistry, error)
+}
+
+type JobStorage interface {
+	// CreateJob creates a new job in the database.
+	CreateJob(data *v1.Job) error
+	// DeleteJob deletes a job by its ID.
+	DeleteJob(id string) error
+	// UpdateJob updates an existing job in the database.
+	UpdateJob(id string, data *v1.Job) error
+	// GetJob retrieves a job by its ID.
+	GetJob(id string) (*v1.Job, error)
+	// ListJob retrieves a list of jobs with optional filters.
+	ListJob(option ListOption) ([]v1.Job, error)
 }
 
 type LogSinkStorage interface {
@@ -424,6 +439,7 @@ type Storage interface {
 	IdentitySourceStorage
 	SessionStorage
 	LogSinkStorage
+	JobStorage
 	OrgUnitStorage
 	TeamStorage
 

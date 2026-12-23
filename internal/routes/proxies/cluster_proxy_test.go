@@ -34,6 +34,8 @@ func TestValidateClusterDeletion(t *testing.T) {
 		workspace     string
 		clusterName   string
 		endpointCount int
+		jobs          []v1.Job
+		jobsError     error
 		queryError    error
 		expectError   bool
 		expectedCode  string
@@ -65,6 +67,42 @@ func TestValidateClusterDeletion(t *testing.T) {
 			queryError:    errors.New("database error"),
 			expectError:   true,
 		},
+		{
+			name:        "unfinished jobs block deletion",
+			workspace:   "default",
+			clusterName: "my-cluster",
+			jobs: []v1.Job{
+				{Status: &v1.JobStatus{Phase: v1.JobPhaseRUNNING}},
+				{Status: &v1.JobStatus{Phase: v1.JobPhasePENDING}},
+				{}, // no status yet: not started, still unfinished
+				{Status: &v1.JobStatus{Phase: v1.JobPhaseSUCCEEDED}},
+			},
+			expectError:  true,
+			expectedCode: "10133",
+			expectedHint: "3 unfinished job(s)",
+		},
+		{
+			name:        "finished and deleted jobs do not block deletion",
+			workspace:   "default",
+			clusterName: "my-cluster",
+			jobs: []v1.Job{
+				{Status: &v1.JobStatus{Phase: v1.JobPhaseSUCCEEDED}},
+				{Status: &v1.JobStatus{Phase: v1.JobPhaseFAILED}},
+				{Status: &v1.JobStatus{Phase: v1.JobPhaseCANCELLED}},
+				{
+					Metadata: &v1.Metadata{DeletionTimestamp: "2026-11-28T00:00:00Z"},
+					Status:   &v1.JobStatus{Phase: v1.JobPhaseRUNNING},
+				},
+			},
+			expectError: false,
+		},
+		{
+			name:        "job query error",
+			workspace:   "default",
+			clusterName: "my-cluster",
+			jobsError:   errors.New("database error"),
+			expectError: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -79,13 +117,19 @@ func TestValidateClusterDeletion(t *testing.T) {
 				},
 			).Return(tt.endpointCount, tt.queryError)
 
+			if tt.queryError == nil && tt.endpointCount == 0 {
+				mockStorage.On("ListJob", storage.ListOption{
+					Filters: clusterEndpointReferenceFilters(tt.workspace, tt.clusterName),
+				}).Return(tt.jobs, tt.jobsError)
+			}
+
 			validator := validateClusterDeletion(mockStorage)
 			err := validator(tt.workspace, tt.clusterName)
 
 			if tt.expectError {
 				assert.Error(t, err)
 
-				if tt.queryError == nil {
+				if tt.queryError == nil && tt.jobsError == nil {
 					deletionErr, ok := err.(*middleware.DeletionError)
 					assert.True(t, ok, "error should be DeletionError")
 					if ok {
@@ -190,6 +234,10 @@ func TestValidateClusterSoftDelete(t *testing.T) {
 					storage.ENDPOINT_TABLE,
 					clusterEndpointReferenceFilters("default", "cluster"),
 				).Return(tt.endpointCount, tt.countError).Once()
+
+				if tt.countError == nil && tt.endpointCount == 0 {
+					mockStorage.On("ListJob", mock.Anything).Return([]v1.Job{}, nil).Once()
+				}
 			}
 
 			proxyCalled := false
@@ -242,6 +290,7 @@ func TestValidateClusterSoftDelete(t *testing.T) {
 			storage.ENDPOINT_TABLE,
 			clusterEndpointReferenceFilters("default", "cluster"),
 		).Return(0, nil).Once()
+		mockStorage.On("ListJob", mock.Anything).Return([]v1.Job{}, nil).Once()
 
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if serveBackfillLookup(w, r, map[string]interface{}{
@@ -1299,6 +1348,7 @@ func testValidateClusterAcceleratorVirtualizationBody(t *testing.T) {
 				mockStorage.On("Count", storage.ENDPOINT_TABLE, mock.Anything).Return(0, nil).Once()
 				lookupURL = softDeleteTargetLookup(t)
 				path = "/clusters?id=eq.1"
+				mockStorage.On("ListJob", mock.Anything).Return([]v1.Job{}, nil).Once()
 			}
 
 			proxyCalled := false
@@ -2192,6 +2242,7 @@ func testValidateClusterAcceleratorVirtualizationMiddleware(t *testing.T) {
 	t.Run("allows soft delete without validating guarded configuration", func(t *testing.T) {
 		mockStorage := storageMocks.NewMockStorage(t)
 		mockStorage.On("Count", storage.ENDPOINT_TABLE, mock.Anything).Return(0, nil).Once()
+		mockStorage.On("ListJob", mock.Anything).Return([]v1.Job{}, nil).Once()
 		lookupURL := softDeleteTargetLookup(t)
 		proxyCalled := false
 		router := gin.New()
@@ -2632,6 +2683,7 @@ func testValidateClusterConfigurationUpdateMiddleware(t *testing.T) {
 	t.Run("skips malformed configuration validation for a soft delete patch", func(t *testing.T) {
 		mockStorage := storageMocks.NewMockStorage(t)
 		mockStorage.On("Count", storage.ENDPOINT_TABLE, mock.Anything).Return(0, nil).Once()
+		mockStorage.On("ListJob", mock.Anything).Return([]v1.Job{}, nil).Once()
 		lookupURL := softDeleteTargetLookup(t)
 		proxyCalled := false
 		router := gin.New()

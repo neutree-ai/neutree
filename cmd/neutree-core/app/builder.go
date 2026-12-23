@@ -53,6 +53,7 @@ func NewBuilder() *Builder {
 		"external-endpoint":   NewExternalEndpointControllerFactory(),
 		"identity-source":     NewIdentitySourceControllerFactory(),
 		"log-sink":            NewLogSinkControllerFactory(),
+		"job":                 NewJobControllerFactory(),
 	}
 
 	for name, factory := range defaultControllers {
