@@ -306,7 +306,9 @@ func (s *streamCallout) release(rc *proxy.RequestContext, index int, b *streamBl
 
 		replacement := text
 
-		err := s.decide(&rc.IngressContext, Request{Model: rc.Model, StreamPayload: &StreamPayload{Window: window}}, rc.Envelope.Stream, func(m map[string]json.RawMessage) error {
+		req := Request{Model: rc.Model, StreamPayload: &StreamPayload{Window: window}}
+
+		err := s.decide(&rc.IngressContext, req, rc.Envelope.Stream, func(m map[string]json.RawMessage) error {
 			if raw := m[blockText]; raw != nil {
 				var value *string
 				if b.kind != blockText && b.kind != blockRefusal || json.Unmarshal(raw, &value) != nil || value == nil || n == 0 && *value != "" {
