@@ -220,7 +220,7 @@ func TestMonitoringSubchartURLs(t *testing.T) {
 			grafanaURL: "http://neutree-dash:8090",
 		},
 		{
-			name: "ingress and root URL templates",
+			name: "ingress and separate public Grafana URL",
 			vminsert: map[string]interface{}{
 				"ingress": map[string]interface{}{
 					"enabled": true,
@@ -235,7 +235,7 @@ func TestMonitoringSubchartURLs(t *testing.T) {
 				},
 			},
 			writeURL:   "http://victoria-metrics-cluster.example.org/insert/0/prometheus/",
-			grafanaURL: "https://grafana.example.org",
+			grafanaURL: "http://neutree-grafana:80",
 		},
 	}
 	for _, tc := range cases {

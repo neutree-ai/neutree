@@ -8,6 +8,29 @@ import (
 
 const permissionError = "permission_error"
 
+func httpErrorType(status int, fallback string) string {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return "invalid_request_error"
+	case http.StatusUnauthorized:
+		return "authentication_error"
+	case http.StatusForbidden:
+		return permissionError
+	case http.StatusNotFound:
+		return "not_found_error"
+	case http.StatusRequestEntityTooLarge:
+		return "request_too_large"
+	case http.StatusTooManyRequests:
+		return "rate_limit_error"
+	default:
+		if status >= http.StatusInternalServerError {
+			return "api_error"
+		}
+
+		return fallback
+	}
+}
+
 // UpstreamErrorEnvelope preserves the upstream diagnostic with the client's error envelope.
 // Kong may supply just a message on authentication or quota rejection.
 func UpstreamErrorEnvelope(client ID, status int, raw []byte, sameWire bool) []byte {
@@ -46,20 +69,7 @@ func UpstreamErrorEnvelope(client ID, status int, raw []byte, sameWire bool) []b
 
 	kind := upstream.Error.Type
 	if kind == "" || client == AnthropicMessages {
-		switch status {
-		case http.StatusBadRequest, http.StatusUnprocessableEntity:
-			kind = "invalid_request_error"
-		case http.StatusUnauthorized:
-			kind = "authentication_error"
-		case http.StatusForbidden:
-			kind = permissionError
-		case http.StatusNotFound:
-			kind = "not_found_error"
-		case http.StatusTooManyRequests:
-			kind = "rate_limit_error"
-		default:
-			kind = "api_error"
-		}
+		kind = httpErrorType(status, "api_error")
 	}
 
 	detail := map[string]string{"message": message, "type": kind}

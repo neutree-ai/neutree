@@ -20,6 +20,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	clusterversion "github.com/neutree-ai/neutree/internal/cluster/version"
 )
 
 // ModelCache describes one model cache entry for cluster spec.config.model_caches.
@@ -1501,8 +1502,8 @@ func applyEndpoint(name, cluster string, opts ...EndpointOption) (yamlPath strin
 // Schema data types. enforce_eager covers the true-bool path (flag emitted with
 // no value); enable_prefix_caching covers the false-bool path (flag dropped
 // entirely, since vLLM argparse rejects `--flag false` for store_true flags).
-func allSchemaTypesEngineArgs() []EngineArg {
-	return []EngineArg{
+func allSchemaTypesEngineArgs(clusterType string) []EngineArg {
+	args := []EngineArg{
 		{Key: "dtype", Value: "half"},
 		{Key: "max_model_len", Value: "4096"},
 		{Key: "gpu_memory_utilization", Value: "0.85"},
@@ -1512,6 +1513,15 @@ func allSchemaTypesEngineArgs() []EngineArg {
 		{Key: "served_model_name", Value: fmt.Sprintf(`["%s","neu-vllm-list-alias"]`, profileModelName())},
 		{Key: "override_generation_config", Value: `'{"temperature": 0.8}'`},
 	}
+
+	if clusterType == v1.KubernetesClusterType || usesIsolatedEngine() {
+		args = append(args,
+			EngineArg{Key: "enable_force_include_usage", Value: "false"},
+			EngineArg{Key: "kv_cache_metrics_sample", Value: "0.02"},
+		)
+	}
+
+	return args
 }
 
 // allSchemaTypesEngineArgsSGLang returns an engine_args slice for the SGLang
@@ -1700,6 +1710,106 @@ func inferChatWithModel(serviceURL, model, prompt string) (int, string, error) {
 		},
 		"max_tokens": 16,
 	})
+}
+
+func usesIsolatedEngine() bool {
+	GinkgoHelper()
+
+	isolated, err := clusterversion.SupportsEngineIsolation(profileClusterVersion())
+	Expect(err).NotTo(HaveOccurred())
+
+	return isolated
+}
+
+func assertChatUsage(endpoint v1.Endpoint, clusterType, response string) {
+	GinkgoHelper()
+
+	checkUsage := func(payload string, streaming bool) {
+		GinkgoHelper()
+
+		var result struct {
+			Choices []json.RawMessage `json:"choices"`
+			Usage   struct {
+				Prompt     int `json:"prompt_tokens"`
+				Completion int `json:"completion_tokens"`
+				Total      int `json:"total_tokens"`
+				Details    struct {
+					Cached *int `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
+			} `json:"usage"`
+		}
+
+		Expect(json.Unmarshal([]byte(payload), &result)).To(Succeed())
+
+		if streaming {
+			Expect(result.Choices).To(Equal([]json.RawMessage{}), "expected a final usage-only chunk")
+		}
+
+		Expect(result.Usage.Prompt).To(BeNumerically(">", 0))
+		Expect(result.Usage.Completion).To(BeNumerically(">", 0))
+		Expect(result.Usage.Total).To(Equal(result.Usage.Prompt + result.Usage.Completion))
+
+		if cached := result.Usage.Details.Cached; cached != nil {
+			Expect(*cached).To(BeNumerically(">=", 0))
+			Expect(*cached).To(BeNumerically("<=", result.Usage.Prompt))
+		}
+	}
+
+	checkUsage(response, false)
+
+	if clusterType == v1.SSHClusterType && !usesIsolatedEngine() {
+		By("Leaving legacy Ray streaming defaults unchanged")
+		return
+	}
+
+	usageKey := "enable_force_include_usage"
+
+	if endpoint.Spec.Engine.Engine == v1.EngineNameSGLang {
+		if endpoint.Spec.Engine.Version != maintainedSGLangVersion {
+			By("Leaving imported SGLang streaming defaults to the engine package")
+			return
+		}
+
+		usageKey = "stream_response_default_include_usage"
+	}
+
+	args, _ := endpoint.Spec.Variables["engine_args"].(map[string]interface{})
+	for _, key := range []string{usageKey, strings.ReplaceAll(usageKey, "_", "-")} {
+		if args[key] == false || args[key] == "false" {
+			By("Streaming usage is explicitly disabled in the profile")
+			return
+		}
+	}
+
+	By("Checking the final usage chunk without requesting stream_options")
+
+	code, body, err := doInferenceRequest(endpoint.Status.ServiceURL, "/v1/chat/completions", map[string]any{
+		"model":      profileModelName(),
+		"messages":   []map[string]string{{"role": "user", "content": "Hello"}},
+		"max_tokens": 16,
+		"stream":     true,
+	})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(code).To(Equal(http.StatusOK))
+
+	var lastChunk string
+
+	for _, line := range strings.Split(body, "\n") {
+		data, ok := strings.CutPrefix(line, "data:")
+		if !ok {
+			continue
+		}
+
+		data = strings.TrimSpace(data)
+		if data == "[DONE]" {
+			checkUsage(lastChunk, true)
+			return
+		}
+
+		lastChunk = data
+	}
+
+	Fail("chat completion stream ended without [DONE]")
 }
 
 //nolint:unparam // input is a fixture-style literal across callers by design;

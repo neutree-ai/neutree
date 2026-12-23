@@ -42,9 +42,7 @@ ha:
 
 system:
   grafana:
-    # User-facing Grafana URL returned by the Neutree API. When Grafana is
-    # exposed outside this chart, keep this aligned with
-    # grafana.grafana.ini.server.root_url.
+    # API-reachable base URL without /api/v1/grafana. Empty uses the bundled Service.
     url: ""
   # External AI inference trace store (VictoriaLogs) base URL.
   # Only used when victorialogs.enabled is false. Leave empty to disable the
@@ -81,8 +79,8 @@ metrics:
 nodePort:
   # External host (DNS name, VIP, or load balancer) used to build externally
   # reachable URLs when any exposed Service uses type: NodePort. Required when
-  # kong.proxyService.type / victoria-metrics-cluster.vminsert.service.type /
-  # grafana.service.type is set to NodePort.
+  # kong.proxyService.type / victoria-metrics-cluster.vminsert.service.type
+  # is set to NodePort. Grafana is accessed through the API proxy.
   # Must be routable outside the cluster; never derive it from a Pod hostIP.
   externalHost: ""
 
@@ -642,13 +640,10 @@ grafana:
       disable_sanitize_html: true
     grafana_net:
       url: ""
-    # server:
-    #   # Grafana uses root_url for redirects and absolute links. Set this when
-    #   # Grafana is exposed externally, including through Contour HTTPProxy or
-    #   # grafana.ingress. Use the same public URL as system.grafana.url.
-    #   root_url: https://grafana.neutree.example.com
-    #   # Required by Grafana when serving from a non-root path.
-    #   serve_from_sub_path: true
+    server:
+      # Direct and proxied requests share the same path on their respective origins.
+      root_url: /api/v1/grafana/
+      serve_from_sub_path: true
   dashboardProviders:
     dashboardproviders.yaml:
       - name: neutree
@@ -716,14 +711,9 @@ grafana:
           name: '{{ include "neutree.grafana.dashboardConfigMapName" "vllm_grafana_dashboard.json" }}'
   service:
     enabled: true
-    type: LoadBalancer
+    type: ClusterIP
 
-  # Native Grafana subchart Ingress for the Grafana UI. When enabled,
-  # grafana.grafana.ini.server.root_url must be set to the same public URL so
-  # Grafana redirects and absolute links use the external address. When
-  # system.grafana.url is empty, neutree-api uses that root_url for the
-  # system-info API. For a non-root path, also set
-  # grafana.grafana.ini.server.serve_from_sub_path=true.
+  # Optional direct access. Preserve /api/v1/grafana/ when forwarding to Grafana.
   ingress:
     enabled: false
     ingressClassName: ""    # e.g. "contour", "nginx"; empty -> cluster default IngressClass

@@ -109,3 +109,51 @@ func TestRequestOptionsOnTargetWire(t *testing.T) {
 		})
 	}
 }
+
+func TestReasoningBudgetLadder(t *testing.T) {
+	for _, tc := range []struct {
+		budget int
+		effort string
+	}{
+		{1024, "minimal"},
+		{2048, "low"},
+		{8192, "medium"},
+		{16384, "high"},
+		{32000, "xhigh"},
+		{32001, "max"},
+	} {
+		if got := effortForReasoningBudget(tc.budget); got != tc.effort {
+			t.Errorf("budget %d: got %q, want %q", tc.budget, got, tc.effort)
+		}
+	}
+
+	if got := reasoningBudgetForEffort("max"); got != 32000 {
+		t.Errorf("max budget: got %d, want 32000", got)
+	}
+}
+
+func TestAnthropicManualReasoningUsesDefaultMaxTokens(t *testing.T) {
+	body, err := wireCodec(AnthropicMessages).EncodeRequest(Request{
+		Reasoning: Reasoning{Effort: "high"},
+	}, EncodeOpts{Defaults: map[string]json.RawMessage{
+		blockThink: json.RawMessage(`{"type":"enabled"}`),
+		maxTokens:  json.RawMessage(`1025`),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got struct {
+		MaxTokens int `json:"max_tokens"`
+		Thinking  struct {
+			Budget int `json:"budget_tokens"`
+		}
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if got.MaxTokens != 1025 || got.Thinking.Budget != 1024 {
+		t.Fatalf("max_tokens=%d budget=%d", got.MaxTokens, got.Thinking.Budget)
+	}
+}
