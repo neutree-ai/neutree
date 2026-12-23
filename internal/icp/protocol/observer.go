@@ -37,19 +37,19 @@ func Observers() map[ID]Observer {
 
 type nativeResult struct {
 	ID, Model string
-	Usage     *Usage
+	Usage     json.RawMessage
 	Duration  *float64
 }
 
-func (m nativeResult) response() Response {
+func (m nativeResult) response(u *Usage) Response {
 	if m.Duration != nil {
-		if m.Usage == nil {
-			m.Usage = &Usage{}
+		if u == nil {
+			u = &Usage{}
 		}
 
 		hasDuration := false
 
-		for _, measure := range m.Usage.Measures {
+		for _, measure := range u.Measures {
 			if measure.Metric == "audio_duration" {
 				hasDuration = true
 				break
@@ -57,11 +57,20 @@ func (m nativeResult) response() Response {
 		}
 
 		if !hasDuration {
-			m.Usage.Measures = append(m.Usage.Measures, Measure{"audio_duration", "seconds", *m.Duration})
+			u.Measures = append(u.Measures, Measure{"audio_duration", "seconds", *m.Duration})
 		}
 	}
 
-	return Response{ID: m.ID, Model: m.Model, Usage: m.Usage}
+	return Response{ID: m.ID, Model: m.Model, Usage: u}
+}
+
+func (m nativeResult) decodeResponse() (Response, bool) {
+	u, _, err := decodeUsage(OpenAIChat, m.Usage, nil)
+	if err != nil {
+		return Response{}, false
+	}
+
+	return m.response(u), true
 }
 
 func (RawJSONObserver) ObserveResponse(b []byte) (Response, error) {
@@ -70,7 +79,12 @@ func (RawJSONObserver) ObserveResponse(b []byte) (Response, error) {
 		return Response{}, nil
 	}
 
-	return meta.response(), nil
+	r, ok := meta.decodeResponse()
+	if !ok {
+		return Response{}, nil
+	}
+
+	return r, nil
 }
 
 func (openAIObserver) ObserveResponse(b []byte) (Response, error) {
@@ -85,7 +99,11 @@ func (openAIObserver) ObserveResponse(b []byte) (Response, error) {
 		return Response{}, nil
 	}
 
-	r := v.response()
+	r, ok := v.decodeResponse()
+	if !ok {
+		return Response{}, nil
+	}
+
 	if len(v.Choices) > 0 {
 		r.FinishReason = v.Choices[0].Finish
 	}
@@ -110,7 +128,6 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 	ev := Event{Kind: "chunk", Raw: f.Raw}
 	var chunk struct {
 		nativeResult
-		Usage   json.RawMessage
 		Choices []struct {
 			Text  string
 			Delta struct {
@@ -139,14 +156,13 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 			return true, emit(ev)
 		}
 
+		var u *Usage
 		var hasOutput bool
 
 		if !isNull(chunk.Usage) {
-			var u Usage
-
 			var err error
 
-			hasOutput, err = u.decode(chunk.Usage)
+			u, hasOutput, err = decodeUsage(OpenAIChat, chunk.Usage, nil)
 			if err != nil {
 				if s.strictJSON {
 					return false, err
@@ -154,11 +170,9 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 
 				return true, emit(ev)
 			}
-
-			chunk.nativeResult.Usage = &u
 		}
 
-		ev.ID, ev.Model, ev.Usage = chunk.ID, chunk.Model, chunk.response().Usage
+		ev.ID, ev.Model, ev.Usage = chunk.ID, chunk.Model, chunk.response(u).Usage
 		if len(chunk.Choices) > 0 {
 			ev.FinishReason = chunk.Choices[0].Finish
 		}

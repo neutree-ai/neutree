@@ -17,6 +17,16 @@ func count(n *int64) int64 {
 	return max(0, *n)
 }
 
+func nonNeg(n *int64) *int64 {
+	if n == nil {
+		return nil
+	}
+
+	v := max(0, *n)
+
+	return &v
+}
+
 // A nil subset means the provider didn't report it. An explicit zero is significant.
 func subset(n *int64, total int64) *int64 {
 	if n == nil {
@@ -26,20 +36,6 @@ func subset(n *int64, total int64) *int64 {
 	v := min(count(n), total)
 
 	return &v
-}
-
-func (u *Usage) UnmarshalJSON(b []byte) error {
-	_, err := u.decode(b)
-	return err
-}
-
-func (u *Usage) decode(b []byte) (bool, error) {
-	v, hasOutput, err := decodeUsage(OpenAIChat, b, nil)
-	if err == nil && v != nil {
-		*u = *v
-	}
-
-	return hasOutput, err
 }
 
 // Anthropic updates individual cumulative counters in message_delta. Retain each
@@ -94,13 +90,13 @@ func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, bool, erro
 			}
 		}
 
-		uncached := u.Prompt - count(u.CacheRead) - count(u.CacheWrite)
+		uncached := count(u.Prompt) - count(u.CacheRead) - count(u.CacheWrite)
 		if v.Input != nil {
 			uncached = count(v.Input)
 		}
 
 		if v.Output != nil {
-			u.Completion = count(v.Output)
+			u.Completion = nonNeg(v.Output)
 		}
 
 		if v.CacheRead != nil {
@@ -111,15 +107,19 @@ func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, bool, erro
 			u.CacheWrite = v.CacheWrite
 		}
 
-		u.Prompt = uncached + count(u.CacheRead) + count(u.CacheWrite)
-		u.Total = u.Prompt + u.Completion
+		if v.Input != nil || v.CacheRead != nil || v.CacheWrite != nil || u.Prompt != nil {
+			prompt := uncached + count(u.CacheRead) + count(u.CacheWrite)
+			u.Prompt = &prompt
+		}
+
+		u.Total = count(u.Prompt) + count(u.Completion)
 	default:
 		input, output, details, outDetails := v.Input, v.Output, v.InputDetails, v.OutputDetails
 		if wire == OpenAIChat && (v.Prompt != nil || v.Completion != nil) {
 			input, output, details, outDetails = v.Prompt, v.Completion, v.PromptDetails, v.CompletionDetails
 		}
 
-		u.Prompt, u.Completion = count(input), count(output)
+		u.Prompt, u.Completion = nonNeg(input), nonNeg(output)
 		u.CacheRead, u.CacheWrite, u.Reasoning = v.FlatRead, v.FlatWrite, v.FlatReasoning
 
 		if details.Cached != nil {
@@ -144,12 +144,12 @@ func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, bool, erro
 		}
 	}
 
-	u.CacheRead = subset(u.CacheRead, u.Prompt)
-	u.CacheWrite = subset(u.CacheWrite, u.Prompt-count(u.CacheRead))
-	u.Reasoning = subset(u.Reasoning, u.Completion)
+	u.CacheRead = subset(u.CacheRead, count(u.Prompt))
+	u.CacheWrite = subset(u.CacheWrite, count(u.Prompt)-count(u.CacheRead))
+	u.Reasoning = subset(u.Reasoning, count(u.Completion))
 
 	if u.Total == 0 {
-		u.Total = u.Prompt + u.Completion
+		u.Total = count(u.Prompt) + count(u.Completion)
 	}
 
 	hasOutput := v.Output != nil || v.Completion != nil || (v.Input == nil && v.Prompt == nil && v.Total != nil && *v.Total > 0)
@@ -163,7 +163,7 @@ func renderUsage(wire ID, u *Usage) map[string]any {
 	}
 
 	if wire == AnthropicMessages {
-		m := map[string]any{"input_tokens": max(0, u.Prompt-count(u.CacheRead)-count(u.CacheWrite)), "output_tokens": u.Completion}
+		m := map[string]any{"input_tokens": max(0, count(u.Prompt)-count(u.CacheRead)-count(u.CacheWrite)), "output_tokens": count(u.Completion)}
 		if u.CacheRead != nil {
 			m["cache_read_input_tokens"] = *u.CacheRead
 		}
@@ -180,7 +180,7 @@ func renderUsage(wire ID, u *Usage) map[string]any {
 		in, out = "prompt_tokens", "completion_tokens"
 	}
 
-	m := map[string]any{in: u.Prompt, out: u.Completion, "total_tokens": u.Total}
+	m := map[string]any{in: count(u.Prompt), out: count(u.Completion), "total_tokens": u.Total}
 
 	if u.CacheRead != nil || u.CacheWrite != nil {
 		d := map[string]int64{}
