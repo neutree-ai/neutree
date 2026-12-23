@@ -172,13 +172,13 @@ func (d *streamDecoder) metadata(id, model string, usage json.RawMessage, finalF
 	}
 
 	if !isNull(usage) {
-		u, hasOutput, err := decodeUsage(d.wire, usage, d.meta.Usage)
+		u, err := decodeUsage(d.wire, usage, d.meta.Usage)
 		if err != nil {
 			return Event{}, err
 		}
 
 		d.meta.Usage = u
-		d.meta.UsageFinal = finalFrame && hasOutput
+		d.meta.UsageFinal = finalFrame && hasUsageOutput(u)
 	}
 
 	return d.meta, nil
