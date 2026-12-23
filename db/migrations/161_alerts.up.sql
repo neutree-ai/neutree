@@ -113,13 +113,13 @@ BEGIN
     IF hook IS NULL OR jsonb_typeof(hook) <> 'object'
        OR jsonb_typeof(hook->'url') IS DISTINCT FROM 'string' OR trim(hook->>'url') = '' THEN
         RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10340","message": "spec.webhook.url is required","hint": "Provide the URL the alerts are posted to, e.g. https://hooks.example.com/alerts"}',
+            USING message = '{"code": "10374","message": "spec.webhook.url is required","hint": "Provide the URL the alerts are posted to, e.g. https://hooks.example.com/alerts"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
     IF NOT (hook->>'url' ~* '^https?://[^/?#]+') THEN
         RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10341","message": "spec.webhook.url must be an http:// or https:// URL"}',
+            USING message = '{"code": "10375","message": "spec.webhook.url must be an http:// or https:// URL"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
@@ -152,7 +152,7 @@ BEGIN
        AND (jsonb_typeof(timeout) <> 'number' OR (timeout #>> '{}')::numeric NOT BETWEEN 1 AND 60
             OR (timeout #>> '{}')::numeric <> trunc((timeout #>> '{}')::numeric)) THEN
         RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10342","message": "spec.webhook.timeout_seconds must be an integer from 1 to 60"}',
+            USING message = '{"code": "10376","message": "spec.webhook.timeout_seconds must be an integer from 1 to 60"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
@@ -162,7 +162,7 @@ BEGIN
             OR (hook->>'secret' <> ''
                 AND hook->>'secret' !~ '^whsec_([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$')) THEN
         RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10343","message": "spec.webhook.secret must be whsec_ followed by a base64-encoded key","hint": "Leave it empty to send unsigned requests"}',
+            USING message = '{"code": "10377","message": "spec.webhook.secret must be whsec_ followed by a base64-encoded key","hint": "Leave it empty to send unsigned requests"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
@@ -185,7 +185,7 @@ BEGIN
        AND (jsonb_typeof(spec.match_labels) <> 'object'
             OR EXISTS (SELECT 1 FROM jsonb_each(spec.match_labels) e WHERE jsonb_typeof(e.value) <> 'string')) THEN
         RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10344","message": "spec.match_labels must map label names to string values"}',
+            USING message = '{"code": "10378","message": "spec.match_labels must map label names to string values"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
