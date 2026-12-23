@@ -14,6 +14,9 @@ ALL_ARCH ?= amd64 arm64
 RAY_REPO ?= https://github.com/neutree-ai/ray.git
 RAY_VERSION ?= ray-2.53.0-neutree
 RAY_COMMIT ?= $(shell git ls-remote $(RAY_REPO) $(RAY_VERSION) | cut -f1 | head -c 7)
+RAY_BUILD_BASE_IMAGE_AMD64 ?= quay.io/pypa/manylinux2014_x86_64:2024-07-02-9ac04ee
+RAY_BUILD_BASE_IMAGE_ARM64 ?= quay.io/pypa/manylinux2014_aarch64:2024-07-02-9ac04ee
+RAY_BUILD_BASE_IMAGE = $(if $(filter arm64,$(ARCH)),$(RAY_BUILD_BASE_IMAGE_ARM64),$(RAY_BUILD_BASE_IMAGE_AMD64))
 
 # Engine image build args
 ENGINE_VLLM_BASE_IMAGE_REPO ?= vllm/vllm-openai
@@ -64,7 +67,7 @@ docker-build: ## Run docker-build-* targets for all the images
 
 .PHONY: docker-build-gpu
 docker-build-gpu: prepare ## Build the GPU cluster image
-	docker build --build-arg RAY_COMMIT=$(RAY_COMMIT) --build-arg RAY_REPO=$(RAY_REPO) \
+	docker build --platform linux/$(ARCH) --build-arg RAY_BUILD_BASE_IMAGE=$(RAY_BUILD_BASE_IMAGE) --build-arg RAY_COMMIT=$(RAY_COMMIT) --build-arg RAY_REPO=$(RAY_REPO) \
 		--label neutree.ai/cluster-version=$(IMAGE_TAG) \
 		--label neutree.ai/accelerator-type=nvidia_gpu \
 		-f Dockerfile -t $(NEUTREE_SERVE_IMAGE)-$(ARCH):$(IMAGE_TAG) .
@@ -78,8 +81,8 @@ docker-build-amd-gpu: prepare ## Build the AMD GPU cluster image
 
 .PHONY: docker-build-engine-vllm
 docker-build-engine-vllm: prepare ## Build the vLLM engine image (NVIDIA)
-	docker build --build-arg ENGINE_BASE_IMAGE=$(ENGINE_VLLM_BASE_IMAGE_REPO):$(ENGINE_VLLM_BASE_IMAGE_TAG) --build-arg ENGINE_VERSION_DIR=$(ENGINE_VLLM_DIR_VERSION) --build-arg RAY_COMMIT=$(RAY_COMMIT) --build-arg RAY_REPO=$(RAY_REPO) \
-		-f Dockerfile.engine-vllm -t $(NEUTREE_ENGINE_IMAGE)-vllm:$(ENGINE_VLLM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION) .
+	docker build --platform linux/$(ARCH) --build-arg ENGINE_BASE_IMAGE=$(ENGINE_VLLM_BASE_IMAGE_REPO):$(ENGINE_VLLM_BASE_IMAGE_TAG) --build-arg ENGINE_VERSION_DIR=$(ENGINE_VLLM_DIR_VERSION) --build-arg RAY_BUILD_BASE_IMAGE=$(RAY_BUILD_BASE_IMAGE) --build-arg RAY_COMMIT=$(RAY_COMMIT) --build-arg RAY_REPO=$(RAY_REPO) \
+		-f Dockerfile.engine-vllm -t $(NEUTREE_ENGINE_IMAGE)-vllm-$(ARCH):$(ENGINE_VLLM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION) .
 
 .PHONY: docker-build-engine-vllm-rocm
 docker-build-engine-vllm-rocm: prepare ## Build the vLLM engine image (ROCm)
@@ -115,7 +118,7 @@ docker-push-amd-gpu: ## Push the AMD GPU image
 
 .PHONY: docker-push-engine-vllm
 docker-push-engine-vllm: ## Push the vLLM engine image (NVIDIA)
-	docker push $(NEUTREE_ENGINE_IMAGE)-vllm:$(ENGINE_VLLM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION)
+	docker push $(NEUTREE_ENGINE_IMAGE)-vllm-$(ARCH):$(ENGINE_VLLM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION)
 
 .PHONY: docker-push-engine-vllm-rocm
 docker-push-engine-vllm-rocm: ## Push the vLLM engine image (ROCm)
@@ -135,7 +138,7 @@ docker-push-engine-sglang-rocm: ## Push the SGLang engine image (AMD ROCm, MI300
 
 .PHONY: docker-push-manifest-engine-vllm
 docker-push-manifest-engine-vllm: ## Push the vLLM engine manifest image
-	docker buildx imagetools create -t $(NEUTREE_ENGINE_IMAGE)-vllm:$(ENGINE_VLLM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(NEUTREE_ENGINE_IMAGE)\-vllm:$(ENGINE_VLLM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION)~g")
+	docker buildx imagetools create -t $(NEUTREE_ENGINE_IMAGE)-vllm:$(ENGINE_VLLM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION) $(foreach arch,$(ALL_ARCH),$(NEUTREE_ENGINE_IMAGE)-vllm-$(arch):$(ENGINE_VLLM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION))
 
 .PHONY: docker-push-manifest-engine-vllm-rocm
 docker-push-manifest-engine-vllm-rocm: ## Push the vLLM engine manifest image (ROCm)
