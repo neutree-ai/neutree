@@ -2,17 +2,17 @@ package plugin
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/accelerator/resourceparser"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
@@ -21,6 +21,16 @@ var _ accelerator.DeviceCordon = (*GPUAcceleratorPlugin)(nil)
 
 // HAMi is the current NVIDIA backend. Other device schedulers may use a different protocol.
 const deviceCordonAnnotation = "hami.io/device-cordon"
+
+func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
+	return accelerator.Capabilities{
+		accelerator.FeatureDeviceCordon: {
+			ClusterTypes:           []string{v1.KubernetesClusterType},
+			ClusterVersion:         ">1.3.0",
+			RequiresVirtualization: true,
+		},
+	}
+}
 
 func splitDeviceIDs(value string) []string {
 	var ids []string
@@ -93,49 +103,27 @@ func (*GPUAcceleratorPlugin) DeviceStatus(ctx context.Context, cluster *v1.Clust
 	}
 
 	result := make(map[string]accelerator.NodeDeviceStatus, len(managed.Items))
+	cleanup := !cluster.Spec.AcceleratorVirtualizationEnabled() ||
+		(cluster.Metadata != nil && cluster.Metadata.DeletionTimestamp != "")
+	var errs []error
 
 	for index := range managed.Items {
 		node := &managed.Items[index]
-		result[node.Name] = accelerator.NodeDeviceStatus{Configured: splitDeviceIDs(node.Annotations[deviceCordonAnnotation])}
-	}
+		status := accelerator.NodeDeviceStatus{Disabled: splitDeviceIDs(node.Annotations[deviceCordonAnnotation])}
 
-	if len(result) == 0 || !cluster.Spec.AcceleratorVirtualizationEnabled() ||
-		(cluster.Metadata != nil && cluster.Metadata.DeletionTimestamp != "") {
-		return result, nil
-	}
+		if !cleanup && node.Labels[NvidiaGPUDiscoveryLabelKey] == NvidiaGPUDiscoveryLabelValue {
+			devices, parseErr := resourceparser.ParseDeviceAnnotations(node.Annotations)
+			if parseErr != nil {
+				errs = append(errs, fmt.Errorf("read devices on %s: %w", node.Name, parseErr))
+			}
 
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	data, err := clientset.CoreV1().Services(util.ClusterNamespace(cluster)).
-		ProxyGet("https", "hami-scheduler", "http", "device-cordons", nil).DoRaw(ctx)
-	if err != nil {
-		return result, fmt.Errorf("read HAMi scheduler device cache: %w", err)
-	}
-
-	var nodes map[string]struct {
-		UID     string   `json:"uid"`
-		Devices []string `json:"devices"`
-		Cordon  string   `json:"cordon"`
-	}
-
-	if err := json.Unmarshal(data, &nodes); err != nil {
-		return result, fmt.Errorf("decode HAMi scheduler device cache: %w", err)
-	}
-
-	for index := range managed.Items {
-		node := &managed.Items[index]
-		cached := nodes[node.Name]
-
-		if cached.UID == "" || cached.UID != string(node.UID) {
-			continue
+			for _, device := range devices {
+				status.Devices = append(status.Devices, device.UUID)
+			}
 		}
 
-		status := result[node.Name]
-		status.Devices = cached.Devices
-		status.Disabled = splitDeviceIDs(cached.Cordon)
 		result[node.Name] = status
 	}
 
-	return result, nil
+	return result, errors.Join(errs...)
 }

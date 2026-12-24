@@ -59,6 +59,11 @@ type registerPlugin struct {
 	plugin   plugin.AcceleratorPlugin
 }
 
+type CapabilityManager interface {
+	GetCapabilities() map[string]publicaccelerator.Capabilities
+	SupportsFeature(string, publicaccelerator.Feature, *v1.Cluster) bool
+}
+
 type manager struct {
 	acceleratorsMap sync.Map
 }
@@ -77,16 +82,12 @@ func NewManagerWithPlugins(injectedPlugins ...publicaccelerator.Plugin) (*manage
 		acceleratorsMap: sync.Map{},
 	}
 
-	for _, p := range plugin.GetLocalAcceleratorPlugins() {
-		manager.acceleratorsMap.Store(p.Resource(), registerPlugin{
-			resource: p.Resource(),
-			plugin:   p,
-		})
-
-		klog.Infof("Register local accelerator plugin: %s", p.Resource())
+	plugins := make([]publicaccelerator.Plugin, 0, len(plugin.GetLocalAcceleratorPlugins())+len(injectedPlugins))
+	for _, local := range plugin.GetLocalAcceleratorPlugins() {
+		plugins = append(plugins, local)
 	}
 
-	if err := manager.AddInternalPlugins(injectedPlugins...); err != nil {
+	if err := manager.AddInternalPlugins(append(plugins, injectedPlugins...)...); err != nil {
 		return nil, err
 	}
 
@@ -117,6 +118,10 @@ func (a *manager) AddInternalPlugins(plugins ...publicaccelerator.Plugin) error 
 			return fmt.Errorf("accelerator plugin resource %q is already registered", p.Resource())
 		}
 
+		if err := validateCapabilities(p); err != nil {
+			return fmt.Errorf("accelerator plugin %q: %w", p.Resource(), err)
+		}
+
 		seen[p.Resource()] = struct{}{}
 	}
 
@@ -129,6 +134,52 @@ func (a *manager) AddInternalPlugins(plugins ...publicaccelerator.Plugin) error 
 	}
 
 	return nil
+}
+
+func pluginCapabilities(plugin publicaccelerator.Plugin) publicaccelerator.Capabilities {
+	if provider, ok := plugin.(publicaccelerator.CapabilityProvider); ok {
+		if capabilities := provider.Capabilities(); capabilities != nil {
+			return capabilities
+		}
+	}
+
+	return publicaccelerator.Capabilities{}
+}
+
+func validateCapabilities(plugin publicaccelerator.Plugin) error {
+	capabilities := pluginCapabilities(plugin)
+	_, declared := capabilities[publicaccelerator.FeatureDeviceCordon]
+	_, implemented := plugin.(publicaccelerator.DeviceCordon)
+
+	if declared != implemented {
+		return errors.New("device_cordon declaration and DeviceCordon implementation must match")
+	}
+
+	for feature, rule := range capabilities {
+		if feature == "" || !rule.Valid() {
+			return fmt.Errorf("invalid compatibility rule for %q", feature)
+		}
+	}
+
+	return nil
+}
+
+func (a *manager) GetCapabilities() map[string]publicaccelerator.Capabilities {
+	result := make(map[string]publicaccelerator.Capabilities)
+
+	for _, name := range a.SupportPlugins() {
+		if registered, ok := a.GetPlugin(name); ok {
+			result[name] = pluginCapabilities(registered)
+		}
+	}
+
+	return result
+}
+
+func (a *manager) SupportsFeature(name string, feature publicaccelerator.Feature, cluster *v1.Cluster) bool {
+	registered, ok := a.GetPlugin(name)
+
+	return ok && pluginCapabilities(registered)[feature].Supports(cluster)
 }
 
 func isNilPlugin(p publicaccelerator.Plugin) bool {

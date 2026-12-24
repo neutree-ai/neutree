@@ -38,11 +38,14 @@ Both archives are loaded in-process with `loader.LoadArchive` in
 
 For cluster versions strictly greater than `v1.3.0`, the 2.10.0 profile selects
 `neutree/hami:v2.10.0-p2` for the extender. Older profiles retain their pins.
-P2 requires the P1 init-container fix, the live cordon cache refresh from
-Project-HAMi/HAMi#3332 adapted to P1, and a leader-only `GET /device-cordons`
-snapshot on the scheduler HTTPS service. The cluster credential needs `get`
-on `services/proxy` in the installation namespace. The device plugin and monitor
-stay on upstream 2.10.0.
+P2 adds only the live cordon cache refresh from Project-HAMi/HAMi#3332
+to P1. The device plugin and monitor stay on upstream 2.10.0.
+
+`GET /api/v1/accelerators/capabilities` lists compatibility rules for all
+registered accelerator types. A signed-in client can check `device_cordon`
+against the cluster type, running version and virtualization setting.
+The cluster version floor includes a comparison operator (`>` or `>=`).
+An absent feature does not permit new restrictions.
 
 The cluster's optional `spec.nodes` list pairs each Kubernetes node `name`
 with `disable` for node scheduling and `cordon_devices` for NVIDIA GPU UUIDs.
@@ -53,8 +56,9 @@ Neutree is the sole writer of `hami.io/device-cordon` on nodes with
 `neutree.ai/nvidia-vgpu-enabled=true`. It reconciles the entire UUID list
 and removes the annotation when the list is empty. Manual edits on these
 nodes can be overwritten. Restoring a device only affects future allocations.
-Check the observed `usable` flag, cluster phase and `status.error_message`
-before maintenance. Running replicas keep their allocations.
+The NVIDIA plugin reports `usable` from the node annotation. HAMi processes
+annotation changes asynchronously, so configuration and scheduling may briefly
+differ. Running replicas keep their allocations.
 
 ## Legacy 2.9.0 Chart
 

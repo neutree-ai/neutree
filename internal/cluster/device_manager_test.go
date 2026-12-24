@@ -18,6 +18,20 @@ type testCordonProvider struct {
 	write   func(*v1.Cluster, string, []string) error
 }
 
+func (*testCordonProvider) Capabilities() accelerator.Capabilities {
+	return accelerator.Capabilities{accelerator.FeatureDeviceCordon: {
+		ClusterTypes: []string{v1.KubernetesClusterType}, ClusterVersion: ">1.3.0", RequiresVirtualization: true,
+	}}
+}
+
+func cordonTestCluster() *v1.Cluster {
+	return &v1.Cluster{
+		Spec: &v1.ClusterSpec{Type: v1.KubernetesClusterType,
+			AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: true}},
+		Status: &v1.ClusterStatus{Version: "v1.4.0"},
+	}
+}
+
 func (provider *testCordonProvider) DeviceStatus(context.Context, *v1.Cluster) (map[string]accelerator.NodeDeviceStatus, error) {
 	provider.reads++
 	return provider.status, provider.readErr
@@ -29,40 +43,37 @@ func (provider *testCordonProvider) SetDeviceCordons(_ context.Context, cluster 
 
 func TestDeviceManagerSync(t *testing.T) {
 	for _, test := range []struct {
-		name, configured, cached, failure          string
+		name, disabled, failure                    string
 		replaced, restore, cleanup, write, pending bool
 	}{
 		{name: "submit", write: true, pending: true},
-		{name: "cache behind", configured: "GPU-a", pending: true},
-		{name: "confirmed", configured: "GPU-a", cached: "GPU-a"},
-		{name: "restore pending", restore: true, cached: "GPU-a", pending: true},
-		{name: "cleanup without scheduler", cleanup: true, restore: true, configured: "GPU-a", write: true},
-		{name: "replacement node", replaced: true, failure: "not registered"},
+		{name: "confirmed", disabled: "GPU-a"},
+		{name: "restore pending", restore: true, disabled: "GPU-a", write: true, pending: true},
+		{name: "cleanup without inventory", cleanup: true, restore: true, disabled: "GPU-a", write: true},
+		{name: "replacement node", replaced: true, failure: "missing"},
+		{name: "no inventory or policy", replaced: true, restore: true},
 		{name: "write denied", write: true, failure: "permission denied"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			const worker = "worker"
-			ctx := &ReconcileContext{Ctx: t.Context(), Cluster: &v1.Cluster{ID: 42}}
+			ctx := &ReconcileContext{Ctx: t.Context(), Cluster: cordonTestCluster()}
 			snapshot := accelerator.NodeDeviceStatus{}
 			if !test.replaced && !test.cleanup {
 				snapshot.Devices = []string{"GPU-a"}
 			}
-			if test.configured != "" {
-				snapshot.Configured = []string{test.configured}
+			if test.disabled != "" {
+				snapshot.Disabled = []string{test.disabled}
 			}
-			if test.cached != "" {
-				snapshot.Disabled = []string{test.cached}
-			}
-			targets := map[string]v1.ClusterNodeSpec{}
+			targets := map[string][]string{}
 			if !test.restore {
-				targets[worker] = v1.ClusterNodeSpec{Name: worker, CordonDevices: []string{"GPU-a"}}
+				targets[worker] = []string{"GPU-a"}
 			}
 			provider := &testCordonProvider{status: map[string]accelerator.NodeDeviceStatus{worker: snapshot}}
 			written := false
 			provider.write = func(cluster *v1.Cluster, name string, ids []string) error {
 				require.Same(t, ctx.Cluster, cluster)
 				require.Equal(t, worker, name)
-				require.Equal(t, targets[worker].CordonDevices, ids)
+				require.Equal(t, targets[worker], ids)
 				written = true
 				if test.failure != "" {
 					return errors.New(test.failure)
@@ -71,12 +82,16 @@ func TestDeviceManagerSync(t *testing.T) {
 			}
 			manager := newDeviceManager(nil)
 			manager.providers = []accelerator.DeviceCordon{provider}
-			err := manager.sync(ctx, targets, test.cleanup)
+			if test.cleanup {
+				targets = nil
+				ctx.Cluster.Spec.AcceleratorVirtualization.Enabled = false
+			}
+			err := manager.sync(ctx, targets)
 			require.Equal(t, test.write, written)
 			require.Equal(t, 1, provider.reads)
 			if test.failure != "" {
 				require.ErrorContains(t, err, test.failure)
-				require.False(t, manager.confirmed[worker])
+				require.False(t, manager.pending)
 				return
 			}
 			require.NoError(t, err)
@@ -85,21 +100,20 @@ func TestDeviceManagerSync(t *testing.T) {
 			manager.project(&v1.ClusterResources{NodeResources: map[string]*v1.NodeResourceStatus{
 				worker: {Devices: []*v1.DeviceResource{card}},
 			}})
-			if test.cleanup {
+			if test.cleanup || test.replaced {
 				require.Nil(t, card.Usable)
 			} else {
-				require.Equal(t, !test.pending, manager.confirmed[worker])
 				require.NotNil(t, card.Usable)
-				require.Equal(t, test.cached == "", *card.Usable)
+				require.Equal(t, test.disabled == "", *card.Usable)
 			}
 		})
 	}
 }
 
 func TestDeviceManagerProviderSelection(t *testing.T) {
-	ctx := &ReconcileContext{Ctx: t.Context(), Cluster: &v1.Cluster{ID: 42}}
-	target := map[string]v1.ClusterNodeSpec{"worker": {Name: "worker", CordonDevices: []string{"GPU-a"}}}
-	managed := map[string]accelerator.NodeDeviceStatus{"worker": {Devices: []string{"GPU-a"}, Configured: []string{"GPU-a"}, Disabled: []string{"GPU-a"}}}
+	ctx := &ReconcileContext{Ctx: t.Context(), Cluster: cordonTestCluster()}
+	target := map[string][]string{"worker": {"GPU-a"}}
+	managed := map[string]accelerator.NodeDeviceStatus{"worker": {Devices: []string{"GPU-a"}, Disabled: []string{"GPU-a"}}}
 	for _, test := range []struct {
 		name      string
 		providers []accelerator.DeviceCordon
@@ -113,14 +127,14 @@ func TestDeviceManagerProviderSelection(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			manager := newDeviceManager(nil)
 			manager.providers = test.providers
-			err := manager.sync(ctx, target, false)
+			err := manager.sync(ctx, target)
 			if test.failure != "" {
 				require.ErrorContains(t, err, test.failure)
-				require.False(t, manager.confirmed["worker"])
 				return
 			}
 			require.NoError(t, err)
-			require.True(t, manager.confirmed["worker"])
+			require.False(t, manager.pending)
+			require.Equal(t, managed, manager.observed)
 		})
 	}
 }

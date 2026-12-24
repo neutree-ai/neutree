@@ -28,6 +28,10 @@ import (
 	storageMocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
 
+func validateClusterRequest(store storage.Storage, providers *clustercache.Providers, url string) gin.HandlerFunc {
+	return (&Dependencies{Storage: store, ClusterCacheProviders: providers, StorageAccessURL: url}).validateClusterRequest()
+}
+
 func TestValidateClusterDeletion(t *testing.T) {
 	tests := []struct {
 		name          string

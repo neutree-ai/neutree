@@ -35,14 +35,6 @@ var (
 	vllmAvailableKVCacheRegex = regexp.MustCompile(`Available KV cache memory:\s*([0-9]+(?:\.[0-9]+)?)\s*(?:GiB|GB)`)
 )
 
-type kubernetesNeutreeDeviceAnnotation struct {
-	ID          string `json:"id,omitempty"`
-	UUID        string `json:"uuid,omitempty"`
-	MinorNumber *int   `json:"minor_number,omitempty"`
-	MemoryMiB   int64  `json:"memory_mib,omitempty"`
-	Healthy     bool   `json:"healthy,omitempty"`
-}
-
 type kubernetesNeutreeDeviceOrder struct {
 	MinorNumber *int
 	Order       *int
@@ -585,26 +577,18 @@ func parseKubernetesNeutreeEndpointAllocations(
 func parseKubernetesNeutreeDeviceResources(
 	annotations map[string]string,
 ) ([]kubernetesNeutreeDeviceResource, error) {
-	value := annotations[resourceparser.NeutreeAcceleratorDevicesAnnotation]
-	if strings.TrimSpace(value) == "" {
-		return nil, nil
+	devices, err := resourceparser.ParseDeviceAnnotations(annotations)
+	if err != nil || len(devices) == 0 {
+		return nil, err
 	}
 
-	var devices []kubernetesNeutreeDeviceAnnotation
-	if err := json.Unmarshal([]byte(value), &devices); err != nil {
-		return nil, fmt.Errorf("failed to parse %s: %w",
-			resourceparser.NeutreeAcceleratorDevicesAnnotation, err)
-	}
-
-	devicesWithMinor := make([]kubernetesNeutreeDeviceAnnotation, 0, len(devices))
+	devicesWithMinor := make([]resourceparser.DeviceAnnotation, 0, len(devices))
 
 	for _, device := range devices {
-		uuid := kubernetesNeutreeDeviceUUID(device)
-		if uuid == "" || device.MinorNumber == nil {
+		if device.MinorNumber == nil {
 			continue
 		}
 
-		device.UUID = uuid
 		devicesWithMinor = append(devicesWithMinor, device)
 	}
 
@@ -626,14 +610,9 @@ func parseKubernetesNeutreeDeviceResources(
 	result := make([]kubernetesNeutreeDeviceResource, 0, len(devices))
 
 	for _, device := range devices {
-		uuid := kubernetesNeutreeDeviceUUID(device)
-		if uuid == "" {
-			continue
-		}
-
-		order := orders[uuid]
+		order := orders[device.UUID]
 		result = append(result, kubernetesNeutreeDeviceResource{
-			uuid:        uuid,
+			uuid:        device.UUID,
 			memoryMiB:   device.MemoryMiB,
 			coreUnits:   kubernetesDefaultDeviceCoreUnits,
 			healthy:     device.Healthy,
@@ -755,14 +734,6 @@ func enhanceKubernetesResourceStatusWithNeutreeAnnotations(
 
 	replaceKubernetesNeutreeResourceInfo(status.Allocatable, result.Allocatable)
 	replaceKubernetesNeutreeResourceInfo(status.Available, result.Available)
-}
-
-func kubernetesNeutreeDeviceUUID(device kubernetesNeutreeDeviceAnnotation) string {
-	if uuid := strings.TrimSpace(device.UUID); uuid != "" {
-		return uuid
-	}
-
-	return strings.TrimSpace(device.ID)
 }
 
 func addKubernetesNeutreeProductResource(

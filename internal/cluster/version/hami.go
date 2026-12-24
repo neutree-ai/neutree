@@ -15,9 +15,8 @@ const (
 	HAMiImageRepository   = "projecthami/hami"
 	HAMiP1ImageRepository = "neutree/hami"
 	HAMiP1ImageTag        = "v2.10.0-p1"
-	// P2 retains P1's init-container fix, backports HAMi #3332 for live
-	// annotation refresh, and exposes the scheduler's NVIDIA
-	// cordon decisions through the leader-only /device-cordons snapshot.
+	// P2 retains P1's init-container fix and backports HAMi #3332 to refresh
+	// the scheduler cache when only the device cordon annotation changes.
 	HAMiP2ImageTag = "v2.10.0-p2"
 )
 

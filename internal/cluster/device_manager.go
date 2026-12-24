@@ -15,15 +15,11 @@ import (
 type deviceManager struct {
 	providers []accelerator.DeviceCordon
 	observed  map[string]accelerator.NodeDeviceStatus
-	confirmed map[string]bool
 	pending   bool
 }
 
 func newDeviceManager(plugins accelerator.PluginProvider) *deviceManager {
-	manager := &deviceManager{
-		observed:  make(map[string]accelerator.NodeDeviceStatus),
-		confirmed: make(map[string]bool),
-	}
+	manager := &deviceManager{}
 
 	if plugins != nil {
 		for _, key := range plugins.SupportPlugins() {
@@ -41,14 +37,25 @@ func newDeviceManager(plugins accelerator.PluginProvider) *deviceManager {
 	return manager
 }
 
-func (manager *deviceManager) sync(rc *ReconcileContext, targets map[string]v1.ClusterNodeSpec, cleanup bool) error {
+func (manager *deviceManager) sync(rc *ReconcileContext, targets map[string][]string) error {
 	ctx, cancel := context.WithTimeout(rc.Ctx, 30*time.Second)
 	defer cancel()
+
+	manager.observed = nil
+	manager.pending = false
+	cleanup := targets == nil
 
 	var errs []error
 	var owner accelerator.DeviceCordon
 
 	for _, provider := range manager.providers {
+		if !cleanup {
+			capabilities, ok := provider.(accelerator.CapabilityProvider)
+			if !ok || !capabilities.Capabilities()[accelerator.FeatureDeviceCordon].Supports(rc.Cluster) {
+				continue
+			}
+		}
+
 		status, err := provider.DeviceStatus(ctx, rc.Cluster)
 		if err != nil {
 			if status == nil {
@@ -70,14 +77,14 @@ func (manager *deviceManager) sync(rc *ReconcileContext, targets map[string]v1.C
 		manager.observed = status
 	}
 
-	for name, policy := range targets {
-		if _, found := manager.observed[name]; len(policy.CordonDevices) > 0 && !found {
+	for name := range targets {
+		if _, found := manager.observed[name]; !found {
 			errs = append(errs, fmt.Errorf("no device scheduling provider for node %s", name))
 		}
 	}
 
 	for name := range manager.observed {
-		if err := manager.apply(ctx, rc.Cluster, owner, name, targets[name].CordonDevices, cleanup); err != nil {
+		if err := manager.apply(ctx, rc.Cluster, owner, name, targets[name], cleanup); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -88,33 +95,22 @@ func (manager *deviceManager) sync(rc *ReconcileContext, targets map[string]v1.C
 func (manager *deviceManager) apply(ctx context.Context, cluster *v1.Cluster, provider accelerator.DeviceCordon,
 	name string, desired []string, cleanup bool,
 ) error {
-	cached := manager.observed[name]
-	registered := len(cached.Devices) > 0
+	status := manager.observed[name]
 	want := sets.New(desired...)
 
-	if len(desired) > 0 {
-		if !registered {
-			return fmt.Errorf("node %s is not registered with the device scheduler", name)
-		}
-
-		if missing := want.Difference(sets.New(cached.Devices...)); missing.Len() > 0 {
-			return fmt.Errorf("devices %v are missing on node %s", sets.List(missing), name)
-		}
+	if missing := want.Difference(sets.New(status.Devices...)); missing.Len() > 0 {
+		return fmt.Errorf("devices %v are missing on node %s", sets.List(missing), name)
 	}
 
-	changed := !want.Equal(sets.New(cached.Configured...))
-	if changed {
-		if err := provider.SetDeviceCordons(ctx, cluster, name, desired); err != nil {
-			return err
-		}
-	}
-
-	if !cleanup && (changed || !registered || !want.Equal(sets.New(cached.Disabled...))) {
-		manager.pending = true
+	if want.Equal(sets.New(status.Disabled...)) {
 		return nil
 	}
 
-	manager.confirmed[name] = registered
+	if err := provider.SetDeviceCordons(ctx, cluster, name, desired); err != nil {
+		return err
+	}
+
+	manager.pending = !cleanup
 
 	return nil
 }

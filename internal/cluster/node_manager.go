@@ -7,40 +7,77 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	clusterversion "github.com/neutree-ai/neutree/internal/cluster/version"
+	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 var ErrSchedulingPending = errors.New("waiting for scheduling policy synchronization")
 
 type nodeManager struct {
-	targets map[string]v1.ClusterNodeSpec
-	resume  []string
+	devices          *deviceManager
+	disabled         sets.Set[string]
+	needsObservation bool
 }
 
 func supportsScheduling(cluster *v1.Cluster) bool {
 	return cluster.Status != nil && clusterversion.SupportsCordon(cluster.Status.Version)
 }
 
-func newNodeManager(cluster *v1.Cluster, cleanup bool) *nodeManager {
+func newNodeManager(cluster *v1.Cluster, plugins accelerator.PluginProvider) *nodeManager {
 	if !supportsScheduling(cluster) {
 		return nil
 	}
 
-	manager := &nodeManager{targets: make(map[string]v1.ClusterNodeSpec)}
+	return &nodeManager{devices: newDeviceManager(plugins)}
+}
 
-	if !cleanup && cluster.Spec != nil {
-		for _, policy := range cluster.Spec.Nodes {
-			manager.targets[policy.Name] = policy
+func (manager *nodeManager) Sync(rc *ReconcileContext) error {
+	manager.disabled = sets.New[string]()
+	targets := make(map[string][]string)
+
+	for _, policy := range rc.Cluster.Spec.Nodes {
+		if policy.Disable {
+			manager.disabled.Insert(policy.Name)
+		}
+
+		if len(policy.CordonDevices) > 0 {
+			targets[policy.Name] = policy.CordonDevices
 		}
 	}
 
-	return manager
+	manager.needsObservation = len(rc.Cluster.Spec.Nodes) > 0
+	nodeErr := manager.syncNodes(rc, manager.disabled)
+
+	if !rc.Cluster.Spec.AcceleratorVirtualizationEnabled() {
+		return nodeErr
+	}
+
+	deviceErr := manager.devices.sync(rc, targets)
+	manager.needsObservation = manager.needsObservation || manager.devices.pending
+
+	return errors.Join(nodeErr, deviceErr)
 }
 
-func (manager *nodeManager) restrict(rc *ReconcileContext) error {
+func (manager *nodeManager) CleanupDevices(rc *ReconcileContext) error {
+	if !shouldDeleteAcceleratorVirtualizationComponent(rc.Cluster) {
+		return nil
+	}
+
+	return manager.devices.sync(rc, nil)
+}
+
+func (manager *nodeManager) Cleanup(rc *ReconcileContext) error {
+	deviceErr := manager.CleanupDevices(rc)
+	nodeErr := manager.syncNodes(rc, nil)
+
+	return errors.Join(deviceErr, nodeErr)
+}
+
+func (manager *nodeManager) syncNodes(rc *ReconcileContext, disabled sets.Set[string]) error {
 	ctx, cancel := context.WithTimeout(rc.Ctx, 30*time.Second)
 	defer cancel()
 
@@ -50,60 +87,33 @@ func (manager *nodeManager) restrict(rc *ReconcileContext) error {
 	}
 
 	var errs []error
-	found := make(map[string]bool, len(nodes.Items))
+
+	missing := disabled.Clone()
 
 	for index := range nodes.Items {
 		node := &nodes.Items[index]
-		found[node.Name] = true
+		missing.Delete(node.Name)
 
-		if manager.targets[node.Name].Disable {
-			if err := setNodeScheduling(ctx, rc.ctrClient, node, true); err != nil {
-				errs = append(errs, err)
-			}
-		} else if node.Spec.Unschedulable {
-			manager.resume = append(manager.resume, node.Name)
-		}
-	}
-
-	for name, policy := range manager.targets {
-		if policy.Disable && !found[name] {
-			errs = append(errs, fmt.Errorf("node %s not found", name))
-		}
-	}
-
-	return errors.Join(errs...)
-}
-
-func (manager *nodeManager) restore(rc *ReconcileContext, devices *deviceManager) error {
-	ctx, cancel := context.WithTimeout(rc.Ctx, 30*time.Second)
-	defer cancel()
-
-	var errs []error
-
-	for _, name := range manager.resume {
-		if len(manager.targets[name].CordonDevices) > 0 && !devices.confirmed[name] {
+		disable := disabled.Has(node.Name)
+		if node.Spec.Unschedulable == disable {
 			continue
 		}
 
-		node := &corev1.Node{}
-		if err := rc.ctrClient.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
-			errs = append(errs, fmt.Errorf("get node %s for scheduling: %w", name, err))
-			continue
-		}
+		manager.needsObservation = true
 
-		if err := setNodeScheduling(ctx, rc.ctrClient, node, false); err != nil {
+		if err := setNodeScheduling(ctx, rc.ctrClient, node, disable); err != nil {
 			errs = append(errs, err)
 		}
+	}
+
+	for _, name := range sets.List(missing) {
+		errs = append(errs, fmt.Errorf("node %s not found", name))
 	}
 
 	return errors.Join(errs...)
 }
 
 func setNodeScheduling(ctx context.Context, writer client.Client, node *corev1.Node, disable bool) error {
-	if node.Spec.Unschedulable == disable {
-		return nil
-	}
-
 	before := node.DeepCopy()
 	node.Spec.Unschedulable = disable
 	patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
@@ -115,15 +125,21 @@ func setNodeScheduling(ctx context.Context, writer client.Client, node *corev1.N
 	return nil
 }
 
-func (manager *nodeManager) pending(resources *v1.ClusterResources) bool {
+func (manager *nodeManager) updateResources(resources *v1.ClusterResources) (pending bool) {
+	manager.devices.project(resources)
+
+	if manager.devices.pending {
+		return true
+	}
+
 	for name, node := range resources.NodeResources {
-		if node == nil || node.Unschedulable == nil || *node.Unschedulable != manager.targets[name].Disable {
+		if node == nil || node.Unschedulable == nil || *node.Unschedulable != manager.disabled.Has(name) {
 			return true
 		}
 	}
 
-	for name, policy := range manager.targets {
-		if policy.Disable && resources.NodeResources[name] == nil {
+	for name := range manager.disabled {
+		if resources.NodeResources[name] == nil {
 			return true
 		}
 	}

@@ -21,7 +21,6 @@ import (
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/callerlookup"
-	"github.com/neutree-ai/neutree/pkg/clustercache"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -78,7 +77,9 @@ type ValidationInput[T any] struct {
 }
 
 // storageURL is where a PATCH target is resolved, with the caller's own token.
-func validateClusterRequest(s storage.Storage, cacheProviders *clustercache.Providers, storageURL string) gin.HandlerFunc {
+func (deps *Dependencies) validateClusterRequest() gin.HandlerFunc {
+	s, cacheProviders, storageURL := deps.Storage, deps.ClusterCacheProviders, deps.StorageAccessURL
+
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost && c.Request.Method != http.MethodPatch {
 			c.Next()
@@ -165,6 +166,13 @@ func validateClusterRequest(s storage.Storage, cacheProviders *clustercache.Prov
 			c.Abort()
 
 			return
+		}
+
+		if input.Patch.Spec != nil {
+			if err := validateNewDeviceCordons(deps.AcceleratorManager, input.Current, input.New.Spec); err != nil {
+				c.AbortWithStatusJSON(http.StatusBadRequest, clusterConfigurationUpdateError(err))
+				return
+			}
 		}
 
 		c.Next()
@@ -1079,7 +1087,7 @@ func RegisterClusterRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc
 	proxyGroup.Use(middlewares...)
 
 	handler := CreateStructProxyHandler[v1.Cluster](proxyGroup, deps, storage.CLUSTERS_TABLE)
-	validation := validateClusterRequest(deps.Storage, deps.ClusterCacheProviders, deps.StorageAccessURL)
+	validation := deps.validateClusterRequest()
 
 	proxyGroup.GET("", handler)
 	proxyGroup.POST("", validation, handler)

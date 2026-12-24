@@ -32,9 +32,8 @@ type DeviceCordon interface {
 }
 
 type NodeDeviceStatus struct {
-	Configured []string
-	Devices    []string
-	Disabled   []string
+	Devices  []string
+	Disabled []string
 }
 
 type Matcher interface {

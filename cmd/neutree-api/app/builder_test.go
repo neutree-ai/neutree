@@ -17,7 +17,7 @@ import (
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
 
-func TestGrafanaProxyAccessAndSystemInfo(t *testing.T) {
+func TestGrafanaProxyAndAuthenticatedMetadata(t *testing.T) {
 	const secret = "test-secret"
 	store := storagemocks.NewMockStorage(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -35,8 +35,9 @@ func TestGrafanaProxyAccessAndSystemInfo(t *testing.T) {
 	}).Build()
 	require.NoError(t, err)
 	for path, want := range map[string]int{
-		"/api/v1/grafana/d/overview": http.StatusNoContent,
-		"/api/v1/system/info":        http.StatusUnauthorized,
+		"/api/v1/grafana/d/overview":        http.StatusNoContent,
+		"/api/v1/system/info":               http.StatusUnauthorized,
+		"/api/v1/accelerators/capabilities": http.StatusUnauthorized,
 	} {
 		res := httptest.NewRecorder()
 		router.ServeHTTP(res, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
@@ -55,6 +56,16 @@ func TestGrafanaProxyAccessAndSystemInfo(t *testing.T) {
 	var info map[string]any
 	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &info))
 	assert.Equal(t, "/api/v1/grafana", info["grafana_url"])
+
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/accelerators/capabilities", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	res = httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	require.Equal(t, http.StatusOK, res.Code)
+	var capabilities map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &capabilities))
+	assert.JSONEq(t, `{"device_cordon":{"cluster_types":["kubernetes"],"cluster_version":">1.3.0","requires_virtualization":true}}`, string(capabilities["nvidia_gpu"]))
+	assert.JSONEq(t, `{}`, string(capabilities["amd_gpu"]))
 }
 
 func TestNewBuilder(t *testing.T) {

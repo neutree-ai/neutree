@@ -10,29 +10,24 @@ import (
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
-	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
-func TestDeviceCordonSchedulerSnapshot(t *testing.T) {
+func TestDeviceStatusReadsOnlyManagedNodeAnnotations(t *testing.T) {
 	cluster := &v1.Cluster{ID: 1, Metadata: &v1.Metadata{}, Spec: &v1.ClusterSpec{Config: &v1.ClusterConfig{},
 		AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: true}}}
-	var cachedReads int
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		if request.URL.Path == "/api/v1/nodes" && request.URL.Query().Get("labelSelector") == NvidiaGPUVirtualizationLabelKey+"=true" {
 			_, _ = writer.Write([]byte(`{"kind":"NodeList","apiVersion":"v1","items":[
-				{"metadata":{"name":"worker","uid":"uid-1","annotations":{"hami.io/device-cordon":"GPU-a"}}},
-				{"metadata":{"name":"replaced","uid":"new"}}]}`))
+				{"metadata":{"name":"worker","labels":{"nvidia.com/gpu.present":"true"},"annotations":{
+					"neutree.ai/accelerator-devices":"[{\"uuid\":\"GPU-a\"},{\"id\":\"GPU-b\"}]",
+					"hami.io/device-cordon":"  GPU-b, "}}},
+				{"metadata":{"name":"empty","labels":{"nvidia.com/gpu.present":"true"}}}]}`))
 			return
 		}
-		if request.URL.Path != "/api/v1/namespaces/"+util.ClusterNamespace(cluster)+"/services/https:hami-scheduler:http/proxy/device-cordons" {
-			http.NotFound(writer, request)
-			return
-		}
-		cachedReads++
-		_, _ = writer.Write([]byte(`{"worker":{"uid":"uid-1","devices":["GPU-a","GPU-b"],"cordon":"GPU-a, GPU-b "},
-			"replaced":{"uid":"old","devices":["GPU-c"],"cordon":"GPU-c"},"unmanaged":{"uid":"other","devices":["GPU-d"]}}`))
+		t.Errorf("unexpected request %s", request.URL)
+		http.NotFound(writer, request)
 	}))
 	defer server.Close()
 	config := fmt.Sprintf(`apiVersion: v1
@@ -51,20 +46,17 @@ current-context: cluster
 	provider := &GPUAcceleratorPlugin{}
 	state, err := provider.DeviceStatus(t.Context(), cluster)
 	require.NoError(t, err)
-	require.Equal(t, accelerator.NodeDeviceStatus{Configured: []string{"GPU-a"}, Devices: []string{"GPU-a", "GPU-b"}, Disabled: []string{"GPU-a", "GPU-b"}}, state["worker"])
-	require.Contains(t, state, "replaced")
-	require.Empty(t, state["replaced"].Devices)
-	require.NotContains(t, state, "unmanaged")
-	require.Equal(t, 1, cachedReads)
+	require.Equal(t, accelerator.NodeDeviceStatus{Devices: []string{"GPU-a", "GPU-b"}, Disabled: []string{"GPU-b"}}, state["worker"])
+	require.Contains(t, state, "empty")
+	require.Empty(t, state["empty"].Disabled)
 
 	cluster.Spec.AcceleratorVirtualization.Enabled = false
 	state, err = provider.DeviceStatus(t.Context(), cluster)
 	require.NoError(t, err)
-	require.Equal(t, accelerator.NodeDeviceStatus{Configured: []string{"GPU-a"}}, state["worker"])
+	require.Equal(t, accelerator.NodeDeviceStatus{Disabled: []string{"GPU-b"}}, state["worker"])
 	cluster.Spec.AcceleratorVirtualization.Enabled = true
 	cluster.Metadata.DeletionTimestamp = "2026-12-23T12:00:00Z"
 	state, err = provider.DeviceStatus(t.Context(), cluster)
 	require.NoError(t, err)
-	require.Equal(t, accelerator.NodeDeviceStatus{Configured: []string{"GPU-a"}}, state["worker"])
-	require.Equal(t, 1, cachedReads)
+	require.Equal(t, accelerator.NodeDeviceStatus{Disabled: []string{"GPU-b"}}, state["worker"])
 }

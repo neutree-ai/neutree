@@ -5,9 +5,46 @@ import (
 	"fmt"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/util/sets"
+
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/accelerator"
 	clusterversion "github.com/neutree-ai/neutree/internal/cluster/version"
+	publicaccelerator "github.com/neutree-ai/neutree/pkg/accelerator"
 )
+
+func validateNewDeviceCordons(manager accelerator.CapabilityManager, current *v1.Cluster, spec *v1.ClusterSpec) error {
+	if spec == nil || len(spec.Nodes) == 0 || current == nil || current.Spec == nil || current.Status == nil || current.Status.ResourceInfo == nil {
+		return nil
+	}
+
+	previous := make(map[string]sets.Set[string])
+
+	for _, policy := range current.Spec.Nodes {
+		previous[policy.Name] = sets.New(policy.CordonDevices...)
+	}
+
+	target := &v1.Cluster{Spec: spec, Status: current.Status}
+
+	for _, policy := range spec.Nodes {
+		if previous[policy.Name].HasAll(policy.CordonDevices...) {
+			continue
+		}
+
+		node := current.Status.ResourceInfo.NodeResources[policy.Name]
+		if node == nil || node.Allocatable == nil || len(node.Allocatable.AcceleratorGroups) != 1 {
+			continue
+		}
+
+		for resource := range node.Allocatable.AcceleratorGroups {
+			if manager == nil || !manager.SupportsFeature(string(resource), publicaccelerator.FeatureDeviceCordon, target) {
+				return fmt.Errorf("device scheduling is not supported for %s on node %s", resource, policy.Name)
+			}
+		}
+	}
+
+	return nil
+}
 
 func validateClusterCordons(current *v1.Cluster, spec *v1.ClusterSpec) error {
 	if spec == nil || len(spec.Nodes) == 0 {

@@ -235,6 +235,41 @@ func TestNewManagerWithPluginsRegistersInjectedPlugin(t *testing.T) {
 	assert.Contains(t, manager.SupportPlugins(), v1.AcceleratorTypeNVIDIAGPU.String())
 }
 
+type unsupportedCordonPlugin struct {
+	fakeStaticNodeAcceleratorPlugin
+}
+
+func (*unsupportedCordonPlugin) Capabilities() publicaccelerator.Capabilities {
+	return publicaccelerator.Capabilities{publicaccelerator.FeatureDeviceCordon: {
+		ClusterTypes: []string{v1.KubernetesClusterType}, ClusterVersion: ">1.3.0",
+	}}
+}
+
+func TestAcceleratorCompatibility(t *testing.T) {
+	manager, err := NewManagerWithPlugins(&fakeStaticNodeAcceleratorPlugin{})
+	require.NoError(t, err)
+	capabilities := manager.GetCapabilities()
+	require.Equal(t, publicaccelerator.Capabilities{}, capabilities["custom_gpu"])
+	require.Equal(t, publicaccelerator.Capabilities{}, capabilities["amd_gpu"])
+	for _, test := range []struct {
+		version, kind      string
+		enabled, supported bool
+	}{
+		{"v1.3.0+build.1", "kubernetes", true, false},
+		{"v1.3.1-rc.1", "kubernetes", true, true},
+		{"v1.4.0", "kubernetes", false, false},
+		{"v1.4.0", "ssh", true, false},
+		{"invalid", "kubernetes", true, false},
+		{"", "kubernetes", true, false},
+	} {
+		cluster := &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.4.0", Type: test.kind,
+			AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: test.enabled}},
+			Status: &v1.ClusterStatus{Version: test.version}}
+		assert.Equal(t, test.supported, manager.SupportsFeature("nvidia_gpu", publicaccelerator.FeatureDeviceCordon, cluster), test)
+		assert.False(t, manager.SupportsFeature("custom_gpu", publicaccelerator.FeatureDeviceCordon, cluster))
+	}
+}
+
 func TestNewManagerWithPluginsRejectsInvalidPlugins(t *testing.T) {
 	var typedNil *fakeStaticNodeAcceleratorPlugin
 	emptyResource := &fakeStaticNodeAcceleratorPlugin{resourceSet: true}
@@ -246,6 +281,7 @@ func TestNewManagerWithPluginsRejectsInvalidPlugins(t *testing.T) {
 		message string
 	}{
 		{name: "nil plugin", plugins: []plugin.AcceleratorPlugin{nil}, message: "accelerator plugin is nil"},
+		{name: "missing implementation", plugins: []plugin.AcceleratorPlugin{&unsupportedCordonPlugin{}}, message: "DeviceCordon implementation"},
 		{name: "typed nil plugin", plugins: []plugin.AcceleratorPlugin{typedNil}, message: "accelerator plugin is nil"},
 		{name: "empty resource", plugins: []plugin.AcceleratorPlugin{emptyResource}, message: "resource is required"},
 		{name: "duplicate resource", plugins: []plugin.AcceleratorPlugin{injected, injected}, message: "already registered"},

@@ -1,6 +1,10 @@
 package resourceparser
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
 	corev1 "k8s.io/api/core/v1"
 	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 
@@ -11,6 +15,41 @@ const (
 	NeutreeAcceleratorDevicesAnnotation     = "neutree.ai/accelerator-devices"
 	NeutreeAcceleratorAllocationsAnnotation = "neutree.ai/accelerator-allocations"
 )
+
+type DeviceAnnotation struct {
+	ID          string `json:"id,omitempty"`
+	UUID        string `json:"uuid,omitempty"`
+	MinorNumber *int   `json:"minor_number,omitempty"`
+	MemoryMiB   int64  `json:"memory_mib,omitempty"`
+	Healthy     bool   `json:"healthy,omitempty"`
+}
+
+func ParseDeviceAnnotations(annotations map[string]string) ([]DeviceAnnotation, error) {
+	value := annotations[NeutreeAcceleratorDevicesAnnotation]
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+
+	var devices []DeviceAnnotation
+	if err := json.Unmarshal([]byte(value), &devices); err != nil {
+		return nil, fmt.Errorf("failed to parse %s: %w", NeutreeAcceleratorDevicesAnnotation, err)
+	}
+
+	identified := devices[:0]
+
+	for _, device := range devices {
+		device.UUID = strings.TrimSpace(device.UUID)
+		if device.UUID == "" {
+			device.UUID = strings.TrimSpace(device.ID)
+		}
+
+		if device.UUID != "" {
+			identified = append(identified, device)
+		}
+	}
+
+	return identified, nil
+}
 
 // ResourceParser handles standard accelerator resource semantics. Kubernetes
 // Neutree node/pod annotation aggregation lives in internal/resource.

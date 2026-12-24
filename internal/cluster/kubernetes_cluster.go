@@ -90,52 +90,44 @@ func (c *NativeKubernetesClusterReconciler) reconcile(reconcileCtx *ReconcileCon
 		cluster.Status = &v1.ClusterStatus{}
 	}
 
-	nodes := newNodeManager(cluster, false)
-	devices := newDeviceManager(c.acceleratorMgr)
-	var errs []error
+	nodes := newNodeManager(cluster, c.acceleratorMgr)
 
 	defer func() {
 		resources, err := c.calculateResources(reconcileCtx)
 		if err != nil {
-			if nodes != nil && (len(nodes.targets) > 0 || len(nodes.resume) > 0 || devices.pending) {
-				errs = append(errs, errors.Wrap(err, "confirm scheduling policy"))
+			if nodes != nil && nodes.needsObservation {
+				result = utilerrors.NewAggregate([]error{result, errors.Wrap(err, "confirm scheduling policy")})
 			} else {
 				klog.Warningf("failed to calculate cluster resources for %s: %v", cluster.Key(), err)
 			}
-		} else {
-			devices.project(resources)
-			cluster.Status.ResourceInfo = resources
+
+			return
 		}
 
-		result = utilerrors.NewAggregate(append(errs, result))
-		if result == nil && nodes != nil && (devices.pending || (resources != nil && nodes.pending(resources))) {
-			result = ErrSchedulingPending
+		if nodes != nil {
+			pending := nodes.updateResources(resources)
+			if pending && result == nil {
+				result = ErrSchedulingPending
+			}
 		}
+
+		cluster.Status.ResourceInfo = resources
 	}()
 
-	if nodes != nil {
-		errs = append(errs, nodes.restrict(reconcileCtx))
-	}
-
-	componentErr := c.syncComponents(reconcileCtx)
+	componentErr := c.syncComponents(reconcileCtx, nodes)
 
 	if nodes == nil && supportsScheduling(cluster) {
-		nodes = newNodeManager(cluster, false)
-		errs = append(errs, nodes.restrict(reconcileCtx))
+		nodes = newNodeManager(cluster, c.acceleratorMgr)
 	}
 
-	if nodes != nil {
-		if cluster.Spec.AcceleratorVirtualizationEnabled() {
-			errs = append(errs, devices.sync(reconcileCtx, nodes.targets, false))
-		}
-
-		errs = append(errs, nodes.restore(reconcileCtx, devices))
+	if nodes == nil {
+		return componentErr
 	}
 
-	return componentErr
+	return utilerrors.NewAggregate([]error{componentErr, nodes.Sync(reconcileCtx)})
 }
 
-func (c *NativeKubernetesClusterReconciler) syncComponents(reconcileCtx *ReconcileContext) error {
+func (c *NativeKubernetesClusterReconciler) syncComponents(reconcileCtx *ReconcileContext, nodes *nodeManager) error {
 	imageRegistry, err := getUsedImageRegistries(reconcileCtx.Cluster, c.storage)
 	if err != nil {
 		return errors.Wrap(err, "failed to get used image registries")
@@ -163,26 +155,17 @@ func (c *NativeKubernetesClusterReconciler) syncComponents(reconcileCtx *Reconci
 		}
 	}
 
-	reconcileFuncs := []func(*ReconcileContext) error{
-		c.reconcileComponents,
-		c.reconcileModelCache,
-	}
-
-	var errs []error
-
-	for _, fn := range reconcileFuncs {
-		err = fn(reconcileCtx)
-		if err != nil {
-			errs = append(errs, err)
-		}
+	errs := []error{
+		c.reconcileComponents(reconcileCtx, nodes),
+		c.reconcileModelCache(reconcileCtx),
 	}
 
 	// Cache health is reported in its own status; ordinary inference must not
 	// be blocked by an optional Runtime or its control-plane installation.
 	c.reconcileCache(reconcileCtx)
 
-	if len(errs) > 0 {
-		return utilerrors.NewAggregate(errs)
+	if err := utilerrors.NewAggregate(errs); err != nil {
+		return err
 	}
 
 	// Update status fields after successful reconcile
@@ -203,7 +186,7 @@ func (c *NativeKubernetesClusterReconciler) syncComponents(reconcileCtx *Reconci
 	return nil
 }
 
-func (c *NativeKubernetesClusterReconciler) reconcileComponents(reconcileCtx *ReconcileContext) error {
+func (c *NativeKubernetesClusterReconciler) reconcileComponents(reconcileCtx *ReconcileContext, nodes *nodeManager) error {
 	imagePrefix, err := util.GetImagePrefix(reconcileCtx.ImageRegistry)
 	if err != nil {
 		return errors.Wrap(err, "failed to get image prefix")
@@ -235,9 +218,8 @@ func (c *NativeKubernetesClusterReconciler) reconcileComponents(reconcileCtx *Re
 		}
 	}
 
-	if len(reconcileDeleteComps) > 0 && shouldDeleteAcceleratorVirtualizationComponent(reconcileCtx.Cluster) &&
-		supportsScheduling(reconcileCtx.Cluster) {
-		if err := newDeviceManager(c.acceleratorMgr).sync(reconcileCtx, nil, true); err != nil {
+	if len(reconcileDeleteComps) > 0 && nodes != nil {
+		if err := nodes.CleanupDevices(reconcileCtx); err != nil {
 			return utilerrors.NewAggregate(append(errs, err))
 		}
 	}
@@ -404,16 +386,8 @@ func (c *NativeKubernetesClusterReconciler) ReconcileDelete(ctx context.Context,
 }
 
 func (c *NativeKubernetesClusterReconciler) reconcileDelete(reconcileCtx *ReconcileContext) error {
-	if nodes := newNodeManager(reconcileCtx.Cluster, true); nodes != nil {
-		devices := newDeviceManager(c.acceleratorMgr)
-		var errs []error
-
-		if shouldDeleteAcceleratorVirtualizationComponent(reconcileCtx.Cluster) {
-			errs = append(errs, devices.sync(reconcileCtx, nil, true))
-		}
-
-		errs = append(errs, nodes.restrict(reconcileCtx), nodes.restore(reconcileCtx, devices))
-		if err := utilerrors.NewAggregate(errs); err != nil {
+	if nodes := newNodeManager(reconcileCtx.Cluster, c.acceleratorMgr); nodes != nil {
+		if err := nodes.Cleanup(reconcileCtx); err != nil {
 			return err
 		}
 	}

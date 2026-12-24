@@ -6,7 +6,25 @@ import (
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/accelerator"
 )
+
+func TestNewDeviceCordonsCheckCompatibilityAndAllowRemoval(t *testing.T) {
+	manager := accelerator.NewManager()
+	node := &v1.NodeResourceStatus{}
+	node.Allocatable = &v1.ResourceInfo{AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{v1.AcceleratorTypeAMDGPU: {}}}
+	current := &v1.Cluster{
+		Spec:   &v1.ClusterSpec{Nodes: []v1.ClusterNodeSpec{{Name: "worker", CordonDevices: []string{"old", "second"}}}},
+		Status: &v1.ClusterStatus{Version: "v1.4.0", ResourceInfo: &v1.ClusterResources{NodeResources: map[string]*v1.NodeResourceStatus{"worker": node}}},
+	}
+	spec := &v1.ClusterSpec{Type: "kubernetes", AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: true},
+		Nodes: []v1.ClusterNodeSpec{{Name: "worker", CordonDevices: []string{"old"}}}}
+	require.NoError(t, validateNewDeviceCordons(manager, current, spec))
+	spec.Nodes[0].CordonDevices = []string{"new"}
+	require.ErrorContains(t, validateNewDeviceCordons(manager, current, spec), "amd_gpu")
+	node.Allocatable.AcceleratorGroups = map[v1.AcceleratorType]*v1.AcceleratorGroup{v1.AcceleratorTypeNVIDIAGPU: {}}
+	require.NoError(t, validateNewDeviceCordons(manager, current, spec))
+}
 
 func TestValidateClusterCordons(t *testing.T) {
 	current := &v1.Cluster{Status: &v1.ClusterStatus{Version: "v1.4.0"}}
