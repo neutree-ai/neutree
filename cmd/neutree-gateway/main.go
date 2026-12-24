@@ -76,7 +76,7 @@ func run(args []string) error {
 		return err
 	}
 
-	app.Sink = proxy.NewVectorSink(opts.Vector, 2048)
+	app.Sink = proxy.NewVectorSink(opts.Vector, opts.VectorQueueSize, opts.VectorWorkers, opts.VectorTimeout)
 
 	return serve(ctx, listener, app)
 }
@@ -119,7 +119,7 @@ func serve(ctx context.Context, listener net.Listener, app *proxy.Server) error 
 	defer handlers.Unlock()
 
 	if app.Sink != nil {
-		flush, end := context.WithTimeout(context.Background(), 5*time.Second)
+		flush, end := context.WithTimeout(context.Background(), app.Options.VectorDrainTimeout)
 		defer end()
 
 		if err := app.Sink.Drain(flush); err != nil {

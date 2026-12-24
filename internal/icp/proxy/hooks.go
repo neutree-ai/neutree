@@ -145,6 +145,7 @@ type exchange struct {
 	requestIR                    *protocol.Request
 	encodedWire                  protocol.ID
 	encodedBody                  []byte
+	traceLimit                   int
 }
 
 func (x *exchange) resetResponse(consumer string) {
@@ -155,11 +156,11 @@ func (x *exchange) resetResponse(consumer string) {
 	x.outputBytes, x.responseBody = 0, nil
 }
 
-const traceLimit = 2 << 20
+const defaultTraceBodyLimit = 2 << 20
 
 // Trim only once, after the last chunk: a rune may span two upstream reads.
-func traceText(b []byte) string {
-	if len(b) == traceLimit {
+func traceText(b []byte, limit int) string {
+	if limit > 0 && len(b) == limit {
 		i := len(b) - 1
 		for i > len(b)-utf8.UTFMax && !utf8.RuneStart(b[i]) {
 			i--
@@ -174,13 +175,17 @@ func traceText(b []byte) string {
 }
 
 func (x *exchange) captureResponse(b []byte) {
-	x.responseBody = append(x.responseBody, b[:min(len(b), traceLimit-len(x.responseBody))]...)
+	if x.traceLimit <= 0 {
+		return
+	}
+
+	x.responseBody = append(x.responseBody, b[:min(len(b), x.traceLimit-len(x.responseBody))]...)
 }
 
 func (x *exchange) record() Record {
 	trace := Record{
 		"request_model": x.Model, "response_model": x.ResponseModel, "stream": x.Envelope.Stream,
-		"finish_reason": x.FinishReason, "request_body": traceText(x.requestBody), "response_body": traceText(x.responseBody),
+		"finish_reason": x.FinishReason, "request_body": traceText(x.requestBody, x.traceLimit), "response_body": traceText(x.responseBody, x.traceLimit),
 		"upstream": x.Upstream, "upstream_model": x.UpstreamModel,
 	}
 
