@@ -14,25 +14,24 @@ type OptionBinder interface {
 }
 
 type Options struct {
-	MultipartPrefixLimit                         int64
-	MultipartSpillSlots                          int
-	MultipartModelTimeout                        time.Duration
-	PGDSN                                        string
-	Host, ConfigFile, Kong, Vector               string
-	Port, VectorQueueSize                        int
-	Connect, Dial, First, Idle, Total, KeepAlive time.Duration
+	MultipartPrefixLimit            int64
+	MultipartSpillSlots             int
+	MultipartModelTimeout           time.Duration
+	PGDSN                           string
+	Host, ConfigFile, Kong, Vector  string
+	Port, VectorQueueSize           int
+	Connect, Dial, Total, KeepAlive time.Duration
 }
 
 func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	var o Options
-	var connect, dial, read, total, keepAlive, multipartTimeout float64
+	var connect, dial, total, keepAlive, multipartTimeout float64
 	f := flag.NewFlagSet("neutree-gateway", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.StringVar(&o.Host, "host", "0.0.0.0", "listen host")
 	f.IntVar(&o.Port, "port", 8000, "listen port")
 	f.Float64Var(&connect, "connect-timeout-seconds", 10, "pool and connection acquisition")
 	f.Float64Var(&dial, "sock-connect-timeout-seconds", 10, "socket dial")
-	f.Float64Var(&read, "sock-read-timeout-seconds", 120, "socket idle")
 	f.Float64Var(&total, "total-timeout-seconds", 0, "overall request timeout (0 disables)")
 	f.Float64Var(&keepAlive, "sse-keepalive-seconds", 15, "front proxy SSE heartbeat interval (default 15s; 0 disables)")
 	f.Int64Var(&o.MultipartPrefixLimit, "multipart-prefix-limit-bytes", 64<<20, "maximum bytes to scan for the multipart model")
@@ -66,7 +65,7 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 		return o, fmt.Errorf("port and audit queue limit are invalid")
 	}
 
-	for _, v := range []float64{connect, dial, read, total, keepAlive, multipartTimeout} {
+	for _, v := range []float64{connect, dial, total, keepAlive, multipartTimeout} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 604800 {
 			return o, fmt.Errorf("invalid timeout %v", v)
 		}
@@ -74,11 +73,9 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 
 	o.Connect = time.Duration(connect * 1e9)
 	o.Dial = time.Duration(dial * 1e9)
-	o.Idle = time.Duration(read * 1e9)
 	o.Total = time.Duration(total * 1e9)
 	o.KeepAlive = time.Duration(keepAlive * 1e9)
 	o.MultipartModelTimeout = time.Duration(multipartTimeout * 1e9)
-	o.First = 30 * time.Second
 
 	for _, extra := range extras {
 		if extra != nil {

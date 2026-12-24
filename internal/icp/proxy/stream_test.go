@@ -133,7 +133,7 @@ func TestResponseTransforms(t *testing.T) {
 
 func TestStreamDeadlines(t *testing.T) {
 	const delta = "data: {\"choices\":[{\"text\":\"hello\"}]}\n\n"
-	for _, mode := range []string{"first", "total before data", "total after data", "client cancel"} {
+	for _, mode := range []string{"total before data", "total after data", "client cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -149,10 +149,6 @@ func TestStreamDeadlines(t *testing.T) {
 			s := appFor(t, kong.URL)
 			s.Options.KeepAlive = 10 * time.Millisecond
 			s.Options.Total = 250 * time.Millisecond
-			if mode == "first" {
-				s.Options.First = 50 * time.Millisecond
-				s.Options.Total = 0
-			}
 			sink := make(recordSink, 1)
 			s.Sink = sink
 			front := httptest.NewServer(s)
@@ -166,7 +162,7 @@ func TestStreamDeadlines(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer resp.Body.Close()
-			if mode == "first" || mode == "total before data" {
+			if mode == "total before data" {
 				if resp.StatusCode != 504 {
 					t.Fatal(resp.Status)
 				}
@@ -202,5 +198,41 @@ func TestStreamDeadlines(t *testing.T) {
 				t.Fatal("missing completion")
 			}
 		})
+	}
+}
+
+func TestDelayedHeaderAndFirstSSEData(t *testing.T) {
+	const delta = "data: {\"choices\":[{\"text\":\"hello\"}]}\n\n"
+	const end = "data: [DONE]\n\n"
+
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(30 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, ": upstream ping\n\n")
+		w.(http.Flusher).Flush()
+		time.Sleep(30 * time.Millisecond)
+		io.WriteString(w, delta+end)
+		w.(http.Flusher).Flush()
+	}))
+	defer kong.Close()
+
+	s := appFor(t, kong.URL)
+	s.Options.KeepAlive = 10 * time.Millisecond
+	front := httptest.NewServer(s)
+	defer front.Close()
+
+	resp, err := front.Client().Post(front.URL+chatPath, "application/json", strings.NewReader(`{"model":"m","stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || string(body) != delta+end {
+		t.Fatalf("unexpected response: status=%d body=%q", resp.StatusCode, string(body))
 	}
 }
