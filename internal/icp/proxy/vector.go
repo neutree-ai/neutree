@@ -18,12 +18,6 @@ const (
 	defaultVectorTimeout = 3 * time.Second
 )
 
-type Record map[string]any
-type UsageSink interface {
-	Enqueue(Record) bool
-	Drain(context.Context) error
-}
-
 type VectorSink struct {
 	queue           chan Record
 	done            chan struct{}
