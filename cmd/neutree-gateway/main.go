@@ -76,7 +76,7 @@ func run(args []string) error {
 		return err
 	}
 
-	app.Sink = proxy.NewVectorSink(opts.Vector, 1024)
+	app.Sink = proxy.NewVectorSink(opts.Vector, 2048)
 
 	return serve(ctx, listener, app)
 }
