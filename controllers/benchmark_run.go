@@ -137,15 +137,6 @@ func (c *BenchmarkController) job(benchmark *v1.Benchmark, cluster, image string
 }
 
 func (c *BenchmarkController) track(benchmark *v1.Benchmark, status *v1.BenchmarkStatus) error {
-	endpoint, err := c.findEndpoint(benchmark)
-	if err != nil {
-		return c.reportTransient(benchmark, status, err)
-	}
-
-	if endpoint == nil {
-		return c.end(benchmark, status, v1.BenchmarkReasonInvalidTarget, "the endpoint was deleted during the benchmark")
-	}
-
 	job, err := c.storage.GetJob(strconv.Itoa(status.JobID))
 	if err != nil && !errors.Is(err, storage.ErrResourceNotFound) {
 		return c.reportTransient(benchmark, status, errors.Wrap(err, "failed to get the benchmark job"))
@@ -175,6 +166,16 @@ func (c *BenchmarkController) track(benchmark *v1.Benchmark, status *v1.Benchmar
 		}
 
 		return c.end(benchmark, status, reason, jobStatus.ErrorMessage)
+	}
+
+	// Only a job that still runs needs its endpoint.
+	endpoint, err := c.findEndpoint(benchmark)
+	if err != nil {
+		return c.reportTransient(benchmark, status, err)
+	}
+
+	if endpoint == nil {
+		return c.end(benchmark, status, v1.BenchmarkReasonInvalidTarget, "the endpoint was deleted during the benchmark")
 	}
 
 	if err := c.syncIdentity(benchmark, status.JobID); err != nil {
