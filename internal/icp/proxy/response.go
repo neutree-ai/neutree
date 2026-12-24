@@ -93,7 +93,7 @@ func (chain streamChain) finish(rc *RequestContext, sink func(protocol.Event) er
 	return nil
 }
 
-func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reader *protocol.FrameReader, stopFirst func(), a *Attempt,
+func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameReader, cancel context.CancelCauseFunc, a *Attempt,
 	deliver func([]byte, bool) error, keepAlive time.Duration, native protocol.Codec,
 ) error {
 	decode, encode := x.responseCodecs(len(x.streamHooks) > 0, native)
@@ -184,7 +184,7 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 			return err
 		}
 
-		ok, err := x.acceptFrame(f, a.CanRetry, stopFirst)
+		ok, err := x.acceptFrame(f, a.CanRetry)
 		if !ok || err != nil {
 			return err
 		}
@@ -213,13 +213,13 @@ func (x *exchange) streamResponse(w http.ResponseWriter, body *idleReader, reade
 		}
 
 		if x.terminal {
-			tail = time.AfterFunc(100*time.Millisecond, func() { body.cancel(context.DeadlineExceeded) })
+			tail = time.AfterFunc(100*time.Millisecond, func() { cancel(context.DeadlineExceeded) })
 		}
 
 		return err
 	}
 
-	err := ioState.scan(w, reader, body, consume)
+	err := ioState.scan(w, reader, cancel, consume)
 
 	if tail != nil {
 		tail.Stop()

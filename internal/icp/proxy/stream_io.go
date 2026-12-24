@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"time"
@@ -34,7 +35,9 @@ func (h *streamHeartbeat) stop() {
 }
 
 // Only the handler writes or touches stream state. Next returns owned bytes.
-func (h *streamHeartbeat) scan(w http.ResponseWriter, reader *protocol.FrameReader, body *idleReader, consume func(protocol.Frame) error) (exitErr error) {
+func (h *streamHeartbeat) scan(w http.ResponseWriter, reader *protocol.FrameReader, cancel context.CancelCauseFunc,
+	consume func(protocol.Frame) error,
+) (exitErr error) {
 	if h.interval == 0 {
 		for {
 			f, err := reader.Next()
@@ -77,7 +80,7 @@ func (h *streamHeartbeat) scan(w http.ResponseWriter, reader *protocol.FrameRead
 		close(stop)
 
 		if !readerFinished {
-			body.cancel(exitErr)
+			cancel(exitErr)
 		}
 
 		<-done

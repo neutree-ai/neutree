@@ -384,8 +384,6 @@ func TestFrontManagedInferenceRoutes(t *testing.T) {
 			}))
 			defer kong.Close()
 			s := appFor(t, kong.URL)
-			s.Options.First = 100 * time.Millisecond
-			s.Options.Idle = time.Second
 			logs := make(recordSink, 1)
 			s.Sink = logs
 			r := post(path, `{"model":"m","stream":true}`)

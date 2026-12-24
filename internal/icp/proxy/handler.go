@@ -52,7 +52,7 @@ func NewServer(o Options, s *state.Store) *Server {
 		Options: o, Store: s, spillSlots: make(chan struct{}, o.MultipartSpillSlots),
 		Observers: protocol.Observers(), Codecs: protocol.Codecs(),
 		transport: &http.Transport{
-			DialContext: dialer.DialContext, ResponseHeaderTimeout: o.First, DisableCompression: true,
+			DialContext: dialer.DialContext, DisableCompression: true,
 			MaxIdleConnsPerHost: 100, IdleConnTimeout: 90 * time.Second,
 		},
 	}
