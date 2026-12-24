@@ -200,7 +200,7 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 
 		return x.streamResponse(w, frames, cancel, a, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
 	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode/100 != 2:
-		b, err := readBounded(resp.Body, 16<<20)
+		b, err := readBounded(resp.Body, s.Options.MaxJSONResponseBytes, http.StatusBadGateway, "upstream response body exceeds limit")
 		if err != nil {
 			return err
 		}
@@ -215,7 +215,7 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 		}
 
 		decode, encode := x.responseCodecs(len(x.responseHooks) > 0, s.Codecs[x.Wire])
-		b, err := x.jsonResponse(resp.Body, decode, encode)
+		b, err := x.jsonResponse(resp.Body, s.Options.MaxJSONResponseBytes, decode, encode)
 
 		if err == nil {
 			if encode != nil {
