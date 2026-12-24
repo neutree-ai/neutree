@@ -199,3 +199,19 @@ func TestMultipartFirstModel(t *testing.T) {
 		require.Equal(t, 400, rec.Code)
 	}
 }
+
+func TestMultipartGuardsBeforeForwarding(t *testing.T) {
+	var src bytes.Buffer
+	mw := multipart.NewWriter(&src)
+	mw.WriteField("model", "good")
+	f, _ := mw.CreateFormFile("audio", "clip.raw")
+	f.Write(bytes.Repeat([]byte("x"), sniffBytes+32))
+	mw.WriteField("model", "bad")
+	mw.Close()
+	var normalized bytes.Buffer
+	err := normalizeMultipart(&src, mw.Boundary(), multipart.NewWriter(&normalized))
+	if err == nil || bytes.Count(normalized.Bytes(), []byte(`name="model"`)) != 1 || bytes.Contains(normalized.Bytes(), []byte("\r\nbad\r\n")) {
+		t.Fatal("late model escaped validation", err)
+	}
+
+}
