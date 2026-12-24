@@ -388,7 +388,7 @@ func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, 
 
 func (s *Server) prepareJSON(x *exchange, out *http.Request) error {
 	// Retain a bounded replay body only for JSON inference, never for an opaque upload.
-	raw, err := readBounded(out.Body, 16<<20)
+	raw, err := readBounded(out.Body, s.Options.MaxJSONRequestBytes, http.StatusRequestEntityTooLarge, "request JSON body exceeds limit")
 	if err != nil {
 		return err
 	}
@@ -412,10 +412,14 @@ func (s *Server) prepareJSON(x *exchange, out *http.Request) error {
 	return nil
 }
 
-func readBounded(r io.Reader, n int64) ([]byte, error) {
+func readBounded(r io.Reader, n int64, status int, msg string) ([]byte, error) {
+	if n <= 0 {
+		return io.ReadAll(r)
+	}
+
 	b, err := io.ReadAll(io.LimitReader(r, n+1))
 	if int64(len(b)) > n {
-		return nil, &HTTPError{Status: 413, Code: "size_limit", Message: "JSON body exceeds limit"}
+		return nil, &HTTPError{Status: status, Code: "size_limit", Message: msg}
 	}
 
 	return b, err

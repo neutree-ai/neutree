@@ -10,23 +10,30 @@ func TestParseOptionsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.Connect != 10*time.Second || o.Dial != 10*time.Second || o.KeepAlive != 15*time.Second || o.Total != 0 || o.MultipartModelTimeout != 60*time.Second {
+	if o.Connect != 10*time.Second || o.Dial != 10*time.Second || o.KeepAlive != 15*time.Second || o.Total != 0 ||
+		o.MultipartModelTimeout != 60*time.Second || o.MaxJSONRequestBytes != 64<<20 || o.MaxJSONResponseBytes != 0 {
 		t.Fatalf("unexpected defaults: %+v", o)
 	}
 }
 
 func TestParseOptionsOverrides(t *testing.T) {
-	o, err := ParseOptions([]string{"--total-timeout-seconds=2", "--sse-keepalive-seconds=0", "--port=9000"})
+	o, err := ParseOptions([]string{
+		"--total-timeout-seconds=2", "--sse-keepalive-seconds=0", "--port=9000",
+		"--max-json-request-bytes=0", "--max-json-response-bytes=1024",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.Port != 9000 || o.Total != 2*time.Second || o.KeepAlive != 0 {
+	if o.Port != 9000 || o.Total != 2*time.Second || o.KeepAlive != 0 || o.MaxJSONRequestBytes != 0 || o.MaxJSONResponseBytes != 1024 {
 		t.Fatalf("unexpected options: %+v", o)
 	}
 }
 
 func TestParseOptionsRejectsInvalidValues(t *testing.T) {
-	for _, args := range [][]string{{"--port=-1"}, {"--multipart-prefix-limit-bytes=0"}, {"--total-timeout-seconds=nan"}} {
+	for _, args := range [][]string{
+		{"--port=-1"}, {"--multipart-prefix-limit-bytes=0"}, {"--total-timeout-seconds=nan"},
+		{"--max-json-request-bytes=-1"}, {"--max-json-response-bytes=-1"},
+	} {
 		if _, err := ParseOptions(args); err == nil {
 			t.Errorf("accepted invalid options %v", args)
 		}
