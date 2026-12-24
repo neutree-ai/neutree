@@ -1,25 +1,9 @@
 package packageimport
 
-import (
-	"context"
-	"fmt"
-
-	"github.com/spf13/cobra"
-	"k8s.io/klog/v2"
-
-	"github.com/neutree-ai/neutree/internal/cli/packageimport"
-)
-
-type ControlPlaneImportOptions struct {
-	packagePath string
-	extractPath string
-	importLocal bool
-}
+import "github.com/spf13/cobra"
 
 func NewControlPlaneImportCmd() *cobra.Command {
-	opts := &ControlPlaneImportOptions{}
-
-	cmd := &cobra.Command{
+	return newImageImportCmd("control plane", "Path to the control plane version package file (required)", &cobra.Command{
 		Use:   "controlplane",
 		Short: "Import a control plane image package with Neutree system components",
 		Long: `Import a control plane image package into Neutree.
@@ -51,70 +35,5 @@ images:
 Note: This command does not require API connection and can run standalone.
 Use --local flag to skip registry push and only load images to local Docker.
 `,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runControlPlaneImport(opts)
-		},
-	}
-
-	cmd.Flags().StringVarP(&opts.packagePath, "package", "p", "", "Path to the control plane version package file (required)")
-	cmd.Flags().StringVar(&opts.extractPath, "extract-path", "",
-		"Parent directory for extraction; a unique subdirectory is created automatically (default: system temp dir)")
-	cmd.Flags().BoolVar(&opts.importLocal, "local", false, "Skip pushing images to the registry, only load images locally")
-
-	_ = cmd.MarkFlagRequired("package")
-
-	return cmd
-}
-
-func runControlPlaneImport(opts *ControlPlaneImportOptions) error {
-	ctx := context.Background()
-
-	// ControlPlane no need to create apiclient
-	importer := packageimport.NewImporter(nil)
-
-	// Prepare import options
-	importOpts := &packageimport.ImportOptions{
-		PackagePath: opts.packagePath,
-		Workspace:   workspace,
-		ExtractPath: opts.extractPath,
-	}
-
-	// if not importLocal, set registry info
-	if !opts.importLocal {
-		importOpts.MirrorRegistry = mirrorRegistry
-		importOpts.RegistryProject = registryProject
-		importOpts.RegistryUser = registryUsername
-		importOpts.RegistryPassword = registryPassword
-	} else {
-		importOpts.SkipImagePush = true
-	}
-
-	// Import the package
-	klog.Infof("Importing cluster package: %s", opts.packagePath)
-
-	result, err := importer.Import(ctx, importOpts)
-	if err != nil {
-		return fmt.Errorf("failed to import control plane package: %w", err)
-	}
-
-	// Print results
-	fmt.Printf("\n✓ Successfully imported control plane package\n\n")
-
-	if len(result.ImagesImported) > 0 {
-		fmt.Printf("\nImages Imported:\n")
-
-		for _, img := range result.ImagesImported {
-			fmt.Printf("  • %s\n", img)
-		}
-	}
-
-	if len(result.Errors) > 0 {
-		fmt.Printf("\nWarnings/Errors:\n")
-
-		for _, e := range result.Errors {
-			fmt.Printf("  ⚠ %s\n", e.Error())
-		}
-	}
-
-	return nil
+	})
 }
