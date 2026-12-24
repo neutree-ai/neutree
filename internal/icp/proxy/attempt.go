@@ -82,6 +82,7 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	cleanInternal(resp.Header)
 
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+
 	stream := relaysSSE(x, resp.StatusCode, media)
 	if stream && len(x.streamHooks) > 0 {
 		a.CanRetry = false
