@@ -106,7 +106,7 @@ func serve(ctx context.Context, listener net.Listener, app *proxy.Server) error 
 	// Keep readiness observable on the listener before Shutdown closes it.
 	time.Sleep(time.Second)
 
-	drain, finish := context.WithTimeout(context.Background(), 30*time.Second)
+	drain, finish := context.WithTimeout(context.Background(), app.Options.ShutdownDrainTimeout)
 	defer finish()
 
 	if err := server.Shutdown(drain); err != nil {
