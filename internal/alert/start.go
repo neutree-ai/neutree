@@ -36,15 +36,26 @@ type Options struct {
 }
 
 // Start runs alerting until ctx ends: the notification outbox, stale marking,
-// history cleanup, and rules. Run it on one replica only.
-func Start(ctx context.Context, rpc cron.RPCCaller, opts Options, rules ...Rule) {
-	go NewDispatcher(rpc, opts).Start(ctx)
+// history cleanup, and rules. Run it on one replica only. The returned channel
+// closes once the outbox has recorded its deliveries in flight; wait for it
+// before exiting, or their leases hold those alerts' later events back.
+func Start(ctx context.Context, rpc cron.RPCCaller, opts Options, rules ...Rule) <-chan struct{} {
+	dispatched := make(chan struct{})
+
+	go func() {
+		defer close(dispatched)
+
+		NewDispatcher(rpc, opts).Start(ctx)
+	}()
+
 	go every(ctx, staleInterval, func() { markStale(rpc) })
 	go every(ctx, cleanupInterval, func() { cleanupHistory(rpc) })
 
 	for _, rule := range rules {
 		go RunRule(ctx, rpc, rule)
 	}
+
+	return dispatched
 }
 
 // every runs f each interval, the first time one interval after the start.

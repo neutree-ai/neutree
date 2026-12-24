@@ -30,10 +30,15 @@ const (
 	// never silently weakens the other.
 	readHeaderTimeout = 5 * time.Second
 
-	// leaseReleaseTimeout bounds how long Run waits for the elector to give
-	// up the lease on shutdown so a standby can take over without waiting
-	// for the lease to expire.
-	leaseReleaseTimeout = 5 * time.Second
+	// leaderStopTimeout bounds how long Run waits, from the start of the
+	// shutdown, for the elector to give up the lease and for the leader work
+	// to stop, alertStopTimeout included. It stays inside Docker Compose's
+	// default 10s stop grace period.
+	leaderStopTimeout = 9 * time.Second
+
+	// alertStopTimeout bounds the wait for the alert outbox to record the
+	// deliveries the shutdown cut short.
+	alertStopTimeout = 8 * time.Second
 )
 
 // App represents the main application
@@ -86,7 +91,7 @@ func (a *App) Run(ctx context.Context) error {
 		defer close(electorDone)
 
 		err := a.elector().Run(ctx, func(leaderCtx context.Context) {
-			a.startLeaderWork(leaderCtx)
+			a.runLeaderWork(leaderCtx)
 		})
 		if err != nil {
 			trySend(leaderErr, fmt.Errorf("leader election: %w", err))
@@ -108,6 +113,8 @@ func (a *App) Run(ctx context.Context) error {
 	// Cancelling lets the elector release the lease while the server drains.
 	cancel()
 
+	leaderStopped := time.After(leaderStopTimeout)
+
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 	defer shutdownCancel()
 
@@ -121,8 +128,8 @@ func (a *App) Run(ctx context.Context) error {
 
 	select {
 	case <-electorDone:
-	case <-time.After(leaseReleaseTimeout):
-		klog.Warningf("Leader election did not stop within %v", leaseReleaseTimeout)
+	case <-leaderStopped:
+		klog.Warningf("Leader election and leader work did not stop within %v", leaderStopTimeout)
 	}
 
 	return runErr
@@ -146,8 +153,9 @@ var (
 	leaseCleanupAge = time.Hour
 )
 
-// startLeaderWork starts everything that must run on exactly one replica.
-func (a *App) startLeaderWork(ctx context.Context) {
+// runLeaderWork runs everything that must run on exactly one replica until
+// ctx ends, then waits a bounded time for the alert outbox to stop.
+func (a *App) runLeaderWork(ctx context.Context) {
 	klog.Infof("Starting leader-only background work")
 
 	// Endpoint probes authenticate as the gateway's probe consumer, so they wait for it.
@@ -174,7 +182,7 @@ func (a *App) startLeaderWork(ctx context.Context) {
 		alertRules = a.config.NewAlertRules(gatewayReady)
 	}
 
-	alert.Start(ctx, a.config.Storage, a.config.AlertOptions, alertRules...)
+	alertStopped := alert.Start(ctx, a.config.Storage, a.config.AlertOptions, alertRules...)
 
 	if a.config.LeaseCleaner != nil {
 		go wait.UntilWithContext(ctx, func(ctx context.Context) {
@@ -187,6 +195,14 @@ func (a *App) startLeaderWork(ctx context.Context) {
 			klog.Infof("Starting controller: %s", name)
 			ctrl.Start(ctx)
 		}(name, ctrl)
+	}
+
+	<-ctx.Done()
+
+	select {
+	case <-alertStopped:
+	case <-time.After(alertStopTimeout):
+		klog.Warningf("Alert outbox did not stop within %v", alertStopTimeout)
 	}
 }
 
