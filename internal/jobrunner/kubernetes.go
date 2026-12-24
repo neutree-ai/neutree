@@ -33,8 +33,9 @@ const (
 	recordIDLabelKey = "neutree.ai/job-record-id"
 
 	containerName = "job"
-	// Terminal Jobs are garbage-collected by Kubernetes after this long.
-	finishedTTLSeconds int32 = 3600
+	// Kubernetes deletes a finished Job after this long. A result that the
+	// control plane has not read by then is lost, so it covers a long outage.
+	finishedTTLSeconds int32 = 7 * 24 * 3600
 
 	// The kubelet of a lost node never confirms that a pod ended. Stop gives up
 	// on such a pod this long after its grace period.
