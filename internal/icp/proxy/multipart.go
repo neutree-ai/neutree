@@ -159,7 +159,10 @@ func (s *Server) prepareMultipart(w http.ResponseWriter, x *exchange, out *http.
 	out.Header.Del("Content-Length")
 
 	x.Model = model
-	x.requestBody = []byte("[multipart/form-data]")
+
+	if x.traceLimit > 0 {
+		x.requestBody = []byte("[multipart/form-data]")
+	}
 
 	return nil
 }
