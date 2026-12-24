@@ -197,6 +197,7 @@ func TestExtractID(t *testing.T) {
 func TestIsGlobalKind(t *testing.T) {
 	assert.True(t, IsGlobalKind("Workspace"))
 	assert.True(t, IsGlobalKind("LogSink"))
+	assert.True(t, IsGlobalKind("AlertReceiver"))
 	assert.False(t, IsGlobalKind("Endpoint"))
 	assert.False(t, IsGlobalKind("Job"))
 	assert.False(t, IsGlobalKind("Role"))

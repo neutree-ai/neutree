@@ -238,6 +238,14 @@
 /docs/cluster-monitoring.md @Levi080513
 /db/dbtest/log_sink_test.go @Levi080513
 
+# alert: Alerting: built-in rules, alert records, receivers and webhook delivery
+/api/v1/alert_*.go @Yuyz0112
+/controllers/alert_*.go @Yuyz0112
+/internal/alert/ @Yuyz0112
+/internal/routes/alerts/ @Yuyz0112
+/internal/routes/proxies/alert_*.go @Yuyz0112
+/db/dbtest/alert_test.go @Yuyz0112
+
 # ha: High availability: leader election, leases, HA deployment
 /internal/lease/ @Yuyz0112
 /internal/leader/ @Yuyz0112
@@ -288,6 +296,8 @@
 /internal/utils/request/ @Levi080513 @Yuyz0112
 /pkg/callerlookup/ @Levi080513 @Yuyz0112
 /internal/lifecycle/ @Levi080513 @Yuyz0112
+/pkg/i18n/ @Levi080513 @Yuyz0112
+/internal/routes/locales/ @Levi080513 @Yuyz0112
 
 # fw-controller: Controller skeleton: core startup, base controller, scheduling, scheme
 /cmd/neutree-core/ @Levi080513

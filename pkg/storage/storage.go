@@ -45,6 +45,8 @@ const (
 	GROUP_POLICY_TABLE        = "group_policies"
 	SERVICE_ACCOUNT_TABLE     = "service_accounts"
 	TEAM_APP_PERMISSION_TABLE = "team_application_permissions"
+	ALERT_RECEIVER_TABLE      = "alert_receivers"
+	ALERT_TABLE               = "alerts"
 )
 
 type ImageRegistryStorage interface {
@@ -84,6 +86,15 @@ type LogSinkStorage interface {
 	GetLogSink(id string) (*v1.LogSink, error)
 	// ListLogSink retrieves a list of log sinks with optional filters.
 	ListLogSink(option ListOption) ([]v1.LogSink, error)
+}
+
+// AlertReceiverStorage is what the AlertReceiver controller writes; the
+// generic controller lists receivers through ObjectStorage.
+type AlertReceiverStorage interface {
+	// DeleteAlertReceiver deletes an alert receiver by its ID.
+	DeleteAlertReceiver(id string) error
+	// UpdateAlertReceiver updates an existing alert receiver in the database.
+	UpdateAlertReceiver(id string, data *v1.AlertReceiver) error
 }
 
 type ModelRegistryStorage interface {
@@ -439,6 +450,7 @@ type Storage interface {
 	IdentitySourceStorage
 	SessionStorage
 	LogSinkStorage
+	AlertReceiverStorage
 	JobStorage
 	OrgUnitStorage
 	TeamStorage

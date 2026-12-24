@@ -4,6 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/neutree-ai/neutree/internal/accelerator"
+	"github.com/neutree-ai/neutree/internal/alert"
 	"github.com/neutree-ai/neutree/internal/auth"
 	"github.com/neutree-ai/neutree/internal/gateway"
 	"github.com/neutree-ai/neutree/internal/leader"
@@ -92,6 +93,13 @@ type CoreConfig struct {
 
 	// log sink delivery config
 	LogSinkConfig *LogSinkConfig
+
+	// NewAlertRules builds the alert rules of one leadership term, so their
+	// state starts empty with each term. probesReady closes once the gateway
+	// is initialized; only rules that probe through it wait for it.
+	NewAlertRules func(probesReady <-chan struct{}) []alert.Rule
+	// AlertOptions configure notification delivery.
+	AlertOptions alert.Options
 
 	Scheme *scheme.Scheme
 }

@@ -182,6 +182,22 @@ func (s *postgrestStorage) GetLogSink(id string) (*v1.LogSink, error) {
 	return &response[0], nil
 }
 
+func (s *postgrestStorage) DeleteAlertReceiver(id string) error {
+	if _, _, err := s.postgrestClient.From(ALERT_RECEIVER_TABLE).Delete("", "").Filter("id", "eq", id).Execute(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *postgrestStorage) UpdateAlertReceiver(id string, data *v1.AlertReceiver) error {
+	if _, _, err := s.postgrestClient.From(ALERT_RECEIVER_TABLE).Update(data, "", "").Filter("id", "eq", id).Execute(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
 func (s *postgrestStorage) ListJob(option ListOption) ([]v1.Job, error) {
 	var response []v1.Job
 	err := s.genericList(JOB_TABLE, &response, option)
