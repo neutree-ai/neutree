@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 )
 
@@ -266,8 +265,4 @@ func partName(p *multipart.Part) (string, error) {
 	}
 
 	return params["name"], nil
-}
-
-func validModel(s string) bool {
-	return s != "" && s == strings.TrimSpace(s) && strings.IndexFunc(s, func(r rune) bool { return r < 32 || r == 127 }) < 0
 }

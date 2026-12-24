@@ -327,6 +327,10 @@ func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, 
 	return s.prepareJSON(x, out)
 }
 
+func validModel(s string) bool {
+	return s != "" && s == strings.TrimSpace(s) && strings.IndexFunc(s, func(r rune) bool { return r < 32 || r == 127 }) < 0
+}
+
 func (s *Server) prepareJSON(x *exchange, out *http.Request) error {
 	// Retain a bounded replay body only for JSON inference, never for an opaque upload.
 	raw, err := readBounded(out.Body, s.Options.MaxJSONRequestBytes, http.StatusRequestEntityTooLarge, "request JSON body exceeds limit")
