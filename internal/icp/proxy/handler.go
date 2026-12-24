@@ -203,7 +203,7 @@ func requestRoute(path string) (suffix, key string, err error) {
 }
 
 func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix, routeKey, media string) {
-	if err := s.prepare(w, x, out, media); err != nil {
+	if err := s.prepare(x, out, media); err != nil {
 		x.fail(w, err)
 		return
 	}
@@ -290,7 +290,7 @@ func (x *exchange) targetWire(provider []string, route state.Route) protocol.ID 
 	return x.Wire
 }
 
-func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, media string) error {
+func (s *Server) prepare(x *exchange, out *http.Request, media string) error {
 	if out.Method != http.MethodPost {
 		return nil
 	}

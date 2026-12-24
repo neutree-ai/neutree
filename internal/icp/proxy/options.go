@@ -51,5 +51,6 @@ func ParseOptions(args []string) (Options, error) {
 	o.Dial = time.Duration(dial * 1e9)
 	o.Total = time.Duration(total * 1e9)
 	o.KeepAlive = time.Duration(keepAlive * 1e9)
+
 	return o, nil
 }
