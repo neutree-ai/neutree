@@ -518,3 +518,43 @@ func TestEarlyRejectionLifecycle(t *testing.T) {
 		})
 	}
 }
+
+func TestJSONBodyLimits(t *testing.T) {
+	largeReply := `{"id":"1","choices":[{"message":{"content":"` + strings.Repeat("a", 64) + `"}}]}`
+	largeErr := `{"error":"` + strings.Repeat("e", 64) + `"}`
+	reqBody := `{"model":"m","prompt":"` + strings.Repeat("x", 64) + `"}`
+
+	for _, tc := range []struct {
+		name           string
+		flags          []string
+		upstreamStatus int
+		upstreamBody   string
+		wantStatus     int
+	}{
+		{"request exceeds limit", []string{"--max-json-request-bytes=32"}, 200, largeReply, http.StatusRequestEntityTooLarge},
+		{"request unlimited", []string{"--max-json-request-bytes=0"}, 200, largeReply, http.StatusOK},
+		{"response default unlimited", nil, 200, largeReply, http.StatusOK},
+		{"response 200 exceeds limit", []string{"--max-json-response-bytes=32"}, 200, largeReply, http.StatusBadGateway},
+		{"response error exceeds limit", []string{"--max-json-response-bytes=32"}, 500, largeErr, http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.upstreamStatus)
+				io.WriteString(w, tc.upstreamBody)
+			}))
+			defer kong.Close()
+
+			s := appFor(t, kong.URL, tc.flags...)
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, post(chatPath, reqBody))
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status=%d want=%d body=%s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantStatus != http.StatusOK && !strings.Contains(rec.Body.String(), "size_limit") {
+				t.Fatalf("missing size_limit error code: %s", rec.Body.String())
+			}
+		})
+	}
+}

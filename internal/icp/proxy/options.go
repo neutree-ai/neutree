@@ -9,6 +9,8 @@ import (
 )
 
 type Options struct {
+	MaxJSONRequestBytes             int64
+	MaxJSONResponseBytes            int64
 	MultipartPrefixLimit            int64
 	MultipartSpillSlots             int
 	MultipartModelTimeout           time.Duration
@@ -29,6 +31,8 @@ func ParseOptions(args []string) (Options, error) {
 	f.Float64Var(&dial, "sock-connect-timeout-seconds", 10, "socket dial")
 	f.Float64Var(&total, "total-timeout-seconds", 0, "overall request timeout (0 disables)")
 	f.Float64Var(&keepAlive, "sse-keepalive-seconds", 15, "front proxy SSE heartbeat interval (default 15s; 0 disables)")
+	f.Int64Var(&o.MaxJSONRequestBytes, "max-json-request-bytes", 64<<20, "maximum buffered JSON request body bytes (0 disables)")
+	f.Int64Var(&o.MaxJSONResponseBytes, "max-json-response-bytes", 0, "maximum buffered JSON response body bytes (0 disables)")
 	f.Int64Var(&o.MultipartPrefixLimit, "multipart-prefix-limit-bytes", 64<<20, "maximum bytes to scan for the multipart model")
 	f.IntVar(&o.MultipartSpillSlots, "multipart-spill-slots", 16, "maximum concurrent multipart prefix files")
 	f.Float64Var(&multipartTimeout, "multipart-model-timeout-seconds", 60, "time limit in seconds for finding the multipart model")
@@ -43,6 +47,10 @@ func ParseOptions(args []string) (Options, error) {
 
 	if f.NArg() > 0 {
 		return o, fmt.Errorf("unexpected argument %q", f.Arg(0))
+	}
+
+	if o.MaxJSONRequestBytes < 0 || o.MaxJSONResponseBytes < 0 {
+		return o, fmt.Errorf("JSON body limits must be non-negative")
 	}
 
 	if o.MultipartPrefixLimit <= 0 || o.MultipartSpillSlots <= 0 || multipartTimeout <= 0 {
