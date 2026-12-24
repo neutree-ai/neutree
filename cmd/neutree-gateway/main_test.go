@@ -96,3 +96,61 @@ func TestShutdownWaitsForStreamAndVector(t *testing.T) {
 		t.Fatal("exited before Vector delivery")
 	}
 }
+
+func TestShutdownCancelsAfterDrainTimeout(t *testing.T) {
+	canceled := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(canceled)
+	}))
+	defer upstream.Close()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := proxy.ParseOptions([]string{"--shutdown-drain-timeout-seconds=0.05"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &state.Store{}
+	if err = store.Apply(state.ConfigReplaceEvent(state.ConfigSnapshot{Kong: upstream.URL})); err != nil {
+		t.Fatal(err)
+	}
+	s := proxy.NewServer(opts, store)
+	ctx, signal := context.WithCancel(context.Background())
+	defer signal()
+
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, listener, s) }()
+
+	resp, err := http.Post("http://"+listener.Addr().String()+"/workspace/ws/endpoint/ep/v1/chat/completions", "application/json", strings.NewReader(`{"model":"v","stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	reader := bufio.NewReader(resp.Body)
+	if _, err := reader.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+
+	signal()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("shutdown did not honor drain timeout")
+	}
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("upstream stream was not canceled after drain timeout")
+	}
+}
