@@ -13,7 +13,10 @@ import (
 	"time"
 )
 
-const vectorWorkers = 8
+const (
+	defaultVectorWorkers = 8
+	defaultVectorTimeout = 3 * time.Second
+)
 
 type Record map[string]any
 type UsageSink interface {
@@ -28,27 +31,35 @@ type VectorSink struct {
 	Dropped, Failed atomic.Uint64
 }
 
-func NewVectorSink(endpoint string, capacity int) *VectorSink {
+func NewVectorSink(endpoint string, capacity, workers int, timeout time.Duration) *VectorSink {
+	if workers <= 0 {
+		workers = defaultVectorWorkers
+	}
+
+	if timeout <= 0 {
+		timeout = defaultVectorTimeout
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &VectorSink{queue: make(chan Record, capacity), done: make(chan struct{}), stop: cancel}
 
-	transport := &http.Transport{MaxIdleConnsPerHost: vectorWorkers}
+	transport := &http.Transport{MaxIdleConnsPerHost: workers}
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
 		transport = base.Clone()
-		transport.MaxIdleConnsPerHost = vectorWorkers
+		transport.MaxIdleConnsPerHost = workers
 	}
 
 	client := &http.Client{
-		Timeout:       3 * time.Second,
+		Timeout:       timeout,
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
 	var wg sync.WaitGroup
 
-	wg.Add(vectorWorkers)
+	wg.Add(workers)
 
-	for range vectorWorkers {
+	for range workers {
 		go func() {
 			defer wg.Done()
 

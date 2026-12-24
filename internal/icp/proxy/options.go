@@ -15,15 +15,19 @@ type Options struct {
 	MultipartSpillSlots             int
 	MultipartModelTimeout           time.Duration
 	PGDSN                           string
+	TraceBodyLimit                  int
 	Host, ConfigFile, Kong, Vector  string
 	Port                            int
+	VectorQueueSize, VectorWorkers  int
 	Connect, Dial, Total, KeepAlive time.Duration
 	ShutdownDrainTimeout            time.Duration
+	VectorTimeout                   time.Duration
+	VectorDrainTimeout              time.Duration
 }
 
 func ParseOptions(args []string) (Options, error) {
 	var o Options
-	var connect, dial, total, keepAlive, multipartTimeout, shutdownDrain float64
+	var connect, dial, total, keepAlive, multipartTimeout, shutdownDrain, vectorTimeout, vectorDrain float64
 	f := flag.NewFlagSet("neutree-gateway", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.StringVar(&o.Host, "host", "0.0.0.0", "listen host")
@@ -38,9 +42,14 @@ func ParseOptions(args []string) (Options, error) {
 	f.Int64Var(&o.MultipartPrefixLimit, "multipart-prefix-limit-bytes", 64<<20, "maximum bytes to scan for the multipart model")
 	f.IntVar(&o.MultipartSpillSlots, "multipart-spill-slots", 16, "maximum concurrent multipart prefix files")
 	f.Float64Var(&multipartTimeout, "multipart-model-timeout-seconds", 60, "time limit in seconds for finding the multipart model")
+	f.IntVar(&o.TraceBodyLimit, "trace-body-limit-bytes", defaultTraceBodyLimit, "maximum bytes captured per request/response trace body (0 disables)")
 	f.StringVar(&o.Kong, "kong-url", "http://kong:8000", "Kong URL")
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
 	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration")
+	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 2048, "maximum queued audit records")
+	f.IntVar(&o.VectorWorkers, "vector-workers", defaultVectorWorkers, "concurrent Vector delivery workers")
+	f.Float64Var(&vectorTimeout, "vector-timeout-seconds", 3, "per-request timeout for Vector delivery")
+	f.Float64Var(&vectorDrain, "vector-drain-timeout-seconds", 5, "shutdown timeout for flushing queued Vector records")
 	f.StringVar(&o.ConfigFile, "config", "", "optional route config JSON")
 
 	if err := f.Parse(args); err != nil {
@@ -51,19 +60,23 @@ func ParseOptions(args []string) (Options, error) {
 		return o, fmt.Errorf("unexpected argument %q", f.Arg(0))
 	}
 
-	if o.MaxJSONRequestBytes < 0 || o.MaxJSONResponseBytes < 0 {
-		return o, fmt.Errorf("JSON body limits must be non-negative")
+	if o.MaxJSONRequestBytes < 0 || o.MaxJSONResponseBytes < 0 || o.TraceBodyLimit < 0 {
+		return o, fmt.Errorf("JSON and trace body limits must be non-negative")
 	}
 
 	if o.MultipartPrefixLimit <= 0 || o.MultipartSpillSlots <= 0 || multipartTimeout <= 0 {
 		return o, fmt.Errorf("multipart limits and timeout must be positive")
 	}
 
+	if o.VectorQueueSize <= 0 || o.VectorWorkers <= 0 || vectorTimeout <= 0 {
+		return o, fmt.Errorf("Vector queue size, workers, and timeout must be positive")
+	}
+
 	if o.Port < 0 || o.Port > 65535 {
 		return o, fmt.Errorf("port is invalid")
 	}
 
-	for _, v := range []float64{connect, dial, total, keepAlive, multipartTimeout, shutdownDrain} {
+	for _, v := range []float64{connect, dial, total, keepAlive, multipartTimeout, shutdownDrain, vectorTimeout, vectorDrain} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 604800 {
 			return o, fmt.Errorf("invalid timeout %v", v)
 		}
@@ -75,6 +88,8 @@ func ParseOptions(args []string) (Options, error) {
 	o.KeepAlive = time.Duration(keepAlive * 1e9)
 	o.MultipartModelTimeout = time.Duration(multipartTimeout * 1e9)
 	o.ShutdownDrainTimeout = time.Duration(shutdownDrain * 1e9)
+	o.VectorTimeout = time.Duration(vectorTimeout * 1e9)
+	o.VectorDrainTimeout = time.Duration(vectorDrain * 1e9)
 
 	return o, nil
 }

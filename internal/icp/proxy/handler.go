@@ -144,7 +144,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				IngressContext: IngressContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()},
 			},
 		},
-		started: time.Now(), downstream: r.Context(),
+		started: time.Now(), downstream: r.Context(), traceLimit: s.Options.TraceBodyLimit,
 	}
 	w.Header().Set("X-Request-Id", x.ID)
 
@@ -332,7 +332,9 @@ func (s *Server) prepareJSON(x *exchange, out *http.Request) error {
 
 	x.replay = raw
 
-	x.requestBody = raw[:min(len(raw), traceLimit)]
+	if x.traceLimit > 0 {
+		x.requestBody = raw[:min(len(raw), x.traceLimit)]
+	}
 
 	env, err := protocol.Inspect(raw)
 	if err != nil {
