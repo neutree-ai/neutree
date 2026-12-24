@@ -12,13 +12,13 @@ import (
 type Feature string
 
 const (
-	FeatureDeviceCordon  Feature = "device_cordon"
-	CordonClusterVersion string  = ">1.3.0"
+	FeatureDeviceCordon           Feature = "device_cordon"
+	MinDeviceCordonClusterVersion string  = "1.3.1-0"
 )
 
 type FeatureCompatibility struct {
 	ClusterTypes           []string `json:"cluster_types"`
-	ClusterVersion         string   `json:"cluster_version"`
+	MinClusterVersion      string   `json:"min_cluster_version"`
 	RequiresVirtualization bool     `json:"requires_virtualization"`
 }
 
@@ -29,14 +29,7 @@ type CapabilityProvider interface {
 }
 
 func (rule FeatureCompatibility) SupportsVersion(clusterVersion string) bool {
-	value, ok := strings.CutPrefix(rule.ClusterVersion, ">")
-	if !ok {
-		return false
-	}
-
-	value, inclusive := strings.CutPrefix(value, "=")
-
-	floor, err := semver.NewVersion(value)
+	floor, err := semver.NewVersion(rule.MinClusterVersion)
 	if err != nil {
 		return false
 	}
@@ -46,7 +39,7 @@ func (rule FeatureCompatibility) SupportsVersion(clusterVersion string) bool {
 		return false
 	}
 
-	return floor.LessThan(version) || (inclusive && floor.Equal(version))
+	return !version.LessThan(floor)
 }
 
 func (rule FeatureCompatibility) Supports(cluster *v1.Cluster) bool {

@@ -7,12 +7,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSchedulingPolicyVersion(t *testing.T) {
+func TestHAMiExtenderVersionBoundary(t *testing.T) {
 	for _, version := range []string{"", "invalid", "v1.3.0-rc.1", "v1.3.0", "v1.3.0+build.1"} {
-		assert.False(t, SchedulingPolicy.SupportsVersion(version), version)
+		assert.Equal(t, HAMiP1ImageTag, HAMiImageProfileForVersion("v2.10.0", version).ExtenderTag, version)
 	}
-	assert.True(t, SchedulingPolicy.SupportsVersion("v1.3.1-rc.1"))
-	assert.True(t, SchedulingPolicy.SupportsVersion("1.3.1"))
+	for _, version := range []string{"1.3.1-0", "v1.3.1-rc.1", "1.3.1"} {
+		assert.Equal(t, HAMiP2ImageTag, HAMiImageProfileForVersion("v2.10.0", version).ExtenderTag, version)
+	}
 }
 
 func TestSupportsVirtualizationClusterVersion(t *testing.T) {

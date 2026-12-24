@@ -13,31 +13,25 @@ import (
 
 func TestDeviceCordonStatus(t *testing.T) {
 	provider := &GPUAcceleratorPlugin{}
-	node := &accelerator.DeviceCordonContext{
-		Labels: map[string]string{NvidiaGPUDiscoveryLabelKey: NvidiaGPUDiscoveryLabelValue},
-		Annotations: map[string]string{
-			"hami.io/device-cordon":          " GPU-a, ,GPU-b,",
-			"neutree.ai/accelerator-devices": "invalid",
-		},
+	dc := &accelerator.DeviceCordonContext{}
+	labels := map[string]string{NvidiaGPUDiscoveryLabelKey: NvidiaGPUDiscoveryLabelValue}
+	annotations := map[string]string{
+		"hami.io/device-cordon":          " GPU-a, ,GPU-b,",
+		"neutree.ai/accelerator-devices": "invalid",
 	}
-	require.True(t, provider.MatchNode(node.Labels))
-	status, err := provider.DeviceCordonStatus(node)
-	require.NoError(t, err)
-	require.False(t, status.Managed)
-	require.Empty(t, status.Disabled)
+	require.True(t, provider.MatchNode(labels))
+	_, err := provider.DeviceCordonStatus(dc, "worker", labels, annotations)
+	require.ErrorIs(t, err, accelerator.ErrDeviceCordonUnavailable)
 
-	node.Labels[NvidiaGPUVirtualizationLabelKey] = "true"
-	delete(node.Labels, NvidiaGPUDiscoveryLabelKey)
-	require.False(t, provider.MatchNode(node.Labels))
-	status, err = provider.DeviceCordonStatus(node)
+	labels[NvidiaGPUVirtualizationLabelKey] = "true"
+	delete(labels, NvidiaGPUDiscoveryLabelKey)
+	require.False(t, provider.MatchNode(labels))
+	disabled, err := provider.DeviceCordonStatus(dc, "worker", labels, annotations)
 	require.NoError(t, err)
-	require.True(t, status.Managed)
-	require.Equal(t, []string{"GPU-a", "GPU-b"}, status.Disabled)
-	node.Annotations = nil
-	status, err = provider.DeviceCordonStatus(node)
+	require.Equal(t, []string{"GPU-a", "GPU-b"}, disabled)
+	disabled, err = provider.DeviceCordonStatus(dc, "worker", labels, nil)
 	require.NoError(t, err)
-	require.True(t, status.Managed)
-	require.Empty(t, status.Disabled)
+	require.Empty(t, disabled)
 }
 
 func TestSetDeviceCordonsRechecksHAMiScope(t *testing.T) {
@@ -46,11 +40,9 @@ func TestSetDeviceCordonsRechecksHAMiScope(t *testing.T) {
 		Labels:      map[string]string{NvidiaGPUDiscoveryLabelKey: "true", NvidiaGPUVirtualizationLabelKey: "false"},
 		Annotations: map[string]string{deviceCordonAnnotation: "GPU-a"},
 	}}
-	target := &accelerator.DeviceCordonContext{
-		Client: fake.NewClientBuilder().WithObjects(node).Build(), NodeName: node.Name,
-		Labels: map[string]string{NvidiaGPUVirtualizationLabelKey: "true"},
-	}
+	writer := fake.NewClientBuilder().WithObjects(node).Build()
 	provider := &GPUAcceleratorPlugin{}
 	require.True(t, provider.MatchNode(node.Labels))
-	require.ErrorContains(t, provider.SetDeviceCordons(t.Context(), target, nil), "outside device scheduling scope")
+	_, err := provider.SetDeviceCordons(t.Context(), &accelerator.DeviceCordonContext{}, node.Name, nil, writer)
+	require.ErrorIs(t, err, accelerator.ErrDeviceCordonUnavailable)
 }

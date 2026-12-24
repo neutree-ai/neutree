@@ -5,9 +5,7 @@ import (
 
 	mastermindssemver "github.com/Masterminds/semver/v3"
 
-	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/semver"
-	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 const (
@@ -20,11 +18,6 @@ const (
 	// Kubernetes 1.35; each selection function documents its own rule.
 	HAMiV210UpgradeGate = "v1.3.0"
 )
-
-var SchedulingPolicy = accelerator.FeatureCompatibility{
-	ClusterTypes:   []string{v1.KubernetesClusterType},
-	ClusterVersion: accelerator.CordonClusterVersion,
-}
 
 func IsStaticNodeClusterFlowVersion(version string) (bool, error) {
 	useStaticNodeFlow, err := semver.LessThan(StaticNodeClusterFlowVersionGate, version)

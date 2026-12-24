@@ -36,19 +36,21 @@ Both archives are loaded in-process with `loader.LoadArchive` in
 
 ## GPU scheduling controls
 
-For cluster versions strictly greater than `v1.3.0`, the 2.10.0 profile selects
+For cluster versions starting at `1.3.1-0`, the 2.10.0 profile selects
 `neutree/hami:v2.10.0-p2` for the extender. Older profiles retain their pins.
 P2 adds only the live cordon cache refresh from Project-HAMi/HAMi#3332
 to P1. The device plugin and monitor stay on upstream 2.10.0.
+The 1.4 offline package ships P2. Keep P1 in offline registries serving 1.3.0 clusters.
 
 `GET /api/v1/accelerators/capabilities` lists compatibility rules for all
 registered accelerator types. A signed-in client can check `device_cordon`
 against the cluster type, running version and virtualization setting.
-The cluster version floor includes a comparison operator (`>` or `>=`).
+`min_cluster_version` is an inclusive SemVer lower bound.
 An absent feature does not permit new restrictions.
 
 The cluster's optional `spec.nodes` list pairs each Kubernetes node `name`
 with `disable` for node scheduling and `cordon_devices` for NVIDIA GPU UUIDs.
+Node scheduling works on all Kubernetes cluster versions and is independent of HAMi.
 PATCH replaces the complete `spec` when supplied. Omitting `nodes` from a new
 spec or sending `null` or `[]` clears all policies. A metadata-only PATCH
 preserves them. A timestamp filter can guard a read-modify-write operation.

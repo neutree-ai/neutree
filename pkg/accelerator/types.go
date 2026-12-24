@@ -3,6 +3,7 @@ package accelerator
 
 import (
 	"context"
+	"errors"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -31,22 +32,14 @@ type NodeMatcher interface {
 }
 
 type DeviceCordonContext struct {
-	Cluster     *v1.Cluster
-	Client      client.Client
-	NodeName    string
-	Labels      map[string]string
-	Annotations map[string]string
-	Cleanup     bool
+	Cluster *v1.Cluster
 }
 
-type DeviceCordonStatus struct {
-	Managed  bool
-	Disabled []string
-}
+var ErrDeviceCordonUnavailable = errors.New("device scheduling is not enabled on this node")
 
 type DeviceCordon interface {
-	DeviceCordonStatus(node *DeviceCordonContext) (DeviceCordonStatus, error)
-	SetDeviceCordons(ctx context.Context, node *DeviceCordonContext, deviceIDs []string) error
+	DeviceCordonStatus(dc *DeviceCordonContext, nodeName string, labels, annotations map[string]string) ([]string, error)
+	SetDeviceCordons(ctx context.Context, dc *DeviceCordonContext, nodeName string, deviceIDs []string, writer client.Client) ([]string, error)
 }
 
 type Matcher interface {

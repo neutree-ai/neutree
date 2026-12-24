@@ -22,7 +22,7 @@ func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
 	return accelerator.Capabilities{
 		accelerator.FeatureDeviceCordon: {
 			ClusterTypes:           []string{v1.KubernetesClusterType},
-			ClusterVersion:         accelerator.CordonClusterVersion,
+			MinClusterVersion:      accelerator.MinDeviceCordonClusterVersion,
 			RequiresVirtualization: true,
 		},
 	}
@@ -32,33 +32,34 @@ func (*GPUAcceleratorPlugin) MatchNode(labels map[string]string) bool {
 	return labels[NvidiaGPUDiscoveryLabelKey] == NvidiaGPUDiscoveryLabelValue
 }
 
-func (*GPUAcceleratorPlugin) DeviceCordonStatus(node *accelerator.DeviceCordonContext) (accelerator.DeviceCordonStatus, error) {
-	if node.Labels[NvidiaGPUVirtualizationLabelKey] != "true" {
-		return accelerator.DeviceCordonStatus{}, nil
+func (*GPUAcceleratorPlugin) DeviceCordonStatus(_ *accelerator.DeviceCordonContext, nodeName string, labels, annotations map[string]string) ([]string, error) {
+	if labels[NvidiaGPUVirtualizationLabelKey] != "true" {
+		return nil, fmt.Errorf("%s: %w", nodeName, accelerator.ErrDeviceCordonUnavailable)
 	}
 
-	status := accelerator.DeviceCordonStatus{Managed: true}
+	var disabled []string
 
-	for id := range strings.SplitSeq(node.Annotations[deviceCordonAnnotation], ",") {
+	for id := range strings.SplitSeq(annotations[deviceCordonAnnotation], ",") {
 		if id = strings.TrimSpace(id); id != "" {
-			status.Disabled = append(status.Disabled, id)
+			disabled = append(disabled, id)
 		}
 	}
 
-	return status, nil
+	return disabled, nil
 }
 
-func (plugin *GPUAcceleratorPlugin) SetDeviceCordons(ctx context.Context, target *accelerator.DeviceCordonContext, deviceIDs []string) error {
-	nodeName := target.NodeName
+func (plugin *GPUAcceleratorPlugin) SetDeviceCordons(
+	ctx context.Context, dc *accelerator.DeviceCordonContext, nodeName string, deviceIDs []string, writer client.Client,
+) ([]string, error) {
 	node := &corev1.Node{}
 
-	if err := target.Client.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
-		return fmt.Errorf("get node %s for device scheduling: %w", nodeName, err)
+	if err := writer.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
+		return nil, fmt.Errorf("get node %s for device scheduling: %w", nodeName, err)
 	}
 
 	// Only HAMi-managed nodes accept device cordons. Recheck scope because it may have changed since discovery.
 	if node.Labels[NvidiaGPUVirtualizationLabelKey] != "true" || (len(deviceIDs) > 0 && !plugin.MatchNode(node.Labels)) {
-		return fmt.Errorf("node %s is outside device scheduling scope", nodeName)
+		return nil, fmt.Errorf("node %s is outside device scheduling scope: %w", nodeName, accelerator.ErrDeviceCordonUnavailable)
 	}
 
 	ids := slices.Clone(deviceIDs)
@@ -79,13 +80,10 @@ func (plugin *GPUAcceleratorPlugin) SetDeviceCordons(ctx context.Context, target
 		}
 
 		patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
-		if err := target.Client.Patch(ctx, node, patch); err != nil {
-			return fmt.Errorf("set device cordons on %s: %w", nodeName, err)
+		if err := writer.Patch(ctx, node, patch); err != nil {
+			return nil, fmt.Errorf("set device cordons on %s: %w", nodeName, err)
 		}
 	}
 
-	target.Labels = node.Labels
-	target.Annotations = node.Annotations
-
-	return nil
+	return plugin.DeviceCordonStatus(dc, nodeName, node.Labels, node.Annotations)
 }

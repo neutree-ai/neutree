@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator/plugin"
@@ -26,22 +27,22 @@ func (provider *testCordonProvider) MatchNode(labels map[string]string) bool {
 	return labels[provider.name] == "true"
 }
 
-func (provider *testCordonProvider) DeviceCordonStatus(node *accelerator.DeviceCordonContext) (accelerator.DeviceCordonStatus, error) {
-	if node.Labels[provider.name] != "true" {
-		return accelerator.DeviceCordonStatus{}, nil
+func (provider *testCordonProvider) DeviceCordonStatus(_ *accelerator.DeviceCordonContext, _ string, labels, _ map[string]string) ([]string, error) {
+	if !provider.MatchNode(labels) {
+		return nil, accelerator.ErrDeviceCordonUnavailable
 	}
 
-	return accelerator.DeviceCordonStatus{Managed: true, Disabled: provider.disabled}, provider.readErr
+	return provider.disabled, provider.readErr
 }
 
-func (provider *testCordonProvider) SetDeviceCordons(_ context.Context, node *accelerator.DeviceCordonContext, ids []string) error {
-	if err := provider.write(node.NodeName, ids); err != nil {
-		return err
+func (provider *testCordonProvider) SetDeviceCordons(_ context.Context, _ *accelerator.DeviceCordonContext, name string, ids []string, _ client.Client) ([]string, error) {
+	if err := provider.write(name, ids); err != nil {
+		return nil, err
 	}
 
 	provider.disabled = ids
 
-	return nil
+	return ids, nil
 }
 
 func cordonTestCluster() *v1.Cluster {
@@ -74,17 +75,18 @@ func TestDeviceManagerMatchesEachNode(t *testing.T) {
 		{name: "second", labels: map[string]string{"second": "true"}, usable: ptr.To(true)},
 		{name: "cpu"},
 		{name: "unmanaged NVIDIA node", labels: unmanaged},
-		{name: "unmanaged NVIDIA target", labels: unmanaged, desired: []string{"GPU-a"}, failure: "outside the device cordon scope"},
+		{name: "unmanaged NVIDIA target", labels: unmanaged, desired: []string{"GPU-a"}, failure: "not enabled"},
 		{name: "unsupported without policy", labels: map[string]string{"amd": "true"}},
 		{name: "unsupported target", labels: map[string]string{"amd": "true"}, desired: []string{"GPU-a"}, failure: "amd_gpu"},
 		{name: "no matching plugin", desired: []string{"GPU-a"}, failure: "no accelerator plugin"},
 		{name: "ambiguous", labels: map[string]string{"first": "true", "second": "true"}, desired: []string{"GPU-a"}, failure: "multiple accelerator plugins"},
-		{name: "missing device", labels: map[string]string{"first": "true"}, desired: []string{"GPU-b"}, failure: "missing", usable: ptr.To(false)},
+		{name: "missing device", labels: map[string]string{"first": "true"}, desired: []string{"GPU-a", "GPU-b"}, usable: ptr.To(false)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			node := &accelerator.DeviceCordonContext{Cluster: cordonTestCluster(), NodeName: "worker", Labels: test.labels}
+			node := newNode("worker", true, nil, test.labels)
+			dc := &accelerator.DeviceCordonContext{Cluster: cordonTestCluster()}
 			card := &v1.DeviceResource{UUID: "GPU-a"}
-			err := manager.sync(t.Context(), node, []*v1.DeviceResource{card}, test.desired)
+			err := manager.syncNode(t.Context(), dc, nil, node, []*v1.DeviceResource{card}, test.desired)
 			if test.failure != "" {
 				require.ErrorContains(t, err, test.failure)
 			} else {

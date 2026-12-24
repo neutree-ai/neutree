@@ -6,6 +6,7 @@ import (
 
 	"github.com/neutree-ai/neutree/internal/component"
 	"github.com/neutree-ai/neutree/internal/semver"
+	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 const MinVirtualizationClusterVersion = "v1.1.0"
@@ -49,7 +50,8 @@ var hamiImageProfiles = map[string]HAMiImageProfile{
 
 func HAMiImageProfileForVersion(hamiVersion, clusterVersion string) HAMiImageProfile {
 	if profile, ok := hamiImageProfiles[hamiVersion]; ok {
-		if hamiVersion == component.V130HAMI && SchedulingPolicy.SupportsVersion(clusterVersion) {
+		older, err := semver.LessThan(strings.TrimSpace(clusterVersion), accelerator.MinDeviceCordonClusterVersion)
+		if hamiVersion == component.V130HAMI && err == nil && !older {
 			profile.ExtenderTag = HAMiP2ImageTag
 		}
 

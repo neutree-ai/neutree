@@ -9,62 +9,76 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator"
-	clusterversion "github.com/neutree-ai/neutree/internal/cluster/version"
 	publicaccelerator "github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 func validateNewDeviceCordons(manager accelerator.CapabilityManager, current *v1.Cluster, spec *v1.ClusterSpec) error {
-	if spec == nil || len(spec.Nodes) == 0 || current == nil || current.Spec == nil || current.Status == nil || current.Status.ResourceInfo == nil {
+	if spec == nil || len(spec.Nodes) == 0 {
 		return nil
 	}
 
 	previous := make(map[string]sets.Set[string])
+	target := &v1.Cluster{Spec: spec, Status: &v1.ClusterStatus{Version: spec.Version}}
 
-	for _, policy := range current.Spec.Nodes {
-		previous[policy.Name] = sets.New(policy.CordonDevices...)
+	if current != nil {
+		target.Status = current.Status
+
+		if current.Spec != nil {
+			for _, policy := range current.Spec.Nodes {
+				previous[policy.Name] = sets.New(policy.CordonDevices...)
+			}
+		}
 	}
-
-	target := &v1.Cluster{Spec: spec, Status: current.Status}
 
 	for _, policy := range spec.Nodes {
 		if previous[policy.Name].HasAll(policy.CordonDevices...) {
 			continue
 		}
 
-		node := current.Status.ResourceInfo.NodeResources[policy.Name]
-		if node == nil || node.Allocatable == nil || len(node.Allocatable.AcceleratorGroups) != 1 {
-			continue
-		}
-
-		for resource := range node.Allocatable.AcceleratorGroups {
-			if manager == nil || !manager.SupportsFeature(string(resource), publicaccelerator.FeatureDeviceCordon, target) {
-				return fmt.Errorf("device scheduling is not supported for %s on node %s", resource, policy.Name)
-			}
+		if err := validateDeviceCordonSupport(manager, target, policy.Name); err != nil {
+			return err
 		}
 	}
 
 	return nil
 }
 
-func validateClusterCordons(current *v1.Cluster, spec *v1.ClusterSpec) error {
+func validateDeviceCordonSupport(manager accelerator.CapabilityManager, target *v1.Cluster, nodeName string) error {
+	if manager == nil {
+		return errors.New("accelerator capabilities are unavailable")
+	}
+
+	var node *v1.NodeResourceStatus
+	if target.Status != nil && target.Status.ResourceInfo != nil {
+		node = target.Status.ResourceInfo.NodeResources[nodeName]
+	}
+
+	if node != nil && node.Allocatable != nil && len(node.Allocatable.AcceleratorGroups) == 1 {
+		for resource := range node.Allocatable.AcceleratorGroups {
+			if !manager.SupportsFeature(string(resource), publicaccelerator.FeatureDeviceCordon, target) {
+				return fmt.Errorf("device scheduling is not supported for %s on node %s", resource, nodeName)
+			}
+		}
+
+		return nil
+	}
+
+	for _, capabilities := range manager.GetCapabilities() {
+		if capabilities[publicaccelerator.FeatureDeviceCordon].Supports(target) {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("no accelerator supports device scheduling on node %s for this cluster configuration", nodeName)
+}
+
+func validateClusterCordons(spec *v1.ClusterSpec) error {
 	if spec == nil || len(spec.Nodes) == 0 {
 		return nil
 	}
 
 	if spec.Type != v1.KubernetesClusterType {
 		return errors.New("scheduling policies require a Kubernetes cluster")
-	}
-
-	version := spec.Version
-	if current != nil {
-		version = ""
-		if current.Status != nil {
-			version = current.Status.Version
-		}
-	}
-
-	if !clusterversion.SchedulingPolicy.SupportsVersion(version) {
-		return errors.New("scheduling policies require a cluster version greater than v1.3.0")
 	}
 
 	names := make(map[string]bool)

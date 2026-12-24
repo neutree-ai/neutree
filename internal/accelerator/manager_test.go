@@ -246,6 +246,7 @@ func TestAcceleratorCompatibility(t *testing.T) {
 		enabled, supported bool
 	}{
 		{"v1.3.0+build.1", "kubernetes", true, false},
+		{"v1.3.1-0", "kubernetes", true, true},
 		{"v1.3.1-rc.1", "kubernetes", true, true},
 		{"v1.4.0", "kubernetes", false, false},
 		{"v1.4.0", "ssh", true, false},

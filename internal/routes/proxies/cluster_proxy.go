@@ -889,7 +889,7 @@ func validateClusterAcceleratorVirtualizationInput(
 	}
 
 	if input.Patch.Spec != nil {
-		if err := validateClusterCordons(input.Current, cluster.Spec); err != nil {
+		if err := validateClusterCordons(cluster.Spec); err != nil {
 			return clusterConfigurationUpdateError(err)
 		}
 	}
