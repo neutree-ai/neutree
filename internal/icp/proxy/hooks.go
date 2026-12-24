@@ -10,6 +10,13 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
+type Record map[string]any
+
+type UsageSink interface {
+	Enqueue(Record) bool
+	Drain(context.Context) error
+}
+
 // IngressContext carries Stage 1 ingress state populated before Plugin init and OnIngress.
 type IngressContext struct {
 	Request  *http.Request
