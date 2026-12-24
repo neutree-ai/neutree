@@ -35,7 +35,10 @@ def error_message(body: str) -> str:
         message = body
     while isinstance(message, dict):
         message = next((message[k] for k in ("error", "message", "detail") if message.get(k)), None)
-    return " ".join((message if isinstance(message, str) else body).split())
+    text = message if isinstance(message, str) else body
+    # PostgreSQL refuses a JSON document that contains NUL or half of a surrogate pair.
+    text = text.replace("\0", "").encode("utf-8", "ignore").decode()
+    return " ".join(text.split())
 
 
 def _connection_problem(e: Exception) -> str:

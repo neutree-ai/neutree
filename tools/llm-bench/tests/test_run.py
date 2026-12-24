@@ -556,6 +556,10 @@ def test_most_common_error():
         ('{"error": {"code": 1}}', '{"error": {"code": 1}}'),
         ("<html>", "<html>"),
         ("[1]", "[1]"),
+        ('{"message": "a\\u0000b"}', "ab"),
+        ("a\0b", "ab"),
+        ('{"message": "a \\ud83d"}', "a"),
+        ('{"message": "a \\ud83d\\ude00"}', "a \U0001f600"),
     ],
 )
 def test_error_message(body, message):
