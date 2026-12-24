@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -314,6 +315,37 @@ func TestDatasetUpdateRules(t *testing.T) {
 			}), tc.code)
 		})
 	}
+
+	// The spec that created a dataset must stay valid for updates.
+	t.Run("send the original spec again", func(t *testing.T) {
+		tracer := createDatasetUser(t, db, "ds-update-tracer", "dataset:read", "dataset:create", "dataset:update",
+			"endpoint:trace-read", "external_endpoint:trace-read")
+
+		for i, tc := range []struct{ user, log, changed string }{
+			{tracer, `'qwen', %s, NULL, NULL, NULL, NULL`, `'qwen', %s, NULL, 'external-endpoint', NULL, NULL`},
+			{tracer, `NULL, %s, NULL, '', 'ABCDEF00-0000-4000-8000-000000000001', ''`, `NULL, %s, NULL, 'endpoint', 'ABCDEF00-0000-4000-8000-000000000001', ''`},
+			{all, `NULL, %s, NULL, NULL, NULL, NULL`, `NULL, %s, 999, NULL, NULL, NULL`},
+		} {
+			spec := func(log, cancel string) string {
+				return `ROW('access-log', ROW(` + fmt.Sprintf(log, `'2026-12-20T01:00:00Z', '2026-12-20T02:00:00Z'`) +
+					`)::api.dataset_access_log, ` + cancel + `)::api.dataset_spec`
+			}
+
+			for _, step := range []struct{ set, code string }{
+				{spec(tc.log, "NULL"), ""}, {spec(tc.changed, "NULL"), "10372"}, {spec(tc.log, "TRUE"), ""},
+			} {
+				// executeAsUser rolls back, so each step creates its dataset.
+				requireDatasetErr(t, executeAsUser(t, db, tc.user, func(tx *sql.Tx) error {
+					id, err := insertDataset(tx, fmt.Sprintf("ds-update-again-%d", i), "ds-update-ws", spec(tc.log, "NULL"), "NULL")
+					if err != nil {
+						return err
+					}
+
+					return tx.QueryRow(`UPDATE api.datasets SET spec = `+step.set+` WHERE id = $1 RETURNING id`, id).Scan(&id)
+				}), step.code)
+			}
+		}
+	})
 
 	t.Run("hard delete builtin", func(t *testing.T) {
 		requireDatasetErr(t, executeAsUser(t, db, all, func(tx *sql.Tx) error {
