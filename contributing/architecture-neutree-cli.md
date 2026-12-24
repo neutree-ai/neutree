@@ -30,7 +30,7 @@ Subcommands live under `cmd/neutree-cli/app/cmd/`. Each top-level directory is a
 | `engine` | Engine-specific operations (import a package, list versions, ...). |
 | `image` | Push an arbitrary container image into a Neutree-managed image registry (`image push`). |
 | `model` | Model registry / catalog operations. |
-| `packageimport` | Import engine packages and similar bundles. |
+| `packageimport` | The `import` command: import engine, cluster, control plane and tool packages. |
 | `resource` | Generic resource operations not tied to a single verb. |
 | `global` | Persistent flags shared across all subcommands. |
 
@@ -101,6 +101,12 @@ Implementation: `internal/cli/image/` (`push.go` workflow, `pusher.go` Docker pr
 ## Engine Package Import
 
 `neutree-cli` can register a new engine into a running control plane from an `.tar.gz` produced by `scripts/builder/build-engine-package.sh`. The flag surface is intentionally narrow: only `-p <engine-package>` (a tarball or manifest), no per-flag overrides for name/version/image/accelerator. If a needed engine has no package available, the answer is to file a Neutree request for one rather than synthesize a manifest by hand.
+
+## Image Package Import
+
+`import controlplane`, `import cluster` and `import tool` do the same work: load the images of a package from `scripts/builder/build-package.sh` and push them to a registry (`packageimport/images.go`). They differ only in their names and help texts.
+
+A **tool package** holds the image of a tool that the platform runs as a job. The only one is llm-bench, which builds datasets from the access log and runs benchmarks. It is not in the cluster packages, because it is about 1 GB and not every cluster needs it. Build it with `make build-tool-package`. The image version is `component.LLMBench`, which must equal the version in `tools/llm-bench/pyproject.toml`. The dataset and benchmark controllers check that the image is in the image registry before they create a job.
 
 ## Adding CLI Behavior
 
