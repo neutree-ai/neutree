@@ -78,10 +78,6 @@ func TestMetricsResourcesProjectsSelectedRuntimeToSingleNodeAgent(t *testing.T) 
 
 	objects, err := component.GetMetricsResources(context.Background())
 	require.NoError(t, err)
-	require.True(t, component.ExpectsDeviceInventory(corev1.Node{ObjectMeta: metav1.ObjectMeta{
-		Labels: map[string]string{"example.com/accelerator": "present"},
-	}}))
-	require.False(t, component.ExpectsDeviceInventory(corev1.Node{}))
 
 	nodeAgent := findMetricsDaemonSet(t, objects, neutreeNodeAgentMetricsName)
 	container := nodeAgent.Spec.Template.Spec.Containers[0]
@@ -112,11 +108,8 @@ func TestMetricsResourcesProjectsSelectedRuntimeToSingleNodeAgent(t *testing.T) 
 }
 
 func TestSelectedMetricsNodeAgentUsesLegacyContractBeforeV112(t *testing.T) {
-	component := &MetricsComponent{cluster: &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.1.1"}}}
-	selector := map[string]string{"vendor.example/device": "present"}
-	plans, err := component.planMetricsNodeAgents([]metricsAcceleratorPlan{{
-		AcceleratorType:  "vendor_accelerator",
-		NodeAgentRuntime: &v1.NodeAgentRuntimeProfile{NodeSelector: selector},
+	nodeAgent, err := selectedMetricsNodeAgent("v1.1.1", []metricsAcceleratorPlan{{
+		AcceleratorType: "vendor_accelerator",
 		ExporterTarget: &v1.MetricsTargetProfile{
 			Port:        8082,
 			MetricsPath: "vendor-metrics",
@@ -124,8 +117,6 @@ func TestSelectedMetricsNodeAgentUsesLegacyContractBeforeV112(t *testing.T) {
 	}})
 
 	require.NoError(t, err)
-	require.False(t, component.ExpectsDeviceInventory(corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: selector}}))
-	nodeAgent := plans[0].NodeAgent
 	assert.True(t, nodeAgent.UseLegacyContract)
 	assert.Empty(t, nodeAgent.AcceleratorType)
 	assert.Zero(t, nodeAgent.AcceleratorExporterPort)

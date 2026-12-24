@@ -19,8 +19,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -1063,60 +1061,6 @@ func TestK8sResourceClientListNodesSubtractsGPURequestsWhenGPUCountLabelExists(t
 	available := nodes[0].Status.Available.AcceleratorGroups[v1.AcceleratorTypeNVIDIAGPU]
 	require.Equal(t, float64(1), available.Quantity)
 	require.Equal(t, float64(1), available.ProductGroups["NVIDIA-L20"])
-}
-
-func TestClusterDeviceInventory(t *testing.T) {
-	const name = "gpu-node"
-	worker := corev1.Node{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   name,
-			Labels: map[string]string{plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4"},
-		},
-		Status: corev1.NodeStatus{Allocatable: corev1.ResourceList{
-			corev1.ResourceCPU:                 k8sresource.MustParse("8"),
-			plugin.NvidiaGPUKubernetesResource: k8sresource.MustParse("2"),
-		}},
-	}
-	reader := NewK8sResourceClient(fake.NewClientBuilder().Build(), map[string]resourceparser.ResourceParser{
-		string(v1.AcceleratorTypeNVIDIAGPU): &plugin.GPUResourceParser{},
-	})
-	previous := &v1.ClusterResources{NodeResources: map[string]*v1.NodeResourceStatus{
-		name:    {Devices: []*v1.DeviceResource{{UUID: "removed", Usable: ptr.To(true)}, {UUID: "same", Usable: ptr.To(false)}}},
-		"other": {Devices: []*v1.DeviceResource{{UUID: "new", Usable: ptr.To(false)}}},
-	}}
-	for _, test := range []struct{ name, annotation, failure string }{
-		{"not collected", "", "waiting for Node Agent"},
-		{"empty inventory", "[]", "waiting for Node Agent"},
-		{"invalid inventory", "{", "failed to parse"},
-		{"missing identity", `[{"uuid":"same"},{}]`, "missing device identity"},
-		{"ambiguous identity", `[{"uuid":"same"},{"id":"same"}]`, "duplicate device identity"},
-		{"current inventory", `[{"uuid":"same","memory_mib":15360,"healthy":true},{"uuid":"new"}]`, ""},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			node := worker.DeepCopy()
-			node.Annotations = map[string]string{resourceparser.NeutreeAcceleratorDevicesAnnotation: test.annotation}
-			info, unavailable, err := reader.ClusterResourcesForNodes(t.Context(), []corev1.Node{*node}, previous, sets.New(name))
-			require.NotContains(t, info.NodeResources, "other")
-			status := info.NodeResources[name]
-			require.Equal(t, float64(8), status.Allocatable.CPU)
-			if test.failure != "" {
-				require.ErrorContains(t, err, test.failure)
-				require.ErrorContains(t, err, name)
-				require.True(t, unavailable.Has(name))
-				require.Equal(t, previous.NodeResources[name].Devices, status.Devices)
-				return
-			}
-			require.NoError(t, err)
-			require.Empty(t, unavailable)
-			require.Len(t, status.Devices, 2)
-			require.Equal(t, "same", status.Devices[0].UUID)
-			require.Equal(t, ptr.To(false), status.Devices[0].Usable)
-			require.True(t, status.Devices[0].Health)
-			require.Equal(t, int64(15360), status.Devices[0].Allocatable.MemoryMiB)
-			require.Equal(t, "new", status.Devices[1].UUID)
-			require.Nil(t, status.Devices[1].Usable)
-		})
-	}
 }
 
 func TestK8sResourceClientListNodesFallsBackToBaseResourcesWhenNeutreeDeviceAnnotationMalformed(t *testing.T) {

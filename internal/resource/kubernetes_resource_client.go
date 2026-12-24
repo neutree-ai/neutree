@@ -3,7 +3,6 @@ package resource
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -94,100 +93,20 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 	return c.nodeResources(ctx, nodeList.Items, nil)
 }
 
-func (c *K8sResourceClient) ClusterResourcesForNodes(
-	ctx context.Context, nodes []corev1.Node, previous *v1.ClusterResources, expected sets.Set[string],
-) (*v1.ClusterResources, sets.Set[string], error) {
-	failures := make(map[string]error)
-	resources, err := c.nodeResources(ctx, nodes, failures)
-	unavailable := sets.New[string]()
-
-	if err != nil {
-		if previous == nil {
-			previous = &v1.ClusterResources{}
-		}
-
-		current := make(map[string]*v1.NodeResourceStatus, len(nodes))
-
-		for index := range nodes {
-			node := &nodes[index]
-			unavailable.Insert(node.Name)
-
-			status := previous.NodeResources[node.Name]
-			if status == nil {
-				status = &v1.NodeResourceStatus{}
-			}
-
-			status.Ready = ptr.To(nodeReady(*node))
-			status.ControlPlane = ptr.To(nodeControlPlane(*node))
-			status.Unschedulable = ptr.To(node.Spec.Unschedulable)
-			current[node.Name] = status
-		}
-
-		previous.NodeResources = current
-
-		return previous, unavailable, err
-	}
-
-	var errs []error
-
-	for index := range resources {
-		node := &resources[index]
-
-		var old *v1.NodeResourceStatus
-		if previous != nil {
-			old = previous.NodeResources[node.ID]
-		}
-
-		nodeErr := failures[node.ID]
-		if nodeErr == nil && expected.Has(node.ID) && len(node.Status.Devices) == 0 {
-			nodeErr = fmt.Errorf("waiting for Node Agent to report accelerator devices on node %s", node.ID)
-		}
-
-		if nodeErr != nil {
-			unavailable.Insert(node.ID)
-
-			errs = append(errs, nodeErr)
-
-			if old != nil {
-				if node.Status.Allocatable == nil || node.Status.Available == nil {
-					node.Status.ResourceStatus = old.ResourceStatus
-				} else if old.Allocatable != nil && old.Available != nil {
-					node.Status.Allocatable.AcceleratorGroups = old.Allocatable.AcceleratorGroups
-					node.Status.Available.AcceleratorGroups = old.Available.AcceleratorGroups
-				}
-
-				node.Status.Devices = old.Devices
-			}
-
-			continue
-		}
-
-		if old != nil {
-			mergeDeviceScheduling(node.Status.Devices, old.Devices)
-		}
-	}
-
-	return buildClusterResourcesFromResourceNodes(resources), unavailable, errors.Join(errs...)
+type KubernetesNodeResources struct {
+	Nodes    []ResourceNode
+	Failures map[string]error
 }
 
-func mergeDeviceScheduling(current, previous []*v1.DeviceResource) {
-	if len(current) == 0 || len(previous) == 0 {
-		return
-	}
+func (resources KubernetesNodeResources) Aggregate() *v1.ClusterResources {
+	return buildClusterResourcesFromResourceNodes(resources.Nodes)
+}
 
-	usable := make(map[string]*bool, len(previous))
+func (c *K8sResourceClient) CollectNodeResources(ctx context.Context, inventory []corev1.Node) (KubernetesNodeResources, error) {
+	failures := make(map[string]error)
+	nodes, err := c.nodeResources(ctx, inventory, failures)
 
-	for _, device := range previous {
-		if device != nil {
-			usable[device.UUID] = device.Usable
-		}
-	}
-
-	for _, device := range current {
-		if device != nil {
-			device.Usable = usable[device.UUID]
-		}
-	}
+	return KubernetesNodeResources{Nodes: nodes, Failures: failures}, err
 }
 
 func (c *K8sResourceClient) nodeResources(ctx context.Context, inventory []corev1.Node, failures map[string]error) ([]ResourceNode, error) {
@@ -203,24 +122,17 @@ func (c *K8sResourceClient) nodeResources(ctx context.Context, inventory []corev
 	type nodeResourceInfo struct {
 		allocatableResource map[corev1.ResourceName]k8sresource.Quantity
 		availableResource   map[corev1.ResourceName]k8sresource.Quantity
-		labels              map[string]string
-		annotations         map[string]string
-		ready               bool
-		controlPlane        bool
-		unschedulable       bool
+		node                *corev1.Node
 		pods                []resourceparser.KubernetesPodResourceContext
 	}
 	nodesByID := make(map[string]*nodeResourceInfo)
 
-	for _, node := range inventory {
+	for index := range inventory {
+		node := &inventory[index]
 		nodesByID[node.Name] = &nodeResourceInfo{
 			allocatableResource: node.Status.Allocatable.DeepCopy(),
 			availableResource:   node.Status.Allocatable.DeepCopy(),
-			labels:              node.Labels,
-			annotations:         node.Annotations,
-			ready:               nodeReady(node),
-			controlPlane:        nodeControlPlane(node),
-			unschedulable:       node.Spec.Unschedulable,
+			node:                node,
 		}
 	}
 
@@ -263,8 +175,8 @@ func (c *K8sResourceClient) nodeResources(ctx context.Context, inventory []corev
 				NodeName:             nodeID,
 				AllocatableResources: nodeInfo.allocatableResource,
 				AvailableResources:   nodeInfo.availableResource,
-				Labels:               nodeInfo.labels,
-				Annotations:          nodeInfo.annotations,
+				Labels:               nodeInfo.node.Labels,
+				Annotations:          nodeInfo.node.Annotations,
 				Pods:                 nodeInfo.pods,
 			},
 			c.parsers,
@@ -287,9 +199,7 @@ func (c *K8sResourceClient) nodeResources(ctx context.Context, inventory []corev
 		}
 
 		node := resourceNodeFromStatus(nodeID, resourceStatus)
-		node.Status.Ready = ptr.To(nodeInfo.ready)
-		node.Status.ControlPlane = ptr.To(nodeInfo.controlPlane)
-		node.Status.Unschedulable = ptr.To(nodeInfo.unschedulable)
+		SetNodeFacts(node.Status, nodeInfo.node)
 
 		if node.Status != nil && len(devices) > 0 {
 			node.Status.Devices = devices
@@ -303,6 +213,12 @@ func (c *K8sResourceClient) nodeResources(ctx context.Context, inventory []corev
 	})
 
 	return nodes, nil
+}
+
+func SetNodeFacts(status *v1.NodeResourceStatus, node *corev1.Node) {
+	status.Ready = ptr.To(nodeReady(*node))
+	status.ControlPlane = ptr.To(nodeControlPlane(*node))
+	status.Unschedulable = ptr.To(node.Spec.Unschedulable)
 }
 
 func nodeReady(node corev1.Node) bool {

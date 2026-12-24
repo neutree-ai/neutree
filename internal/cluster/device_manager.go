@@ -35,6 +35,26 @@ func newDeviceManager(provider accelerator.PluginProvider) deviceManager {
 	return manager
 }
 
+func (manager *deviceManager) inventoryNodes(nodes []corev1.Node) sets.Set[string] {
+	expected := sets.New[string]()
+
+	for _, plugin := range manager.plugins {
+		matcher, ok := plugin.(accelerator.NodeMatcher)
+		if !ok {
+			continue
+		}
+
+		for index := range nodes {
+			node := &nodes[index]
+			if matcher.MatchNode(node.Labels) {
+				expected.Insert(node.Name)
+			}
+		}
+	}
+
+	return expected
+}
+
 func (manager *deviceManager) match(node *corev1.Node) (accelerator.Plugin, error) {
 	var matched accelerator.Plugin
 

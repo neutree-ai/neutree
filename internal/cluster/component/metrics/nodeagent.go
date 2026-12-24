@@ -39,20 +39,10 @@ type nodeAgentDeploymentPlan struct {
 	NodeAgent metricsNodeAgent
 }
 
-func (m *MetricsComponent) ExpectsDeviceInventory(node corev1.Node) bool {
-	return len(m.deviceNodeSelector) > 0 && nodeMatchesSelector(node, m.deviceNodeSelector)
-}
-
 func (m *MetricsComponent) planMetricsNodeAgents(plans []metricsAcceleratorPlan) ([]nodeAgentDeploymentPlan, error) {
-	m.deviceNodeSelector = nil
-
 	agent, err := selectedMetricsNodeAgent(m.cluster.GetVersion(), plans)
 	if err != nil {
 		return nil, err
-	}
-
-	if agent.AcceleratorType != "" {
-		m.deviceNodeSelector = agent.NodeSelector
 	}
 
 	// Legacy profiles retain their existing single agent and profile selector.

@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 
 	"github.com/pkg/errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/cluster/component/hami"
 	"github.com/neutree-ai/neutree/internal/cluster/component/metrics"
 	"github.com/neutree-ai/neutree/internal/cluster/component/router"
+	clusterversion "github.com/neutree-ai/neutree/internal/cluster/version"
 	resourceview "github.com/neutree-ai/neutree/internal/resource"
 	"github.com/neutree-ai/neutree/internal/util"
 	publicaccelerator "github.com/neutree-ai/neutree/pkg/accelerator"
@@ -328,7 +330,6 @@ func (c *NativeKubernetesClusterReconciler) ComputeAdditionalComponents(reconcil
 		WithAcceleratorOperators(reconcileCtx.acceleratorOperators).
 		WithInferenceScrapeRules(c.inferenceScrapeRules(reconcileCtx.Cluster)).
 		WithCacheProviders(c.cacheProviders)
-	reconcileCtx.expectsDeviceInventory = metricsComp.ExpectsDeviceInventory
 	reconcileComps = append(reconcileComps, metricsComp)
 
 	hamiComp := hami.NewHAMiComponent(reconcileCtx.Cluster,
@@ -520,33 +521,35 @@ func (c *NativeKubernetesClusterReconciler) cleanupScheduling(rc *ReconcileConte
 }
 
 func (c *NativeKubernetesClusterReconciler) syncNodeResources(rc *ReconcileContext) error {
-	nodes, unavailable, resourceErr := c.calculateResourceInfo(rc)
-	if nodes == nil {
+	resources, resourceErr := c.calculateResources(rc)
+	if rc.clusterNodes == nil {
 		return resourceErr
 	}
 
-	nodeErr := c.nodeManager.Sync(rc, nodes.Items)
-	deviceErr := c.deviceManager.Sync(rc, nodes.Items, unavailable)
+	rc.Cluster.Status.ResourceInfo = resources
+	nodeErr := c.nodeManager.Sync(rc, rc.clusterNodes.Items)
+	deviceErr := c.deviceManager.Sync(rc, rc.clusterNodes.Items, rc.unavailableDeviceNodes)
 
 	return utilerrors.NewAggregate([]error{resourceErr, nodeErr, deviceErr})
 }
 
-func (c *NativeKubernetesClusterReconciler) calculateResourceInfo(rc *ReconcileContext) (*corev1.NodeList, sets.Set[string], error) {
+func (c *NativeKubernetesClusterReconciler) calculateResources(rc *ReconcileContext) (*v1.ClusterResources, error) {
 	ctx, cancel := context.WithTimeout(rc.Ctx, schedulingTimeout)
 	defer cancel()
 
+	rc.clusterNodes = nil
+	rc.unavailableDeviceNodes = sets.New[string]()
+
 	nodes := &corev1.NodeList{}
 	if err := rc.ctrClient.List(ctx, nodes); err != nil {
-		return nil, nil, errors.Wrap(err, "list cluster nodes")
+		return nil, errors.Wrap(err, "list cluster nodes")
 	}
 
-	expected := sets.New[string]()
+	rc.clusterNodes = nodes
 
-	for index := range nodes.Items {
-		node := &nodes.Items[index]
-		if rc.expectsDeviceInventory != nil && rc.expectsDeviceInventory(*node) {
-			expected.Insert(node.Name)
-		}
+	var previous *v1.ClusterResources
+	if rc.Cluster.Status != nil {
+		previous = rc.Cluster.Status.ResourceInfo
 	}
 
 	parsers := map[string]resourceparser.ResourceParser{}
@@ -555,8 +558,106 @@ func (c *NativeKubernetesClusterReconciler) calculateResourceInfo(rc *ReconcileC
 	}
 
 	resourceClient := resourceview.NewK8sResourceClient(rc.ctrClient, parsers)
-	resources, unavailable, err := resourceClient.ClusterResourcesForNodes(ctx, nodes.Items, rc.Cluster.Status.ResourceInfo, expected)
-	rc.Cluster.Status.ResourceInfo = resources
 
-	return nodes, unavailable, errors.Wrap(err, "calculate cluster resources")
+	resources, err := resourceClient.CollectNodeResources(ctx, nodes.Items)
+	if err != nil {
+		return retainNodeResources(rc, previous), errors.Wrap(err, "calculate cluster resources")
+	}
+
+	var expected sets.Set[string]
+
+	agent, agentErr := clusterversion.SelectNodeAgent(rc.Cluster.GetVersion())
+	if agentErr == nil && agent.Contract == clusterversion.NodeAgentContractProfile {
+		expected = c.deviceManager.inventoryNodes(nodes.Items)
+	}
+
+	errs := []error{errors.Wrap(agentErr, "select Node Agent for device inventory")}
+
+	for _, node := range resources.Nodes {
+		var old *v1.NodeResourceStatus
+		if previous != nil {
+			old = previous.NodeResources[node.ID]
+		}
+
+		nodeErr := resources.Failures[node.ID]
+		if nodeErr == nil && expected.Has(node.ID) && len(node.Status.Devices) == 0 {
+			nodeErr = fmt.Errorf("waiting for Node Agent to report accelerator devices on node %s", node.ID)
+		}
+
+		if nodeErr != nil {
+			rc.unavailableDeviceNodes.Insert(node.ID)
+
+			errs = append(errs, nodeErr)
+
+			retainDeviceResources(node.Status, old)
+
+			continue
+		}
+
+		if old != nil {
+			mergeDeviceScheduling(node.Status.Devices, old.Devices)
+		}
+	}
+
+	return resources.Aggregate(), utilerrors.NewAggregate(errs)
+}
+
+func retainNodeResources(rc *ReconcileContext, previous *v1.ClusterResources) *v1.ClusterResources {
+	if previous == nil {
+		previous = &v1.ClusterResources{}
+	}
+
+	current := make(map[string]*v1.NodeResourceStatus, len(rc.clusterNodes.Items))
+
+	for index := range rc.clusterNodes.Items {
+		node := &rc.clusterNodes.Items[index]
+		rc.unavailableDeviceNodes.Insert(node.Name)
+
+		status := previous.NodeResources[node.Name]
+		if status == nil {
+			status = &v1.NodeResourceStatus{}
+		}
+
+		resourceview.SetNodeFacts(status, node)
+		current[node.Name] = status
+	}
+
+	previous.NodeResources = current
+
+	return previous
+}
+
+func retainDeviceResources(current, previous *v1.NodeResourceStatus) {
+	if previous == nil {
+		return
+	}
+
+	if current.Allocatable == nil || current.Available == nil {
+		current.ResourceStatus = previous.ResourceStatus
+	} else if previous.Allocatable != nil && previous.Available != nil {
+		current.Allocatable.AcceleratorGroups = previous.Allocatable.AcceleratorGroups
+		current.Available.AcceleratorGroups = previous.Available.AcceleratorGroups
+	}
+
+	current.Devices = previous.Devices
+}
+
+func mergeDeviceScheduling(current, previous []*v1.DeviceResource) {
+	if len(current) == 0 || len(previous) == 0 {
+		return
+	}
+
+	usable := make(map[string]*bool, len(previous))
+
+	for _, device := range previous {
+		if device != nil {
+			usable[device.UUID] = device.Usable
+		}
+	}
+
+	for _, device := range current {
+		if device != nil {
+			device.Usable = usable[device.UUID]
+		}
+	}
 }

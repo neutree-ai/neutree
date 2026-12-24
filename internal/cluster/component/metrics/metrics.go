@@ -31,7 +31,6 @@ type MetricsComponent struct {
 	cacheProviders       *clustercache.Providers
 	metricsTargets       metricsconfig.Registry
 	acceleratorOperators map[string]acceleratoroperator.AcceleratorOperator
-	deviceNodeSelector   map[string]string
 }
 
 // WithInferenceScrapeRules attaches the per-engine-version scrape adjustments

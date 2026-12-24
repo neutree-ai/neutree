@@ -7,6 +7,7 @@ import (
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -54,7 +55,8 @@ type ReconcileContext struct {
 	// native kubernetes cluster specific fields
 	kubernetesClusterConfig *v1.KubernetesClusterConfig
 	acceleratorOperators    map[string]acceleratoroperator.AcceleratorOperator
-	expectsDeviceInventory  func(corev1.Node) bool
+	clusterNodes            *corev1.NodeList
+	unavailableDeviceNodes  sets.Set[string]
 
 	logger klog.Logger
 }
