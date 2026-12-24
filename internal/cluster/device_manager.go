@@ -2,134 +2,189 @@ package cluster
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"time"
 
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	internalaccelerator "github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 type deviceManager struct {
-	providers []accelerator.DeviceCordon
-	observed  map[string]accelerator.NodeDeviceStatus
-	pending   bool
+	plugins []accelerator.Plugin
 }
 
-func newDeviceManager(plugins accelerator.PluginProvider) *deviceManager {
+func newDeviceManager(provider accelerator.PluginProvider) *deviceManager {
 	manager := &deviceManager{}
+	if provider == nil {
+		return manager
+	}
 
-	if plugins != nil {
-		for _, key := range plugins.SupportPlugins() {
-			plugin, ok := plugins.GetPlugin(key)
-			if !ok {
-				continue
-			}
-
-			if provider, ok := plugin.(accelerator.DeviceCordon); ok {
-				manager.providers = append(manager.providers, provider)
-			}
+	for _, name := range provider.SupportPlugins() {
+		if plugin, ok := provider.GetPlugin(name); ok {
+			manager.plugins = append(manager.plugins, plugin)
 		}
 	}
 
 	return manager
 }
 
-func (manager *deviceManager) sync(rc *ReconcileContext, targets map[string][]string) error {
-	ctx, cancel := context.WithTimeout(rc.Ctx, 30*time.Second)
-	defer cancel()
+func (manager *deviceManager) match(node *accelerator.DeviceCordonContext) (accelerator.Plugin, error) {
+	var matched accelerator.Plugin
 
-	manager.observed = nil
-	manager.pending = false
-	cleanup := targets == nil
+	for _, plugin := range manager.plugins {
+		matcher, ok := plugin.(accelerator.NodeMatcher)
+		if !ok || !matcher.MatchNode(node.Labels) {
+			continue
+		}
 
-	var errs []error
+		if matched != nil {
+			return nil, fmt.Errorf("multiple accelerator plugins match node %s: %s and %s", node.NodeName, matched.Resource(), plugin.Resource())
+		}
+
+		matched = plugin
+	}
+
+	return matched, nil
+}
+
+func deviceCordonProvider(plugin accelerator.Plugin, node *accelerator.DeviceCordonContext) accelerator.DeviceCordon {
+	provider, ok := plugin.(accelerator.DeviceCordon)
+	if !ok {
+		return nil
+	}
+
+	if !node.Cleanup && !internalaccelerator.PluginCapabilities(plugin)[accelerator.FeatureDeviceCordon].Supports(node.Cluster) {
+		return nil
+	}
+
+	return provider
+}
+
+func (manager *deviceManager) sync(ctx context.Context, node *accelerator.DeviceCordonContext, devices []*v1.DeviceResource, desired []string) error {
+	plugin, err := manager.match(node)
+	if err != nil {
+		return err
+	}
+
+	if plugin == nil {
+		if len(desired) == 0 {
+			return manager.cleanup(ctx, node)
+		}
+
+		return fmt.Errorf("no accelerator plugin supports device cordons on node %s", node.NodeName)
+	}
+
+	provider := deviceCordonProvider(plugin, node)
+	if provider == nil {
+		if len(desired) == 0 {
+			return nil
+		}
+
+		return fmt.Errorf("accelerator %s does not support device cordons on node %s", plugin.Resource(), node.NodeName)
+	}
+
+	status, err := provider.DeviceCordonStatus(node)
+	if err != nil {
+		return fmt.Errorf("read device cordons on node %s: %w", node.NodeName, err)
+	}
+
+	if !status.Managed {
+		if len(desired) == 0 {
+			return nil
+		}
+
+		return fmt.Errorf("node %s is outside the device cordon scope of %s", node.NodeName, plugin.Resource())
+	}
+
+	actual := sets.New(status.Disabled...)
+	wanted := sets.New(desired...)
+
+	defer func() {
+		for _, device := range devices {
+			if device != nil {
+				usable := !actual.Has(device.UUID)
+				device.Usable = &usable
+			}
+		}
+	}()
+
+	if len(desired) > 0 {
+		missing := wanted.Clone()
+
+		for _, device := range devices {
+			if device != nil {
+				missing.Delete(device.UUID)
+			}
+		}
+
+		if missing.Len() > 0 {
+			return fmt.Errorf("devices %v are missing on node %s", sets.List(missing), node.NodeName)
+		}
+	}
+
+	if wanted.Equal(actual) {
+		return nil
+	}
+
+	updated, err := updateDeviceCordons(ctx, provider, node, desired)
+	if updated.Managed {
+		actual = sets.New(updated.Disabled...)
+	}
+
+	return err
+}
+
+func (manager *deviceManager) cleanup(ctx context.Context, node *accelerator.DeviceCordonContext) error {
 	var owner accelerator.DeviceCordon
 
-	for _, provider := range manager.providers {
-		if !cleanup {
-			capabilities, ok := provider.(accelerator.CapabilityProvider)
-			if !ok || !capabilities.Capabilities()[accelerator.FeatureDeviceCordon].Supports(rc.Cluster) {
-				continue
-			}
+	for _, plugin := range manager.plugins {
+		provider := deviceCordonProvider(plugin, node)
+		if provider == nil {
+			continue
 		}
 
-		status, err := provider.DeviceStatus(ctx, rc.Cluster)
+		status, err := provider.DeviceCordonStatus(node)
 		if err != nil {
-			if status == nil {
-				return fmt.Errorf("discover device scheduling nodes: %w", err)
-			}
-
-			errs = append(errs, err)
+			return fmt.Errorf("read device cordons on node %s: %w", node.NodeName, err)
 		}
 
-		if len(status) == 0 {
+		if !status.Managed || len(status.Disabled) == 0 {
 			continue
 		}
 
 		if owner != nil {
-			return errors.New("multiple accelerator plugins manage device scheduling")
+			return fmt.Errorf("multiple accelerator plugins manage device cordons on node %s", node.NodeName)
 		}
 
 		owner = provider
-		manager.observed = status
 	}
 
-	for name := range targets {
-		if _, found := manager.observed[name]; !found {
-			errs = append(errs, fmt.Errorf("no device scheduling provider for node %s", name))
-		}
-	}
-
-	for name := range manager.observed {
-		if err := manager.apply(ctx, rc.Cluster, owner, name, targets[name], cleanup); err != nil {
-			errs = append(errs, err)
-		}
-	}
-
-	return errors.Join(errs...)
-}
-
-func (manager *deviceManager) apply(ctx context.Context, cluster *v1.Cluster, provider accelerator.DeviceCordon,
-	name string, desired []string, cleanup bool,
-) error {
-	status := manager.observed[name]
-	want := sets.New(desired...)
-
-	if missing := want.Difference(sets.New(status.Devices...)); missing.Len() > 0 {
-		return fmt.Errorf("devices %v are missing on node %s", sets.List(missing), name)
-	}
-
-	if want.Equal(sets.New(status.Disabled...)) {
+	if owner == nil {
 		return nil
 	}
 
-	if err := provider.SetDeviceCordons(ctx, cluster, name, desired); err != nil {
-		return err
-	}
+	_, err := updateDeviceCordons(ctx, owner, node, nil)
 
-	manager.pending = !cleanup
-
-	return nil
+	return err
 }
 
-func (manager *deviceManager) project(resources *v1.ClusterResources) {
-	for name, node := range resources.NodeResources {
-		if node == nil {
-			continue
-		}
-
-		status := manager.observed[name]
-		registered := sets.New(status.Devices...)
-		disabled := sets.New(status.Disabled...)
-
-		for _, card := range node.Devices {
-			if card != nil && registered.Has(card.UUID) {
-				usable := !disabled.Has(card.UUID)
-				card.Usable = &usable
-			}
-		}
+func updateDeviceCordons(
+	ctx context.Context, provider accelerator.DeviceCordon, node *accelerator.DeviceCordonContext, desired []string,
+) (accelerator.DeviceCordonStatus, error) {
+	if err := provider.SetDeviceCordons(ctx, node, desired); err != nil {
+		return accelerator.DeviceCordonStatus{}, fmt.Errorf("update device cordons on node %s: %w", node.NodeName, err)
 	}
+
+	updated, err := provider.DeviceCordonStatus(node)
+	if err != nil {
+		return accelerator.DeviceCordonStatus{}, fmt.Errorf("read updated device cordons on node %s: %w", node.NodeName, err)
+	}
+
+	if !updated.Managed || !sets.New(desired...).Equal(sets.New(updated.Disabled...)) {
+		return updated, fmt.Errorf("device cordons on node %s do not match the requested devices after update", node.NodeName)
+	}
+
+	return updated, nil
 }

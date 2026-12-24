@@ -26,14 +26,27 @@ type PluginProvider interface {
 	GetPlugin(string) (Plugin, bool)
 }
 
-type DeviceCordon interface {
-	SetDeviceCordons(ctx context.Context, cluster *v1.Cluster, nodeName string, deviceIDs []string) error
-	DeviceStatus(ctx context.Context, cluster *v1.Cluster) (map[string]NodeDeviceStatus, error)
+type NodeMatcher interface {
+	MatchNode(labels map[string]string) bool
 }
 
-type NodeDeviceStatus struct {
-	Devices  []string
+type DeviceCordonContext struct {
+	Cluster     *v1.Cluster
+	Client      client.Client
+	NodeName    string
+	Labels      map[string]string
+	Annotations map[string]string
+	Cleanup     bool
+}
+
+type DeviceCordonStatus struct {
+	Managed  bool
 	Disabled []string
+}
+
+type DeviceCordon interface {
+	DeviceCordonStatus(node *DeviceCordonContext) (DeviceCordonStatus, error)
+	SetDeviceCordons(ctx context.Context, node *DeviceCordonContext, deviceIDs []string) error
 }
 
 type Matcher interface {

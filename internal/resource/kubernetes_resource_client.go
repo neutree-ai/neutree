@@ -35,6 +35,14 @@ var (
 	vllmAvailableKVCacheRegex = regexp.MustCompile(`Available KV cache memory:\s*([0-9]+(?:\.[0-9]+)?)\s*(?:GiB|GB)`)
 )
 
+type kubernetesNeutreeDeviceAnnotation struct {
+	ID          string `json:"id,omitempty"`
+	UUID        string `json:"uuid,omitempty"`
+	MinorNumber *int   `json:"minor_number,omitempty"`
+	MemoryMiB   int64  `json:"memory_mib,omitempty"`
+	Healthy     bool   `json:"healthy,omitempty"`
+}
+
 type kubernetesNeutreeDeviceOrder struct {
 	MinorNumber *int
 	Order       *int
@@ -81,6 +89,19 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		return nil, fmt.Errorf("failed to list k8s nodes: %w", err)
 	}
 
+	return c.nodeResources(ctx, nodeList.Items)
+}
+
+func (c *K8sResourceClient) ClusterResourcesForNodes(ctx context.Context, nodes []corev1.Node) (*v1.ClusterResources, error) {
+	resources, err := c.nodeResources(ctx, nodes)
+	if err != nil {
+		return nil, err
+	}
+
+	return buildClusterResourcesFromResourceNodes(resources), nil
+}
+
+func (c *K8sResourceClient) nodeResources(ctx context.Context, inventory []corev1.Node) ([]ResourceNode, error) {
 	podList := &corev1.PodList{}
 	if err := c.client.List(ctx, podList, &client.ListOptions{
 		Raw: &metav1.ListOptions{
@@ -102,7 +123,7 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 	}
 	nodesByID := make(map[string]*nodeResourceInfo)
 
-	for _, node := range nodeList.Items {
+	for _, node := range inventory {
 		nodesByID[node.Name] = &nodeResourceInfo{
 			allocatableResource: node.Status.Allocatable.DeepCopy(),
 			availableResource:   node.Status.Allocatable.DeepCopy(),
@@ -577,18 +598,26 @@ func parseKubernetesNeutreeEndpointAllocations(
 func parseKubernetesNeutreeDeviceResources(
 	annotations map[string]string,
 ) ([]kubernetesNeutreeDeviceResource, error) {
-	devices, err := resourceparser.ParseDeviceAnnotations(annotations)
-	if err != nil || len(devices) == 0 {
-		return nil, err
+	value := annotations[resourceparser.NeutreeAcceleratorDevicesAnnotation]
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
 	}
 
-	devicesWithMinor := make([]resourceparser.DeviceAnnotation, 0, len(devices))
+	var devices []kubernetesNeutreeDeviceAnnotation
+	if err := json.Unmarshal([]byte(value), &devices); err != nil {
+		return nil, fmt.Errorf("failed to parse %s: %w",
+			resourceparser.NeutreeAcceleratorDevicesAnnotation, err)
+	}
+
+	devicesWithMinor := make([]kubernetesNeutreeDeviceAnnotation, 0, len(devices))
 
 	for _, device := range devices {
-		if device.MinorNumber == nil {
+		uuid := kubernetesNeutreeDeviceUUID(device)
+		if uuid == "" || device.MinorNumber == nil {
 			continue
 		}
 
+		device.UUID = uuid
 		devicesWithMinor = append(devicesWithMinor, device)
 	}
 
@@ -610,9 +639,14 @@ func parseKubernetesNeutreeDeviceResources(
 	result := make([]kubernetesNeutreeDeviceResource, 0, len(devices))
 
 	for _, device := range devices {
-		order := orders[device.UUID]
+		uuid := kubernetesNeutreeDeviceUUID(device)
+		if uuid == "" {
+			continue
+		}
+
+		order := orders[uuid]
 		result = append(result, kubernetesNeutreeDeviceResource{
-			uuid:        device.UUID,
+			uuid:        uuid,
 			memoryMiB:   device.MemoryMiB,
 			coreUnits:   kubernetesDefaultDeviceCoreUnits,
 			healthy:     device.Healthy,
@@ -734,6 +768,14 @@ func enhanceKubernetesResourceStatusWithNeutreeAnnotations(
 
 	replaceKubernetesNeutreeResourceInfo(status.Allocatable, result.Allocatable)
 	replaceKubernetesNeutreeResourceInfo(status.Available, result.Available)
+}
+
+func kubernetesNeutreeDeviceUUID(device kubernetesNeutreeDeviceAnnotation) string {
+	if uuid := strings.TrimSpace(device.UUID); uuid != "" {
+		return uuid
+	}
+
+	return strings.TrimSpace(device.ID)
 }
 
 func addKubernetesNeutreeProductResource(

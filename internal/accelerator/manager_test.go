@@ -235,16 +235,6 @@ func TestNewManagerWithPluginsRegistersInjectedPlugin(t *testing.T) {
 	assert.Contains(t, manager.SupportPlugins(), v1.AcceleratorTypeNVIDIAGPU.String())
 }
 
-type unsupportedCordonPlugin struct {
-	fakeStaticNodeAcceleratorPlugin
-}
-
-func (*unsupportedCordonPlugin) Capabilities() publicaccelerator.Capabilities {
-	return publicaccelerator.Capabilities{publicaccelerator.FeatureDeviceCordon: {
-		ClusterTypes: []string{v1.KubernetesClusterType}, ClusterVersion: ">1.3.0",
-	}}
-}
-
 func TestAcceleratorCompatibility(t *testing.T) {
 	manager, err := NewManagerWithPlugins(&fakeStaticNodeAcceleratorPlugin{})
 	require.NoError(t, err)
@@ -281,7 +271,6 @@ func TestNewManagerWithPluginsRejectsInvalidPlugins(t *testing.T) {
 		message string
 	}{
 		{name: "nil plugin", plugins: []plugin.AcceleratorPlugin{nil}, message: "accelerator plugin is nil"},
-		{name: "missing implementation", plugins: []plugin.AcceleratorPlugin{&unsupportedCordonPlugin{}}, message: "DeviceCordon implementation"},
 		{name: "typed nil plugin", plugins: []plugin.AcceleratorPlugin{typedNil}, message: "accelerator plugin is nil"},
 		{name: "empty resource", plugins: []plugin.AcceleratorPlugin{emptyResource}, message: "resource is required"},
 		{name: "duplicate resource", plugins: []plugin.AcceleratorPlugin{injected, injected}, message: "already registered"},

@@ -2,11 +2,12 @@ package version
 
 import (
 	"fmt"
-	"strings"
 
 	mastermindssemver "github.com/Masterminds/semver/v3"
 
+	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/semver"
+	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 const (
@@ -20,9 +21,9 @@ const (
 	HAMiV210UpgradeGate = "v1.3.0"
 )
 
-func SupportsCordon(clusterVersion string) bool {
-	supported, err := semver.LessThan("v1.3.0", strings.TrimSpace(clusterVersion))
-	return err == nil && supported
+var SchedulingPolicy = accelerator.FeatureCompatibility{
+	ClusterTypes:   []string{v1.KubernetesClusterType},
+	ClusterVersion: accelerator.CordonClusterVersion,
 }
 
 func IsStaticNodeClusterFlowVersion(version string) (bool, error) {

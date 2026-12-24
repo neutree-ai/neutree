@@ -3,8 +3,10 @@ package cluster
 import (
 	"context"
 	"strconv"
+	"time"
 
 	"github.com/pkg/errors"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/klog/v2"
@@ -84,47 +86,16 @@ func (c *NativeKubernetesClusterReconciler) generateConfig(reconcileCtx *Reconci
 	return nil
 }
 
-func (c *NativeKubernetesClusterReconciler) reconcile(reconcileCtx *ReconcileContext) (result error) {
+func (c *NativeKubernetesClusterReconciler) reconcile(reconcileCtx *ReconcileContext) error {
 	cluster := reconcileCtx.Cluster
 	if cluster.Status == nil {
 		cluster.Status = &v1.ClusterStatus{}
 	}
 
-	nodes := newNodeManager(cluster, c.acceleratorMgr)
-
-	defer func() {
-		resources, err := c.calculateResources(reconcileCtx)
-		if err != nil {
-			if nodes != nil && nodes.needsObservation {
-				result = utilerrors.NewAggregate([]error{result, errors.Wrap(err, "confirm scheduling policy")})
-			} else {
-				klog.Warningf("failed to calculate cluster resources for %s: %v", cluster.Key(), err)
-			}
-
-			return
-		}
-
-		if nodes != nil {
-			pending := nodes.updateResources(resources)
-			if pending && result == nil {
-				result = ErrSchedulingPending
-			}
-		}
-
-		cluster.Status.ResourceInfo = resources
-	}()
-
+	nodes := newNodeManager(c.acceleratorMgr)
 	componentErr := c.syncComponents(reconcileCtx, nodes)
 
-	if nodes == nil && supportsScheduling(cluster) {
-		nodes = newNodeManager(cluster, c.acceleratorMgr)
-	}
-
-	if nodes == nil {
-		return componentErr
-	}
-
-	return utilerrors.NewAggregate([]error{componentErr, nodes.Sync(reconcileCtx)})
+	return utilerrors.NewAggregate([]error{componentErr, c.syncNodeResources(reconcileCtx, nodes)})
 }
 
 func (c *NativeKubernetesClusterReconciler) syncComponents(reconcileCtx *ReconcileContext, nodes *nodeManager) error {
@@ -218,7 +189,7 @@ func (c *NativeKubernetesClusterReconciler) reconcileComponents(reconcileCtx *Re
 		}
 	}
 
-	if len(reconcileDeleteComps) > 0 && nodes != nil {
+	if len(reconcileDeleteComps) > 0 {
 		if err := nodes.CleanupDevices(reconcileCtx); err != nil {
 			return utilerrors.NewAggregate(append(errs, err))
 		}
@@ -386,10 +357,9 @@ func (c *NativeKubernetesClusterReconciler) ReconcileDelete(ctx context.Context,
 }
 
 func (c *NativeKubernetesClusterReconciler) reconcileDelete(reconcileCtx *ReconcileContext) error {
-	if nodes := newNodeManager(reconcileCtx.Cluster, c.acceleratorMgr); nodes != nil {
-		if err := nodes.Cleanup(reconcileCtx); err != nil {
-			return err
-		}
+	nodes := newNodeManager(c.acceleratorMgr)
+	if err := nodes.Cleanup(reconcileCtx); err != nil {
+		return err
 	}
 
 	ns := generateInstallNs(reconcileCtx.Cluster)
@@ -524,17 +494,44 @@ func shouldDeleteAcceleratorVirtualizationComponent(cluster *v1.Cluster) bool {
 	return ok
 }
 
-// calculateResources calculates the allocatable and available resources of the cluster.
-func (c *NativeKubernetesClusterReconciler) calculateResources( //nolint:gocyclo
-	reconcileCtx *ReconcileContext,
-) (*v1.ClusterResources, error) {
+func (c *NativeKubernetesClusterReconciler) syncNodeResources(rc *ReconcileContext, manager *nodeManager) error {
+	nodes, err := c.calculateResources(rc)
+	if err == nil {
+		return manager.Sync(rc, nodes.Items, rc.Cluster.Status.ResourceInfo.NodeResources)
+	}
+
+	if !manager.requiresResources(rc.Cluster, nodes) {
+		klog.Warningf("failed to calculate cluster resources for %s: %v", rc.Cluster.Key(), err)
+		err = nil
+	}
+
+	if nodes == nil {
+		return err
+	}
+
+	return utilerrors.NewAggregate([]error{err, manager.Sync(rc, nodes.Items, nil)})
+}
+
+func (c *NativeKubernetesClusterReconciler) calculateResources(rc *ReconcileContext) (*corev1.NodeList, error) {
+	ctx, cancel := context.WithTimeout(rc.Ctx, 30*time.Second)
+	defer cancel()
+
+	nodes := &corev1.NodeList{}
+	if err := rc.ctrClient.List(ctx, nodes); err != nil {
+		return nil, errors.Wrap(err, "list cluster nodes")
+	}
+
 	parsers := map[string]resourceparser.ResourceParser{}
 	if c.acceleratorMgr != nil {
 		parsers = c.acceleratorMgr.GetAllParsers()
 	}
 
-	resourceClient := resourceview.NewK8sResourceClient(reconcileCtx.ctrClient, parsers)
-	resourceBuilder := resourceview.NewResourceViewBuilder(resourceClient)
+	resources, err := resourceview.NewK8sResourceClient(rc.ctrClient, parsers).ClusterResourcesForNodes(ctx, nodes.Items)
+	if err != nil {
+		return nodes, errors.Wrap(err, "calculate cluster resources")
+	}
 
-	return resourceBuilder.BuildClusterResources(reconcileCtx.Ctx, reconcileCtx.Cluster)
+	rc.Cluster.Status.ResourceInfo = resources
+
+	return nodes, nil
 }

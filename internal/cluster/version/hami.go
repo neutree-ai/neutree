@@ -49,7 +49,7 @@ var hamiImageProfiles = map[string]HAMiImageProfile{
 
 func HAMiImageProfileForVersion(hamiVersion, clusterVersion string) HAMiImageProfile {
 	if profile, ok := hamiImageProfiles[hamiVersion]; ok {
-		if hamiVersion == component.V130HAMI && SupportsCordon(clusterVersion) {
+		if hamiVersion == component.V130HAMI && SchedulingPolicy.SupportsVersion(clusterVersion) {
 			profile.ExtenderTag = HAMiP2ImageTag
 		}
 

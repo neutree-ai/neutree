@@ -381,24 +381,6 @@ func TestClusterController_UpdateClusterStatus(t *testing.T) {
 		wantErr   bool
 	}{
 		{
-			name: "device confirmation pending keeps the previous hash even after drift",
-			input: &v1.Cluster{
-				ID: 1, Metadata: &v1.Metadata{Name: "worker"},
-				Spec: &v1.ClusterSpec{Type: v1.KubernetesClusterType, Version: "v1.4.0"},
-				Status: &v1.ClusterStatus{Initialized: true, Version: "v1.4.0", Phase: v1.ClusterPhaseRunning,
-					ObservedSpecHash: cluster.ComputeClusterSpecHash(&v1.ClusterSpec{Type: v1.KubernetesClusterType, Version: "v1.4.0"})},
-			},
-			mockSetup: func(s *storagemocks.MockStorage, o *clustermocks.MockClusterReconcile) {
-				o.On("Reconcile", mock.Anything, mock.Anything).Return(cluster.ErrSchedulingPending)
-				s.On("UpdateCluster", "1", mock.Anything).Run(func(args mock.Arguments) {
-					status := args.Get(1).(*v1.Cluster).Status
-					assert.Equal(t, v1.ClusterPhaseUpdating, status.Phase)
-					assert.Empty(t, status.ErrorMessage)
-					assert.NotEmpty(t, status.ObservedSpecHash)
-				}).Return(nil)
-			},
-		},
-		{
 			name: "Running: reconcile succeeds -> Running with ObservedSpecHash",
 			input: &v1.Cluster{
 				ID:       1,

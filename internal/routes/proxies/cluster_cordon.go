@@ -63,7 +63,7 @@ func validateClusterCordons(current *v1.Cluster, spec *v1.ClusterSpec) error {
 		}
 	}
 
-	if !clusterversion.SupportsCordon(version) {
+	if !clusterversion.SchedulingPolicy.SupportsVersion(version) {
 		return errors.New("scheduling policies require a cluster version greater than v1.3.0")
 	}
 

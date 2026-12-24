@@ -11,7 +11,10 @@ import (
 
 type Feature string
 
-const FeatureDeviceCordon Feature = "device_cordon"
+const (
+	FeatureDeviceCordon  Feature = "device_cordon"
+	CordonClusterVersion string  = ">1.3.0"
+)
 
 type FeatureCompatibility struct {
 	ClusterTypes           []string `json:"cluster_types"`
@@ -25,26 +28,25 @@ type CapabilityProvider interface {
 	Capabilities() Capabilities
 }
 
-func (rule FeatureCompatibility) versionFloor() (*semver.Version, bool) {
+func (rule FeatureCompatibility) SupportsVersion(clusterVersion string) bool {
 	value, ok := strings.CutPrefix(rule.ClusterVersion, ">")
 	if !ok {
-		return nil, false
+		return false
 	}
 
 	value, inclusive := strings.CutPrefix(value, "=")
 
 	floor, err := semver.NewVersion(value)
 	if err != nil {
-		return nil, false
+		return false
 	}
 
-	return floor, inclusive
-}
+	version, err := semver.NewVersion(strings.TrimSpace(clusterVersion))
+	if err != nil {
+		return false
+	}
 
-func (rule FeatureCompatibility) Valid() bool {
-	floor, _ := rule.versionFloor()
-
-	return floor != nil && len(rule.ClusterTypes) > 0 && !slices.Contains(rule.ClusterTypes, "")
+	return floor.LessThan(version) || (inclusive && floor.Equal(version))
 }
 
 func (rule FeatureCompatibility) Supports(cluster *v1.Cluster) bool {
@@ -54,12 +56,5 @@ func (rule FeatureCompatibility) Supports(cluster *v1.Cluster) bool {
 		return false
 	}
 
-	version, err := semver.NewVersion(strings.TrimSpace(cluster.Status.Version))
-	if err != nil {
-		return false
-	}
-
-	floor, inclusive := rule.versionFloor()
-
-	return floor != nil && (floor.LessThan(version) || (inclusive && floor.Equal(version)))
+	return rule.SupportsVersion(cluster.Status.Version)
 }

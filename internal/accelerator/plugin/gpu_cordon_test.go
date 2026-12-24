@@ -1,62 +1,56 @@
 package plugin
 
 import (
-	"encoding/base64"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
-func TestDeviceStatusReadsOnlyManagedNodeAnnotations(t *testing.T) {
-	cluster := &v1.Cluster{ID: 1, Metadata: &v1.Metadata{}, Spec: &v1.ClusterSpec{Config: &v1.ClusterConfig{},
-		AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: true}}}
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		writer.Header().Set("Content-Type", "application/json")
-		if request.URL.Path == "/api/v1/nodes" && request.URL.Query().Get("labelSelector") == NvidiaGPUVirtualizationLabelKey+"=true" {
-			_, _ = writer.Write([]byte(`{"kind":"NodeList","apiVersion":"v1","items":[
-				{"metadata":{"name":"worker","labels":{"nvidia.com/gpu.present":"true"},"annotations":{
-					"neutree.ai/accelerator-devices":"[{\"uuid\":\"GPU-a\"},{\"id\":\"GPU-b\"}]",
-					"hami.io/device-cordon":"  GPU-b, "}}},
-				{"metadata":{"name":"empty","labels":{"nvidia.com/gpu.present":"true"}}}]}`))
-			return
-		}
-		t.Errorf("unexpected request %s", request.URL)
-		http.NotFound(writer, request)
-	}))
-	defer server.Close()
-	config := fmt.Sprintf(`apiVersion: v1
-kind: Config
-clusters:
-- name: cluster
-  cluster:
-    server: %s
-contexts:
-- name: cluster
-  context:
-    cluster: cluster
-current-context: cluster
-`, server.URL)
-	cluster.Spec.Config.KubernetesConfig = &v1.KubernetesClusterConfig{Kubeconfig: base64.StdEncoding.EncodeToString([]byte(config))}
+func TestDeviceCordonStatus(t *testing.T) {
 	provider := &GPUAcceleratorPlugin{}
-	state, err := provider.DeviceStatus(t.Context(), cluster)
+	node := &accelerator.DeviceCordonContext{
+		Labels: map[string]string{NvidiaGPUDiscoveryLabelKey: NvidiaGPUDiscoveryLabelValue},
+		Annotations: map[string]string{
+			"hami.io/device-cordon":          " GPU-a, ,GPU-b,",
+			"neutree.ai/accelerator-devices": "invalid",
+		},
+	}
+	require.True(t, provider.MatchNode(node.Labels))
+	status, err := provider.DeviceCordonStatus(node)
 	require.NoError(t, err)
-	require.Equal(t, accelerator.NodeDeviceStatus{Devices: []string{"GPU-a", "GPU-b"}, Disabled: []string{"GPU-b"}}, state["worker"])
-	require.Contains(t, state, "empty")
-	require.Empty(t, state["empty"].Disabled)
+	require.False(t, status.Managed)
+	require.Empty(t, status.Disabled)
 
-	cluster.Spec.AcceleratorVirtualization.Enabled = false
-	state, err = provider.DeviceStatus(t.Context(), cluster)
+	node.Labels[NvidiaGPUVirtualizationLabelKey] = "true"
+	delete(node.Labels, NvidiaGPUDiscoveryLabelKey)
+	require.False(t, provider.MatchNode(node.Labels))
+	status, err = provider.DeviceCordonStatus(node)
 	require.NoError(t, err)
-	require.Equal(t, accelerator.NodeDeviceStatus{Disabled: []string{"GPU-b"}}, state["worker"])
-	cluster.Spec.AcceleratorVirtualization.Enabled = true
-	cluster.Metadata.DeletionTimestamp = "2026-12-23T12:00:00Z"
-	state, err = provider.DeviceStatus(t.Context(), cluster)
+	require.True(t, status.Managed)
+	require.Equal(t, []string{"GPU-a", "GPU-b"}, status.Disabled)
+	node.Annotations = nil
+	status, err = provider.DeviceCordonStatus(node)
 	require.NoError(t, err)
-	require.Equal(t, accelerator.NodeDeviceStatus{Disabled: []string{"GPU-b"}}, state["worker"])
+	require.True(t, status.Managed)
+	require.Empty(t, status.Disabled)
+}
+
+func TestSetDeviceCordonsRechecksHAMiScope(t *testing.T) {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		Name:        "worker",
+		Labels:      map[string]string{NvidiaGPUDiscoveryLabelKey: "true", NvidiaGPUVirtualizationLabelKey: "false"},
+		Annotations: map[string]string{deviceCordonAnnotation: "GPU-a"},
+	}}
+	target := &accelerator.DeviceCordonContext{
+		Client: fake.NewClientBuilder().WithObjects(node).Build(), NodeName: node.Name,
+		Labels: map[string]string{NvidiaGPUVirtualizationLabelKey: "true"},
+	}
+	provider := &GPUAcceleratorPlugin{}
+	require.True(t, provider.MatchNode(node.Labels))
+	require.ErrorContains(t, provider.SetDeviceCordons(t.Context(), target, nil), "outside device scheduling scope")
 }
