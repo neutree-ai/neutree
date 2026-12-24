@@ -540,6 +540,17 @@ func TestBenchmarkControllerLostInputs(t *testing.T) {
 		assert.Equal(t, "completed incomplete", w.states())
 	})
 
+	t.Run("endpoint deleted after the job succeeded", func(t *testing.T) {
+		w := runningBenchmarkWorld(t)
+		w.result = benchmarkResult("completed", "completed")
+		w.jobEnds(v1.JobPhaseSUCCEEDED, 0, "")
+		w.endpoints = nil
+		require.NoError(t, w.sync())
+		assert.Equal(t, v1.BenchmarkPhaseSUCCEEDED, w.benchmark.Status.Phase)
+		assert.Empty(t, w.benchmark.Status.Reason)
+		assert.Equal(t, "completed completed", w.states())
+	})
+
 	for name, change := range map[string]func(w *benchmarkWorld){
 		"job removed":       func(w *benchmarkWorld) { w.job = nil },
 		"job being deleted": func(w *benchmarkWorld) { w.job.Metadata.DeletionTimestamp = "2026-12-22T00:00:00Z" },
