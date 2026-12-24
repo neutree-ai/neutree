@@ -109,7 +109,7 @@
 /api/v1/job_types*.go @Yuyz0112 @Levi080513
 /cmd/neutree-cli/app/cmd/artifacts/ @Yuyz0112 @Levi080513
 /cmd/neutree-cli/app/cmd/logs/ @Yuyz0112 @Levi080513
-/controllers/owned_job.go @Yuyz0112 @Levi080513
+/controllers/owned_job*.go @Yuyz0112 @Levi080513
 /controllers/job_controller*.go @Yuyz0112 @Levi080513
 /internal/jobrunner/ @Yuyz0112 @Levi080513
 /internal/routes/jobs/ @Yuyz0112 @Levi080513
@@ -136,6 +136,7 @@
 /internal/routes/proxies/dataset_*.go @Yuyz0112
 /db/dbtest/dataset_test.go @Yuyz0112
 /tools/llm-bench/ @Yuyz0112
+/.github/workflows/release-llm-bench.yaml @Yuyz0112
 
 # model: Models and artifacts: model registry, catalog, recipe, alias, inbox, downloader
 /api/v1/model_*.go @Yuyz0112

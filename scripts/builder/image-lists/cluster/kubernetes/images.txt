@@ -1,5 +1,4 @@
 neutree/router:latest
-neutree/llm-bench:v0.1.0
 victoriametrics/vmagent:v1.115.0
 quay.io/prometheus/node-exporter:v1.8.2
 neutree/neutree-runtime:latest
