@@ -11,12 +11,14 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/gateway"
+	"github.com/neutree-ai/neutree/internal/registry"
 	"github.com/neutree-ai/neutree/pkg/scheme"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
 type BenchmarkController struct {
 	storage        storage.Storage
+	imageService   registry.ImageService
 	gw             gateway.Gateway
 	jwtSecret      string
 	apiExternalURL string
@@ -28,8 +30,9 @@ type BenchmarkController struct {
 }
 
 type BenchmarkControllerOption struct {
-	Storage storage.Storage
-	Gw      gateway.Gateway
+	Storage      storage.Storage
+	ImageService registry.ImageService
+	Gw           gateway.Gateway
 	// JwtSecret is the secret of neutree-api; both derive the gateway key from it.
 	JwtSecret string
 	// APIExternalURL is where benchmark jobs reach neutree-api.
@@ -39,6 +42,7 @@ type BenchmarkControllerOption struct {
 func NewBenchmarkController(option *BenchmarkControllerOption) (*BenchmarkController, error) {
 	c := &BenchmarkController{
 		storage:        option.Storage,
+		imageService:   option.ImageService,
 		gw:             option.Gw,
 		jwtSecret:      option.JwtSecret,
 		apiExternalURL: strings.TrimSuffix(option.APIExternalURL, "/"),

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
 
@@ -160,12 +159,6 @@ func sameCapabilities(a, b *v1.ImageRegistryCapabilities) bool {
 }
 
 func (c *ImageRegistryController) connectImageRegistry(imageRegistry *v1.ImageRegistry) error {
-	authConfig := authn.AuthConfig{
-		Username: imageRegistry.Spec.AuthConfig.Username,
-		Password: imageRegistry.Spec.AuthConfig.Password,
-		Auth:     imageRegistry.Spec.AuthConfig.Auth,
-	}
-
 	imagePrefix, err := util.GetImagePrefix(imageRegistry)
 	if err != nil {
 		return errors.Wrapf(err, "failed to get image prefix for image registry %s",
@@ -176,18 +169,9 @@ func (c *ImageRegistryController) connectImageRegistry(imageRegistry *v1.ImageRe
 	// Instead, we use a known public image under the neutree namespace to check pull permissions.
 	testImage := fmt.Sprintf("%s/neutree/neutree-serve", imagePrefix)
 
-	// If no credentials or tokens are provided, use anonymous auth which avoids providing empty
-	// Authorization headers that could lead some registries to reject a request as "unauthorized".
-	var authenticator authn.Authenticator
-	if authConfig.Username == "" && authConfig.Password == "" && authConfig.Auth == "" {
-		authenticator = authn.Anonymous
-	} else {
-		authenticator = authn.FromConfig(authConfig)
-	}
-
 	hasPermission, err := c.imageService.CheckPullPermission(
 		testImage,
-		authenticator,
+		registryAuthenticator(imageRegistry),
 		util.IsHTTPRegistryURL(imageRegistry.Spec.URL),
 	)
 	if err != nil {

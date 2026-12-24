@@ -19,12 +19,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/controllers"
 	"github.com/neutree-ai/neutree/internal/auth"
 	"github.com/neutree-ai/neutree/internal/gateway"
+	registrymocks "github.com/neutree-ai/neutree/internal/registry/mocks"
 	"github.com/neutree-ai/neutree/internal/routes/benchmarks"
 	"github.com/neutree-ai/neutree/internal/routes/jobs"
 	"github.com/neutree-ai/neutree/pkg/storage"
@@ -226,8 +228,11 @@ func (f *benchmarkFlow) serviceURL() string {
 func (f *benchmarkFlow) sync() error {
 	f.t.Helper()
 
+	images := registrymocks.NewMockImageService(f.t)
+	images.On("CheckImageExists", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(true, nil).Maybe()
+
 	c, err := controllers.NewBenchmarkController(&controllers.BenchmarkControllerOption{
-		Storage: f.store, Gw: f.gw, JwtSecret: TestJWTSecret, APIExternalURL: f.api,
+		Storage: f.store, ImageService: images, Gw: f.gw, JwtSecret: TestJWTSecret, APIExternalURL: f.api,
 	})
 	require.NoError(f.t, err)
 
