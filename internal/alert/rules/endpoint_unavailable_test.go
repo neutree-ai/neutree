@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	clocktesting "k8s.io/utils/clock/testing"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/alert"
@@ -22,7 +23,7 @@ import (
 )
 
 func TestProbeTracker(t *testing.T) {
-	tr := newProbeTracker(3, func(s *probeState) alert.Alert {
+	tr := newProbeTracker(3, time.Now, func(s *probeState) alert.Alert {
 		return alert.Alert{Labels: map[string]string{"name": s.name, "err": s.lastErr}}
 	})
 	a, b := endpointRef{workspace: "w", name: "a"}, endpointRef{workspace: "w", name: "b"}
@@ -70,7 +71,7 @@ func isResolve(a *alert.Alert) bool { return a != nil && a.Resolved }
 // Every success resolves: an alert may be open from an earlier leader, or
 // because recording the previous resolve failed.
 func TestProbeTrackerEverySuccessResolves(t *testing.T) {
-	tr := newProbeTracker(3, func(s *probeState) alert.Alert { return alert.Alert{Labels: map[string]string{"name": s.name}} })
+	tr := newProbeTracker(3, time.Now, func(s *probeState) alert.Alert { return alert.Alert{Labels: map[string]string{"name": s.name}} })
 	a := endpointRef{workspace: "w", name: "a"}
 
 	assert.Nil(t, tr.observe(a, "e1"))
@@ -78,17 +79,23 @@ func TestProbeTrackerEverySuccessResolves(t *testing.T) {
 	assert.True(t, isResolve(tr.observe(a, "")), "again, in case the last one was not recorded")
 }
 
-// A refusal is logged once until a probe gets through again.
-func TestProbeTrackerMarksRefusalOnce(t *testing.T) {
-	tr := newProbeTracker(1, func(s *probeState) alert.Alert { return alert.Alert{} })
+// A refusal is logged at once, then at most once an interval while it lasts,
+// and at once again after a probe gets through.
+func TestProbeTrackerWarnsRefusalAtALowRate(t *testing.T) {
+	clock := clocktesting.NewFakeClock(time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC))
+	tr := newProbeTracker(1, clock.Now, func(s *probeState) alert.Alert { return alert.Alert{} })
 	a := endpointRef{workspace: "w", name: "a"}
 
-	assert.True(t, tr.markRefused(a))
-	assert.False(t, tr.markRefused(a))
+	assert.True(t, tr.warnRefused(a))
+	assert.False(t, tr.warnRefused(a))
+	clock.Step(refusalLogInterval - time.Second)
+	assert.False(t, tr.warnRefused(a))
+	clock.Step(time.Second)
+	assert.True(t, tr.warnRefused(a), "repeated while the refusal lasts")
 	tr.observe(a, "e")
-	assert.True(t, tr.markRefused(a))
+	assert.True(t, tr.warnRefused(a))
 	tr.observe(a, "")
-	assert.True(t, tr.markRefused(a))
+	assert.True(t, tr.warnRefused(a))
 }
 
 func TestGatewayResolvesOnFirstSuccess(t *testing.T) {
@@ -96,7 +103,7 @@ func TestGatewayResolvesOnFirstSuccess(t *testing.T) {
 	srv := httptest.NewServer(gw)
 	defer srv.Close()
 
-	rule := NewEndpointUnavailable(&fakeProbeStorage{}, srv.URL, "", nil)
+	rule := NewEndpointUnavailable(&fakeProbeStorage{}, srv.URL, "", nil, nil)
 	rule.recheckInterval = 0
 
 	alerts, err := evaluate(rule, context.Background())
@@ -121,15 +128,19 @@ func TestEndpointUnavailableChecksTheGatewayBeforeProbesAreReady(t *testing.T) {
 
 	ready := make(chan struct{})
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("ep", v1.TextGenerationModelTask, nil)}}
-	rule := NewEndpointUnavailable(store, srv.URL, "", ready)
+	rule := NewEndpointUnavailable(store, srv.URL, "", ready, nil)
 	rule.recheckInterval = 0
+	clock := clocktesting.NewFakeClock(time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC))
+	rule.now = clock.Now
 
 	var alerts []alert.Alert
 
-	for range probeFailureThreshold {
+	// One round a minute; the gateway has not answered yet this term.
+	for range int(gatewayStartGrace/probeInterval) + 1 {
 		var err error
 		alerts, err = evaluate(rule, context.Background())
 		require.NoError(t, err)
+		clock.Step(probeInterval)
 	}
 
 	require.Len(t, alerts, 1)
@@ -159,7 +170,7 @@ func TestEndpointUnavailableProbeRefusedByTheGateway(t *testing.T) {
 	defer srv.Close()
 
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("ep", v1.TextGenerationModelTask, nil)}}
-	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil, nil)
 	rule.recheckInterval = 0
 
 	round := func() []alert.Alert {
@@ -232,7 +243,7 @@ func TestEndpointUnavailableLastErrorIsSafeText(t *testing.T) {
 	defer srv.Close()
 
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("ep", v1.TextGenerationModelTask, nil)}}
-	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil, nil)
 	rule.recheckInterval = 0
 
 	var alerts []alert.Alert
@@ -448,7 +459,7 @@ func TestEndpointUnavailableEvaluate(t *testing.T) {
 	}}
 
 	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
-	rule := NewEndpointUnavailable(store, srv.URL+"/", "probe-key", nil)
+	rule := NewEndpointUnavailable(store, srv.URL+"/", "probe-key", nil, nil)
 	rule.recheckInterval = 0
 	rule.now = func() time.Time { return now }
 
@@ -556,7 +567,7 @@ func TestEndpointUnavailableResolvesOrphans(t *testing.T) {
 		openAlerts: []storage.Alert{{Labels: orphanLabels}, {Labels: liveLabels}},
 	}
 
-	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil, nil)
 	rule.recheckInterval = 0
 	now := time.Now()
 	rule.now = func() time.Time { return now }
@@ -583,7 +594,7 @@ func TestEndpointUnavailableKeepsFiringWhileDeploying(t *testing.T) {
 	defer srv.Close()
 
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("bad", v1.TextGenerationModelTask, nil)}}
-	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil, nil)
 	rule.recheckInterval = 0
 	ctx := context.Background()
 
@@ -666,7 +677,7 @@ func TestEndpointUnavailableProbeBudget(t *testing.T) {
 		endpoint("b", v1.TextGenerationModelTask, nil),
 		endpoint("c", v1.TextGenerationModelTask, nil),
 	}}
-	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil, nil)
 	rule.recheckInterval = 0
 	rule.concurrency = 1
 	rule.probeTimeout = 400 * time.Millisecond
@@ -693,7 +704,7 @@ func TestEndpointUnavailableRefreshesUnprobedFiring(t *testing.T) {
 	defer srv.Close()
 
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("bad", v1.TextGenerationModelTask, nil)}}
-	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil, nil)
 	rule.recheckInterval = 0
 
 	for i := 0; i < probeFailureThreshold; i++ {
@@ -718,4 +729,61 @@ func TestEndpointUnavailableRefreshesUnprobedFiring(t *testing.T) {
 	gw.mu.Lock()
 	assert.Equal(t, before, len(gw.requests), "no probe was started")
 	gw.mu.Unlock()
+}
+
+// A firing alert whose probe the gateway keeps refusing stays refreshed for
+// a few rounds only, then is left to go stale. Only a 401, the gateway not
+// knowing the credential, sets the probe consumer up again, once a round.
+func TestEndpointUnavailableLongRefusal(t *testing.T) {
+	gw := &fakeGateway{status: map[string]int{"ep": http.StatusServiceUnavailable, "ep2": http.StatusServiceUnavailable},
+		fromEngine: map[string]bool{}}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+
+	var syncs int
+
+	store := &fakeProbeStorage{endpoints: []v1.Endpoint{
+		endpoint("ep", v1.TextGenerationModelTask, nil), endpoint("ep2", v1.TextGenerationModelTask, nil)}}
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil, func() error {
+		syncs++
+		return nil
+	})
+	rule.recheckInterval = 0
+
+	firing := func() int {
+		t.Helper()
+
+		alerts, err := evaluate(rule, context.Background())
+		require.NoError(t, err)
+
+		return len(firingOf(alerts))
+	}
+
+	for range probeFailureThreshold {
+		firing()
+	}
+
+	setStatus := func(code int) {
+		gw.mu.Lock()
+		gw.status["ep"], gw.status["ep2"] = code, code
+		gw.mu.Unlock()
+	}
+
+	setStatus(http.StatusForbidden)
+
+	for i := range probeFailureThreshold {
+		assert.Equal(t, 2, firing(), "refused round %d refreshes", i+1)
+	}
+
+	assert.Zero(t, firing(), "after the threshold of refused rounds the alerts are left to go stale")
+	assert.Zero(t, syncs, "a 403 is not about the credential")
+
+	setStatus(http.StatusUnauthorized)
+	firing()
+	assert.Equal(t, 1, syncs, "two 401s in a round set the consumer up once")
+	firing()
+	assert.Equal(t, 2, syncs)
+
+	setStatus(http.StatusServiceUnavailable)
+	assert.Equal(t, 2, firing(), "a probe that gets through counts again")
 }

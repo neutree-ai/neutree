@@ -127,3 +127,20 @@ func TestSyncProbeConsumerUpToDate(t *testing.T) {
 
 	assert.Empty(t, *writes)
 }
+
+// The probe rule calls this alone when the gateway forgets the probe
+// credential; it must not redo the rest of Init, which the stub would refuse.
+func TestKongSyncProbeConsumerIsOnlyTheProbePart(t *testing.T) {
+	server, writes := probeKongServer(t, "", "", "")
+	defer server.Close()
+
+	client, err := kong.NewClient(pointy.String(server.URL), server.Client())
+	require.NoError(t, err)
+
+	var syncer ProbeConsumerSyncer = &Kong{kongClient: client, probeKey: "probe-key"}
+	require.NoError(t, syncer.SyncProbeConsumer())
+	assert.Len(t, *writes, 3)
+
+	require.NoError(t, (&Kong{kongClient: client}).SyncProbeConsumer(), "no key, no probe consumer")
+	assert.Len(t, *writes, 3)
+}

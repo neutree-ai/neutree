@@ -181,10 +181,6 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 		if probeKey, err = gateway.NewProbeKey(); err != nil {
 			return nil, errors.Wrap(err, "failed to create the alert probe key")
 		}
-
-		c.NewAlertRules = func(probesReady <-chan struct{}) []alert.Rule {
-			return []alert.Rule{rules.NewEndpointUnavailable(s, probeGatewayURL, probeKey, probesReady)}
-		}
 	} else {
 		klog.Infof("Endpoint probe alert rule is off: --gateway-internal-proxy-url is not set")
 	}
@@ -206,6 +202,17 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 
 	// gw.Init runs in App.Run once this replica is the leader.
 	c.Gateway = gw
+
+	if probeKey != "" {
+		var syncProbe func() error
+		if p, ok := gw.(gateway.ProbeConsumerSyncer); ok {
+			syncProbe = p.SyncProbeConsumer
+		}
+
+		c.NewAlertRules = func(probesReady <-chan struct{}) []alert.Rule {
+			return []alert.Rule{rules.NewEndpointUnavailable(s, probeGatewayURL, probeKey, probesReady, syncProbe)}
+		}
+	}
 
 	c.LeaderElector, err = o.LeaderElect.Elector(rest.InClusterConfig)
 	if err != nil {

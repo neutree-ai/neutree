@@ -35,6 +35,22 @@ func NewProbeKey() (string, error) {
 	return "probe_" + hex.EncodeToString(b), nil
 }
 
+// ProbeConsumerSyncer is a gateway that can set up the probe consumer on its
+// own, apart from the rest of Init.
+type ProbeConsumerSyncer interface {
+	SyncProbeConsumer() error
+}
+
+// SyncProbeConsumer is the probe consumer part of Init, for when the gateway
+// no longer knows the probe credential.
+func (k *Kong) SyncProbeConsumer() error {
+	if k.probeKey == "" {
+		return nil
+	}
+
+	return k.syncProbeConsumer()
+}
+
 // syncProbeConsumer makes the probe consumer exist with k.probeKey as its only
 // credential. Each leader brings its own key, so a former leader's key stops working.
 func (k *Kong) syncProbeConsumer() error {

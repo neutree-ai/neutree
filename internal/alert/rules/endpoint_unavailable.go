@@ -49,6 +49,13 @@ const (
 	// many hung endpoints are all probed within one round.
 	probeConcurrency    = 32
 	probeErrorBodyLimit = 256
+	// gatewayStartGrace is how long the gateway must stay unreachable to fire
+	// before it has answered once in this leader term: on a restart of the
+	// whole stack the gateway may come up after neutree-core.
+	gatewayStartGrace = 3 * time.Minute
+	// refusalLogInterval is the least time between two warnings about the
+	// refused probes of one endpoint.
+	refusalLogInterval = 10 * time.Minute
 )
 
 // EndpointProbeStorage is what the rule reads.
@@ -70,6 +77,9 @@ type EndpointUnavailable struct {
 	// probesReady closes once the probe consumer exists; until then only the
 	// gateway is checked. nil means ready.
 	probesReady <-chan struct{}
+	// syncProbe makes the probe consumer and its credential exist again, for
+	// when the gateway no longer knows the credential; nil turns that off.
+	syncProbe func() error
 
 	client       *http.Client
 	now          func() time.Time
@@ -82,21 +92,29 @@ type EndpointUnavailable struct {
 	gateway         *probeTracker
 }
 
-func NewEndpointUnavailable(store EndpointProbeStorage, gatewayURL, probeKey string, probesReady <-chan struct{}) *EndpointUnavailable {
-	return &EndpointUnavailable{
+func NewEndpointUnavailable(store EndpointProbeStorage, gatewayURL, probeKey string, probesReady <-chan struct{},
+	syncProbe func() error) *EndpointUnavailable {
+	r := &EndpointUnavailable{
 		storage:         store,
 		gatewayURL:      strings.TrimRight(gatewayURL, "/"),
 		probeKey:        probeKey,
 		probesReady:     probesReady,
+		syncProbe:       syncProbe,
 		client:          &http.Client{Timeout: probeTimeout, Transport: probeTransport()},
 		now:             time.Now,
 		after:           time.After,
 		probeTimeout:    probeTimeout,
 		recheckInterval: recheckInterval,
 		concurrency:     probeConcurrency,
-		tracker:         newProbeTracker(probeFailureThreshold, endpointUnavailableAlert),
-		gateway:         newProbeTracker(probeFailureThreshold, gatewayUnreachableAlert),
 	}
+
+	now := func() time.Time { return r.now() }
+	r.tracker = newProbeTracker(probeFailureThreshold, now, endpointUnavailableAlert)
+	r.gateway = newProbeTracker(probeFailureThreshold, now, gatewayUnreachableAlert)
+	// Lifted once the gateway answers; the rule is built anew each leader term.
+	r.gateway.minDown = gatewayStartGrace
+
+	return r
 }
 
 // probeTransport keeps enough idle connections for every concurrent probe,
@@ -124,12 +142,13 @@ type probeTarget struct {
 	body []byte
 }
 
-// probeResult is a finished probe: errMsg is empty on success. A refused
-// probe was turned away by the gateway itself and says nothing about the endpoint.
+// probeResult is a finished probe: errMsg is empty on success. refused is
+// the status of a probe the gateway itself turned away, which says nothing
+// about the endpoint, or 0.
 type probeResult struct {
 	target  *probeTarget
 	errMsg  string
-	refused bool
+	refused int
 	at      time.Time
 }
 
@@ -173,10 +192,14 @@ func (r *EndpointUnavailable) Evaluate(ctx context.Context, report func([]alert.
 	probed := make(map[string]string, len(results))
 	var observed []alert.Alert
 	var failed []probeResult
+	unknownCredential := false
 
 	for _, res := range results {
-		if res.refused {
-			r.noteRefused(res.target, res.errMsg)
+		if res.refused != 0 {
+			r.tracker.refused(res.target.endpointRef)
+			r.warnRefused(res.target, res.errMsg)
+			unknownCredential = unknownCredential || res.refused == http.StatusUnauthorized
+
 			continue
 		}
 
@@ -192,10 +215,17 @@ func (r *EndpointUnavailable) Evaluate(ctx context.Context, report func([]alert.
 	}
 
 	// A target left unprobed or refused this round keeps its count; a firing
-	// one stays refreshed, since the refusal says nothing new about it.
+	// one stays refreshed for a few refused rounds.
 	alerts = append(alerts, r.tracker.refreshFiring(probed)...)
 	alerts = append(alerts, observed...)
 	report(append(alerts, orphans...))
+
+	if unknownCredential && r.syncProbe != nil {
+		// Kong lost the probe credential, e.g. its database was restored.
+		if err := r.syncProbe(); err != nil {
+			klog.Warningf("Failed to set up the alert probe consumer again after the gateway refused its credential: %v", err)
+		}
+	}
 
 	r.recheckAll(ctx, failed, report)
 
@@ -237,6 +267,8 @@ func (r *EndpointUnavailable) awaitGateway(ctx context.Context, report func([]al
 			return nil, false
 		}
 	}
+
+	r.gateway.minDown = 0
 
 	return r.gateway.observe(endpointRef{}, ""), true
 }
@@ -414,8 +446,8 @@ func (r *EndpointUnavailable) recheckAll(ctx context.Context, failed []probeResu
 
 				mu.Lock()
 
-				if refused {
-					r.noteRefused(res.target, errMsg)
+				if refused != 0 {
+					r.warnRefused(res.target, errMsg)
 					mu.Unlock()
 
 					return
@@ -439,26 +471,26 @@ func (r *EndpointUnavailable) recheckAll(ctx context.Context, failed []probeResu
 	wg.Wait()
 }
 
-// probe returns the probe's error message, empty on success, and whether the
-// gateway refused the probe itself.
-func (r *EndpointUnavailable) probe(ctx context.Context, t *probeTarget) (string, bool) {
+// probe returns the probe's error message, empty on success, and the status
+// with which the gateway refused the probe itself, or 0.
+func (r *EndpointUnavailable) probe(ctx context.Context, t *probeTarget) (string, int) {
 	refused, err := r.send(ctx, t)
 	if err != nil {
 		return err.Error(), refused
 	}
 
-	return "", false
+	return "", 0
 }
 
-// noteRefused logs a refused probe once until the endpoint is probed again.
-func (r *EndpointUnavailable) noteRefused(t *probeTarget, errMsg string) {
-	if r.tracker.markRefused(t.endpointRef) {
-		klog.Warningf("Alert probe of endpoint %s was refused by the gateway, so its alert state is left as it is: %s",
+// warnRefused logs a refused probe, at most once every refusalLogInterval per endpoint.
+func (r *EndpointUnavailable) warnRefused(t *probeTarget, errMsg string) {
+	if r.tracker.warnRefused(t.endpointRef) {
+		klog.Warningf("Alert probe of endpoint %s is refused by the gateway, so its alert state is unknown: %s",
 			t.key(), errMsg)
 	}
 }
 
-func (r *EndpointUnavailable) send(ctx context.Context, t *probeTarget) (bool, error) {
+func (r *EndpointUnavailable) send(ctx context.Context, t *probeTarget) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.probeTimeout)
 	defer cancel()
 
@@ -466,7 +498,7 @@ func (r *EndpointUnavailable) send(ctx context.Context, t *probeTarget) (bool, e
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(t.body))
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -475,18 +507,23 @@ func (r *EndpointUnavailable) send(ctx context.Context, t *probeTarget) (bool, e
 
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		_, _ = io.Copy(io.Discard, resp.Body)
-		return false, nil
+		return 0, nil
 	}
 
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, probeErrorBodyLimit))
 
-	return refusedByGateway(resp), errors.Errorf("HTTP %d: %s", resp.StatusCode, alert.SanitizeText(string(bytes.TrimSpace(snippet))))
+	refused := 0
+	if refusedByGateway(resp) {
+		refused = resp.StatusCode
+	}
+
+	return refused, errors.Errorf("HTTP %d: %s", resp.StatusCode, alert.SanitizeText(string(bytes.TrimSpace(snippet))))
 }
 
 // kongUpstreamLatency is a header Kong adds only to answers it proxied from

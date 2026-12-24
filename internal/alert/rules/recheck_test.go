@@ -146,7 +146,7 @@ func newRecheckRule(t *testing.T, gw *scriptedGateway) (*EndpointUnavailable, *c
 	store := &fakeProbeStorage{endpoints: []v1.Endpoint{endpoint("ep", v1.TextGenerationModelTask, nil)}}
 	clock := clocktesting.NewFakeClock(time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC))
 
-	rule := NewEndpointUnavailable(store, srv.URL, "", nil)
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil, nil)
 	rule.now = clock.Now
 	rule.after = clock.After
 
@@ -223,24 +223,65 @@ func TestRecheckFiresWithinThirtySeconds(t *testing.T) {
 	assert.False(t, clock.HasWaiters())
 }
 
-// The gateway check is rechecked the same way: three failures in a row fire
-// GatewayUnreachable, and endpoints are not probed meanwhile.
+// Once the gateway has answered, its check is rechecked the same way: three
+// failures in a row fire GatewayUnreachable, and endpoints are not probed meanwhile.
 func TestRecheckGatewayFiresWithinThirtySeconds(t *testing.T) {
-	gw := &scriptedGateway{rootStatus: http.StatusBadGateway, probes: map[string]int{},
+	gw := &scriptedGateway{rootStatus: http.StatusNotFound, probes: map[string]int{},
 		script: map[string][]int{"ep": {http.StatusOK}}}
 	rule, clock := newRecheckRule(t, gw)
+
+	startRound(t, rule, clock).wait(t)
+
+	gw.mu.Lock()
+	gw.rootStatus, gw.rootChecks = http.StatusBadGateway, 0
+	gw.mu.Unlock()
 
 	round := startRound(t, rule, clock)
 	round.step(t)
 	round.step(t)
 	round.wait(t)
 
-	fired := round.named(AlertGatewayUnreachable)
+	fired := firingNamed(round, AlertGatewayUnreachable)
 	require.Len(t, fired, 1)
-	assert.False(t, fired[0].Resolved)
 	assert.Equal(t, 2*recheckInterval, fired[0].at.Sub(round.started))
 	assert.Equal(t, 3, gw.rootChecks)
-	assert.Zero(t, gw.count("ep"))
+	assert.Equal(t, 1, gw.count("ep"), "only the first round probed the endpoint")
+}
+
+// A gateway that has not answered yet in this leader term, as on a restart of
+// the whole stack, fires only after gatewayStartGrace, though it is checked as often.
+func TestRecheckGatewayDownAtStartFiresAfterTheGrace(t *testing.T) {
+	gw := &scriptedGateway{rootStatus: http.StatusBadGateway, probes: map[string]int{},
+		script: map[string][]int{"ep": {http.StatusOK}}}
+	rule, clock := newRecheckRule(t, gw)
+
+	round := startRound(t, rule, clock)
+
+	for range int(gatewayStartGrace/recheckInterval) - 1 {
+		round.step(t)
+	}
+
+	assert.Empty(t, firingNamed(round, AlertGatewayUnreachable), "fired before the grace")
+
+	round.step(t)
+	round.wait(t)
+
+	fired := firingNamed(round, AlertGatewayUnreachable)
+	require.Len(t, fired, 1)
+	assert.Equal(t, gatewayStartGrace, fired[0].at.Sub(round.started))
+}
+
+// firingNamed returns the reported firing alerts of one alertname.
+func firingNamed(rr *recheckRound, name string) []timedAlert {
+	var out []timedAlert
+
+	for _, a := range rr.named(name) {
+		if !a.Resolved {
+			out = append(out, a)
+		}
+	}
+
+	return out
 }
 
 // A recheck still waiting when the round ends is dropped: the round ends on
