@@ -42,7 +42,7 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
 	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration")
 	f.StringVar(&o.ConfigFile, "config", "", "optional route config JSON")
-	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 1024, "maximum queued audit records")
+	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 2048, "maximum queued audit records")
 
 	for _, extra := range extras {
 		if extra != nil {
