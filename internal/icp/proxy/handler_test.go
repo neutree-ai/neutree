@@ -120,10 +120,10 @@ func TestFrontOwnsMeteringAndIdentity(t *testing.T) {
 				if ok != (status == 200) {
 					t.Fatal(ai)
 				}
-				if ok && u.(map[string]any)["usage"].(map[string]any)["total_tokens"] != float64(15) {
+				if ok && u.(Record)["usage"].(*protocol.Usage).Total != 15 {
 					t.Fatal(u)
 				}
-				if r["consumer"].(map[string]any)["custom_id"] != "consumer" || r["request"].(map[string]any)["uri"] != tc.path+"?keep=1" {
+				if r["consumer"].(Record)["custom_id"] != "consumer" || r["request"].(Record)["uri"] != tc.path+"?keep=1" {
 					t.Fatal(r)
 				}
 			case <-ctx.Done():
