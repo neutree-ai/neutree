@@ -49,15 +49,13 @@ func (r *idleReader) Read(p []byte) (int, error) {
 
 func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, a *Attempt, path, suffix string,
 	route state.Route, canReplay bool,
-) (again bool, err error) {
+) (bool, error) {
 	ctx, cancel := context.WithCancelCause(out.Context())
 	defer cancel(nil)
 
-	defer func() { a.finish(err) }()
-
 	for _, h := range x.hooks {
 		if hook, ok := h.(AttemptHook); ok {
-			if err = hook.OnAttemptStart(a); err != nil {
+			if err := hook.OnAttemptStart(a); err != nil {
 				return false, err
 			}
 		}

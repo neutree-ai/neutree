@@ -56,21 +56,6 @@ type Attempt struct {
 	// CanRetry allows another attempt after a retryable failure with a replayable body.
 	CanRetry bool
 	Number   int
-	Err      error
-
-	cleanup []func()
-}
-
-// Defer schedules attempt-scoped cleanup in LIFO order when the attempt finishes.
-func (a *Attempt) Defer(fn func()) {
-	if fn != nil {
-		a.cleanup = append(a.cleanup, fn)
-	}
-}
-
-func (a *Attempt) finish(err error) {
-	a.Err = err
-	runCleanup(a.cleanup)
 }
 
 func runCleanup(fns []func()) {
@@ -85,8 +70,8 @@ type AttemptTarget struct{ URL string }
 
 // Plugin creates a per-request hook instance implementing one or more hook interfaces
 // below (or returns nil to opt out of this request). Every hook interface method runs
-// in FIFO registration order; paired resource cleanups use ic.Defer (request-scoped)
-// or a.Defer (attempt-scoped) and unwind in LIFO order.
+// in FIFO registration order; request-scoped resource cleanups use ic.Defer and
+// unwind in LIFO order before OnComplete.
 //
 // Request & plugin lifecycle:
 //
@@ -96,13 +81,12 @@ type AttemptTarget struct{ URL string }
 //	├── [inspect body]               managed JSON -> Model+Envelope; multipart -> Model; passthrough -> skipped
 //	├── OnRequest(rc)                FIFO: after inspection when applicable; Stage 2 fields may be empty
 //	├── Attempt #1..N (repeatable while uncommitted and CanRetry is true)
-//	│   ├── OnAttemptStart(a)        FIFO: before upstream round-trip (select target/wire/retry, a.Defer)
+//	│   ├── OnAttemptStart(a)        FIFO: before upstream round-trip (select target/wire/retry)
 //	│   ├── [upstream round-trip]
 //	│   ├── ResponseHook(rc, resp)   FIFO: (non-streaming managed JSON) inspect/mutate AI body before commit
 //	│   ├── StreamHook(rc, ...)      FIFO: (streaming managed SSE) inspect/mutate events; commits on first emit
 //	│   ├── OnAttemptResponse(a, r)  FIFO: commit gate right before writing HTTP status/headers to client
-//	│   ├── [write body to client]
-//	│   └── a.Defer(...)             LIFO: attempt-scoped cleanup (a.Err populated before callbacks run)
+//	│   └── [write body to client]
 //	├── ic.Defer(...)                LIFO: request-scoped resource cleanup (runs before OnComplete)
 //	└── OnComplete(cc)               FIFO: unconditional outcome observer (upstream metadata empty on early reject)
 type Plugin func(*IngressContext) any
@@ -124,8 +108,8 @@ type CompleteHook interface {
 	OnComplete(*CompleteContext)
 }
 
-// AttemptHook wraps each upstream attempt in FIFO order. OnAttemptResponse is the commit
-// gate right before writing HTTP headers; register attempt-scoped unwind via a.Defer (LIFO).
+// AttemptHook wraps each upstream attempt in FIFO order. OnAttemptResponse is
+// the commit gate right before writing HTTP headers to the client.
 type AttemptHook interface {
 	OnAttemptStart(*Attempt) error
 	OnAttemptResponse(*Attempt, *http.Response) error
