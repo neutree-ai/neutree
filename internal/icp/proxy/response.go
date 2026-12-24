@@ -42,8 +42,8 @@ func (x *exchange) responseCodecs(transform bool, native protocol.Codec) (protoc
 	return nil, nil
 }
 
-func (x *exchange) jsonResponse(body io.Reader, decode, encode protocol.Codec) ([]byte, error) {
-	raw, err := readBounded(body, 16<<20)
+func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode protocol.Codec) ([]byte, error) {
+	raw, err := readBounded(body, maxBytes, http.StatusBadGateway, "upstream response body exceeds limit")
 	if err != nil {
 		return nil, err
 	}
