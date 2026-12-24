@@ -9,7 +9,8 @@ import (
 func NewDatasetControllerFactory() ControllerFactory {
 	return func(opts *ControllerOptions) (controllers.Controller, error) {
 		option := &controllers.DatasetControllerOption{
-			Storage: opts.config.Storage,
+			Storage:      opts.config.Storage,
+			ImageService: opts.config.ImageService,
 		}
 		if cfg := opts.config.JobControllerConfig; cfg != nil {
 			option.APIExternalURL = cfg.APIExternalURL

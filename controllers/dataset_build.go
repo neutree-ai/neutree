@@ -59,7 +59,7 @@ func (c *DatasetController) startBuild(dataset *v1.Dataset, status *v1.DatasetSt
 			"neutree-core has no --api-external-url, so a job cannot reach the control plane")
 	}
 
-	want, problem, err := c.buildJob(dataset)
+	want, image, problem, err := c.buildJob(dataset)
 	if err != nil {
 		return c.reportTransient(dataset, status, err)
 	}
@@ -68,14 +68,13 @@ func (c *DatasetController) startBuild(dataset *v1.Dataset, status *v1.DatasetSt
 		return c.fail(dataset, status, v1.DatasetReasonInvalidSource, problem)
 	}
 
-	job, taken, err := datasetJob(dataset).claim(c.storage, want)
+	job, problem, err := datasetJob(dataset).claim(c.storage, c.imageService, want, image)
 	if err != nil {
 		return c.reportTransient(dataset, status, err)
 	}
 
-	if taken {
-		return c.fail(dataset, status, v1.DatasetReasonJobFailed,
-			fmt.Sprintf("another job is already named %s; delete it and create the dataset again", want.Metadata.Name))
+	if problem != "" {
+		return c.fail(dataset, status, v1.DatasetReasonJobFailed, problem)
 	}
 
 	status.Phase = v1.DatasetPhaseBUILDING
@@ -85,22 +84,22 @@ func (c *DatasetController) startBuild(dataset *v1.Dataset, status *v1.DatasetSt
 	return c.updateStatus(dataset, status)
 }
 
-// buildJob returns the job that builds the dataset. problem is set when the
-// source does not exist, which a retry does not fix.
-func (c *DatasetController) buildJob(dataset *v1.Dataset) (job *v1.Job, problem string, err error) {
+// buildJob returns the job that builds the dataset, and its image. problem is
+// set when the source does not exist, which a retry does not fix.
+func (c *DatasetController) buildJob(dataset *v1.Dataset) (job *v1.Job, image *jobImage, problem string, err error) {
 	workspace, source := dataset.Metadata.Workspace, dataset.Spec.AccessLog
 	if source == nil || source.MaxRequests == nil { // the database fills in the default
-		return nil, "spec.access_log is incomplete", nil
+		return nil, nil, "spec.access_log is incomplete", nil
 	}
 
 	clusterName, problem, err := c.buildCluster(dataset)
 	if err != nil || problem != "" {
-		return nil, problem, err
+		return nil, nil, problem, err
 	}
 
-	image, problem, err := llmBenchImage(c.storage, workspace, clusterName)
+	image, problem, err = llmBenchImage(c.storage, workspace, clusterName)
 	if err != nil || problem != "" {
-		return nil, problem, err
+		return nil, nil, problem, err
 	}
 
 	cpu, memory, timeout := datasetJobCPU, datasetJobMemory, datasetJobTimeoutSeconds
@@ -116,7 +115,7 @@ func (c *DatasetController) buildJob(dataset *v1.Dataset) (job *v1.Job, problem 
 		},
 		Spec: &v1.JobSpec{
 			Cluster: clusterName,
-			Image:   image,
+			Image:   image.ref,
 			Command: []string{"llm-bench", "dataset", "extract"},
 			Env: map[string]string{
 				datasetSourceURLEnv:   c.apiExternalURL + datasetJob(dataset).urlPath,
@@ -125,7 +124,7 @@ func (c *DatasetController) buildJob(dataset *v1.Dataset) (job *v1.Job, problem 
 			Resources:      &v1.ResourceSpec{CPU: &cpu, Memory: &memory},
 			TimeoutSeconds: &timeout,
 		},
-	}, "", nil
+	}, image, "", nil
 }
 
 // buildCluster returns the cluster to run the build job on: the cluster of the
@@ -325,6 +324,7 @@ func (c *DatasetController) fail(dataset *v1.Dataset, status *v1.DatasetStatus, 
 
 func datasetJob(dataset *v1.Dataset) ownedJob {
 	return ownedJob{
+		kind:      "dataset",
 		workspace: dataset.Metadata.Workspace,
 		name:      "dataset-" + strconv.Itoa(dataset.ID),
 		urlEnv:    datasetSourceURLEnv,

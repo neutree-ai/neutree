@@ -84,16 +84,15 @@ func (c *BenchmarkController) start(benchmark *v1.Benchmark, status *v1.Benchmar
 			fmt.Sprintf("dataset %s was deleted or is not ready", benchmark.Spec.Dataset))
 	}
 
-	want := c.job(benchmark, endpoint.Spec.Cluster, image)
+	want := c.job(benchmark, endpoint.Spec.Cluster, image.ref)
 
-	job, taken, err := benchmarkJob(benchmark).claim(c.storage, want)
+	job, problem, err := benchmarkJob(benchmark).claim(c.storage, c.imageService, want, image)
 	if err != nil {
 		return c.reportTransient(benchmark, status, err)
 	}
 
-	if taken {
-		return c.end(benchmark, status, v1.BenchmarkReasonJobFailed,
-			fmt.Sprintf("another job is already named %s; delete it and create the benchmark again", want.Metadata.Name))
+	if problem != "" {
+		return c.end(benchmark, status, v1.BenchmarkReasonJobFailed, problem)
 	}
 
 	status.Phase = v1.BenchmarkPhaseRUNNING
@@ -386,6 +385,7 @@ func (c *BenchmarkController) findEndpoint(benchmark *v1.Benchmark) (*v1.Endpoin
 
 func benchmarkJob(benchmark *v1.Benchmark) ownedJob {
 	return ownedJob{
+		kind:      "benchmark",
 		workspace: benchmark.Metadata.Workspace,
 		name:      "benchmark-" + strconv.Itoa(benchmark.ID),
 		urlEnv:    benchmarkURLEnv,

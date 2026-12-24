@@ -1,12 +1,14 @@
 package registry
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/stretchr/testify/require"
@@ -37,6 +39,69 @@ func TestImageService_CheckPullPermissionUsesConfiguredScheme(t *testing.T) {
 			require.True(t, allowed)
 		})
 	}
+}
+
+func TestImageService_CheckImageExists(t *testing.T) {
+	credentials := authn.FromConfig(authn.AuthConfig{Username: "reader", Password: "valid"})
+
+	for _, tt := range []struct {
+		name      string
+		newServer func(http.Handler) *httptest.Server
+		useHTTP   bool
+		tag       string
+		auth      authn.Authenticator
+		ping      int
+		exists    bool
+		wantErr   bool
+	}{
+		{name: "exists", newServer: httptest.NewTLSServer, tag: "v1.2.0", auth: credentials, exists: true},
+		{name: "exists in an HTTP registry", newServer: httptest.NewServer, useHTTP: true, tag: "v1.2.0", auth: credentials, exists: true},
+		{name: "missing", newServer: httptest.NewTLSServer, tag: "v9", auth: credentials},
+		{name: "missing in an HTTP registry", newServer: httptest.NewServer, useHTTP: true, tag: "v9", auth: credentials},
+		{name: "no credentials", newServer: httptest.NewTLSServer, tag: "v9", auth: authn.Anonymous, wantErr: true},
+		{name: "HTTP registry without the opt-in", newServer: httptest.NewServer, tag: "v1.2.0", auth: credentials, wantErr: true},
+		{name: "not a registry", newServer: httptest.NewTLSServer, tag: "v9", auth: credentials, ping: http.StatusNotFound, wantErr: true},
+		{name: "too many requests", newServer: httptest.NewTLSServer, tag: "v9", auth: credentials, ping: http.StatusTooManyRequests, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			content := testRegistryHandler()
+			server := tt.newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				username, password, _ := r.BasicAuth()
+
+				switch {
+				case tt.ping != 0:
+					w.WriteHeader(tt.ping)
+				case username != "reader" || password != "valid":
+					w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
+					w.WriteHeader(http.StatusUnauthorized)
+				default:
+					content.ServeHTTP(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			_, host, _ := strings.Cut(server.URL, "://")
+			exists, err := NewImageService().CheckImageExists(context.Background(), host+"/neutree/router:"+tt.tag, tt.auth, tt.useHTTP)
+
+			require.Equal(t, tt.wantErr, err != nil, "%v", err)
+			require.Equal(t, tt.exists, exists)
+		})
+	}
+
+	t.Run("timeout", func(t *testing.T) {
+		release := make(chan struct{})
+		server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+		t.Cleanup(server.Close)
+		t.Cleanup(func() { close(release) })
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+
+		exists, err := NewImageService().CheckImageExists(ctx, strings.TrimPrefix(server.URL, "https://")+"/neutree/router:v9", authn.Anonymous, false)
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.False(t, exists)
+	})
 }
 
 func TestImageService_CheckPullPermissionBearerLogin(t *testing.T) {

@@ -39,6 +39,7 @@ func newBuildController(t *testing.T) (*DatasetController, *storagemocks.MockSto
 
 	c, store := newTestDatasetController(t)
 	c.apiExternalURL = "https://cp.example.com"
+	c.imageService = imageServiceAnswering(t, true, nil)
 
 	return c, store
 }
@@ -59,7 +60,7 @@ func wantedJob(t *testing.T) *v1.Job {
 	c, store := newBuildController(t)
 	expectSource(store, v1.ImageRegistryPhaseCONNECTED)
 
-	job, problem, err := c.buildJob(accessLogDataset("", 0))
+	job, _, problem, err := c.buildJob(accessLogDataset("", 0))
 	require.NoError(t, err)
 	require.Empty(t, problem)
 
@@ -104,8 +105,38 @@ func TestDatasetBuildStart(t *testing.T) {
 		assert.Equal(t, 42, status.JobID)
 	})
 
+	t.Run("fails when the image is missing", func(t *testing.T) {
+		c, store := newBuildController(t)
+		c.imageService = imageServiceAnswering(t, false, nil)
+		expectSource(store, v1.ImageRegistryPhaseCONNECTED)
+		store.On("ListJob", jobQuery).Return(nil, nil).Once()
+
+		status := expectDatasetStatus(store)
+		require.NoError(t, c.Reconcile(accessLogDataset("", 0)))
+		assert.Equal(t, v1.DatasetPhaseFAILED, status.Phase)
+		assert.Equal(t, v1.DatasetReasonJobFailed, status.Reason)
+		assert.Equal(t, missingImageMessage("registry.example.com/team"), status.ErrorMessage)
+		assert.Zero(t, status.JobID)
+		store.AssertNotCalled(t, "CreateJob", mock.Anything)
+	})
+
+	t.Run("creates the job when the image check fails", func(t *testing.T) {
+		c, store := newBuildController(t)
+		c.imageService = imageServiceAnswering(t, false, errors.New("401"))
+		expectSource(store, v1.ImageRegistryPhaseCONNECTED)
+		store.On("ListJob", jobQuery).Return(nil, nil).Once()
+		store.On("CreateJob", mock.Anything).Return(nil).Once()
+		store.On("ListJob", jobQuery).Return([]v1.Job{*wantedJob(t)}, nil).Once()
+
+		status := expectDatasetStatus(store)
+		require.NoError(t, c.Reconcile(accessLogDataset("", 0)))
+		assert.Equal(t, v1.DatasetPhaseBUILDING, status.Phase)
+		assert.Empty(t, status.ErrorMessage)
+	})
+
 	t.Run("adopts the job of an interrupted start", func(t *testing.T) {
 		c, store := newBuildController(t)
+		c.imageService = imageServiceAnswering(t, false, nil)
 		expectSource(store, v1.ImageRegistryPhaseCONNECTED)
 		store.On("ListJob", jobQuery).Return([]v1.Job{*wantedJob(t)}, nil).Once()
 
@@ -416,7 +447,7 @@ func TestDatasetBuildCluster(t *testing.T) {
 			source.StartTime, source.EndTime, source.MaxRequests = ds.Spec.AccessLog.StartTime, ds.Spec.AccessLog.EndTime, ds.Spec.AccessLog.MaxRequests
 			ds.Spec.AccessLog = &source
 
-			job, problem, err := c.buildJob(ds)
+			job, _, problem, err := c.buildJob(ds)
 			require.NoError(t, err)
 			require.Empty(t, problem)
 			assert.Equal(t, "first", job.Spec.Cluster)
@@ -437,7 +468,7 @@ func TestDatasetBuildCluster(t *testing.T) {
 
 		// Created on "later" while "first" was down.
 		store.On("ListJob", jobQuery).Return(nil, nil).Once()
-		job, _, err := c.buildJob(external())
+		job, _, _, err := c.buildJob(external())
 		require.NoError(t, err)
 		job.ID, job.Spec.Cluster = 42, "later"
 		store.On("ListJob", jobQuery).Return([]v1.Job{*job}, nil)

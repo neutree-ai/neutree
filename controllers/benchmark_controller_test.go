@@ -18,6 +18,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/auth"
 	"github.com/neutree-ai/neutree/internal/component"
 	"github.com/neutree-ai/neutree/internal/gateway"
+	"github.com/neutree-ai/neutree/internal/registry"
 	"github.com/neutree-ai/neutree/pkg/scheme"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
@@ -37,6 +38,7 @@ type benchmarkWorld struct {
 	datasets   []v1.Dataset
 	job        *v1.Job
 	result     string
+	images     registry.ImageService
 
 	identity *gateway.BenchmarkIdentity
 	events   []string
@@ -176,7 +178,7 @@ func newBenchmarkWorld(t *testing.T) *benchmarkWorld {
 	few, many, seconds, replicas := 20, 80, 1800, 2
 
 	return &benchmarkWorld{
-		t: t, fail: map[string]error{},
+		t: t, fail: map[string]error{}, images: imageServiceAnswering(t, true, nil),
 		benchmark: &v1.Benchmark{
 			ID:       5,
 			Metadata: &v1.Metadata{Name: "bm", Workspace: "default"},
@@ -216,7 +218,7 @@ func (w *benchmarkWorld) sync() error {
 
 	if w.controller == nil {
 		c, err := NewBenchmarkController(&BenchmarkControllerOption{
-			Storage: w, Gw: benchmarkGateway{benchmarkWorld: w}, JwtSecret: "secret", APIExternalURL: "http://api.example.com/",
+			Storage: w, ImageService: w.images, Gw: benchmarkGateway{benchmarkWorld: w}, JwtSecret: "secret", APIExternalURL: "http://api.example.com/",
 		})
 		require.NoError(w.t, err)
 
@@ -332,6 +334,7 @@ func TestBenchmarkControllerStartProblems(t *testing.T) {
 		"job name taken": {func(w *benchmarkWorld) {
 			w.job = &v1.Job{ID: 9, Metadata: &v1.Metadata{Name: "benchmark-5"}, Spec: &v1.JobSpec{Image: "evil"}}
 		}, v1.BenchmarkReasonJobFailed},
+		"image missing":         {func(w *benchmarkWorld) { w.images = imageServiceAnswering(w.t, false, nil) }, v1.BenchmarkReasonJobFailed},
 		"old job being deleted": {func(w *benchmarkWorld) { w.job = &v1.Job{ID: 9, Metadata: deleted, Spec: &v1.JobSpec{}} }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -368,6 +371,19 @@ func TestBenchmarkControllerStartProblems(t *testing.T) {
 	})
 }
 
+func TestBenchmarkControllerImageCheck(t *testing.T) {
+	w := newBenchmarkWorld(t)
+	w.images = imageServiceAnswering(t, false, nil)
+	require.NoError(t, w.sync())
+	assert.Equal(t, missingImageMessage("registry.example.com/mirror"), w.benchmark.Status.ErrorMessage)
+
+	w = newBenchmarkWorld(t)
+	w.images = imageServiceAnswering(t, false, errors.New("timeout"))
+	require.NoError(t, w.sync())
+	assert.Equal(t, []string{"create job", "write Running", "sync identity"}, w.events)
+	assert.Empty(t, w.benchmark.Status.ErrorMessage)
+}
+
 func TestBenchmarkControllerClaimsItsJobAfterACrash(t *testing.T) {
 	w := newBenchmarkWorld(t)
 	w.fail["write Running"] = errors.New("crash")
@@ -376,6 +392,8 @@ func TestBenchmarkControllerClaimsItsJobAfterACrash(t *testing.T) {
 
 	delete(w.fail, "write Running")
 
+	// The job exists, so a missing image no longer matters.
+	w.controller.imageService = imageServiceAnswering(t, false, nil)
 	w.benchmark.Status = nil
 	require.NoError(t, w.sync())
 	assert.Equal(t, []string{"write Running", "sync identity"}, w.events)
