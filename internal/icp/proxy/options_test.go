@@ -10,7 +10,7 @@ func TestParseOptionsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.Connect != 10*time.Second || o.First != 30*time.Second || o.Dial != 10*time.Second || o.Idle != 120*time.Second || o.KeepAlive != 15*time.Second || o.Total != 0 {
+	if o.Connect != 10*time.Second || o.Dial != 10*time.Second || o.KeepAlive != 15*time.Second || o.Total != 0 || o.MultipartModelTimeout != 60*time.Second {
 		t.Fatalf("unexpected defaults: %+v", o)
 	}
 }

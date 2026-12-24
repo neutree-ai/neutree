@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
@@ -25,26 +24,6 @@ func deadline(d time.Duration, cancel context.CancelCauseFunc) func() {
 	t := time.AfterFunc(d, func() { cancel(context.DeadlineExceeded) })
 
 	return func() { t.Stop() }
-}
-
-type idleReader struct {
-	io.Reader
-	idle      time.Duration
-	cancel    context.CancelCauseFunc
-	stopFirst func()
-}
-
-func (r *idleReader) Read(p []byte) (int, error) {
-	stop := deadline(r.idle, r.cancel)
-	defer stop()
-
-	n, err := r.Reader.Read(p)
-	if n > 0 && r.stopFirst != nil {
-		r.stopFirst()
-		r.stopFirst = nil
-	}
-
-	return n, err
 }
 
 func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, a *Attempt, path, suffix string,
@@ -71,10 +50,8 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	acquired := deadline(s.Options.Connect, cancel)
 	defer acquired()
 
-	var written atomic.Pointer[time.Time]
 	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn:      func(httptrace.GotConnInfo) { acquired() },
-		WroteRequest: func(httptrace.WroteRequestInfo) { now := time.Now(); written.Store(&now) },
+		GotConn: func(httptrace.GotConnInfo) { acquired() },
 	}))
 
 	resp, err := s.transport.RoundTrip(req)
@@ -104,27 +81,13 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	cleanHop(resp.Header)
 	cleanInternal(resp.Header)
 
-	wait := s.Options.First
-	if t := written.Load(); wait > 0 && t != nil {
-		wait = max(time.Nanosecond, wait-time.Since(*t))
-	}
-
-	first := deadline(wait, cancel)
-	defer first()
-
-	body := &idleReader{Reader: resp.Body, idle: s.Options.Idle, cancel: cancel, stopFirst: first}
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-
 	stream := relaysSSE(x, resp.StatusCode, media)
-	if stream {
-		body.stopFirst = nil
-
-		if len(x.streamHooks) > 0 {
-			a.CanRetry = false
-		}
+	if stream && len(x.streamHooks) > 0 {
+		a.CanRetry = false
 	}
 
-	err = s.relayResponse(w, x, a, resp, body, first, stream, media)
+	err = s.relayResponse(w, x, a, resp, cancel, stream, media)
 
 	if terminalError(err) {
 		return false, err
@@ -150,7 +113,7 @@ func terminalError(err error) bool {
 	return errors.As(err, &h) && h.Terminal
 }
 
-func (x *exchange) commit(w http.ResponseWriter, resp *http.Response, a *Attempt, stopFirst func()) error {
+func (x *exchange) commit(w http.ResponseWriter, resp *http.Response, a *Attempt) error {
 	if x.committed {
 		return nil
 	}
@@ -167,8 +130,6 @@ func (x *exchange) commit(w http.ResponseWriter, resp *http.Response, a *Attempt
 		}
 	}
 
-	stopFirst()
-
 	for k, v := range resp.Header {
 		w.Header()[k] = v
 	}
@@ -181,13 +142,13 @@ func (x *exchange) commit(w http.ResponseWriter, resp *http.Response, a *Attempt
 	return nil
 }
 
-func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, resp *http.Response, body *idleReader,
-	stopFirst func(), stream bool, media string,
+func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, resp *http.Response,
+	cancel context.CancelCauseFunc, stream bool, media string,
 ) error {
 	x.streaming = false
 	jsonBody := media == jsonMediaType || strings.HasPrefix(media, "application/") && strings.HasSuffix(media, "+json")
 	textBody := x.Wire != "" || jsonBody || strings.HasPrefix(media, "text/")
-	commit := func() error { return x.commit(w, resp, a, stopFirst) }
+	commit := func() error { return x.commit(w, resp, a) }
 	deliver := func(data []byte, flush bool) error {
 		if err := commit(); err != nil {
 			return err
@@ -216,7 +177,7 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 	case stream:
 		resp.Header.Del("Content-Length")
 
-		frames := protocol.NewFrameReader(body)
+		frames := protocol.NewFrameReader(resp.Body)
 		x.streaming = true
 
 		if len(x.streamHooks) > 0 {
@@ -236,9 +197,9 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 			}()
 		}
 
-		return x.streamResponse(w, body, frames, stopFirst, a, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
+		return x.streamResponse(w, frames, cancel, a, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
 	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode/100 != 2:
-		b, err := readBounded(body, 16<<20)
+		b, err := readBounded(resp.Body, 16<<20)
 		if err != nil {
 			return err
 		}
@@ -253,7 +214,7 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 		}
 
 		decode, encode := x.responseCodecs(len(x.responseHooks) > 0, s.Codecs[x.Wire])
-		b, err := x.jsonResponse(body, decode, encode)
+		b, err := x.jsonResponse(resp.Body, decode, encode)
 
 		if err == nil {
 			if encode != nil {
@@ -266,7 +227,7 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 		return err
 	}
 
-	return copyBody(body, commit, deliver)
+	return copyBody(resp.Body, commit, deliver)
 }
 
 // openStreamHooks gives stream plugins one chance to acquire request-scoped resources.
@@ -334,7 +295,7 @@ func relaysSSE(x *exchange, status int, media string) bool {
 	return status == 200 && media == "text/event-stream" && x.managed
 }
 
-func (x *exchange) acceptFrame(f protocol.Frame, canRetry bool, stopFirst func()) (bool, error) {
+func (x *exchange) acceptFrame(f protocol.Frame, canRetry bool) (bool, error) {
 	if x.committed {
 		return true, nil
 	}
@@ -346,8 +307,6 @@ func (x *exchange) acceptFrame(f protocol.Frame, canRetry bool, stopFirst func()
 	if canRetry && f.Failed() {
 		return false, errFirstEvent
 	}
-
-	stopFirst()
 
 	return true, nil
 }
