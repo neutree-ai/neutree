@@ -1,0 +1,244 @@
+package proxy
+
+import (
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/http/httptrace"
+	"strings"
+	"time"
+
+	"github.com/neutree-ai/neutree/internal/icp/protocol"
+	"github.com/neutree-ai/neutree/internal/icp/state"
+)
+
+// Timers cancel only this upstream attempt. The handler owns all downstream writes.
+func deadline(d time.Duration, cancel context.CancelCauseFunc) func() {
+	if d <= 0 {
+		return func() {}
+	}
+
+	t := time.AfterFunc(d, func() { cancel(context.DeadlineExceeded) })
+
+	return func() { t.Stop() }
+}
+
+func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, a *Attempt, path, suffix string,
+	route state.Route, canReplay bool,
+) (bool, error) {
+	ctx, cancel := context.WithCancelCause(out.Context())
+	defer cancel(nil)
+
+	for _, h := range x.hooks {
+		if hook, ok := h.(AttemptHook); ok {
+			if err := hook.OnAttemptStart(a); err != nil {
+				return false, err
+			}
+		}
+	}
+
+	a.CanRetry = a.CanRetry && canReplay
+
+	req, err := s.attemptRequest(ctx, out, x, a, path, suffix, route)
+	if err != nil {
+		return false, err
+	}
+
+	acquired := deadline(s.Options.Connect, cancel)
+	defer acquired()
+
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { acquired() },
+	}))
+
+	resp, err := s.transport.RoundTrip(req)
+	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			err = cause
+		}
+
+		return a.CanRetry, err
+	}
+
+	defer resp.Body.Close()
+
+	if a.CanRetry {
+		switch resp.StatusCode {
+		case 429, 502, 503, 504:
+			return true, errors.New(resp.Status)
+		}
+	}
+
+	if x.managed {
+		x.Consumer = resp.Header.Get(internal + "Consumer-Id")
+		x.Upstream = resp.Header.Get(internal + "Selected-Upstream")
+		x.UpstreamModel = resp.Header.Get(internal + "Upstream-Model")
+	}
+
+	cleanHop(resp.Header)
+	cleanInternal(resp.Header)
+
+	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	stream := relaysSSE(x, resp.StatusCode, media)
+
+	err = s.relayResponse(w, x, a, resp, cancel, stream, media)
+
+	if cause := context.Cause(ctx); cause != nil && (err != nil || !x.terminal) {
+		err = cause
+	}
+
+	if err != nil && x.committed && !stream && x.downstream.Err() == nil {
+		x.Err = err
+		// net/http must not produce a clean chunked EOF after a partial binary/JSON body.
+		panic(http.ErrAbortHandler)
+	}
+	var network net.Error
+	retryable := errors.Is(err, errFirstEvent) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &network)
+
+	return a.CanRetry && !x.committed && retryable, err
+}
+
+func (x *exchange) commit(w http.ResponseWriter, resp *http.Response, a *Attempt) error {
+	if x.committed {
+		return nil
+	}
+
+	if err := x.Request.Context().Err(); err != nil {
+		return err
+	}
+
+	for _, h := range x.hooks {
+		if hook, ok := h.(AttemptHook); ok {
+			if err := hook.OnAttemptResponse(a, resp); err != nil {
+				return err
+			}
+		}
+	}
+
+	for k, v := range resp.Header {
+		w.Header()[k] = v
+	}
+
+	x.committed = true
+	x.Status = resp.StatusCode
+	w.Header().Set("X-Request-Id", x.ID)
+	w.WriteHeader(x.Status)
+
+	return nil
+}
+
+func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, resp *http.Response,
+	cancel context.CancelCauseFunc, stream bool, media string,
+) error {
+	x.streaming = false
+	jsonBody := media == jsonMediaType || strings.HasPrefix(media, "application/") && strings.HasSuffix(media, "+json")
+	textBody := x.Wire != "" || jsonBody || strings.HasPrefix(media, "text/")
+	commit := func() error { return x.commit(w, resp, a) }
+	deliver := func(data []byte, flush bool) error {
+		if err := commit(); err != nil {
+			return err
+		}
+
+		if x.managed {
+			if textBody {
+				x.captureResponse(data)
+			} else if len(x.responseBody) == 0 {
+				x.captureResponse([]byte("[binary response]"))
+			}
+		}
+
+		if _, err := w.Write(data); err != nil {
+			return err
+		}
+
+		if flush {
+			return http.NewResponseController(w).Flush()
+		}
+
+		return nil
+	}
+
+	switch {
+	case stream:
+		resp.Header.Del("Content-Length")
+
+		frames := protocol.NewFrameReader(resp.Body)
+		x.streaming = true
+
+		return x.streamResponse(w, frames, cancel, a, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
+	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode/100 != 2:
+		b, err := readBounded(resp.Body, s.Options.MaxJSONResponseBytes, http.StatusBadGateway, "upstream response body exceeds limit")
+		if err != nil {
+			return err
+		}
+
+		resp.Header.Del("Content-Length")
+		resp.Header.Set("Content-Type", jsonMediaType)
+
+		return deliver(protocol.UpstreamErrorEnvelope(x.Wire, resp.StatusCode, b, x.clientCodec == nil), false)
+	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode == 200:
+		decode, encode := x.responseCodecs(len(x.responseHooks) > 0, s.Codecs[x.Wire])
+		b, err := x.jsonResponse(resp.Body, s.Options.MaxJSONResponseBytes, decode, encode)
+
+		if err == nil {
+			if encode != nil {
+				resp.Header.Del("Content-Length")
+			}
+
+			err = deliver(b, false)
+		}
+
+		return err
+	}
+
+	return copyBody(resp.Body, commit, deliver)
+}
+
+func copyBody(reader io.Reader, commit func() error, deliver func([]byte, bool) error) error {
+	var err error
+	var buf [32 << 10]byte
+
+	for err == nil {
+		var n int
+
+		n, err = reader.Read(buf[:])
+		if n > 0 {
+			if e := deliver(buf[:n], true); e != nil {
+				err = e
+				break
+			}
+		}
+
+		if err == io.EOF {
+			err = commit()
+			break
+		}
+	}
+
+	return err
+}
+
+var errFirstEvent = errors.New("upstream returned an error as its first SSE event")
+
+func relaysSSE(x *exchange, status int, media string) bool {
+	return status == 200 && media == "text/event-stream" && x.managed
+}
+
+func (x *exchange) acceptFrame(f protocol.Frame, canRetry bool) (bool, error) {
+	if x.committed {
+		return true, nil
+	}
+
+	if !f.HasData {
+		return false, nil
+	}
+
+	if canRetry && f.Failed() {
+		return false, errFirstEvent
+	}
+
+	return true, nil
+}

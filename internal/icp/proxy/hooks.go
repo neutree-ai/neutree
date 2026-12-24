@@ -1,0 +1,275 @@
+package proxy
+
+import (
+	"context"
+	"net/http"
+	"time"
+	"unicode/utf8"
+
+	"github.com/neutree-ai/neutree/internal/icp/protocol"
+	"github.com/neutree-ai/neutree/internal/icp/state"
+)
+
+type Record map[string]any
+
+type UsageSink interface {
+	Enqueue(Record) bool
+	Drain(context.Context) error
+}
+
+// IngressContext carries Stage 1 ingress state populated before Plugin init and OnIngress.
+type IngressContext struct {
+	Request  *http.Request
+	Config   *state.ConfigSnapshot
+	ID       string
+	Wire     protocol.ID
+	Consumer string
+
+	cleanup []func()
+}
+
+// Defer schedules request-scoped cleanup in LIFO order before CompleteHook observers run.
+func (ic *IngressContext) Defer(fn func()) {
+	if fn != nil {
+		ic.cleanup = append(ic.cleanup, fn)
+	}
+}
+
+// RequestContext extends IngressContext with Stage 2 inspected request state before OnRequest.
+// Model and Envelope are populated for managed JSON requests. Passthrough requests leave
+// these fields empty.
+type RequestContext struct {
+	IngressContext
+	Model    string
+	Envelope protocol.Envelope
+}
+
+// CompleteContext extends RequestContext with Stage 3 final outcome metadata before OnComplete.
+// Upstream metadata and Usage remain empty if the request is rejected before receiving an
+// upstream response.
+type CompleteContext struct {
+	RequestContext
+	Upstream, UpstreamModel                string
+	ResponseModel, MessageID, FinishReason string
+	Usage                                  *protocol.Usage
+	Status                                 int
+	Err                                    error
+}
+
+type Attempt struct {
+	Request          *RequestContext
+	Target           AttemptTarget
+	UpstreamProtocol protocol.ID
+	// CanRetry allows another attempt after a retryable failure with a replayable body.
+	CanRetry bool
+	Number   int
+}
+
+func runCleanup(fns []func()) {
+	if n := len(fns); n > 0 {
+		defer runCleanup(fns[:n-1])
+
+		fns[n-1]()
+	}
+}
+
+type AttemptTarget struct{ URL string }
+
+// Plugin creates a per-request hook instance implementing one or more hook interfaces
+// below (or returns nil to opt out of this request). Every hook interface method runs
+// in FIFO registration order; request-scoped resource cleanups use ic.Defer and
+// unwind in LIFO order before OnComplete.
+//
+// Request & plugin lifecycle:
+//
+//	Request (once per client request)
+//	├── Plugin(ic)                   FIFO: instantiate hooks (IngressContext ready)
+//	├── OnIngress(ic)                FIFO: before body read (auth, admission, rate limit)
+//	├── [inspect body]               managed JSON -> Model+Envelope; passthrough -> skipped
+//	├── OnRequest(rc)                FIFO: after inspection when applicable; Stage 2 fields may be empty
+//	├── Attempt #1..N (repeatable while uncommitted and CanRetry is true)
+//	│   ├── OnAttemptStart(a)        FIFO: before upstream round-trip (select target/wire/retry)
+//	│   ├── [upstream round-trip]
+//	│   ├── ResponseHook(rc, resp)   FIFO: (non-streaming managed JSON) inspect/mutate AI body before commit
+//	│   ├── StreamHook(rc, ...)      FIFO: (streaming managed SSE) inspect/mutate events; commits on first emit
+//	│   ├── OnAttemptResponse(a, r)  FIFO: commit gate right before writing HTTP status/headers to client
+//	│   └── [write body to client]
+//	├── ic.Defer(...)                LIFO: request-scoped resource cleanup (runs before OnComplete)
+//	└── OnComplete(cc)               FIFO: unconditional outcome observer (upstream metadata empty on early reject)
+type Plugin func(*IngressContext) any
+
+// IngressHook runs before reading the request body (Stage 1 fields ready).
+type IngressHook interface {
+	OnIngress(*IngressContext) error
+}
+
+// RequestHook runs after request inspection when applicable. For passthrough requests
+// Model and Envelope.Fields are empty.
+type RequestHook interface {
+	OnRequest(*RequestContext) error
+}
+
+// CompleteHook observes the final outcome unconditionally (FIFO), even when an
+// earlier stage rejected the request. Use ic.Defer (LIFO) for resource cleanup.
+type CompleteHook interface {
+	OnComplete(*CompleteContext)
+}
+
+// AttemptHook wraps each upstream attempt in FIFO order. OnAttemptResponse is
+// the commit gate right before writing HTTP headers to the client.
+type AttemptHook interface {
+	OnAttemptStart(*Attempt) error
+	OnAttemptResponse(*Attempt, *http.Response) error
+}
+
+// ResponseHook inspects or mutates a decoded non-streaming managed AI response
+// inside an attempt, before OnAttemptResponse commits HTTP headers.
+type ResponseHook interface {
+	OnCanonicalResponse(*RequestContext, *protocol.Response) error
+}
+
+// StreamHook emits synchronously in wire order. Flush a block's pending deltas
+// before forwarding its close. OnStreamEnd flushes only on normal completion.
+type StreamHook interface {
+	OnStreamEvent(*RequestContext, *protocol.Event, func(protocol.Event) error) error
+	OnStreamEnd(*RequestContext, func(protocol.Event) error) error
+}
+
+type exchange struct {
+	CompleteContext
+	downstream                   context.Context
+	streamHooks                  []StreamHook
+	responseHooks                []ResponseHook
+	outputBytes                  int64
+	usageFinal, streaming        bool
+	clientCodec, upstreamCodec   protocol.Codec
+	hooks                        []any
+	observer                     protocol.Observer
+	managed, committed, terminal bool
+	requestBody, responseBody    []byte
+	started                      time.Time
+	replay                       []byte // original request bytes
+	requestIR                    *protocol.Request
+	encodedWire                  protocol.ID
+	encodedBody                  []byte
+	traceLimit                   int
+}
+
+func (x *exchange) resetResponse(consumer string) {
+	x.Consumer, x.Upstream, x.UpstreamModel = consumer, "", ""
+	x.MessageID, x.ResponseModel, x.FinishReason = "", "", ""
+	x.Usage, x.clientCodec, x.upstreamCodec = nil, nil, nil
+	x.usageFinal, x.terminal, x.streaming = false, false, false
+	x.outputBytes, x.responseBody = 0, nil
+}
+
+const defaultTraceBodyLimit = 2 << 20
+
+// Trim only once, after the last chunk: a rune may span two upstream reads.
+func traceText(b []byte, limit int) string {
+	if limit > 0 && len(b) == limit {
+		i := len(b) - 1
+		for i > len(b)-utf8.UTFMax && !utf8.RuneStart(b[i]) {
+			i--
+		}
+
+		if !utf8.FullRune(b[i:]) {
+			b = b[:i]
+		}
+	}
+
+	return string(b)
+}
+
+func (x *exchange) captureResponse(b []byte) {
+	if x.traceLimit <= 0 {
+		return
+	}
+
+	x.responseBody = append(x.responseBody, b[:min(len(b), x.traceLimit-len(x.responseBody))]...)
+}
+
+func (x *exchange) record() Record {
+	trace := Record{
+		"request_model": x.Model, "response_model": x.ResponseModel, "stream": x.Envelope.Stream,
+		"finish_reason": x.FinishReason, "request_body": traceText(x.requestBody, x.traceLimit), "response_body": traceText(x.responseBody, x.traceLimit),
+		"upstream": x.Upstream, "upstream_model": x.UpstreamModel,
+	}
+
+	ai := Record{"trace": trace}
+	if x.Status == 200 && x.Consumer != "" && x.Usage != nil && x.Usage.Total > 0 {
+		ai["statistics"] = Record{
+			"meta":  Record{"request_model": x.Model, "response_model": x.ResponseModel, "message_id": x.MessageID},
+			"usage": x.Usage,
+		}
+	}
+
+	return Record{
+		"request":    Record{"id": x.ID, "uri": traceURI(x.Request.URL), "headers": Record{"user-agent": x.Request.UserAgent()}},
+		"started_at": x.started.UnixMilli(), "latencies": Record{"request": time.Since(x.started).Milliseconds()},
+		"consumer": Record{"custom_id": x.Consumer}, "response": Record{"status": x.Status}, "ai": ai,
+	}
+}
+
+func (x *exchange) initHooks(plugins []Plugin) error {
+	var err error
+
+	for _, newHook := range plugins {
+		if newHook == nil {
+			continue
+		}
+
+		h := newHook(&x.IngressContext)
+		switch h.(type) {
+		case nil:
+		case IngressHook, RequestHook, AttemptHook, StreamHook, ResponseHook, CompleteHook:
+			x.hooks = append(x.hooks, h)
+			if stream, ok := h.(StreamHook); ok {
+				x.streamHooks = append(x.streamHooks, stream)
+			}
+
+			if response, ok := h.(ResponseHook); ok {
+				x.responseHooks = append(x.responseHooks, response)
+			}
+		default:
+			err = &HTTPError{Status: 500, Code: "invalid_plugin", Message: "plugin implements no gateway hook"}
+		}
+	}
+
+	return err
+}
+
+func (x *exchange) complete(sink UsageSink) {
+	if x.streaming && !x.usageFinal && (!x.terminal || x.FinishReason == errorType) {
+		if x.outputBytes == 0 {
+			x.Usage = nil
+		} else {
+			var u protocol.Usage
+			if x.Usage != nil {
+				u = *x.Usage
+			}
+
+			if u.Prompt == nil || *u.Prompt == 0 {
+				prompt := (x.Envelope.PromptBytes() + 3) / 4
+				u.Prompt = &prompt
+			}
+
+			completion := (x.outputBytes + 3) / 4
+			u.Completion = &completion
+			u.Total = *u.Prompt + *u.Completion
+			x.Usage = &u
+		}
+	}
+
+	runCleanup(x.cleanup)
+
+	for _, h := range x.hooks {
+		if hook, ok := h.(CompleteHook); ok {
+			hook.OnComplete(&x.CompleteContext)
+		}
+	}
+
+	if x.managed && sink != nil {
+		sink.Enqueue(x.record())
+	}
+}
