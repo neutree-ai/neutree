@@ -33,9 +33,9 @@ usage() {
 Usage: $0 [OPTIONS]
 
 Options:
-    --type <TYPE>              Package type: controlplane, cluster
-    --version <VERSION>        Version tag (default: latest)
-    --arch <ARCH>              Architecture: amd64, arm64 (default: amd64)
+    --type <TYPE>              Package type: controlplane, cluster, tool
+    --version <VERSION>        Version tag (default: latest; type=tool: the version of the tool)
+    --arch <ARCH>              Architecture: amd64, arm64 (default: amd64; type=tool: amd64 only)
     --cluster-type <TYPE>      Cluster type: k8s or ssh (required if type=cluster)
     --accelerator <ACCEL>      Accelerator type: nvidia_gpu, amd_gpu (for k8s/ssh cluster; appends <ACCEL>-images.txt)
     --mirror-registry <URL>    Mirror registry URL to pull images from (e.g., registry.example.com)
@@ -54,6 +54,9 @@ Examples:
 
     # Build SSH cluster package with NVIDIA for amd64
     $0 --type cluster --cluster-type ssh --accelerator nvidia_gpu --version v1.0.0 --arch amd64
+
+    # Build the llm-bench tool package, which K8s and SSH clusters share
+    $0 --type tool
 
     # Build with mirror registry
     $0 --type controlplane --version v1.0.0 --arch amd64 --mirror-registry registry.example.com
@@ -159,6 +162,28 @@ case "$PACKAGE_TYPE" in
                 usage
                 ;;
         esac
+        ;;
+    tool)
+        if [[ "$ARCH" != "amd64" ]]; then
+            log_error "The llm-bench tool package supports only amd64, not $ARCH"
+            exit 1
+        fi
+
+        TOOL_VERSION=$(sed -n 's/^const LLMBench = "\(.*\)"/\1/p' ../../internal/component/version.go)
+        if [[ -z "$TOOL_VERSION" ]]; then
+            log_error "Cannot read the llm-bench version from internal/component/version.go"
+            exit 1
+        fi
+
+        # The control plane runs exactly this version, so a package of another one is useless.
+        if [[ "$VERSION" != "latest" && "$VERSION" != "$TOOL_VERSION" ]]; then
+            log_error "The llm-bench version is $TOOL_VERSION, not $VERSION"
+            exit 1
+        fi
+
+        VERSION="$TOOL_VERSION"
+        IMAGE_LIST_FILES+=("image-lists/tool/images.txt")
+        PACKAGE_NAME="neutree-llm-bench-${VERSION}-${ARCH}"
         ;;
     engine)
         log_error "Engine packages should use build-engine-package.sh"
@@ -336,7 +361,7 @@ log_info "Manifest generated successfully"
 
 # Create README
 cat > "${PACKAGE_DIR}/README.md" << EOF
-# Neutree ${PACKAGE_TYPE^} Package
+# Neutree ${PACKAGE_TYPE} package
 
 Version: ${VERSION}
 Architecture: ${ARCH}
@@ -353,9 +378,12 @@ $(if [[ -n "$ACCELERATOR" ]]; then echo "- Accelerator: ${ACCELERATOR}"; fi)
 ## Import Instructions
 
 \`\`\`bash
-neutree package import \\
+neutree-cli import ${PACKAGE_TYPE} \\
   --package ${PACKAGE_NAME}.tar.gz \\
-  --registry your-registry.com
+  --mirror-registry your-registry.com \\
+  --registry-project your-project \\
+  --registry-username your-username \\
+  --registry-password your-password
 \`\`\`
 
 ## Image List
