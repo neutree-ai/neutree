@@ -133,6 +133,28 @@ BEGIN
 
     v_spec := NEW.spec;
     v_spec.cancel := COALESCE(v_spec.cancel, FALSE);
+    v_log := v_spec.access_log;
+
+    -- Defaults come first, so an update may leave them out as the create did.
+    IF v_spec.source_type = 'access-log' AND NOT (v_log IS NULL) THEN
+        -- The filters match the access log API: every one is optional.
+        v_log.endpoint := NULLIF(v_log.endpoint, '');
+        v_log.endpoint_type := NULLIF(v_log.endpoint_type, '');
+        v_log.api_key_id := lower(NULLIF(v_log.api_key_id, ''));
+        v_log.model := NULLIF(v_log.model, '');
+        v_log.max_requests := COALESCE(v_log.max_requests, 1000);
+
+        IF v_log.endpoint IS NOT NULL THEN
+            v_log.endpoint_type := COALESCE(v_log.endpoint_type, 'endpoint');
+        END IF;
+
+        -- The create may have narrowed an omitted type to Endpoints.
+        IF TG_OP = 'UPDATE' AND v_log.endpoint_type IS NULL AND ((OLD.spec).access_log).endpoint_type = 'endpoint' THEN
+            v_log.endpoint_type := 'endpoint';
+        END IF;
+
+        v_spec.access_log := v_log;
+    END IF;
 
     IF TG_OP = 'UPDATE' THEN
         IF v_user AND to_jsonb(NEW.status) IS DISTINCT FROM to_jsonb(OLD.status) THEN
@@ -174,8 +196,6 @@ BEGIN
         NEW.id := nextval(pg_get_serial_sequence('api.datasets', 'id'));
     END IF;
 
-    v_log := v_spec.access_log;
-
     IF v_spec.source_type = 'builtin' THEN
         IF NOT (v_log IS NULL) THEN
             PERFORM api.dataset_error(400, '10370', 'invalid dataset spec',
@@ -184,16 +204,6 @@ BEGIN
     ELSIF v_spec.source_type = 'access-log' THEN
         IF v_log IS NULL THEN
             PERFORM api.dataset_error(400, '10370', 'invalid dataset spec', 'spec.access_log is required');
-        END IF;
-
-        -- The filters match the access log API: every one is optional.
-        v_log.endpoint := NULLIF(v_log.endpoint, '');
-        v_log.endpoint_type := NULLIF(v_log.endpoint_type, '');
-        v_log.api_key_id := lower(NULLIF(v_log.api_key_id, ''));
-        v_log.model := NULLIF(v_log.model, '');
-
-        IF v_log.endpoint IS NOT NULL THEN
-            v_log.endpoint_type := COALESCE(v_log.endpoint_type, 'endpoint');
         END IF;
 
         IF v_log.endpoint_type NOT IN ('endpoint', 'external-endpoint') THEN
@@ -214,8 +224,6 @@ BEGIN
             PERFORM api.dataset_error(400, '10370', 'invalid dataset spec',
                 'spec.access_log.start_time must be before end_time');
         END IF;
-
-        v_log.max_requests := COALESCE(v_log.max_requests, 1000);
 
         IF v_log.max_requests NOT BETWEEN 1 AND 5000 THEN
             PERFORM api.dataset_error(400, '10370', 'invalid dataset spec',
