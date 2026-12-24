@@ -12,6 +12,7 @@ type Options struct {
 	MaxJSONRequestBytes             int64
 	MaxJSONResponseBytes            int64
 	MultipartPrefixLimit            int64
+	MultipartSpillThreshold         int
 	MultipartSpillSlots             int
 	MultipartModelTimeout           time.Duration
 	PGDSN                           string
@@ -40,6 +41,7 @@ func ParseOptions(args []string) (Options, error) {
 	f.Int64Var(&o.MaxJSONRequestBytes, "max-json-request-bytes", 64<<20, "maximum buffered JSON request body bytes (0 disables)")
 	f.Int64Var(&o.MaxJSONResponseBytes, "max-json-response-bytes", 0, "maximum buffered JSON response body bytes (0 disables)")
 	f.Int64Var(&o.MultipartPrefixLimit, "multipart-prefix-limit-bytes", 64<<20, "maximum bytes to scan for the multipart model")
+	f.IntVar(&o.MultipartSpillThreshold, "multipart-spill-threshold-bytes", sniffBytes, "in-memory multipart prefix bytes before spilling to disk")
 	f.IntVar(&o.MultipartSpillSlots, "multipart-spill-slots", 16, "maximum concurrent multipart prefix files")
 	f.Float64Var(&multipartTimeout, "multipart-model-timeout-seconds", 60, "time limit in seconds for finding the multipart model")
 	f.IntVar(&o.TraceBodyLimit, "trace-body-limit-bytes", defaultTraceBodyLimit, "maximum bytes captured per request/response trace body (0 disables)")
@@ -64,7 +66,7 @@ func ParseOptions(args []string) (Options, error) {
 		return o, fmt.Errorf("JSON and trace body limits must be non-negative")
 	}
 
-	if o.MultipartPrefixLimit <= 0 || o.MultipartSpillSlots <= 0 || multipartTimeout <= 0 {
+	if o.MultipartPrefixLimit <= 0 || o.MultipartSpillThreshold <= 0 || o.MultipartSpillSlots <= 0 || multipartTimeout <= 0 {
 		return o, fmt.Errorf("multipart limits and timeout must be positive")
 	}
 
