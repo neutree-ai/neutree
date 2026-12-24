@@ -47,6 +47,48 @@ func TestParseVLLMHumanReadableIntRejectsInvalidValues(t *testing.T) {
 }
 
 func TestSetEngineObservabilityArgs(t *testing.T) {
+	t.Run("existing vllm preserves metrics and sampling argument spelling and types", func(t *testing.T) {
+		version := &v1.EngineVersion{
+			Version: "v0.32.0",
+			ValuesSchema: map[string]interface{}{"properties": map[string]interface{}{
+				"kv_cache_metrics":        map[string]interface{}{"default": false},
+				"kv_cache_metrics_sample": map[string]interface{}{"default": 0.01},
+			}},
+		}
+		args := map[string]interface{}{"kv-cache-metrics": "false", "kv-cache-metrics-sample": 0.25}
+		require.NoError(t, setEngineObservabilityArgs(args, v1.EngineNameVLLM, v1.SSHClusterType, version))
+		assert.Equal(t, map[string]interface{}{"kv-cache-metrics": "false", "kv-cache-metrics-sample": 0.25}, args)
+	})
+
+	t.Run("existing sglang keeps the metrics fallback and explicit opt-out", func(t *testing.T) {
+		version := &v1.EngineVersion{
+			Version: "v0.5.10-p2",
+			ValuesSchema: map[string]interface{}{"properties": map[string]interface{}{
+				"enable_metrics": map[string]interface{}{"default": false},
+			}},
+		}
+		args := map[string]interface{}{}
+		require.NoError(t, setEngineObservabilityArgs(args, v1.EngineNameSGLang, v1.KubernetesClusterType, version))
+		assert.Equal(t, map[string]interface{}{"enable_metrics": true}, args)
+
+		args = map[string]interface{}{"enable-metrics": "false"}
+		require.NoError(t, setEngineObservabilityArgs(args, v1.EngineNameSGLang, v1.SSHClusterType, version))
+		assert.Equal(t, map[string]interface{}{"enable-metrics": "false"}, args)
+	})
+
+	t.Run("imported sglang enables metrics alongside its own defaults", func(t *testing.T) {
+		version := &v1.EngineVersion{
+			Version: "v0.5.10-custom",
+			ValuesSchema: map[string]interface{}{"properties": map[string]interface{}{
+				"enable_metrics":      map[string]interface{}{"default": false},
+				"enable_cache_report": map[string]interface{}{"default": true},
+			}},
+		}
+		args := map[string]interface{}{}
+		require.NoError(t, setEngineObservabilityArgs(args, v1.EngineNameSGLang, v1.SSHClusterType, version))
+		assert.Equal(t, map[string]interface{}{"enable_metrics": true, "enable_cache_report": true}, args)
+	})
+
 	t.Run("imported version uses its own defaults", func(t *testing.T) {
 		engine := builtinEngineForTest(t, v1.EngineNameVLLM)
 		engine.Spec.Versions = append(engine.Spec.Versions, &v1.EngineVersion{
@@ -64,7 +106,7 @@ func TestSetEngineObservabilityArgs(t *testing.T) {
 	})
 
 	t.Run("equal aliases and explicit zero are preserved", func(t *testing.T) {
-		version := findEngineVersion(builtinEngineForTest(t, v1.EngineNameVLLM), "v0.32.0")
+		version := findEngineVersion(builtinEngineForTest(t, v1.EngineNameVLLM), "v0.32.0-p1")
 		args := map[string]interface{}{
 			"kv-cache-metrics":        "false",
 			"kv_cache_metrics":        false,
@@ -78,7 +120,8 @@ func TestSetEngineObservabilityArgs(t *testing.T) {
 
 	t.Run("conflicting aliases fail", func(t *testing.T) {
 		args := map[string]interface{}{"enable_metrics": false, "enable-metrics": true}
-		err := setEngineObservabilityArgs(args, v1.EngineNameSGLang, v1.KubernetesClusterType, nil)
+		version := findEngineVersion(builtinEngineForTest(t, v1.EngineNameSGLang), "v0.5.10-p3")
+		err := setEngineObservabilityArgs(args, v1.EngineNameSGLang, v1.KubernetesClusterType, version)
 		require.ErrorContains(t, err, "enable_metrics and enable-metrics")
 	})
 }

@@ -82,6 +82,15 @@ func setEngineObservabilityArgs(args map[string]interface{}, engineName, cluster
 			continue
 		}
 
+		defaultKey := key
+		if key == kvSample {
+			defaultKey = kvMetrics
+		}
+
+		if schemaDefault(defaultKey) != true {
+			continue
+		}
+
 		// Compare aliases as text so false and "false" agree. Reject conflicting
 		// values before collapsing both spellings into a single argument.
 		if hasDash && hasKey && fmt.Sprint(value) != fmt.Sprint(dashValue) {
