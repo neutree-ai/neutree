@@ -848,8 +848,9 @@ func TestAlertOutbox_UndecodableReceiverOnlyFailsItself(t *testing.T) {
 	}
 }
 
-// A secret that no longer decrypts, as after the key changed, makes only that
-// receiver's notifications dead.
+// A secret that no longer decrypts, as after the key changed, fails only that
+// receiver's notifications, as failed attempts: once the secret is set again,
+// the retry delivers.
 func TestAlertOutbox_UndecryptableSecretOnlyFailsItsReceiver(t *testing.T) {
 	name := newAlertName("undecryptable")
 	db := GetTestDB(t)
@@ -868,8 +869,8 @@ func TestAlertOutbox_UndecryptableSecretOnlyFailsItsReceiver(t *testing.T) {
 	ingestAsService(t, alertJSON(newFingerprint(t), map[string]string{"alertname": name}))
 
 	n, err := alert.NewDispatcher(NewTestStorage(t), alert.Options{}).RunOnce(context.Background())
-	if err != nil || n != 1 {
-		t.Fatalf("RunOnce = %d, %v; want the good receiver's notification claimed", n, err)
+	if err != nil || n != 2 {
+		t.Fatalf("RunOnce = %d, %v; want both claimed", n, err)
 	}
 
 	if status, _ := notificationOf(t, good); status != "delivered" || hook.count("/good") != 1 {
@@ -877,9 +878,29 @@ func TestAlertOutbox_UndecryptableSecretOnlyFailsItsReceiver(t *testing.T) {
 	}
 
 	status, lastError := notificationOf(t, bad)
-	if status != "dead" || hook.count("/bad") != 0 || !strings.Contains(lastError, "decrypt") || strings.Contains(lastError, "whsec_") {
-		t.Errorf("bad receiver notification = %s (%q), %d deliveries; want dead, saying the secret cannot be decrypted",
+	if status != "pending" || hook.count("/bad") != 0 || !strings.Contains(lastError, "decrypt") || strings.Contains(lastError, "whsec_") {
+		t.Errorf("bad receiver notification = %s (%q), %d deliveries; want pending, saying the secret cannot be decrypted",
 			status, lastError, hook.count("/bad"))
+	}
+
+	if err := execWithContext(t, db, []SetContextFunc{setJwtSecretContextTo(TestJWTSecret)}, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE api.alert_receivers SET spec.webhook = (spec).webhook || jsonb_build_object('secret', $2::text)
+			WHERE id = $1`, bad, testWebhookSecret)
+		return err
+	}); err != nil {
+		t.Fatalf("set the secret again: %v", err)
+	}
+
+	if _, err := db.Exec(`UPDATE api.alert_notifications SET next_attempt_at = now() WHERE receiver_id = $1`, bad); err != nil {
+		t.Fatalf("make due: %v", err)
+	}
+
+	if n, err := alert.NewDispatcher(NewTestStorage(t), alert.Options{}).RunOnce(context.Background()); err != nil || n != 1 {
+		t.Fatalf("retry RunOnce = %d, %v; want 1 claimed", n, err)
+	}
+
+	if status, _ := notificationOf(t, bad); status != "delivered" || hook.count("/bad") != 1 {
+		t.Errorf("after the secret is set again = %s, %d deliveries; want delivered once", status, hook.count("/bad"))
 	}
 }
 
@@ -897,16 +918,18 @@ func claimFor(t *testing.T, svc interface {
 }, receivers map[int]string, alerts map[int64]string) []string {
 	t.Helper()
 
-	var rows []claimedRow
+	var res struct {
+		Notifications []claimedRow `json:"notifications"`
+	}
 	if err := svc.CallDatabaseFunction("claim_alert_notifications", map[string]interface{}{
 		"p_limit": 1000, "p_lease_seconds": 300,
-	}, &rows); err != nil {
+	}, &res); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 
 	var got []string
 
-	for _, r := range rows {
+	for _, r := range res.Notifications {
 		if name, ok := receivers[r.ReceiverID]; ok {
 			got = append(got, name+":"+r.Event+":"+alerts[r.AlertID])
 		}
@@ -1534,5 +1557,133 @@ func TestAlertPermissions_GrantedToAdmin(t *testing.T) {
 
 	if len(missing) != 0 {
 		t.Errorf("admin lacks %v", missing)
+	}
+}
+
+// A receiver that was down for long gets the current state, not every event
+// in between: a due event over an hour old is dropped when a later one of the
+// same alert waits, and the newest is kept however old.
+func TestAlertOutbox_SupersedesOldEventsOfABacklog(t *testing.T) {
+	name := newAlertName("backlog")
+	db := GetTestDB(t)
+	svc := NewTestStorage(t)
+
+	ra := createReceiver(t, "http://192.0.2.1/a", map[string]string{"alertname": name}, name)
+	receivers := map[int]string{ra: "a"}
+
+	fp := newFingerprint(t)
+	labels := map[string]string{"alertname": name}
+
+	ingestAsService(t, alertJSON(fp, labels))
+	first := latestAlert(t, fp).ID
+	ingestAsService(t, resolveJSON(fp, labels))
+	ingestAsService(t, alertJSON(fp, labels))
+	second := latestAlert(t, fp).ID
+	alerts := map[int64]string{first: "first", second: "second"}
+
+	// Every event is two hours old; the first resolve is leased.
+	if _, err := db.Exec(`UPDATE api.alert_notifications
+		SET created_at = now() - interval '2 hours',
+		    next_attempt_at = CASE WHEN event = 'resolved' THEN now() + interval '5 minutes' ELSE now() END
+		WHERE receiver_id = $1`, ra); err != nil {
+		t.Fatalf("age the backlog: %v", err)
+	}
+
+	// The first firing goes; the leased resolve stays and holds the newest back.
+	var res struct {
+		Dead []struct {
+			ReceiverName string `json:"receiver_name"`
+			Reason       string `json:"reason"`
+			Count        int    `json:"count"`
+		} `json:"dead"`
+	}
+	if err := svc.CallDatabaseFunction("claim_alert_notifications", map[string]interface{}{"p_limit": 1000}, &res); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+
+	if len(res.Dead) != 1 || res.Dead[0].Count != 1 || !strings.Contains(res.Dead[0].Reason, "superseded") ||
+		res.Dead[0].ReceiverName == "" {
+		t.Fatalf("dead = %+v, want the first firing superseded, named by its receiver", res.Dead)
+	}
+
+	// Once the lease runs out, the old resolve is superseded too, and the newest goes.
+	if _, err := db.Exec(`UPDATE api.alert_notifications SET next_attempt_at = now()
+		WHERE receiver_id = $1 AND status = 'pending'`, ra); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+
+	want := []string{"a:firing:second"}
+	if got := claimFor(t, svc, receivers, alerts); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("claim = %v, want %v", got, want)
+	}
+
+	// The newest is never dropped by age.
+	if _, err := db.Exec(`UPDATE api.alert_notifications SET next_attempt_at = now()
+		WHERE receiver_id = $1 AND status = 'pending'`, ra); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+
+	if got := claimFor(t, svc, receivers, alerts); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("claim again = %v, want %v", got, want)
+	}
+}
+
+// A retry is due after a delay counted on the database's clock, and a release
+// hands a claimed row back due now without counting the attempt.
+func TestAlertOutbox_CompleteUsesTheDatabaseClock(t *testing.T) {
+	name := newAlertName("complete")
+	db := GetTestDB(t)
+	svc := NewTestStorage(t)
+
+	receiver := createReceiver(t, "http://192.0.2.1/a", map[string]string{"alertname": name}, name)
+	ingestAsService(t, alertJSON(newFingerprint(t), map[string]string{"alertname": name}))
+
+	var id int64
+	if err := db.QueryRow(`UPDATE api.alert_notifications SET attempts = 1, next_attempt_at = now() + interval '5 minutes'
+		WHERE receiver_id = $1 RETURNING id`, receiver).Scan(&id); err != nil {
+		t.Fatalf("lease: %v", err)
+	}
+
+	var recorded bool
+	if err := svc.CallDatabaseFunction("complete_alert_notification", map[string]any{
+		"p_id": id, "p_status": "pending", "p_error": "HTTP 503", "p_retry_after_seconds": 40,
+	}, &recorded); err != nil || !recorded {
+		t.Fatalf("complete pending = %t, %v", recorded, err)
+	}
+
+	var delay float64
+	if err := db.QueryRow(`SELECT extract(epoch FROM next_attempt_at - now()) FROM api.alert_notifications WHERE id = $1`,
+		id).Scan(&delay); err != nil {
+		t.Fatalf("read retry time: %v", err)
+	}
+
+	if delay < 35 || delay > 41 {
+		t.Errorf("retry due in %.1fs, want about 40s from the database's now", delay)
+	}
+
+	if _, err := db.Exec(`UPDATE api.alert_notifications SET attempts = 2, next_attempt_at = now() + interval '5 minutes'
+		WHERE id = $1`, id); err != nil {
+		t.Fatalf("lease again: %v", err)
+	}
+
+	if err := svc.CallDatabaseFunction("complete_alert_notification", map[string]any{
+		"p_id": id, "p_status": "released",
+	}, &recorded); err != nil || !recorded {
+		t.Fatalf("release = %t, %v", recorded, err)
+	}
+
+	var (
+		status, lastError string
+		attempts          int
+		due               bool
+	)
+	if err := db.QueryRow(`SELECT status, COALESCE(last_error, ''), attempts, next_attempt_at <= now()
+		FROM api.alert_notifications WHERE id = $1`, id).Scan(&status, &lastError, &attempts, &due); err != nil {
+		t.Fatalf("read notification: %v", err)
+	}
+
+	if status != "pending" || attempts != 1 || !due || lastError != "HTTP 503" {
+		t.Errorf("released = %s after %d attempts, due %t, error %q; want pending, due, 1 attempt, error kept",
+			status, attempts, due, lastError)
 	}
 }

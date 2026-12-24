@@ -321,7 +321,7 @@ func TestDispatcherRunOnce(t *testing.T) {
 		c["payload"] = json.RawMessage(pgPayload)
 	}
 
-	claimBody, err := json.Marshal(claimed)
+	claimBody, err := json.Marshal(map[string]interface{}{"notifications": claimed})
 	require.NoError(t, err)
 
 	results := map[int64]map[string]interface{}{}
@@ -355,7 +355,8 @@ func TestDispatcherRunOnce(t *testing.T) {
 	assert.NotContains(t, results[1], "p_error")
 
 	assert.Equal(t, "pending", results[2]["p_status"])
-	assert.Equal(t, now.Add(40*time.Second).Format(time.RFC3339Nano), results[2]["p_next_attempt_at"])
+	assert.Equal(t, 40, results[2]["p_retry_after_seconds"], "the database's clock decides when the retry is due")
+	assert.NotContains(t, results[2], "p_next_attempt_at")
 	assert.Contains(t, results[2]["p_error"], "HTTP 503")
 
 	assert.Equal(t, "dead", results[3]["p_status"])

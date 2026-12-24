@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +35,11 @@ const (
 	claimLease    = 5 * time.Minute
 	// maxErrorLength bounds last_error.
 	maxErrorLength = 1024
+	// deadLogInterval is the least time between two warnings about the dead
+	// notifications of one receiver; the ones in between are counted.
+	deadLogInterval = time.Minute
+
+	statusDead = "dead"
 )
 
 // RetryDelay is the wait before the next attempt after attempts failed ones:
@@ -67,6 +74,8 @@ type Dispatcher struct {
 	wg       sync.WaitGroup
 	// freed wakes Start when a delivery ends.
 	freed chan struct{}
+
+	deadLog deadLog
 }
 
 func NewDispatcher(rpc cron.RPCCaller, opts Options) *Dispatcher {
@@ -83,6 +92,7 @@ func (d *Dispatcher) Start(ctx context.Context) {
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	defer d.deadLog.flush(d.now(), true)
 	defer d.wg.Wait()
 
 	for {
@@ -99,6 +109,8 @@ func (d *Dispatcher) Start(ctx context.Context) {
 			}
 		}
 
+		d.deadLog.flush(d.now(), false)
+
 		select {
 		case <-ctx.Done():
 			return
@@ -113,6 +125,7 @@ func (d *Dispatcher) Start(ctx context.Context) {
 func (d *Dispatcher) RunOnce(ctx context.Context) (int, error) {
 	claimed, _, err := d.claimAndDeliver(ctx)
 	d.wg.Wait()
+	d.deadLog.flush(d.now(), true)
 
 	return claimed, err
 }
@@ -144,9 +157,13 @@ func (d *Dispatcher) claimAndDeliver(ctx context.Context) (claimed, asked int, e
 		return 0, 0, nil
 	}
 
-	rows, err := d.claim(asked, busy)
+	rows, dead, err := d.claim(asked, busy)
 	if err != nil {
 		return 0, asked, err
+	}
+
+	for _, g := range dead {
+		d.deadLog.add(d.now(), g.ReceiverName, g.Reason, g.Count)
 	}
 
 	freed := d.freedCh()
@@ -205,10 +222,18 @@ func (v *verbatim) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// deadGroup is how many notifications of a receiver the claim made dead for one reason.
+type deadGroup struct {
+	// ReceiverName is empty once the receiver is hard-deleted.
+	ReceiverName string `json:"receiver_name"`
+	Reason       string `json:"reason"`
+	Count        int    `json:"count"`
+}
+
 // claim leases up to limit due notifications, given what each receiver id
-// already holds, and returns them one raw row each. The response holds
-// decrypted webhook secrets, so no error quotes any of it.
-func (d *Dispatcher) claim(limit int, busy map[string]int) ([]json.RawMessage, error) {
+// already holds, and returns them one raw row each, with what the claim made
+// dead. The response holds decrypted webhook secrets, so no error quotes any of it.
+func (d *Dispatcher) claim(limit int, busy map[string]int) ([]json.RawMessage, []deadGroup, error) {
 	var body verbatim
 
 	err := d.rpc.CallDatabaseFunction("claim_alert_notifications", map[string]interface{}{
@@ -220,12 +245,16 @@ func (d *Dispatcher) claim(limit int, busy map[string]int) ([]json.RawMessage, e
 	}, &body)
 	if err != nil {
 		// Only the innermost cause: the storage client's wrapping can quote the body.
-		return nil, errors.Wrap(errors.Cause(err), "failed to claim alert notifications")
+		return nil, nil, errors.Wrap(errors.Cause(err), "failed to claim alert notifications")
 	}
 
-	var rows []json.RawMessage
-	if json.Unmarshal(body, &rows) == nil {
-		return rows, nil
+	var res struct {
+		Notifications *[]json.RawMessage `json:"notifications"`
+		Dead          []deadGroup        `json:"dead"`
+	}
+
+	if json.Unmarshal(body, &res) == nil && res.Notifications != nil {
+		return *res.Notifications, res.Dead, nil
 	}
 
 	// The RPC client hands back PostgREST's error body as the result.
@@ -235,10 +264,10 @@ func (d *Dispatcher) claim(limit int, busy map[string]int) ([]json.RawMessage, e
 	}
 
 	if json.Unmarshal(body, &rpcErr) == nil && rpcErr.Code != "" {
-		return nil, errors.Errorf("failed to claim alert notifications: %s (code %s)", rpcErr.Message, rpcErr.Code)
+		return nil, nil, errors.Errorf("failed to claim alert notifications: %s (code %s)", rpcErr.Message, rpcErr.Code)
 	}
 
-	return nil, errors.New("failed to claim alert notifications: the response is not a list of notifications")
+	return nil, nil, errors.New("failed to claim alert notifications: the response is not a list of notifications")
 }
 
 // deliverRaw decodes one claimed row and delivers it. A row that does not
@@ -252,7 +281,8 @@ func (d *Dispatcher) deliverRaw(ctx context.Context, raw json.RawMessage) error 
 	}
 
 	var row struct {
-		ID int64 `json:"id"`
+		ID           int64  `json:"id"`
+		ReceiverName string `json:"receiver_name"`
 	}
 
 	if err := json.Unmarshal(raw, &row); err != nil || row.ID == 0 {
@@ -266,16 +296,35 @@ func (d *Dispatcher) deliverRaw(ctx context.Context, raw json.RawMessage) error 
 		msg += ": " + typeErr.Field + " is not a " + typeErr.Type.String()
 	}
 
-	return d.record(row.ID, map[string]interface{}{"p_status": "dead", "p_error": msg})
+	d.deadLog.add(d.now(), row.ReceiverName, msg, 1)
+
+	return d.record(row.ID, map[string]interface{}{"p_status": statusDead, "p_error": msg})
 }
 
 func (d *Dispatcher) deliver(ctx context.Context, n *Notification) error {
-	// A client error means an unusable ca_cert, which no retry can fix.
-	outcome := Dead
+	var (
+		outcome    Outcome
+		deliverErr error
+	)
 
-	client, deliverErr := d.clients.For(n.Webhook)
-	if deliverErr == nil {
-		outcome, deliverErr = Deliver(ctx, client, n, d.consoleURL, d.now())
+	if n.Error != "" {
+		// The claim could not prepare it, e.g. a secret that does not decrypt
+		// yet; the receiver's owner can still fix that.
+		outcome, deliverErr = Retry, errors.New(n.Error)
+	} else {
+		var client *http.Client
+
+		// A client error means an unusable ca_cert, which no retry can fix.
+		outcome = Dead
+
+		if client, deliverErr = d.clients.For(n.Webhook); deliverErr == nil {
+			outcome, deliverErr = Deliver(ctx, client, n, d.consoleURL, d.now())
+		}
+
+		if outcome == Retry && ctx.Err() != nil {
+			// Cut short by shutdown: hand it back for the next leader at once.
+			return d.record(n.ID, map[string]interface{}{"p_status": "released"})
+		}
 	}
 
 	params := map[string]interface{}{}
@@ -285,14 +334,19 @@ func (d *Dispatcher) deliver(ctx context.Context, n *Notification) error {
 		params["p_status"] = "delivered"
 	case Retry:
 		if n.Attempts >= MaxAttempts {
-			params["p_status"] = "dead"
+			params["p_status"] = statusDead
 			deliverErr = errors.Wrapf(deliverErr, "gave up after %d attempts", n.Attempts)
 		} else {
 			params["p_status"] = "pending"
-			params["p_next_attempt_at"] = d.now().Add(RetryDelay(n.Attempts)).UTC().Format(time.RFC3339Nano)
+			// A delay, not a time: the database's clock decides when it is due.
+			params["p_retry_after_seconds"] = int(RetryDelay(n.Attempts) / time.Second)
 		}
 	case Dead:
-		params["p_status"] = "dead"
+		params["p_status"] = statusDead
+	}
+
+	if params["p_status"] == statusDead {
+		d.deadLog.add(d.now(), n.ReceiverName, withoutURL(deliverErr), 1)
 	}
 
 	if deliverErr != nil {
@@ -323,4 +377,88 @@ func (d *Dispatcher) record(id int64, params map[string]interface{}) error {
 	}
 
 	return nil
+}
+
+// withoutURL is err's text without the receiver URL that an *url.Error
+// quotes, whose path or query may hold a token.
+func withoutURL(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	msg := err.Error()
+
+	var urlErr *url.Error
+	if stderrors.As(err, &urlErr) && urlErr.URL != "" {
+		msg = strings.ReplaceAll(msg, strconv.Quote(urlErr.URL), "the receiver")
+		msg = strings.ReplaceAll(msg, urlErr.URL, "the receiver")
+	}
+
+	return msg
+}
+
+// deadLog warns about notifications that end dead, at most once per
+// deadLogInterval per receiver; the ones in between are counted into the next
+// warning, which a later flush writes if no further one comes.
+type deadLog struct {
+	mu        sync.Mutex
+	receivers map[string]*deadLogEntry
+}
+
+type deadLogEntry struct {
+	pending  int
+	reason   string
+	loggedAt time.Time
+}
+
+func (l *deadLog) add(now time.Time, receiver, reason string, count int) {
+	if count <= 0 {
+		return
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.receivers == nil {
+		l.receivers = map[string]*deadLogEntry{}
+	}
+
+	e, ok := l.receivers[receiver]
+	if !ok {
+		e = &deadLogEntry{}
+		l.receivers[receiver] = e
+	}
+
+	e.pending += count
+	e.reason = reason
+
+	if now.Sub(e.loggedAt) >= deadLogInterval {
+		l.write(now, receiver, e)
+	}
+}
+
+// flush writes the counted warnings that are due, or all of them with force.
+func (l *deadLog) flush(now time.Time, force bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	for receiver, e := range l.receivers {
+		switch {
+		case e.pending > 0 && (force || now.Sub(e.loggedAt) >= deadLogInterval):
+			l.write(now, receiver, e)
+		case e.pending == 0 && now.Sub(e.loggedAt) >= deadLogInterval:
+			delete(l.receivers, receiver)
+		}
+	}
+}
+
+func (l *deadLog) write(now time.Time, receiver string, e *deadLogEntry) {
+	if receiver == "" {
+		receiver = "(deleted)"
+	}
+
+	klog.Warningf("Gave up %d alert notification(s) to receiver %q; last reason: %s", e.pending, receiver, e.reason)
+
+	e.pending = 0
+	e.loggedAt = now
 }

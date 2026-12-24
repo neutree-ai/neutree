@@ -623,10 +623,19 @@ $$;
 -- never gets an event before an earlier one of the same alert, even one in
 -- backoff or leased; the next goes once it is delivered or dead. A receiver
 -- gets no more rows than p_receiver_limit minus what p_busy (receiver id ->
--- deliveries in flight in the caller) says it already holds. Rows whose
--- receiver is deleted or disabled, and rows already claimed p_max_attempts
--- times, are made dead instead of being returned; the latter bounds the
--- attempts even when recording a result keeps failing.
+-- deliveries in flight in the caller) says it already holds.
+--
+-- Due rows are made dead instead of being returned when their receiver is
+-- deleted or disabled, when they were claimed p_max_attempts times (which
+-- bounds the attempts even when recording a result keeps failing), or when
+-- they are over an hour old and a later event of the same alert waits for the
+-- same receiver. The last bounds the backlog of a receiver that was down: the
+-- newest event, the alert's current state, always stays.
+--
+-- Returns {"notifications": [...], "dead": [{receiver_name, reason, count}]}:
+-- the claimed rows, and what this call made dead, for neutree-core to log. A
+-- claimed row whose webhook secret does not decrypt has no webhook and an
+-- error instead, and counts as a failed attempt.
 CREATE OR REPLACE FUNCTION api.claim_alert_notifications(
     p_limit INTEGER DEFAULT 32,
     p_lease_seconds INTEGER DEFAULT 300,
@@ -634,17 +643,7 @@ CREATE OR REPLACE FUNCTION api.claim_alert_notifications(
     p_receiver_limit INTEGER DEFAULT 4,
     p_busy JSONB DEFAULT '{}'::jsonb
 )
-RETURNS TABLE (
-    id BIGINT,
-    alert_id BIGINT,
-    event TEXT,
-    payload JSONB,
-    attempts INTEGER,
-    receiver_id INTEGER,
-    receiver_name TEXT,
-    locale TEXT,
-    webhook JSONB
-)
+RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
@@ -654,6 +653,9 @@ DECLARE
     v_ids BIGINT[];
     v_receiver RECORD;
     v_hooks JSONB := '{}'::jsonb;
+    v_errors JSONB := '{}'::jsonb;
+    v_dead JSONB;
+    v_rows JSONB;
 BEGIN
     IF COALESCE(v_key, '') = '' THEN
         RAISE sqlstate 'PGRST'
@@ -661,23 +663,43 @@ BEGIN
             detail = '{"status": 500, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
-    UPDATE api.alert_notifications n
-    SET status = 'dead', last_error = 'receiver was deleted or disabled'
-    WHERE n.status = 'pending'
-      AND n.next_attempt_at <= now()
-      AND NOT EXISTS (
-          SELECT 1 FROM api.alert_receivers r
-          WHERE r.id = n.receiver_id
-            AND (r.metadata).deletion_timestamp IS NULL
-            AND (r.spec).enabled IS TRUE
-      );
-
-    UPDATE api.alert_notifications n
-    SET status = 'dead',
-        last_error = format('gave up after %s attempts; the result of the last one was not recorded', n.attempts)
-    WHERE n.status = 'pending'
-      AND n.next_attempt_at <= now()
-      AND n.attempts >= p_max_attempts;
+    WITH doomed AS (
+        SELECT n.id,
+               CASE
+                   WHEN r.id IS NULL THEN 'receiver was deleted or disabled'
+                   WHEN n.attempts >= p_max_attempts
+                       THEN format('gave up after %s attempts; the result of the last one was not recorded', n.attempts)
+                   ELSE 'superseded by a later event of the same alert'
+               END AS reason
+        FROM api.alert_notifications n
+        LEFT JOIN api.alert_receivers r
+            ON r.id = n.receiver_id
+           AND (r.metadata).deletion_timestamp IS NULL
+           AND (r.spec).enabled IS TRUE
+        WHERE n.status = 'pending'
+          AND n.next_attempt_at <= now()
+          AND (r.id IS NULL
+               OR n.attempts >= p_max_attempts
+               OR (n.created_at < now() - interval '1 hour'
+                   AND EXISTS (
+                       SELECT 1 FROM api.alert_notifications o
+                       WHERE o.status = 'pending'
+                         AND o.receiver_id = n.receiver_id
+                         AND o.fingerprint = n.fingerprint
+                         AND o.id > n.id
+                   )))
+    ), dead AS (
+        UPDATE api.alert_notifications n
+        SET status = 'dead', last_error = d.reason
+        FROM doomed d
+        WHERE n.id = d.id
+        RETURNING n.receiver_id, n.last_error
+    )
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+               'receiver_name', (r.metadata).name, 'reason', g.last_error, 'count', g.count)), '[]'::jsonb)
+    INTO v_dead
+    FROM (SELECT d.receiver_id, d.last_error, count(*) AS count FROM dead d GROUP BY d.receiver_id, d.last_error) g
+    LEFT JOIN api.alert_receivers r ON r.id = g.receiver_id;
 
     WITH heads AS (
         SELECT n.id, n.receiver_id, n.next_attempt_at,
@@ -714,7 +736,8 @@ BEGIN
     SELECT COALESCE(array_agg(c.id), '{}') INTO v_ids FROM claimed c;
 
     -- Decrypt once per receiver. A secret that does not decrypt, as after the
-    -- key changed, fails only its own receiver's notifications.
+    -- key changed, fails only its own receiver's notifications, and only until
+    -- the secret is set again.
     FOR v_receiver IN
         SELECT r.id, (r.spec).webhook AS hook, s.webhook_secret
         FROM api.alert_receivers r
@@ -727,31 +750,42 @@ BEGIN
                      ELSE v_receiver.hook || jsonb_build_object('secret', pgp_sym_decrypt(v_receiver.webhook_secret, v_key))
                 END);
         EXCEPTION WHEN others THEN
-            UPDATE api.alert_notifications n
-            SET status = 'dead',
-                last_error = 'the webhook secret cannot be decrypted; set the receiver''s secret again'
-            WHERE n.id = ANY (v_ids) AND n.receiver_id = v_receiver.id;
+            v_errors := v_errors || jsonb_build_object(v_receiver.id::text,
+                'the webhook secret cannot be decrypted; set the receiver''s secret again');
         END;
     END LOOP;
 
-    RETURN QUERY
-    SELECT n.id, n.alert_id, n.event, n.payload, n.attempts, n.receiver_id,
-           (r.metadata).name, (r.spec).locale, v_hooks -> n.receiver_id::text
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+               'id', n.id,
+               'alert_id', n.alert_id,
+               'event', n.event,
+               'payload', n.payload,
+               'attempts', n.attempts,
+               'receiver_id', n.receiver_id,
+               'receiver_name', (r.metadata).name,
+               'locale', (r.spec).locale,
+               'webhook', v_hooks -> n.receiver_id::text,
+               'error', v_errors ->> n.receiver_id::text
+           ) ORDER BY n.id), '[]'::jsonb)
+    INTO v_rows
     FROM api.alert_notifications n
     JOIN api.alert_receivers r ON r.id = n.receiver_id
-    WHERE n.id = ANY (v_ids) AND n.status = 'pending'
-    ORDER BY n.id;
+    WHERE n.id = ANY (v_ids);
+
+    RETURN jsonb_build_object('notifications', v_rows, 'dead', v_dead);
 END;
 $$;
 
 -- Records the result of a delivery attempt of a claimed notification.
--- p_status: 'delivered'; 'dead' (give up); 'pending' (retry at p_next_attempt_at).
+-- p_status: 'delivered'; 'dead' (give up); 'pending' (retry
+-- p_retry_after_seconds from now, by this database's clock); 'released' (the
+-- attempt was cut short, as on shutdown: due again now, and not counted).
 -- Returns false when the notification is no longer pending.
 CREATE OR REPLACE FUNCTION api.complete_alert_notification(
     p_id BIGINT,
     p_status TEXT,
     p_error TEXT DEFAULT NULL,
-    p_next_attempt_at TIMESTAMPTZ DEFAULT NULL
+    p_retry_after_seconds INTEGER DEFAULT NULL
 )
 RETURNS BOOLEAN
 LANGUAGE plpgsql
@@ -759,23 +793,28 @@ SECURITY DEFINER
 SET search_path = pg_catalog
 AS $$
 BEGIN
-    IF p_status NOT IN ('delivered', 'dead', 'pending') THEN
+    IF p_status IS NULL OR p_status NOT IN ('delivered', 'dead', 'pending', 'released') THEN
         RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10362","message": "status must be delivered, dead or pending"}',
+            USING message = '{"code": "10362","message": "status must be delivered, dead, pending or released"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
-    IF p_status = 'pending' AND p_next_attempt_at IS NULL THEN
+    IF p_status = 'pending' AND (p_retry_after_seconds IS NULL OR p_retry_after_seconds < 0) THEN
         RAISE sqlstate 'PGRST'
-            USING message = '{"code": "10362","message": "a retry needs next_attempt_at"}',
+            USING message = '{"code": "10362","message": "a retry needs retry_after_seconds of 0 or more"}',
             detail = '{"status": 400, "headers": {"X-Powered-By": "Neutree"}}';
     END IF;
 
     UPDATE api.alert_notifications
-    SET status = p_status,
-        last_error = CASE WHEN p_status = 'delivered' THEN NULL ELSE p_error END,
+    SET status = CASE WHEN p_status = 'released' THEN 'pending' ELSE p_status END,
+        last_error = CASE p_status WHEN 'delivered' THEN NULL WHEN 'released' THEN last_error ELSE p_error END,
         delivered_at = CASE WHEN p_status = 'delivered' THEN now() ELSE NULL END,
-        next_attempt_at = COALESCE(p_next_attempt_at, next_attempt_at)
+        attempts = CASE WHEN p_status = 'released' THEN greatest(attempts - 1, 0) ELSE attempts END,
+        next_attempt_at = CASE p_status
+            WHEN 'pending' THEN now() + make_interval(secs => p_retry_after_seconds)
+            WHEN 'released' THEN now()
+            ELSE next_attempt_at
+        END
     WHERE id = p_id AND status = 'pending';
 
     RETURN FOUND;
@@ -835,12 +874,12 @@ REVOKE ALL ON FUNCTION api.ingest_alerts(JSONB, TEXT) FROM PUBLIC, anonymous, ap
 REVOKE ALL ON FUNCTION api.enqueue_alert_notifications(api.alerts, TEXT) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.mark_stale_alerts(INTEGER) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.claim_alert_notifications(INTEGER, INTEGER, INTEGER, INTEGER, JSONB) FROM PUBLIC, anonymous, api_user;
-REVOKE ALL ON FUNCTION api.complete_alert_notification(BIGINT, TEXT, TEXT, TIMESTAMPTZ) FROM PUBLIC, anonymous, api_user;
+REVOKE ALL ON FUNCTION api.complete_alert_notification(BIGINT, TEXT, TEXT, INTEGER) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.cleanup_resolved_alerts(INTERVAL, INTEGER) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.cleanup_alert_notifications(INTERVAL, INTEGER) FROM PUBLIC, anonymous, api_user;
 GRANT EXECUTE ON FUNCTION api.ingest_alerts(JSONB, TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION api.mark_stale_alerts(INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION api.claim_alert_notifications(INTEGER, INTEGER, INTEGER, INTEGER, JSONB) TO service_role;
-GRANT EXECUTE ON FUNCTION api.complete_alert_notification(BIGINT, TEXT, TEXT, TIMESTAMPTZ) TO service_role;
+GRANT EXECUTE ON FUNCTION api.complete_alert_notification(BIGINT, TEXT, TEXT, INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION api.cleanup_resolved_alerts(INTERVAL, INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION api.cleanup_alert_notifications(INTERVAL, INTEGER) TO service_role;

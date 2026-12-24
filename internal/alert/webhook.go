@@ -52,6 +52,9 @@ type Notification struct {
 	ReceiverName string                       `json:"receiver_name"`
 	Locale       string                       `json:"locale"`
 	Webhook      *v1.AlertReceiverWebhookSpec `json:"webhook"`
+	// Error is why the claim could not prepare the delivery; such a row has
+	// no webhook and counts as a failed attempt.
+	Error string `json:"error"`
 }
 
 // NotificationAlert is the alert as it was when the event happened.
