@@ -20,14 +20,15 @@ const (
 // The scanner owns the prefix until the normalizer takes over. Request cleanup
 // joins the normalizer before closing any remaining file.
 type multipartPrefix struct {
-	memory bytes.Buffer
-	file   *os.File
-	slots  chan struct{}
+	memory    bytes.Buffer
+	file      *os.File
+	slots     chan struct{}
+	threshold int
 }
 
 func (p *multipartPrefix) Write(b []byte) (int, error) {
 	if p.file == nil {
-		if p.memory.Len()+len(b) <= sniffBytes {
+		if p.memory.Len()+len(b) <= p.threshold {
 			return p.memory.Write(b)
 		}
 		select {
@@ -77,7 +78,7 @@ func (p *multipartPrefix) close() {
 
 func (s *Server) prepareMultipart(w http.ResponseWriter, x *exchange, out *http.Request, boundary string) error {
 	body := out.Body
-	prefix := &multipartPrefix{slots: s.spillSlots}
+	prefix := &multipartPrefix{slots: s.spillSlots, threshold: s.Options.MultipartSpillThreshold}
 	x.Defer(prefix.close)
 
 	controller := http.NewResponseController(w)

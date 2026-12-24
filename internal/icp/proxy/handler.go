@@ -40,6 +40,10 @@ func NewServer(o Options, s *state.Store) *Server {
 		o.MultipartPrefixLimit = 64 << 20
 	}
 
+	if o.MultipartSpillThreshold <= 0 {
+		o.MultipartSpillThreshold = sniffBytes
+	}
+
 	if o.MultipartSpillSlots <= 0 {
 		o.MultipartSpillSlots = 16
 	}
