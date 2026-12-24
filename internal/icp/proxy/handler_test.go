@@ -91,7 +91,7 @@ func TestFrontOwnsMeteringAndIdentity(t *testing.T) {
 			}))
 			defer vector.Close()
 			app := appFor(t, kong.URL)
-			app.Sink = NewVectorSink(vector.URL, 2)
+			app.Sink = NewVectorSink(vector.URL, 2, 0, 0)
 			payload := `{"model":"client-model","stream":true}`
 			if tc.clientUsage {
 				payload = `{"model":"client-model","stream":true,"stream_options":{"include_usage":true}}`
@@ -420,11 +420,12 @@ func TestFrontManagedInferenceRoutes(t *testing.T) {
 
 func TestTraceUTF8Limit(t *testing.T) {
 	for _, spill := range []int{0, 1, 2} {
-		prefix := strings.Repeat("a", traceLimit-3+spill)
+		prefix := strings.Repeat("a", defaultTraceBodyLimit-3+spill)
 		raw := []byte(prefix + "界tail")
 		x := exchange{
 			CompleteContext: CompleteContext{RequestContext: RequestContext{IngressContext: IngressContext{Request: post("/", "")}}},
-			requestBody:     raw[:traceLimit],
+			requestBody:     raw[:defaultTraceBodyLimit],
+			traceLimit:      defaultTraceBodyLimit,
 		}
 		x.captureResponse(raw[:len(prefix)+1])
 		x.captureResponse(raw[len(prefix)+1:])
@@ -436,6 +437,16 @@ func TestTraceUTF8Limit(t *testing.T) {
 		if trace["request_body"] != want || trace["response_body"] != want {
 			t.Fatalf("split rune at %d", spill)
 		}
+	}
+
+	disabled := exchange{
+		CompleteContext: CompleteContext{RequestContext: RequestContext{IngressContext: IngressContext{Request: post("/", "")}}},
+		traceLimit:      0,
+	}
+	disabled.captureResponse([]byte("secret"))
+	trace := disabled.record()["ai"].(Record)["trace"].(Record)
+	if trace["request_body"] != "" || trace["response_body"] != "" {
+		t.Fatalf("expected empty trace body when limit=0: %+v", trace)
 	}
 }
 
