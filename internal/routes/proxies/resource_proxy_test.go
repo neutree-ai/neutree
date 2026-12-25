@@ -1090,6 +1090,49 @@ func Test_mergeExcludedFields(t *testing.T) {
 		assert.Equal(t, "second", upstreamCredential(t, target, 1))
 	})
 
+	for _, tc := range []struct {
+		name          string
+		stored, patch [][2]string // url, credential
+		want          []string
+	}{
+		{
+			name:   "identity merge ignores an added or removed trailing slash",
+			stored: [][2]string{{"https://a.example.com/v1/", "key-a"}, {"https://b.example.com/v1", "key-b"}},
+			patch:  [][2]string{{"https://a.example.com/v1", ""}, {"https://b.example.com/v1/", ""}},
+			want:   []string{"key-a", "key-b"},
+		},
+		{
+			name:   "identity merge pairs exact URLs before trailing-slash variants",
+			stored: [][2]string{{"https://a.example.com/v1", "plain"}, {"https://a.example.com/v1/", "slash"}},
+			patch:  [][2]string{{"https://a.example.com/v1//", ""}, {"https://a.example.com/v1", ""}},
+			want:   []string{"slash", "plain"},
+		},
+		{
+			name:   "identity merge does not carry a credential to a different URL",
+			stored: [][2]string{{"https://a.example.com/v1", "key-a"}},
+			patch:  [][2]string{{"https://a.example.com/v2", ""}},
+			want:   []string{""},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resource := func(entries [][2]string) map[string]interface{} {
+				upstreams := make([]interface{}, 0, len(entries))
+				for _, entry := range entries {
+					upstreams = append(upstreams, externalUpstream(entry[0], entry[1]))
+				}
+
+				return map[string]interface{}{"spec": map[string]interface{}{"upstreams": upstreams}}
+			}
+
+			target := resource(tc.patch)
+			mergeExcludedFields(target, resource(tc.stored), upstreamExcludeFields, upstreamMergeKeys)
+
+			for i, want := range tc.want {
+				assert.Equal(t, want, upstreamCredential(t, target, i))
+			}
+		})
+	}
+
 	t.Run("do not merge non-excluded fields", func(t *testing.T) {
 		target := map[string]interface{}{
 			"spec": map[string]interface{}{
