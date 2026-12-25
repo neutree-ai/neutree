@@ -32,6 +32,7 @@ func (s PGDeltaSource) Run(ctx context.Context, emit event.Emit) error {
 	if err != nil {
 		return err
 	}
+
 	db := sql.OpenDB(connector)
 
 	defer db.Close()
