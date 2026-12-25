@@ -667,6 +667,7 @@ func (k *Kong) DeleteEndpoint(ep *v1.Endpoint) error {
 				return errors.Wrapf(err, "failed to delete endpoint service %s and persist tombstone: %v", ep.Metadata.Name, deltaErr)
 			}
 		}
+
 		return errors.Wrapf(err, "failed to delete endpoint service %s", ep.Metadata.Name)
 	}
 

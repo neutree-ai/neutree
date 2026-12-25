@@ -237,12 +237,14 @@ func catchUp(ctx context.Context, db *sql.DB, rev *int64, emit event.Emit) error
 		queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		rows, err := db.QueryContext(queryCtx, `SELECT rev, resource, op, key, payload FROM neutree_gateway.config_deltas
  WHERE rev>$1 ORDER BY rev ASC LIMIT $2`, *rev, deltaPageSize)
+
 		if err != nil {
 			cancel()
 			return err
 		}
 
 		n, err := emitPage(ctx, rows, rev, emit)
+
 		cancel()
 
 		if err != nil || n < deltaPageSize {
