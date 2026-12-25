@@ -47,6 +47,7 @@ func (w *PostgrestDeltaWriter) Append(ctx context.Context, events []event.Event)
 	}
 
 	records := make([]deltaWireRecord, 0, len(events))
+
 	for _, e := range events {
 		r, err := delta.FromEvent(e)
 		if err != nil {
