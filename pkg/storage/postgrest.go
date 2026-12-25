@@ -922,7 +922,7 @@ func (s *postgrestStorage) ListEndpoint(option ListOption) ([]v1.Endpoint, error
 }
 
 func (s *postgrestStorage) CallDatabaseFunction(method string, params map[string]interface{}, result interface{}) error {
-	resultString, err := s.postgrestClient.RpcWithError(method, "", params)
+	response, _, err := s.postgrestClient.From("rpc/"+method).Insert(params, false, "", "", "").Execute()
 	if err != nil {
 		return errors.Wrapf(err, "rpc %s failed", method)
 	}
@@ -931,8 +931,8 @@ func (s *postgrestStorage) CallDatabaseFunction(method string, params map[string
 		return nil
 	}
 
-	if err := json.Unmarshal([]byte(resultString), result); err != nil {
-		return errors.Wrapf(err, "failed to unmarshal response, raw: %s", resultString)
+	if err := json.Unmarshal(response, result); err != nil {
+		return errors.Wrapf(err, "failed to unmarshal response, raw: %s", response)
 	}
 
 	return nil
