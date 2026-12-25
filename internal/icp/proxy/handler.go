@@ -91,7 +91,7 @@ func (x *exchange) fail(w http.ResponseWriter, err error) {
 		return
 	}
 
-	if errors.Is(x.downstream.Err(), context.Canceled) {
+	if !errors.As(err, &typed) && errors.Is(x.downstream.Err(), context.Canceled) {
 		x.Status = 499
 		return
 	}
