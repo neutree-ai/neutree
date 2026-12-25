@@ -49,14 +49,25 @@ func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode p
 	}
 
 	var r protocol.Response
+	var upErr *protocol.UpstreamError
 	if decode != nil {
 		r, err = decode.DecodeResponse(raw)
 		if err != nil {
-			return nil, &HTTPError{Status: http.StatusBadGateway, Code: "upstream_error", Message: err.Error()}
+			if x.clientCodec == nil && errors.As(err, &upErr) && len(r.Blocks) == 0 {
+				x.metadata(r.ID, r.Model, r.FinishReason, r.Usage)
+				return raw, nil
+			}
+
+			msg := "upstream request failed"
+			if errors.As(err, &upErr) && upErr.Message != "" {
+				msg = upErr.Message
+			}
+
+			return nil, &HTTPError{Status: http.StatusBadGateway, Code: "upstream_error", Message: msg}
 		}
 	} else {
 		r, err = x.observer.ObserveResponse(raw)
-		if err != nil {
+		if err != nil && !errors.As(err, &upErr) {
 			r, _ = (protocol.RawJSONObserver{}).ObserveResponse(raw)
 		}
 	}

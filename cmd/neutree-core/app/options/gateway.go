@@ -5,7 +5,6 @@ import (
 )
 
 type GatewayOptions struct {
-	PGDSN             string
 	Type              string
 	ProxyUrl          string
 	InternalProxyUrl  string
@@ -23,7 +22,6 @@ func NewGatewayOptions() *GatewayOptions {
 }
 
 func (o *GatewayOptions) AddFlags(fs *pflag.FlagSet) {
-	fs.StringVar(&o.PGDSN, "gateway-pg-dsn", "", "optional PostgreSQL DSN for inference gateway configuration")
 	fs.StringVar(&o.Type, "gateway-type", o.Type, "gateway type")
 	fs.StringVar(&o.ProxyUrl, "gateway-proxy-url", o.ProxyUrl, "gateway proxy url")
 	fs.StringVar(&o.InternalProxyUrl, "gateway-internal-proxy-url", o.InternalProxyUrl,

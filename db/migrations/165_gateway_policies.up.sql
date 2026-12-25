@@ -25,7 +25,7 @@ REVOKE ALL ON SEQUENCE api.gateway_policies_id_seq FROM PUBLIC, api_user;
 GRANT SELECT, INSERT, UPDATE, DELETE ON api.gateway_policies TO service_role;
 GRANT USAGE ON SEQUENCE api.gateway_policies_id_seq TO service_role;
 
--- The single revision cursor requires all writers (including PGDeltaWriter)
+-- The single revision cursor requires all writers (including append_gateway_config_deltas)
 -- to commit in allocation order. Hold the same lock through commit.
 CREATE FUNCTION api.upsert_gateway_policy(
     p_scope_type TEXT, p_workspace TEXT, p_target_kind TEXT, p_target_name TEXT, p_scope_key TEXT,

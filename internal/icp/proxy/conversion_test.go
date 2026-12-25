@@ -492,38 +492,52 @@ func TestProtocolFailover(t *testing.T) {
 func TestNativeResponsesFailed(t *testing.T) {
 	const prefix = "/workspace/ws/endpoint/ep"
 
-	t.Run("native responses failed preserves body and usage", func(t *testing.T) {
-		const failedBody = `{"id":"r1","status":"failed","error":{"code":"server_error","message":"model crashed"},"output":[],"usage":{"input_tokens":5,"output_tokens":2}}`
+	for _, withHook := range []bool{false, true} {
+		name := "native responses failed preserves body and usage"
+		if withHook {
+			name += " with response hook"
+		}
+		t.Run(name, func(t *testing.T) {
+			const failedBody = `{"id":"r1","status":"failed","error":{"code":"server_error","message":"model crashed"},"output":[],"usage":{"input_tokens":5,"output_tokens":2}}`
+			kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set(internal+"Consumer-Id", "key")
+				io.WriteString(w, failedBody)
+			}))
+			defer kong.Close()
+
+			s := appFor(t, kong.URL)
+			if withHook {
+				s.Plugins = append(s.Plugins, func(*IngressContext) any {
+					return responseHookFunc(func(_ *RequestContext, _ *protocol.Response) error { return nil })
+				})
+			}
+			require.NoError(t, s.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{"openai.responses"}})))
+			logs := make(recordSink, 1)
+			s.Sink = logs
+
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, post(prefix+"/v1/responses", `{"model":"m","input":"hi"}`))
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, failedBody, rec.Body.String())
+
+			record := <-logs
+			ai := record["ai"].(Record)
+			require.Equal(t, "failed", ai["trace"].(Record)["finish_reason"])
+			u := ai["statistics"].(Record)["usage"].(*protocol.Usage)
+			require.NotNil(t, u.Prompt)
+			require.NotNil(t, u.Completion)
+			require.Equal(t, int64(5), *u.Prompt)
+			require.Equal(t, int64(2), *u.Completion)
+			require.Equal(t, int64(7), u.Total)
+		})
+	}
+
+	t.Run("conversion path surfaces upstream error message without leaking schema errors", func(t *testing.T) {
+		reply := `{"error":{"message":"model crashed"}}`
 		kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set(internal+"Consumer-Id", "key")
-			io.WriteString(w, failedBody)
-		}))
-		defer kong.Close()
-
-		s := appFor(t, kong.URL)
-		require.NoError(t, s.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{"openai.responses"}})))
-		logs := make(recordSink, 1)
-		s.Sink = logs
-
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, post(prefix+"/v1/responses", `{"model":"m","input":"hi"}`))
-		require.Equal(t, http.StatusOK, rec.Code)
-		require.Equal(t, failedBody, rec.Body.String())
-
-		record := <-logs
-		u := record["ai"].(Record)["statistics"].(Record)["usage"].(*protocol.Usage)
-		require.NotNil(t, u.Prompt)
-		require.NotNil(t, u.Completion)
-		require.Equal(t, int64(5), *u.Prompt)
-		require.Equal(t, int64(2), *u.Completion)
-		require.Equal(t, int64(7), u.Total)
-	})
-
-	t.Run("conversion path surfaces upstream error message", func(t *testing.T) {
-		kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `{"error":{"message":"model crashed"}}`)
+			io.WriteString(w, reply)
 		}))
 		defer kong.Close()
 
@@ -534,5 +548,12 @@ func TestNativeResponsesFailed(t *testing.T) {
 		s.ServeHTTP(rec, post(prefix+"/v1/responses", `{"model":"m","input":"hi"}`))
 		require.Equal(t, http.StatusBadGateway, rec.Code)
 		require.Contains(t, rec.Body.String(), "model crashed")
+
+		reply = `{"choices":"bad-type"}`
+		rec2 := httptest.NewRecorder()
+		s.ServeHTTP(rec2, post(prefix+"/v1/responses", `{"model":"m","input":"hi"}`))
+		require.Equal(t, http.StatusBadGateway, rec2.Code)
+		require.Contains(t, rec2.Body.String(), "upstream request failed")
+		require.NotContains(t, rec2.Body.String(), "cannot unmarshal")
 	})
 }
