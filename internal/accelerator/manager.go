@@ -61,7 +61,6 @@ type registerPlugin struct {
 
 type CapabilityManager interface {
 	GetCapabilities() map[string]publicaccelerator.Capabilities
-	SupportsFeature(string, publicaccelerator.Feature, *v1.Cluster) bool
 }
 
 type manager struct {
@@ -82,12 +81,16 @@ func NewManagerWithPlugins(injectedPlugins ...publicaccelerator.Plugin) (*manage
 		acceleratorsMap: sync.Map{},
 	}
 
-	plugins := make([]publicaccelerator.Plugin, 0, len(plugin.GetLocalAcceleratorPlugins())+len(injectedPlugins))
-	for _, local := range plugin.GetLocalAcceleratorPlugins() {
-		plugins = append(plugins, local)
+	for _, p := range plugin.GetLocalAcceleratorPlugins() {
+		manager.acceleratorsMap.Store(p.Resource(), registerPlugin{
+			resource: p.Resource(),
+			plugin:   p,
+		})
+
+		klog.Infof("Register local accelerator plugin: %s", p.Resource())
 	}
 
-	if err := manager.AddInternalPlugins(append(plugins, injectedPlugins...)...); err != nil {
+	if err := manager.AddInternalPlugins(injectedPlugins...); err != nil {
 		return nil, err
 	}
 
@@ -134,9 +137,7 @@ func (a *manager) AddInternalPlugins(plugins ...publicaccelerator.Plugin) error 
 
 func PluginCapabilities(plugin publicaccelerator.Plugin) publicaccelerator.Capabilities {
 	if provider, ok := plugin.(publicaccelerator.CapabilityProvider); ok {
-		if capabilities := provider.Capabilities(); capabilities != nil {
-			return capabilities
-		}
+		return provider.Capabilities()
 	}
 
 	return publicaccelerator.Capabilities{}
@@ -152,12 +153,6 @@ func (a *manager) GetCapabilities() map[string]publicaccelerator.Capabilities {
 	}
 
 	return result
-}
-
-func (a *manager) SupportsFeature(name string, feature publicaccelerator.Feature, cluster *v1.Cluster) bool {
-	registered, ok := a.GetPlugin(name)
-
-	return ok && PluginCapabilities(registered)[feature].Supports(cluster)
 }
 
 func isNilPlugin(p publicaccelerator.Plugin) bool {

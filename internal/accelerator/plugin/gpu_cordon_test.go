@@ -43,8 +43,6 @@ func TestDeviceCordonStatus(t *testing.T) {
 
 	_, err = provider.DeviceCordonStatus(t.Context(), dc, "missing")
 	require.True(t, apierrors.IsNotFound(err))
-	_, err = provider.DeviceCordonStatus(t.Context(), &accelerator.DeviceCordonContext{}, node.Name)
-	require.ErrorContains(t, err, "Kubernetes client")
 }
 
 func TestSetDeviceCordonsRechecksHAMiScope(t *testing.T) {

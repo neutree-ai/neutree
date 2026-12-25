@@ -49,18 +49,21 @@ func (*nodeManager) apply(
 		disable := targets[node.Name]
 		delete(targets, node.Name)
 
-		// Compare against the same node version used for the optimistic patch.
 		observed[node.Name] = node.Spec.Unschedulable
 		if observed[node.Name] == disable {
 			continue
 		}
 
-		actual, err := setNodeScheduling(ctx, rc.ctrClient, node, disable)
-		if err != nil {
-			errs = append(errs, err)
+		// Device annotations may have changed in this pass. Patch only the field we own.
+		updated := node.DeepCopy()
+		updated.Spec.Unschedulable = disable
+
+		if err := rc.ctrClient.Patch(ctx, updated, client.MergeFrom(node)); err != nil {
+			errs = append(errs, fmt.Errorf("set node %s unschedulable=%t: %w", node.Name, disable, err))
+			continue
 		}
 
-		observed[node.Name] = actual
+		observed[node.Name] = updated.Spec.Unschedulable
 	}
 
 	for name := range targets {
@@ -68,20 +71,4 @@ func (*nodeManager) apply(
 	}
 
 	return observed, errors.Join(errs...)
-}
-
-func setNodeScheduling(ctx context.Context, writer client.Client, node *corev1.Node, disable bool) (bool, error) {
-	updated := node.DeepCopy()
-	updated.Spec.Unschedulable = disable
-	patch := client.MergeFromWithOptions(node, client.MergeFromWithOptimisticLock{})
-
-	if err := writer.Patch(ctx, updated, patch); err != nil {
-		return node.Spec.Unschedulable, fmt.Errorf("set node %s unschedulable=%t: %w", node.Name, disable, err)
-	}
-
-	if updated.Spec.Unschedulable != disable {
-		return updated.Spec.Unschedulable, fmt.Errorf("node %s did not retain unschedulable=%t after update", node.Name, disable)
-	}
-
-	return updated.Spec.Unschedulable, nil
 }

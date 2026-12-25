@@ -12,35 +12,84 @@ import (
 	publicaccelerator "github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
-func validateNewDeviceCordons(manager accelerator.CapabilityManager, current *v1.Cluster, spec *v1.ClusterSpec) error {
-	if spec == nil || len(spec.Nodes) == 0 {
-		return nil
+func validateClusterCordons(manager accelerator.CapabilityManager, current *v1.Cluster, spec *v1.ClusterSpec) error {
+	if spec.Type != v1.KubernetesClusterType {
+		return errors.New("scheduling policies are only supported on Kubernetes clusters")
 	}
 
 	previous := make(map[string]sets.Set[string])
-	target := &v1.Cluster{Spec: spec, Status: &v1.ClusterStatus{Version: spec.Version}}
 
 	if current != nil {
-		target.Status = current.Status
-
-		if current.Spec != nil {
-			for _, policy := range current.Spec.Nodes {
-				previous[policy.Name] = sets.New(policy.CordonDevices...)
-			}
+		for _, policy := range current.Spec.Nodes {
+			previous[policy.Name] = sets.New(policy.CordonDevices...)
 		}
 	}
 
+	var added []string
+
+	names := sets.New[string]()
 	for _, policy := range spec.Nodes {
-		if previous[policy.Name].HasAll(policy.CordonDevices...) {
+		if strings.TrimSpace(policy.Name) == "" || names.Has(policy.Name) {
+			return errors.New("each scheduling policy requires a unique node name")
+		}
+
+		names.Insert(policy.Name)
+
+		seen := sets.New[string]()
+		for _, id := range policy.CordonDevices {
+			if id == "" || strings.ContainsAny(id, ", \t\r\n") || seen.Has(id) {
+				return fmt.Errorf("invalid or duplicate device ID %q on node %s", id, policy.Name)
+			}
+
+			seen.Insert(id)
+		}
+
+		if !previous[policy.Name].IsSuperset(seen) {
+			added = append(added, policy.Name)
+		}
+	}
+
+	// Restoring devices must remain possible even if a plugin is no longer available.
+	if len(added) == 0 {
+		return nil
+	}
+
+	target := &v1.Cluster{Spec: spec, Status: &v1.ClusterStatus{Version: spec.Version}}
+	if current != nil {
+		target.Status = current.Status
+	}
+
+	return validateDeviceCordonSupport(manager, target, added)
+}
+
+func validateDeviceCordonSupport(manager accelerator.CapabilityManager, target *v1.Cluster, added []string) error {
+	supported := sets.New[string]()
+
+	for name, capabilities := range manager.GetCapabilities() {
+		if capabilities[publicaccelerator.FeatureDeviceCordon].Supports(target) {
+			supported.Insert(name)
+		}
+	}
+
+	if len(supported) == 0 {
+		return errors.New("no accelerator supports device scheduling with the current cluster version and virtualization settings")
+	}
+
+	// Before discovery the controller resolves the plugin from the actual node.
+	if target.Status.ResourceInfo == nil {
+		return nil
+	}
+
+	for _, name := range added {
+		node := target.Status.ResourceInfo.NodeResources[name]
+		if node == nil || node.Allocatable == nil || len(node.Allocatable.AcceleratorGroups) != 1 {
 			continue
 		}
 
-		if !spec.AcceleratorVirtualizationEnabled() {
-			return errors.New("device cordons are only supported when accelerator virtualization is enabled")
-		}
-
-		if err := validateDeviceCordonSupport(manager, target, policy.Name); err != nil {
-			return err
+		for resource := range node.Allocatable.AcceleratorGroups {
+			if !supported.Has(string(resource)) {
+				return fmt.Errorf("device scheduling is not supported for %s on node %s", resource, name)
+			}
 		}
 	}
 
@@ -50,7 +99,7 @@ func validateNewDeviceCordons(manager accelerator.CapabilityManager, current *v1
 // Check the requested policies against the stored status. Removed devices and
 // cordons cleared in this PATCH must not block virtualization teardown.
 func validateRemainingDeviceCordons(status *v1.ClusterStatus, next *v1.ClusterSpec) error {
-	if next == nil || status == nil || status.ResourceInfo == nil {
+	if status == nil || status.ResourceInfo == nil {
 		return nil
 	}
 
@@ -63,68 +112,9 @@ func validateRemainingDeviceCordons(status *v1.ClusterStatus, next *v1.ClusterSp
 		remaining := sets.New(policy.CordonDevices...)
 
 		for _, device := range node.Devices {
-			if device != nil && device.Usable != nil && !*device.Usable && remaining.Has(device.UUID) {
+			if device.Usable != nil && !*device.Usable && remaining.Has(device.UUID) {
 				return fmt.Errorf("clear the cordon on device %s on node %s before disabling accelerator virtualization", device.UUID, policy.Name)
 			}
-		}
-	}
-
-	return nil
-}
-
-func validateDeviceCordonSupport(manager accelerator.CapabilityManager, target *v1.Cluster, nodeName string) error {
-	if manager == nil {
-		return errors.New("accelerator capabilities are unavailable")
-	}
-
-	var node *v1.NodeResourceStatus
-	if target.Status != nil && target.Status.ResourceInfo != nil {
-		node = target.Status.ResourceInfo.NodeResources[nodeName]
-	}
-
-	if node != nil && node.Allocatable != nil && len(node.Allocatable.AcceleratorGroups) == 1 {
-		for resource := range node.Allocatable.AcceleratorGroups {
-			if !manager.SupportsFeature(string(resource), publicaccelerator.FeatureDeviceCordon, target) {
-				return fmt.Errorf("device scheduling is not supported for %s on node %s", resource, nodeName)
-			}
-		}
-
-		return nil
-	}
-
-	for _, capabilities := range manager.GetCapabilities() {
-		if capabilities[publicaccelerator.FeatureDeviceCordon].Supports(target) {
-			return nil
-		}
-	}
-
-	return fmt.Errorf("no accelerator supports device scheduling on node %s for this cluster configuration", nodeName)
-}
-
-func validateClusterCordons(spec *v1.ClusterSpec) error {
-	if spec == nil || len(spec.Nodes) == 0 {
-		return nil
-	}
-
-	if spec.Type != v1.KubernetesClusterType {
-		return errors.New("scheduling policies are only supported on Kubernetes clusters")
-	}
-
-	names := make(map[string]bool)
-	for _, node := range spec.Nodes {
-		if strings.TrimSpace(node.Name) == "" || names[node.Name] {
-			return errors.New("each scheduling policy requires a unique node name")
-		}
-
-		names[node.Name] = true
-
-		seen := make(map[string]bool)
-		for _, id := range node.CordonDevices {
-			if id == "" || strings.ContainsAny(id, ", \t\r\n") || seen[id] {
-				return fmt.Errorf("invalid or duplicate device ID %q on node %s", id, node.Name)
-			}
-
-			seen[id] = true
 		}
 	}
 

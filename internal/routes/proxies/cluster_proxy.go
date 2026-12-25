@@ -886,12 +886,8 @@ func validateClusterAcceleratorVirtualizationInput(
 		}
 	}
 
-	if input.Patch.Spec != nil {
-		if err := validateClusterCordons(cluster.Spec); err != nil {
-			return clusterConfigurationUpdateError(err)
-		}
-
-		if err := validateNewDeviceCordons(capabilities, input.Current, cluster.Spec); err != nil {
+	if input.Patch.Spec != nil && len(input.Patch.Spec.Nodes) > 0 {
+		if err := validateClusterCordons(capabilities, input.Current, cluster.Spec); err != nil {
 			return clusterConfigurationUpdateError(err)
 		}
 	}

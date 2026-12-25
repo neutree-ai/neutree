@@ -46,7 +46,6 @@ func NewNativeKubernetesClusterReconciler(
 		metricsRemoteWriteURL: metricsRemoteWriteURL,
 		storage:               storage,
 		acceleratorMgr:        acceleratorMgr,
-		nodeManager:           nodeManager{},
 		deviceManager:         newDeviceManager(acceleratorMgr),
 	}
 
@@ -91,11 +90,6 @@ func (c *NativeKubernetesClusterReconciler) generateConfig(reconcileCtx *Reconci
 }
 
 func (c *NativeKubernetesClusterReconciler) reconcile(reconcileCtx *ReconcileContext) error {
-	cluster := reconcileCtx.Cluster
-	if cluster.Status == nil {
-		cluster.Status = &v1.ClusterStatus{}
-	}
-
 	// Resource collection and scheduling can still progress when a component fails.
 	componentErr := c.syncComponents(reconcileCtx)
 	schedulingErr := c.syncNodeResources(reconcileCtx)
@@ -146,10 +140,6 @@ func (c *NativeKubernetesClusterReconciler) syncComponents(reconcileCtx *Reconci
 
 	// Update status fields after successful reconcile
 	cluster := reconcileCtx.Cluster
-	if cluster.Status == nil {
-		cluster.Status = &v1.ClusterStatus{}
-	}
-
 	cluster.Status.Initialized = true
 
 	// When reconcile succeeds, all components (Router, Metrics) have verified
@@ -216,10 +206,6 @@ func (c *NativeKubernetesClusterReconciler) reconcileComponents(reconcileCtx *Re
 	if endpoint, routerErr := routerComp.GetRouteEndpoint(reconcileCtx.Ctx); routerErr != nil {
 		klog.Warningf("failed to get route endpoint for cluster %s: %v", reconcileCtx.Cluster.Metadata.WorkspaceName(), routerErr)
 	} else {
-		if reconcileCtx.Cluster.Status == nil {
-			reconcileCtx.Cluster.Status = &v1.ClusterStatus{}
-		}
-
 		reconcileCtx.Cluster.Status.DashboardURL = endpoint
 	}
 
@@ -526,34 +512,42 @@ func (c *NativeKubernetesClusterReconciler) cleanupScheduling(rc *ReconcileConte
 }
 
 func (c *NativeKubernetesClusterReconciler) syncNodeResources(rc *ReconcileContext) error {
-	// Only this pass's inventory can authorize new device cordons.
-	current, resourceErr := c.calculateResources(rc)
-
-	var inventory map[string]*v1.NodeResourceStatus
-	if current != nil {
-		inventory = current.NodeResources
+	current, err := c.calculateResources(rc)
+	if err != nil {
+		return err
 	}
 
-	// Scheduling needs live labels, annotations and resource versions even if pod collection failed.
+	// Scheduling uses live node labels and the current unschedulable flag.
 	ctx, cancel := context.WithTimeout(rc.Ctx, schedulingTimeout)
 	defer cancel()
 
 	nodes := &corev1.NodeList{}
 	if err := rc.ctrClient.List(ctx, nodes); err != nil {
-		return utilerrors.NewAggregate([]error{resourceErr, errors.Wrap(err, "list nodes for scheduling")})
+		return errors.Wrap(err, "list nodes for scheduling")
 	}
 
-	// Node and device policies are independent. Always merge their confirmed results.
+	devices, deviceErr := c.deviceManager.Sync(rc, nodes.Items, current.NodeResources)
+	if devices == nil {
+		return deviceErr
+	}
+
+	// Keep scheduling writes independent after collection succeeds.
 	unschedulable, nodeErr := c.nodeManager.Sync(rc, nodes.Items)
-	devices, deviceErr := c.deviceManager.Sync(rc, nodes.Items, inventory)
+	for name, node := range current.NodeResources {
+		if disabled, ok := unschedulable[name]; ok {
+			node.Unschedulable = ptr.To(disabled)
+		}
 
-	if current != nil && len(inventory) != len(nodes.Items) {
-		resourceErr = errors.New("node list changed during resource collection")
+		if disabled := devices[name]; disabled != nil {
+			for _, device := range node.Devices {
+				device.Usable = ptr.To(!disabled.Has(device.UUID))
+			}
+		}
 	}
 
-	rc.Cluster.Status.ResourceInfo = mergeNodeResources(current, rc.Cluster.Status.ResourceInfo, unschedulable, devices)
+	rc.Cluster.Status.ResourceInfo = current
 
-	return utilerrors.NewAggregate([]error{resourceErr, nodeErr, deviceErr})
+	return utilerrors.NewAggregate([]error{nodeErr, deviceErr})
 }
 
 // calculateResources calculates the allocatable and available resources of the cluster.
@@ -569,80 +563,4 @@ func (c *NativeKubernetesClusterReconciler) calculateResources(
 	resourceBuilder := resourceview.NewResourceViewBuilder(resourceClient)
 
 	return resourceBuilder.BuildClusterResources(reconcileCtx.Ctx, reconcileCtx.Cluster)
-}
-
-func mergeNodeResources(
-	current, previous *v1.ClusterResources, nodes map[string]bool, devices map[string]deviceStatus,
-) *v1.ClusterResources {
-	// Capacity and allocations must come from the same collection as the cluster totals.
-	complete := current != nil && len(current.NodeResources) == len(nodes)
-
-	for _, status := range devices {
-		if status.inventoryUnavailable {
-			complete = false
-			break
-		}
-	}
-
-	if !complete && previous != nil {
-		current = previous
-	}
-
-	if current == nil {
-		current = &v1.ClusterResources{}
-	}
-
-	if current.NodeResources == nil {
-		current.NodeResources = make(map[string]*v1.NodeResourceStatus)
-	}
-
-	// Scheduling flags are independent of resource totals and may advance during a collection failure.
-	for name, disabled := range nodes {
-		node := current.NodeResources[name]
-		if node == nil {
-			node = &v1.NodeResourceStatus{}
-			current.NodeResources[name] = node
-		}
-
-		node.Unschedulable = ptr.To(disabled)
-
-		var old *v1.NodeResourceStatus
-		if previous != nil {
-			old = previous.NodeResources[name]
-		}
-
-		mergeDeviceScheduling(node.Devices, old, devices[name])
-	}
-
-	return current
-}
-
-func mergeDeviceScheduling(current []*v1.DeviceResource, previous *v1.NodeResourceStatus, status deviceStatus) {
-	// A failed read may retain usability only for the same device on the same node.
-	var usable map[string]*bool
-	if status.present == nil && previous != nil {
-		usable = make(map[string]*bool, len(previous.Devices))
-
-		for _, device := range previous.Devices {
-			if device != nil {
-				usable[device.UUID] = device.Usable
-			}
-		}
-	}
-
-	for _, device := range current {
-		if device == nil {
-			continue
-		}
-
-		switch {
-		case status.present == nil:
-			device.Usable = usable[device.UUID]
-		case !status.present.Has(device.UUID) || status.disabled == nil:
-			// Retained capacity is not evidence of a current device cordon.
-			device.Usable = nil
-		default:
-			device.Usable = ptr.To(!status.disabled.Has(device.UUID))
-		}
-	}
 }

@@ -256,8 +256,8 @@ func TestAcceleratorCompatibility(t *testing.T) {
 		cluster := &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.4.0", Type: test.kind,
 			AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: test.enabled}},
 			Status: &v1.ClusterStatus{Version: test.version}}
-		assert.Equal(t, test.supported, manager.SupportsFeature("nvidia_gpu", publicaccelerator.FeatureDeviceCordon, cluster), test)
-		assert.False(t, manager.SupportsFeature("custom_gpu", publicaccelerator.FeatureDeviceCordon, cluster))
+		assert.Equal(t, test.supported, capabilities["nvidia_gpu"][publicaccelerator.FeatureDeviceCordon].Supports(cluster), test)
+		assert.False(t, capabilities["custom_gpu"][publicaccelerator.FeatureDeviceCordon].Supports(cluster))
 	}
 }
 

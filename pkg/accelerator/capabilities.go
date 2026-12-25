@@ -43,8 +43,7 @@ func (rule FeatureCompatibility) SupportsVersion(clusterVersion string) bool {
 }
 
 func (rule FeatureCompatibility) Supports(cluster *v1.Cluster) bool {
-	if cluster == nil || cluster.Spec == nil || cluster.Status == nil ||
-		!slices.Contains(rule.ClusterTypes, cluster.Spec.Type) ||
+	if cluster.Status == nil || !slices.Contains(rule.ClusterTypes, cluster.Spec.Type) ||
 		(rule.RequiresVirtualization && !cluster.Spec.AcceleratorVirtualizationEnabled()) {
 		return false
 	}

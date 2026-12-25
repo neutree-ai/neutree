@@ -50,8 +50,8 @@ var hamiImageProfiles = map[string]HAMiImageProfile{
 
 func HAMiImageProfileForVersion(hamiVersion, clusterVersion string) HAMiImageProfile {
 	if profile, ok := hamiImageProfiles[hamiVersion]; ok {
-		older, err := semver.LessThan(strings.TrimSpace(clusterVersion), accelerator.MinDeviceCordonClusterVersion)
-		if hamiVersion == component.V130HAMI && err == nil && !older {
+		cordon := accelerator.FeatureCompatibility{MinClusterVersion: accelerator.MinDeviceCordonClusterVersion}
+		if hamiVersion == component.V130HAMI && cordon.SupportsVersion(clusterVersion) {
 			profile.ExtenderTag = HAMiP2ImageTag
 		}
 

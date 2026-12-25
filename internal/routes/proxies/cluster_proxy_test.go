@@ -21,6 +21,7 @@ import (
 	"k8s.io/utils/pointer"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/pkg/callerlookup"
 	"github.com/neutree-ai/neutree/pkg/clustercache"
@@ -1909,7 +1910,7 @@ func TestValidateClusterAcceleratorVirtualizationTransitionDispatch(t *testing.T
 				}).Return(tt.endpoints, nil).Once()
 			}
 
-			validationErr := validateClusterAcceleratorVirtualizationInput(mockStorage, tt.input, nil)
+			validationErr := validateClusterAcceleratorVirtualizationInput(mockStorage, tt.input, accelerator.NewManager())
 
 			switch {
 			case tt.wantNoGuard:
