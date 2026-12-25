@@ -43,8 +43,9 @@ BEGIN
                    WHEN x.payload IS NULL OR jsonb_typeof(x.payload) = 'null' THEN NULL
                    ELSE x.payload
                END AS payload
-        FROM jsonb_to_recordset(p_deltas) WITH ORDINALITY AS x(resource TEXT, key TEXT, op TEXT, payload JSONB, item_order BIGINT)
-        ORDER BY x.item_order
+        FROM jsonb_array_elements(p_deltas) WITH ORDINALITY AS y(item, item_order)
+        CROSS JOIN LATERAL jsonb_to_record(y.item) AS x(resource TEXT, key TEXT, op TEXT, payload JSONB)
+        ORDER BY y.item_order
     LOOP
         v_inserted := NULL;
 
