@@ -379,8 +379,19 @@ func TestUpdateStatusOnDeltaPersistErrorPreservesRunningState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &storagemocks.MockStorage{}
 			obj := &v1.Endpoint{ID: 1, Metadata: &v1.Metadata{Name: "endpoint", Workspace: "default"}, Status: &v1.EndpointStatus{Phase: tc.phase}}
+			if tc.phase == v1.EndpointPhaseRUNNING {
+				obj.Status.Resources = &v1.EndpointResourceStatus{ReadyReplicas: 2, Summary: &v1.EndpointResourceSummary{}}
+				obj.Status.KVCache = &v1.EndpointKVCacheStatus{Provider: "test"}
+			}
+
 			store.On("UpdateEndpoint", "1", mock.MatchedBy(func(ep *v1.Endpoint) bool {
-				return ep.Status != nil && ep.Status.Phase == tc.want && ep.Status.ErrorMessage != ""
+				s := ep.Status
+				if s == nil || s.Phase != tc.want || s.ErrorMessage == "" {
+					return false
+				}
+
+				return tc.phase != v1.EndpointPhaseRUNNING ||
+					(s.Resources != nil && s.Resources.ReadyReplicas == 2 && s.KVCache != nil && s.KVCache.Provider == "test")
 			})).Return(nil)
 			(&EndpointController{storage: store}).updateStatusOnError(obj, gateway.ErrDeltaPersist)
 			store.AssertExpectations(t)
