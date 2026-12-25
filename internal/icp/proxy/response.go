@@ -50,6 +50,7 @@ func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode p
 
 	var r protocol.Response
 	var upErr *protocol.UpstreamError
+
 	if decode != nil {
 		r, err = decode.DecodeResponse(raw)
 		if err != nil {

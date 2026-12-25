@@ -586,6 +586,7 @@ func (k *Kong) SyncEndpoint(ep *v1.Endpoint) error {
 	if err != nil {
 		return err
 	}
+
 	if err := k.appendDeltas(events); err != nil {
 		return err
 	}
@@ -655,6 +656,7 @@ func (k *Kong) DeleteEndpoint(ep *v1.Endpoint) error {
 				return errors.Wrapf(err, "failed to delete endpoint route %s and persist tombstone: %v", ep.Metadata.Name, deltaErr)
 			}
 		}
+
 		return errors.Wrapf(err, "failed to delete endpoint route %s", ep.Metadata.Name)
 	}
 
@@ -665,6 +667,7 @@ func (k *Kong) DeleteEndpoint(ep *v1.Endpoint) error {
 				return errors.Wrapf(err, "failed to delete endpoint service %s and persist tombstone: %v", ep.Metadata.Name, deltaErr)
 			}
 		}
+
 		return errors.Wrapf(err, "failed to delete endpoint service %s", ep.Metadata.Name)
 	}
 
@@ -1110,6 +1113,7 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 	if err != nil {
 		return statuses, err
 	}
+
 	if err := k.appendDeltas(events); err != nil {
 		return statuses, err
 	}
@@ -1183,6 +1187,7 @@ func (k *Kong) DeleteExternalEndpoint(ee *v1.ExternalEndpoint) error {
 				return errors.Wrapf(err, "failed to delete external endpoint route %s and persist tombstone: %v", ee.Metadata.Name, deltaErr)
 			}
 		}
+
 		return errors.Wrapf(err, "failed to delete external endpoint route %s", ee.Metadata.Name)
 	}
 
@@ -1193,6 +1198,7 @@ func (k *Kong) DeleteExternalEndpoint(ee *v1.ExternalEndpoint) error {
 				return errors.Wrapf(err, "failed to delete external endpoint service %s and persist tombstone: %v", ee.Metadata.Name, deltaErr)
 			}
 		}
+
 		return errors.Wrapf(err, "failed to delete external endpoint service %s", ee.Metadata.Name)
 	}
 
