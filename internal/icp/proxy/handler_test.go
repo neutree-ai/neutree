@@ -564,6 +564,7 @@ func TestClientCancelStatus(t *testing.T) {
 		{"total timeout", 504},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
 			kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if tc.name == "upstream close" {
 					hj, ok := w.(http.Hijacker)
@@ -576,9 +577,13 @@ func TestClientCancelStatus(t *testing.T) {
 					}
 					return
 				}
-				<-r.Context().Done()
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
 			}))
 			defer kong.Close()
+			defer close(release)
 
 			s := appFor(t, kong.URL)
 			if tc.name == "total timeout" {
