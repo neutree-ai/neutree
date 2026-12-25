@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"strconv"
+	"time"
 
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
@@ -93,6 +94,10 @@ func (c *WorkspaceController) sync(obj *v1.Workspace) error {
 		deleteErr := c.DeleteWorkspaceEngine(obj)
 		if deleteErr == nil {
 			deleteErr = c.DeleteWorkspaceModelRegistry(obj)
+		}
+
+		if deleteErr == nil {
+			deleteErr = c.softDeleteFinishedJobs(obj)
 		}
 
 		// For non-force delete, return error immediately without updating status
@@ -266,6 +271,42 @@ func (c *WorkspaceController) DeleteWorkspaceEngine(workspace *v1.Workspace) err
 		if err = c.storage.DeleteEngine(strconv.Itoa(engine.ID)); err != nil {
 			return errors.Wrapf(err, "failed to delete engine %s/%s",
 				workspace.Metadata.Name, engine.Metadata.Name)
+		}
+	}
+
+	return nil
+}
+
+// softDeleteFinishedJobs hands the workspace's finished jobs to the job
+// controller for cleanup. Unfinished jobs are left alone: the API already
+// refuses to delete a workspace that has them.
+func (c *WorkspaceController) softDeleteFinishedJobs(workspace *v1.Workspace) error {
+	jobs, err := c.storage.ListJob(storage.ListOption{
+		Filters: []storage.Filter{
+			{
+				Column:   "metadata->workspace",
+				Operator: "eq",
+				Value:    strconv.Quote(workspace.Metadata.Name),
+			},
+		},
+	})
+	if err != nil {
+		return errors.Wrapf(err, "failed to list jobs for workspace %s", workspace.Metadata.Name)
+	}
+
+	for i := range jobs {
+		job := &jobs[i]
+		if job.Metadata == nil || job.Metadata.DeletionTimestamp != "" ||
+			job.Status == nil || !job.Status.Phase.IsTerminal() {
+			continue
+		}
+
+		// metadata is a composite column, so the whole of it is sent.
+		metadata := *job.Metadata
+		metadata.DeletionTimestamp = time.Now().UTC().Format(time.RFC3339)
+
+		if err := c.storage.UpdateJob(strconv.Itoa(job.ID), &v1.Job{Metadata: &metadata}); err != nil {
+			return errors.Wrapf(err, "failed to soft delete job %s/%s", workspace.Metadata.Name, job.Metadata.Name)
 		}
 	}
 

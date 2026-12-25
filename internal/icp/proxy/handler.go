@@ -94,6 +94,11 @@ func (x *exchange) fail(w http.ResponseWriter, err error) {
 		return
 	}
 
+	if !errors.As(err, &typed) && errors.Is(x.downstream.Err(), context.Canceled) {
+		x.Status = 499
+		return
+	}
+
 	f := &HTTPError{Status: 502, Code: "upstream_error", Message: "upstream request failed"}
 
 	switch {
@@ -180,7 +185,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if out.Method == http.MethodPost && key != "" {
 		// Multipart and native media endpoints expose usage without a conversational codec.
 		nativeMedia := strings.HasPrefix(suffix, "/v1/images/") || strings.HasPrefix(suffix, "/v1/audio/")
-		x.managed = x.Wire != "" || media == "multipart/form-data" || media == jsonMediaType && nativeMedia
+		x.managed = x.Wire != "" || (media == "multipart/form-data" || media == jsonMediaType) && nativeMedia
 	}
 
 	defer x.complete(s.Sink)
@@ -375,7 +380,7 @@ func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, 
 		return nil
 	}
 
-	if media == "multipart/form-data" && x.managed {
+	if media == "multipart/form-data" && x.Wire == "" && x.managed {
 		return s.prepareMultipart(w, x, out, boundary)
 	}
 

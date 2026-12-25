@@ -93,6 +93,7 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 				// Teardown also removes the model registries the control plane
 				// provisioned into this workspace.
 				s.On("ListModelRegistry", mock.Anything).Return(nil, nil)
+				s.On("ListJob", mock.Anything).Return(nil, nil)
 				s.On("UpdateWorkspace", workspaceIDStr, mock.MatchedBy(func(r *v1.Workspace) bool {
 					return r.Status != nil && r.Status.Phase == v1.WorkspacePhaseDELETED && r.Status.ErrorMessage == ""
 				})).Return(nil).Once()
@@ -107,6 +108,7 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 				// Teardown also removes the model registries the control plane
 				// provisioned into this workspace.
 				s.On("ListModelRegistry", mock.Anything).Return(nil, nil)
+				s.On("ListJob", mock.Anything).Return(nil, nil)
 				s.On("UpdateWorkspace", workspaceIDStr, mock.MatchedBy(func(r *v1.Workspace) bool {
 					return r.Status != nil && r.Status.Phase == v1.WorkspacePhaseDELETED
 				})).Return(assert.AnError).Once()
@@ -121,6 +123,7 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 				// Teardown also removes the model registries the control plane
 				// provisioned into this workspace.
 				s.On("ListModelRegistry", mock.Anything).Return(nil, nil)
+				s.On("ListJob", mock.Anything).Return(nil, nil)
 				s.On("UpdateWorkspace", workspaceIDStr, mock.MatchedBy(func(r *v1.Workspace) bool {
 					return r.Status != nil && r.Status.Phase == v1.WorkspacePhaseDELETED && r.Status.ErrorMessage == ""
 				})).Return(nil).Once()

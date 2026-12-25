@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -185,7 +186,7 @@ func resolveModelsURL(deps *Dependencies, req *testConnectivityRequest) (string,
 			return "", fmt.Errorf("invalid upstream URL")
 		}
 
-		if base.Path == "" || base.Path == "/" {
+		if strings.TrimRight(base.Path, "/") == "" {
 			return base.JoinPath("v1", "models").String(), nil
 		}
 
@@ -292,14 +293,23 @@ func backfillAuthCredential(c *gin.Context, deps *Dependencies, req *testConnect
 		matchURL = req.Upstream.URL
 	}
 
+	// An exact match wins, since stored entries may differ only by a trailing slash.
+	fallback := ""
+
 	for _, entry := range ee.Spec.Upstreams {
-		if entry.Auth == nil || entry.Auth.Credential == "" {
+		if entry.Upstream == nil || entry.Auth == nil || entry.Auth.Credential == "" {
 			continue
 		}
 
-		if entry.Upstream != nil && matchURL == entry.Upstream.URL {
+		if matchURL == entry.Upstream.URL {
 			req.Auth.Credential = entry.Auth.Credential
 			return
 		}
+
+		if fallback == "" && strings.TrimRight(matchURL, "/") == strings.TrimRight(entry.Upstream.URL, "/") {
+			fallback = entry.Auth.Credential
+		}
 	}
+
+	req.Auth.Credential = fallback
 }

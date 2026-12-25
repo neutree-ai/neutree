@@ -488,3 +488,51 @@ func TestProtocolFailover(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeResponsesFailed(t *testing.T) {
+	const prefix = "/workspace/ws/endpoint/ep"
+
+	t.Run("native responses failed preserves body and usage", func(t *testing.T) {
+		const failedBody = `{"id":"r1","status":"failed","error":{"code":"server_error","message":"model crashed"},"output":[],"usage":{"input_tokens":5,"output_tokens":2}}`
+		kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set(internal+"Consumer-Id", "key")
+			io.WriteString(w, failedBody)
+		}))
+		defer kong.Close()
+
+		s := appFor(t, kong.URL)
+		require.NoError(t, s.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{"openai.responses"}})))
+		logs := make(recordSink, 1)
+		s.Sink = logs
+
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, post(prefix+"/v1/responses", `{"model":"m","input":"hi"}`))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, failedBody, rec.Body.String())
+
+		record := <-logs
+		u := record["ai"].(Record)["statistics"].(Record)["usage"].(*protocol.Usage)
+		require.NotNil(t, u.Prompt)
+		require.NotNil(t, u.Completion)
+		require.Equal(t, int64(5), *u.Prompt)
+		require.Equal(t, int64(2), *u.Completion)
+		require.Equal(t, int64(7), u.Total)
+	})
+
+	t.Run("conversion path surfaces upstream error message", func(t *testing.T) {
+		kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"error":{"message":"model crashed"}}`)
+		}))
+		defer kong.Close()
+
+		s := appFor(t, kong.URL)
+		require.NoError(t, s.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{"openai.chat"}})))
+
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, post(prefix+"/v1/responses", `{"model":"m","input":"hi"}`))
+		require.Equal(t, http.StatusBadGateway, rec.Code)
+		require.Contains(t, rec.Body.String(), "model crashed")
+	})
+}

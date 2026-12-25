@@ -137,8 +137,12 @@ func setUserContext(userID string) SetContextFunc {
 const testJwtSecret = "test"
 
 func setJwtSecretContext() SetContextFunc {
+	return setJwtSecretContextTo(testJwtSecret)
+}
+
+func setJwtSecretContextTo(secret string) SetContextFunc {
 	return func(tx *sql.Tx) error {
-		_, err := tx.Exec(fmt.Sprintf("SET LOCAL app.settings.jwt_secret = '%s'", testJwtSecret))
+		_, err := tx.Exec(fmt.Sprintf("SET LOCAL app.settings.jwt_secret = '%s'", secret))
 		return errors.Wrap(err, "failed to set jwt secret context")
 	}
 }

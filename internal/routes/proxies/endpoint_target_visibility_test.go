@@ -219,6 +219,15 @@ func (f *fakeTargetPostgrest) send(
 ) endpointRequestResult {
 	t.Helper()
 
+	return f.sendTo(t, RegisterEndpointRoutes, middlewares, authorization, method, path, body)
+}
+
+func (f *fakeTargetPostgrest) sendTo(
+	t *testing.T, register func(*gin.RouterGroup, []gin.HandlerFunc, *Dependencies),
+	middlewares []gin.HandlerFunc, authorization, method, path, body string,
+) endpointRequestResult {
+	t.Helper()
+
 	upstream := f.serve()
 	deps := &Dependencies{
 		StorageAccessURL: upstream.URL,
@@ -226,7 +235,7 @@ func (f *fakeTargetPostgrest) send(
 	}
 
 	router := gin.New()
-	RegisterEndpointRoutes(router.Group("/api/v1"), middlewares, deps)
+	register(router.Group("/api/v1"), middlewares, deps)
 
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

@@ -134,6 +134,7 @@ func TestNvidiaOperatorStatusReportsDriverPodByNode(t *testing.T) {
 		name                                  string
 		phase                                 corev1.PodPhase
 		ready, missing, unmanaged, secondNode bool
+		withoutComponentLabel                 bool
 		wantDetail                            string
 	}{
 		{name: "pending driver", phase: corev1.PodPending, wantDetail: "Init:CrashLoopBackOff"},
@@ -142,6 +143,7 @@ func TestNvidiaOperatorStatusReportsDriverPodByNode(t *testing.T) {
 		{name: "driver status not yet reported", wantDetail: "Unknown"},
 		{name: "Running but not Ready", phase: corev1.PodRunning, wantDetail: "Pod is not Ready"},
 		{name: "ready driver", phase: corev1.PodRunning, ready: true},
+		{name: "ready driver without component label", phase: corev1.PodRunning, ready: true, withoutComponentLabel: true},
 		{name: "OS driver", unmanaged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,6 +158,9 @@ func TestNvidiaOperatorStatusReportsDriverPodByNode(t *testing.T) {
 			}
 			if !tc.missing {
 				pod := driverTestPod(tc.phase)
+				if tc.withoutComponentLabel {
+					delete(pod.Labels, accelerator.NvidiaDriverComponentLabel)
+				}
 				if tc.phase == corev1.PodPending {
 					pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: "driver-manager", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}}}
 				}

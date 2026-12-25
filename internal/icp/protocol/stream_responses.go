@@ -81,7 +81,7 @@ func (e *streamEncoder) coords(b *streamBlock) wireObject {
 }
 
 func (w *frameWriter) responseOpen(b *streamBlock) {
-	w.send("response.output_item.added", wireObject{"output_index": b.position, "item": w.responseItem(b, false)})
+	w.send(responseItemAdded, wireObject{"output_index": b.position, "item": w.responseItem(b, false)})
 
 	if b.kind == blockCall {
 		return
@@ -142,5 +142,5 @@ func (w *frameWriter) responseClose(b *streamBlock) {
 		}
 	}
 
-	w.send("response.output_item.done", wireObject{"output_index": b.position, "item": w.responseItem(b, true)})
+	w.send(responseItemDone, wireObject{"output_index": b.position, "item": w.responseItem(b, true)})
 }

@@ -69,7 +69,7 @@ func TestKongPublishesRouteDeltas(t *testing.T) {
 			Model:   &v1.ModelSpec{Task: v1.TextGenerationModelTask},
 		},
 	}
-	epKey := getEndpointRoutePath(ep)
+	epKey := EndpointRoutePath(ep)
 	require.NoError(t, k.SyncEndpoint(ep))
 	require.Equal(t, state.RouteUpsertEvent(epKey, state.Route{
 		SupportedProtocols: []string{v1.ProtocolOpenAIChat},

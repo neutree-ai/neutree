@@ -239,8 +239,10 @@ function AIStatisticsPluginHandler:header_filter(conf)
     handle_json_response()
 end
 
+-- neutree-ai-gateway (higher priority, so its log runs first) flags the
+-- requests of unmetered consumers such as the alert probe.
 function AIStatisticsPluginHandler:log(conf)
-    if kong.ctx.plugin.skip then
+    if kong.ctx.plugin.skip or kong.ctx.shared.neutree_unmetered then
         return
     end
 

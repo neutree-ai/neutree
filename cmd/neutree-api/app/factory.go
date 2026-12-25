@@ -18,6 +18,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/routes/gatewaypolicies"
 	"github.com/neutree-ai/neutree/internal/routes/grafana"
 	"github.com/neutree-ai/neutree/internal/routes/images"
+	"github.com/neutree-ai/neutree/internal/routes/jobs"
 	"github.com/neutree-ai/neutree/internal/routes/logs"
 	"github.com/neutree-ai/neutree/internal/routes/models"
 	"github.com/neutree-ai/neutree/internal/routes/proxies"
@@ -201,6 +202,19 @@ func BillingRouteFactory(register BillingRegisterFunc) RouteFactory {
 		register(deps.Group, deps.Middlewares, &billing.Dependencies{
 			Storage:          deps.Config.Storage,
 			StorageAccessURL: deps.Config.StorageAccessURL,
+		})
+
+		return nil
+	}
+}
+
+type JobsRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *jobs.Dependencies)
+
+func JobsRouteFactory(register JobsRegisterFunc) RouteFactory {
+	return func(deps *RouteOptions) error {
+		register(deps.Group, deps.Middlewares, &jobs.Dependencies{
+			Storage:   deps.Config.Storage,
+			JwtSecret: deps.Config.AuthConfig.JwtSecret,
 		})
 
 		return nil
