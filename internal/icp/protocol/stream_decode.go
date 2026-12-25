@@ -11,12 +11,15 @@ import (
 )
 
 const (
-	evMeta     = "meta"
-	evBlock    = "block"
-	evBlockEnd = "block_end"
-	evEnd      = "end"
-	evError    = "error"
-	chatDone   = "[DONE]"
+	evMeta             = "meta"
+	evBlock            = "block"
+	evBlockEnd         = "block_end"
+	evEnd              = "end"
+	evError            = "error"
+	chatDone           = "[DONE]"
+	responseIncomplete = "response.incomplete"
+	responseItemAdded  = "response.output_item.added"
+	responseItemDone   = "response.output_item.done"
 )
 
 type streamDecoder struct {
@@ -392,7 +395,7 @@ func (d *streamDecoder) responses(f Frame) ([]Event, error) {
 		r.Type = f.Name
 	}
 
-	if r.Type == "response.output_item.added" || (r.Type == "response.output_item.done" && r.Item.Type != "") {
+	if r.Type == responseItemAdded || (r.Type == responseItemDone && r.Item.Type != "") {
 		switch r.Item.Type {
 		case itemMessage, itemReason, itemCall:
 		default:
@@ -404,14 +407,14 @@ func (d *streamDecoder) responses(f Frame) ([]Event, error) {
 	case "response.created":
 		m, err := d.metadata(r.Response.ID, r.Response.Model, r.Response.Usage, false)
 		return []Event{m}, err
-	case "response.completed", "response.incomplete":
+	case "response.completed", responseIncomplete:
 		_, err := d.metadata(r.Response.ID, r.Response.Model, r.Response.Usage, true)
 
 		if err != nil {
 			return nil, err
 		}
 
-		if r.Type == "response.incomplete" {
+		if r.Type == responseIncomplete {
 			reason := r.Response.IncompleteDetails.Reason
 			if reason == "" {
 				reason = statusIncomplete
@@ -444,7 +447,7 @@ func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 	part := r.Part
 
 	switch r.Type {
-	case "response.output_item.added":
+	case responseItemAdded:
 		if r.Item.Type != itemCall {
 			return nil
 		}
@@ -461,7 +464,7 @@ func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 		}
 
 		b = Delta{Kind: blockCall, Arguments: r.Arguments}
-	case "response.output_item.done":
+	case responseItemDone:
 		var events []Event
 
 		if r.Item.Type == itemReason && r.Item.Encrypted != "" {

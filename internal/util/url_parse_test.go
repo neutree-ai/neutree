@@ -39,6 +39,26 @@ func TestParseURLComponents(t *testing.T) {
 			want:   &URLComponents{Scheme: "https", Host: "api.example.com", Port: 443, Path: "/"},
 		},
 		{
+			name:   "trailing slash is dropped",
+			rawURL: "https://api.example.com/v1/",
+			want:   &URLComponents{Scheme: "https", Host: "api.example.com", Port: 443, Path: "/v1"},
+		},
+		{
+			name:   "repeated trailing slashes are dropped",
+			rawURL: "https://api.example.com/v1//",
+			want:   &URLComponents{Scheme: "https", Host: "api.example.com", Port: 443, Path: "/v1"},
+		},
+		{
+			name:   "root path is kept",
+			rawURL: "https://api.example.com/",
+			want:   &URLComponents{Scheme: "https", Host: "api.example.com", Port: 443, Path: "/"},
+		},
+		{
+			name:   "repeated root slashes collapse to /",
+			rawURL: "https://api.example.com//",
+			want:   &URLComponents{Scheme: "https", Host: "api.example.com", Port: 443, Path: "/"},
+		},
+		{
 			name:   "max port",
 			rawURL: "https://example.com:65535",
 			want:   &URLComponents{Scheme: "https", Host: "example.com", Port: 65535, Path: "/"},

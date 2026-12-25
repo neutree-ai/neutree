@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"io"
 )
@@ -160,7 +161,7 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 		for _, c := range chunk.Choices {
 			finished = finished || c.Finish != ""
 
-			ev.GeneratedBytes += len(c.Text) + len(c.Delta.Content) + len(c.Delta.Refusal) + len(c.Delta.ReasoningContent) + len(c.Delta.Reasoning)
+			ev.GeneratedBytes += len(c.Text) + len(c.Delta.Content) + len(c.Delta.Refusal) + len(cmp.Or(c.Delta.ReasoningContent, c.Delta.Reasoning))
 			for _, call := range c.Delta.ToolCalls {
 				ev.GeneratedBytes += len(call.Function.Arguments)
 			}
@@ -175,7 +176,7 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 		hide = s.hideUsage && chunk.Choices != nil && len(chunk.Choices) == 0 && ev.Usage != nil && ev.Kind == "chunk"
 	}
 
-	s.ended = ev.Kind == streamError || ev.Kind == "end"
+	s.ended = s.ended || ev.Kind == streamError || ev.Kind == "end"
 
 	return !hide, emit(ev)
 }

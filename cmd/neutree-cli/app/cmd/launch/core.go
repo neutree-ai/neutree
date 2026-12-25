@@ -30,6 +30,7 @@ type neutreeCoreInstallOptions struct {
 	metricsQueryURL       string
 	grafanaURL            string
 	gatewayExternalURL    string
+	apiExternalURL        string
 	version               string
 	adminPassword         string
 
@@ -42,6 +43,10 @@ type neutreeCoreInstallOptions struct {
 	enablePublicModelRegistries bool
 	huggingFaceEndpoint         string
 	modelScopeEndpoint          string
+
+	consoleExternalURL     string
+	alertWebhookDenyCIDRs  []string
+	alertWebhookAllowCIDRs []string
 }
 
 const (
@@ -82,6 +87,7 @@ Configuration Options:
   --metrics-remote-write-url Remote metrics storage URL
   --grafana-url            Grafana base URL reachable from the API server, excluding /api/v1/grafana
   --gateway-external-url   URL users call the inference gateway at (default: http://<node-ip>:80)
+  --api-external-url       URL jobs on clusters reach neutree-api at to upload artifacts (default: http://<node-ip>:3000)
   --kong-worker-processes  Kong Nginx workers: positive integer or auto; auto follows host CPU and can increase PostgreSQL connection pressure
   --version                Component version (default: CLI release version, or v0.0.1 for non-release/local builds)
   --victorialogs-retention-period VictoriaLogs log retention period (default: 30d; e.g. 30d, 90d, 1y)
@@ -114,6 +120,10 @@ Examples:
 				return err
 			}
 
+			if _, err := resolveAPIExternalURL(options.apiExternalURL, ""); err != nil {
+				return err
+			}
+
 			err := resolveNodeIP(cmd.OutOrStdout(), options.commonOptions, util.GetHostIP)
 			if err != nil {
 				return err
@@ -131,6 +141,8 @@ Examples:
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.grafanaURL, "grafana-url", "", "Grafana base URL reachable from the API server, excluding /api/v1/grafana")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.gatewayExternalURL, "gateway-external-url", "",
 		"URL users call the inference gateway at, shown as the endpoint service URL (default: http://<node-ip>:80)")
+	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.apiExternalURL, "api-external-url", "",
+		"URL jobs on clusters reach neutree-api at to upload artifacts (default: http://<node-ip>:3000)")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.kongWorkerProcesses, "kong-worker-processes", defaultKongWorkerProcesses,
 		`Kong Nginx worker processes ("auto" or a positive integer; "auto" follows host CPU and can increase PostgreSQL connection pressure)`)
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.version, "version", defaultNeutreeCoreVersion(), "neutree core version")
@@ -144,6 +156,12 @@ Examples:
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.modelScopeEndpoint, "model-scope-endpoint",
 		model_registry.DefaultModelScopeEndpoint,
 		"address the built-in ModelScope registry points at, e.g. an in-network mirror")
+	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.consoleExternalURL, "console-external-url", "",
+		"URL users open the console at; alert webhook messages link to it")
+	neutreeCoreInstallCmd.PersistentFlags().StringSliceVar(&options.alertWebhookDenyCIDRs, "alert-webhook-deny-cidrs", nil,
+		"CIDRs alert webhooks may not connect to, in addition to loopback, link-local, unspecified and multicast addresses")
+	neutreeCoreInstallCmd.PersistentFlags().StringSliceVar(&options.alertWebhookAllowCIDRs, "alert-webhook-allow-cidrs", nil,
+		"CIDRs alert webhooks may connect to although denied by default, e.g. 127.0.0.0/8 for a local test receiver")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.adminPassword, "admin-password", "", "the password for the neutree admin user."+
 		"it is valid when starting neutree core for the first time. "+
 		"It is recommended to change it quickly after installation.")
@@ -237,6 +255,11 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 		return err
 	}
 
+	apiExternalURL, err := resolveAPIExternalURL(options.apiExternalURL, options.nodeIP)
+	if err != nil {
+		return err
+	}
+
 	renderedCoreWorkDir := filepath.Join(outputWorkDir, "neutree-core")
 
 	// extract neutree core deploy manifests
@@ -314,6 +337,7 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 		"MetricsQueryURL":              metricsQueryURL,
 		"GrafanaURL":                   options.grafanaURL,
 		"GatewayExternalURL":           gatewayExternalURL,
+		"APIExternalURL":               apiExternalURL,
 		"VictoriaMetricsVersion":       component.VictoriaMetrics,
 		"VictoriaLogsRetentionPeriod":  options.victorialogsRetentionPeriod,
 		"NeutreeVersion":               options.version,
@@ -332,6 +356,9 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 		"BuiltinPublicModelRegistries": builtinPublicModelRegistries,
 		"HuggingFaceEndpoint":          huggingFaceEndpoint,
 		"ModelScopeEndpoint":           modelScopeEndpoint,
+		"ConsoleExternalURL":           options.consoleExternalURL,
+		"AlertWebhookDenyCIDRs":        strings.Join(options.alertWebhookDenyCIDRs, ","),
+		"AlertWebhookAllowCIDRs":       strings.Join(options.alertWebhookAllowCIDRs, ","),
 	}
 
 	err = util.BatchParseTemplateFiles(tempplateFiles, templateParams)
@@ -357,10 +384,24 @@ func resolveGatewayExternalURL(value, nodeIP string) (string, error) {
 		return fmt.Sprintf("http://%s:80", nodeIP), nil
 	}
 
+	return normalizeExternalURL("--gateway-external-url", value)
+}
+
+// resolveAPIExternalURL returns the address jobs upload artifacts to. Without
+// an override it is neutree-api's host port.
+func resolveAPIExternalURL(value, nodeIP string) (string, error) {
+	if value == "" {
+		return fmt.Sprintf("http://%s:3000", nodeIP), nil
+	}
+
+	return normalizeExternalURL("--api-external-url", value)
+}
+
+func normalizeExternalURL(flag, value string) (string, error) {
 	parsed, err := url.Parse(value)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
 		parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", fmt.Errorf("invalid --gateway-external-url value %q: must be an http or https URL without query or fragment", value)
+		return "", fmt.Errorf("invalid %s value %q: must be an http or https URL without query or fragment", flag, value)
 	}
 
 	return strings.TrimSuffix(value, "/"), nil
