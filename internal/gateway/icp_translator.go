@@ -43,7 +43,7 @@ func (EndpointRouteTranslator) Translate(_ context.Context, ch ResourceChange) (
 	}
 
 	ep := input.endpoint
-	key := getEndpointRoutePath(ep)
+	key := EndpointRoutePath(ep)
 	route := state.Route{SupportedProtocols: input.protocols}
 
 	return []event.Event{state.RouteUpsertEvent(key, route)}, nil

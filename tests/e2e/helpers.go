@@ -1764,9 +1764,14 @@ func assertChatUsage(endpoint v1.Endpoint, clusterType, response string) {
 
 	usageKey := "enable_force_include_usage"
 
+	if endpoint.Spec.Engine.Engine == v1.EngineNameVLLM && !expectsVLLMUsageDefaults(endpoint.Spec.Engine.Version) {
+		By("Leaving earlier vLLM streaming defaults unchanged")
+		return
+	}
+
 	if endpoint.Spec.Engine.Engine == v1.EngineNameSGLang {
 		if endpoint.Spec.Engine.Version != maintainedSGLangVersion {
-			By("Leaving imported SGLang streaming defaults to the engine package")
+			By("Leaving other SGLang streaming defaults unchanged")
 			return
 		}
 

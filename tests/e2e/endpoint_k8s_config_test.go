@@ -533,7 +533,12 @@ var _ = Describe("K8s Endpoint Config", Ordered, Label("endpoint", "k8s", "confi
 				Expect(argsStr).To(ContainSubstring("--max_model_len"), "integer")
 				Expect(argsStr).To(ContainSubstring("--gpu_memory_utilization"), "number/float")
 				Expect(argsStr).To(ContainSubstring("--enforce_eager"), "boolean true (flag-only)")
-				Expect(allArgs).To(ContainElements("--enable_prompt_tokens_details", "--kv_cache_metrics"))
+				if expectsVLLMUsageDefaults(profileEngineVersion()) {
+					Expect(allArgs).To(ContainElements("--enable_prompt_tokens_details", "--kv_cache_metrics"))
+				} else {
+					Expect(allArgs).NotTo(ContainElement("--enable_prompt_tokens_details"))
+					Expect(allArgs).NotTo(ContainElement("--kv_cache_metrics"))
+				}
 				Expect(allArgs).NotTo(ContainElement("--enable_force_include_usage"))
 				sample := slices.Index(allArgs, "--kv_cache_metrics_sample")
 				Expect(sample).To(BeNumerically(">=", 0))
@@ -641,6 +646,10 @@ var _ = Describe("K8s Endpoint Config", Ordered, Label("endpoint", "k8s", "confi
 				Expect(argsStr).To(ContainSubstring("--disable-cuda-graph"), "boolean true (flag-only)")
 				if profileEngineVersionFor(v1.EngineNameSGLang) == maintainedSGLangVersion {
 					Expect(allArgs).To(ContainElements("--enable-metrics", "--enable-cache-report", "--stream-response-default-include-usage"))
+				} else if profileEngineVersionFor(v1.EngineNameSGLang) == "v0.5.10-p2" {
+					Expect(allArgs).To(ContainElement("--enable-metrics"))
+					Expect(allArgs).NotTo(ContainElement("--enable-cache-report"))
+					Expect(allArgs).NotTo(ContainElement("--stream-response-default-include-usage"))
 				}
 				Expect(argsStr).To(ContainSubstring("--dtype"), "string enum")
 				Expect(argsStr).To(ContainSubstring("--chunked-prefill-size"), "integer")

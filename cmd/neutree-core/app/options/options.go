@@ -10,6 +10,8 @@ import (
 	"k8s.io/klog"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-core/app/config"
+	"github.com/neutree-ai/neutree/internal/alert"
+	"github.com/neutree-ai/neutree/internal/alert/rules"
 	"github.com/neutree-ai/neutree/internal/gateway"
 	"github.com/neutree-ai/neutree/internal/lease"
 	"github.com/neutree-ai/neutree/internal/model_registry"
@@ -32,6 +34,8 @@ type NeutreeCoreOptions struct {
 	ModelRegistry *ModelRegistryOptions
 	LogSink       *LogSinkOptions
 	LeaderElect   *LeaderElectionOptions
+	Alert         *AlertOptions
+	API           *APIOptions
 }
 
 func NewOptions() *NeutreeCoreOptions {
@@ -46,6 +50,8 @@ func NewOptions() *NeutreeCoreOptions {
 		ModelRegistry: NewModelRegistryOptions(),
 		LogSink:       NewLogSinkOptions(),
 		LeaderElect:   NewLeaderElectionOptions(),
+		Alert:         NewAlertOptions(),
+		API:           NewAPIOptions(),
 	}
 }
 
@@ -60,6 +66,8 @@ func (o *NeutreeCoreOptions) AddFlags(fs *pflag.FlagSet) {
 	o.ModelRegistry.AddFlags(fs)
 	o.LogSink.AddFlags(fs)
 	o.LeaderElect.AddFlags(fs)
+	o.Alert.AddFlags(fs)
+	o.API.AddFlags(fs)
 }
 
 func (o *NeutreeCoreOptions) Validate() error {
@@ -68,6 +76,10 @@ func (o *NeutreeCoreOptions) Validate() error {
 	}
 
 	if err := o.LeaderElect.Validate(); err != nil {
+		return err
+	}
+
+	if err := o.Alert.Validate(); err != nil {
 		return err
 	}
 
@@ -91,6 +103,7 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 	// Currently, the following configurations need to be converted to external access URLs:
 	// 1. Gateway proxy URL, used for user access to inference endpoints
 	// 2. Metrics remote write URL, used for remote metric writing; the Neutree cluster may not be on the same Kubernetes cluster as the control plane.
+	// 3. API external URL, used by jobs on clusters to upload artifacts.
 	// Other URLs only require internal access.
 	o.Gateway.ProxyUrl, err = util.GetExternalAccessUrl(o.Gateway.ProxyUrl)
 	if err != nil {
@@ -105,6 +118,15 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 	}
 
 	klog.Infof("Transformed metrics remote write url: %s", o.Observability.MetricsRemoteWriteURL)
+
+	if o.API.ExternalURL != "" {
+		o.API.ExternalURL, err = util.GetExternalAccessUrl(o.API.ExternalURL)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to transform api external url")
+		}
+
+		klog.Infof("Transformed api external url: %s", o.API.ExternalURL)
+	}
 
 	s, err := storage.New(storage.Options{
 		AccessURL: o.Storage.AccessURL,
@@ -137,6 +159,32 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 		return nil, errors.Wrapf(err, "failed to create gateway service token")
 	}
 
+	policy, err := alert.ParseAddressPolicy(o.Alert.WebhookDenyCIDRs, o.Alert.WebhookAllowCIDRs)
+	if err != nil {
+		return nil, errors.Wrap(err, "invalid alert webhook CIDRs")
+	}
+
+	c.AlertOptions = alert.Options{ConsoleURL: o.Alert.ConsoleExternalURL, AddressPolicy: policy}
+
+	if alert.ProxyConfigured() {
+		klog.Warningf("Alert webhooks go through the proxy set in the environment: the webhook address check " +
+			"resolves receiver hosts here and lets a host that does not resolve here through to the proxy, so it is best effort")
+	}
+
+	// The one place that turns the endpoint probe on; an empty key means off.
+	var probeKey string
+
+	// Probes run inside this process, so they need the gateway as reachable from here.
+	probeGatewayURL := o.Gateway.InternalProxyUrl
+
+	if o.Gateway.Type == "kong" && probeGatewayURL != "" {
+		if probeKey, err = gateway.NewProbeKey(); err != nil {
+			return nil, errors.Wrap(err, "failed to create the alert probe key")
+		}
+	} else {
+		klog.Infof("Endpoint probe alert rule is off: --gateway-internal-proxy-url is not set")
+	}
+
 	gw, err := gateway.GetGateway(o.Gateway.Type, gateway.GatewayOptions{
 		PGDSN:             o.Gateway.PGDSN,
 		ProxyUrl:          o.Gateway.ProxyUrl,
@@ -147,6 +195,7 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 		// the PostgREST access URL (not the neutree-api server URL).
 		QuotaAPIURL:  o.Storage.AccessURL,
 		ServiceToken: *gwToken,
+		ProbeKey:     probeKey,
 	})
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to init gateway")
@@ -154,6 +203,17 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 
 	// gw.Init runs in App.Run once this replica is the leader.
 	c.Gateway = gw
+
+	if probeKey != "" {
+		var syncProbe func() error
+		if p, ok := gw.(gateway.ProbeConsumerSyncer); ok {
+			syncProbe = p.SyncProbeConsumer
+		}
+
+		c.NewAlertRules = func(probesReady <-chan struct{}) []alert.Rule {
+			return []alert.Rule{rules.NewEndpointUnavailable(s, probeGatewayURL, probeKey, probesReady, syncProbe)}
+		}
+	}
 
 	c.LeaderElector, err = o.LeaderElect.Elector(rest.InClusterConfig)
 	if err != nil {
@@ -196,6 +256,10 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 
 	c.ControllerConfig = &config.ControllerConfig{
 		Workers: o.Controller.Workers,
+	}
+	c.JobControllerConfig = &config.JobControllerConfig{
+		JwtSecret:      o.Storage.JwtSecret,
+		APIExternalURL: o.API.ExternalURL,
 	}
 	c.ClusterControllerConfig = &config.ClusterControllerConfig{
 		DefaultClusterVersion: o.Cluster.DefaultClusterVersion,
