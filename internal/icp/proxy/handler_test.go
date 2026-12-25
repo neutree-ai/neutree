@@ -91,7 +91,7 @@ func TestFrontOwnsMeteringAndIdentity(t *testing.T) {
 			}))
 			defer vector.Close()
 			app := appFor(t, kong.URL)
-			app.Sink = NewVectorSink(vector.URL, 2, 0, 0)
+			app.Sink = NewVectorSink(vector.URL, 2, 0, 0, 0)
 			payload := `{"model":"client-model","stream":true}`
 			if tc.clientUsage {
 				payload = `{"model":"client-model","stream":true,"stream_options":{"include_usage":true}}`
@@ -549,6 +549,87 @@ func TestJSONBodyLimits(t *testing.T) {
 			}
 			if tc.wantStatus != http.StatusOK && !strings.Contains(rec.Body.String(), "size_limit") {
 				t.Fatalf("missing size_limit error code: %s", rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestClientCancelStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		wantStatus int
+	}{
+		{"client cancel", 499},
+		{"upstream close", 502},
+		{"total timeout", 504},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.name == "upstream close" {
+					hj, ok := w.(http.Hijacker)
+					if !ok {
+						t.Fatal("ResponseWriter does not support Hijacker")
+					}
+					conn, _, err := hj.Hijack()
+					if err == nil {
+						_ = conn.Close()
+					}
+					return
+				}
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			}))
+			defer kong.Close()
+			defer close(release)
+
+			s := appFor(t, kong.URL)
+			if tc.name == "total timeout" {
+				s.Options.Total = 50 * time.Millisecond
+			}
+			logs := make(recordSink, 1)
+			s.Sink = logs
+
+			front := httptest.NewServer(s)
+			defer front.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if tc.name == "client cancel" {
+				time.AfterFunc(50*time.Millisecond, cancel)
+			}
+
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, front.URL+chatPath, strings.NewReader(`{"model":"m","messages":[]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+
+			resp, err := front.Client().Do(req)
+			if tc.name == "client cancel" {
+				if err == nil {
+					resp.Body.Close()
+					t.Fatal("expected canceled client request error")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != tc.wantStatus {
+					t.Fatalf("HTTP status=%d want=%d", resp.StatusCode, tc.wantStatus)
+				}
+			}
+
+			select {
+			case rec := <-logs:
+				if got := rec["response"].(Record)["status"]; got != tc.wantStatus {
+					t.Fatalf("recorded status=%v want=%d", got, tc.wantStatus)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("missing completion record")
 			}
 		})
 	}

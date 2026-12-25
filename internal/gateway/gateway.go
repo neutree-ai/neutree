@@ -24,6 +24,9 @@ type GatewayOptions struct {
 	// PostgREST — NOT the neutree-api (Gin) server URL.
 	QuotaAPIURL  string
 	ServiceToken string
+	// ProbeKey, when set, is the credential of the probe consumer that alert
+	// rules send inference requests with. Init installs it.
+	ProbeKey string
 }
 
 // Gateway defines the interface for API gateway operations

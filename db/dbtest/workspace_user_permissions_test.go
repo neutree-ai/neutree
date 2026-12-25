@@ -48,6 +48,10 @@ func TestWorkspaceUserPermissions_HasExpectedPermissions(t *testing.T) {
 		"endpoint:trace-read",
 		"external_endpoint:trace-read",
 		"model:invoke",
+		"job:read",
+		"job:create",
+		"job:update",
+		"job:delete",
 	}
 
 	var permissions []string

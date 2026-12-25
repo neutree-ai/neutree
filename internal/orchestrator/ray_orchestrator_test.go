@@ -2448,7 +2448,7 @@ func TestEndpointToApplication_EngineObservability(t *testing.T) {
 		{
 			name:       "sglang defaults",
 			engineName: v1.EngineNameSGLang,
-			version:    "v0.5.10-p2",
+			version:    "v0.5.10-p3",
 			expectedArgs: map[string]interface{}{
 				"enable_metrics":                        true,
 				"stream_response_default_include_usage": true,
@@ -2458,7 +2458,7 @@ func TestEndpointToApplication_EngineObservability(t *testing.T) {
 		{
 			name:       "sglang explicit flags reach ServerArgs as booleans",
 			engineName: v1.EngineNameSGLang,
-			version:    "v0.5.10-p2",
+			version:    "v0.5.10-p3",
 			args: map[string]interface{}{
 				"enable-metrics":                        false,
 				"stream-response-default-include-usage": "false",
@@ -2472,7 +2472,7 @@ func TestEndpointToApplication_EngineObservability(t *testing.T) {
 		{
 			name:       "vllm defaults without engine args",
 			engineName: v1.EngineNameVLLM,
-			version:    "v0.24.0-p2",
+			version:    "v0.24.0-p3",
 			expectedArgs: map[string]interface{}{
 				"enable_force_include_usage":   true,
 				"enable_prompt_tokens_details": true,
@@ -2483,7 +2483,7 @@ func TestEndpointToApplication_EngineObservability(t *testing.T) {
 		{
 			name:       "vllm preserves custom sampling and explicit opt-out",
 			engineName: v1.EngineNameVLLM,
-			version:    "v0.32.0",
+			version:    "v0.32.0-p1",
 			args: map[string]interface{}{
 				"enable_force_include_usage": "false",
 				"kv-cache-metrics-sample":    0.25,
@@ -2496,16 +2496,17 @@ func TestEndpointToApplication_EngineObservability(t *testing.T) {
 			},
 		},
 		{
-			name:         "legacy sglang keeps only metrics",
+			name:         "legacy sglang preserves hyphenated metrics",
 			engineName:   v1.EngineNameSGLang,
-			version:      "v0.5.10-p2",
+			version:      "v0.5.10-p3",
 			legacy:       true,
-			expectedArgs: map[string]interface{}{"enable_metrics": true},
+			args:         map[string]interface{}{"enable-metrics": false},
+			expectedArgs: map[string]interface{}{"enable-metrics": false},
 		},
 		{
 			name:       "legacy vllm keeps engine args absent",
 			engineName: v1.EngineNameVLLM,
-			version:    "v0.24.0-p2",
+			version:    "v0.24.0-p3",
 			legacy:     true,
 		},
 	}

@@ -317,6 +317,10 @@ func (x *exchange) complete(sink UsageSink) {
 			}
 
 			completion := (x.outputBytes + 3) / 4
+			if u.Completion != nil && *u.Completion > completion {
+				completion = *u.Completion
+			}
+
 			u.Completion = &completion
 			u.Total = *u.Prompt + *u.Completion
 			x.Usage = &u

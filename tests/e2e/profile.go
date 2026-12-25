@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -11,18 +12,21 @@ import (
 
 const (
 	defaultModelVersion           = "latest"
-	maintainedVLLMVersionPrevious = "v0.24.0-p2"
-	maintainedVLLMVersionCurrent  = "v0.32.0"
-	maintainedSGLangVersion       = "v0.5.10-p2"
+	maintainedVLLMVersionPrevious = "v0.24.0-p3"
+	maintainedVLLMVersionCurrent  = "v0.32.0-p1"
+	maintainedSGLangVersion       = "v0.5.10-p3"
 	// defaultEngineName is the engine looked up by helpers that don't take an
 	// explicit engine name (renderEndpoint default, profileEngineVersion, etc.).
 	// Tests that target a different engine pass it via withEngine(name, version).
 	defaultEngineName = "vllm"
 )
 
-var maintainedVLLMVersions = map[string]struct{}{
-	maintainedVLLMVersionPrevious: {},
-	maintainedVLLMVersionCurrent:  {},
+var maintainedVLLMVersions = []string{
+	"v0.24.0-p2", "v0.32.0", maintainedVLLMVersionPrevious, maintainedVLLMVersionCurrent,
+}
+
+func expectsVLLMUsageDefaults(version string) bool {
+	return version == maintainedVLLMVersionPrevious || version == maintainedVLLMVersionCurrent
 }
 
 // EngineProfile carries per-engine configuration loaded from the test profile
@@ -244,13 +248,12 @@ func validateMaintainedVLLMVersions(engineProfile EngineProfile) error {
 			continue
 		}
 
-		if _, ok := maintainedVLLMVersions[version]; !ok {
+		if !slices.Contains(maintainedVLLMVersions, version) {
 			return fmt.Errorf(
-				"engines.vllm.%s %q is not maintained; supported versions are %s and %s",
+				"engines.vllm.%s %q is not maintained; supported versions are %s",
 				field,
 				version,
-				maintainedVLLMVersionPrevious,
-				maintainedVLLMVersionCurrent,
+				strings.Join(maintainedVLLMVersions, ", "),
 			)
 		}
 	}
@@ -343,7 +346,12 @@ func profileEngineOldVersion() string {
 		return v
 	}
 
-	if profileEngineVersion() == maintainedVLLMVersionPrevious {
+	switch profileEngineVersion() {
+	case "v0.24.0-p2":
+		return "v0.32.0"
+	case "v0.32.0":
+		return "v0.24.0-p2"
+	case maintainedVLLMVersionPrevious:
 		return maintainedVLLMVersionCurrent
 	}
 

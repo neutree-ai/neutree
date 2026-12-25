@@ -168,3 +168,25 @@ func TestKongProbesDoNotNeedTheDatabase(t *testing.T) {
 		require.NotNil(t, c.LivenessProbe.TCPSocket, "liveness")
 	}
 }
+
+func TestCoreAPIExternalURL(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		overrides map[string]interface{}
+		want      string
+	}{
+		{"service by default", nil, "--api-external-url=http://neutree-api-service:3000"},
+		{"api ingress", map[string]interface{}{"api": map[string]interface{}{"ingress": map[string]interface{}{
+			"enabled": true, "host": "neutree.example.com", "tls": []interface{}{map[string]interface{}{"hosts": []interface{}{"neutree.example.com"}}},
+		}}}, "--api-external-url=https://neutree.example.com"},
+		{"override wins", map[string]interface{}{"api": map[string]interface{}{
+			"externalUrl": "https://cp.example.com/",
+			"ingress":     map[string]interface{}{"enabled": true, "host": "neutree.example.com"},
+		}}, "--api-external-url=https://cp.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := renderedContainer(t, tc.overrides, "neutree-core", "neutree-core")
+			require.Contains(t, c.Args, tc.want)
+		})
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -14,18 +15,34 @@ import (
 )
 
 const (
-	defaultVectorWorkers = 8
-	defaultVectorTimeout = 3 * time.Second
+	defaultVectorWorkers       = 8
+	defaultVectorTimeout       = 3 * time.Second
+	defaultVectorQueueMaxBytes = 64 << 20
+	defaultVectorRetryWindow   = 60 * time.Second
+	vectorInitialBackoff       = 100 * time.Millisecond
+	vectorMaxBackoff           = 2 * time.Second
 )
 
-type VectorSink struct {
-	queue           chan Record
-	done            chan struct{}
-	stop            context.CancelFunc
-	Dropped, Failed atomic.Uint64
+type vectorItem struct {
+	record Record
+	bytes  int64
 }
 
-func NewVectorSink(endpoint string, capacity, workers int, timeout time.Duration) *VectorSink {
+type VectorSink struct {
+	queue           chan vectorItem
+	done            chan struct{}
+	stop            context.CancelFunc
+	maxBytes        int64
+	queuedBytes     atomic.Int64
+	Dropped, Failed atomic.Uint64
+	Trimmed         atomic.Uint64
+}
+
+func NewVectorSink(endpoint string, capacity int, maxBytes int64, workers int, timeout time.Duration) *VectorSink {
+	if maxBytes <= 0 {
+		maxBytes = defaultVectorQueueMaxBytes
+	}
+
 	if workers <= 0 {
 		workers = defaultVectorWorkers
 	}
@@ -35,7 +52,12 @@ func NewVectorSink(endpoint string, capacity, workers int, timeout time.Duration
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &VectorSink{queue: make(chan Record, capacity), done: make(chan struct{}), stop: cancel}
+	s := &VectorSink{
+		queue:    make(chan vectorItem, capacity),
+		done:     make(chan struct{}),
+		stop:     cancel,
+		maxBytes: maxBytes,
+	}
 
 	transport := &http.Transport{MaxIdleConnsPerHost: workers}
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
@@ -58,15 +80,27 @@ func NewVectorSink(endpoint string, capacity, workers int, timeout time.Duration
 			defer wg.Done()
 
 			for {
+				if ctx.Err() != nil {
+					return
+				}
+
 				select {
 				case <-ctx.Done():
 					return
-				case rec, ok := <-s.queue:
+				case item, ok := <-s.queue:
 					if !ok {
 						return
 					}
 
-					if err := deliverVectorRecord(ctx, client, endpoint, rec); err != nil {
+					if ctx.Err() != nil {
+						s.queuedBytes.Add(-item.bytes)
+						return
+					}
+
+					err := deliverVectorRecord(ctx, client, endpoint, item.record)
+					s.queuedBytes.Add(-item.bytes)
+
+					if err != nil {
 						s.Failed.Add(1)
 						slog.Warn("Vector delivery failed", "error", err)
 					}
@@ -84,13 +118,70 @@ func NewVectorSink(endpoint string, capacity, workers int, timeout time.Duration
 	return s
 }
 
+func (s *VectorSink) QueuedBytes() int64 { return s.queuedBytes.Load() }
+
+func (s *VectorSink) reserveBytes(n int64) bool {
+	if n <= 0 || s.maxBytes <= 0 {
+		return true
+	}
+
+	for {
+		cur := s.queuedBytes.Load()
+		if cur+n > s.maxBytes {
+			return false
+		}
+
+		if s.queuedBytes.CompareAndSwap(cur, cur+n) {
+			return true
+		}
+	}
+}
+
+func traceBodyBytes(r Record) int64 {
+	ai, _ := r["ai"].(Record)
+	trace, _ := ai["trace"].(Record)
+
+	if trace == nil {
+		return 0
+	}
+
+	req, _ := trace["request_body"].(string)
+	resp, _ := trace["response_body"].(string)
+
+	return int64(len(req) + len(resp))
+}
+
+func withoutTraceBodies(r Record) Record {
+	ai, _ := r["ai"].(Record)
+	trace, _ := ai["trace"].(Record)
+
+	if trace == nil {
+		return r
+	}
+
+	clonedTrace := maps.Clone(trace)
+	delete(clonedTrace, "request_body")
+	delete(clonedTrace, "response_body")
+
+	clonedAI := maps.Clone(ai)
+	clonedAI["trace"] = clonedTrace
+
+	cloned := maps.Clone(r)
+	cloned["ai"] = clonedAI
+
+	return cloned
+}
+
 func deliverVectorRecord(ctx context.Context, client *http.Client, endpoint string, rec Record) error {
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
 
-	for attempt := 0; attempt < 2; attempt++ {
+	deadline := time.Now().Add(defaultVectorRetryWindow)
+	backoff := vectorInitialBackoff
+
+	for {
 		var req *http.Request
 
 		req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
@@ -118,17 +209,50 @@ func deliverVectorRecord(ctx context.Context, client *http.Client, endpoint stri
 				return err
 			}
 		}
-	}
 
-	return err
+		remaining := time.Until(deadline)
+		if remaining <= 0 || ctx.Err() != nil {
+			return err
+		}
+
+		wait := min(backoff, remaining)
+		timer := time.NewTimer(wait)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+
+		backoff = min(backoff*2, vectorMaxBackoff)
+	}
 }
 
 func (s *VectorSink) Enqueue(r Record) bool {
+	bodyBytes := traceBodyBytes(r)
+	reserved := int64(0)
+
+	if bodyBytes > 0 {
+		if s.reserveBytes(bodyBytes) {
+			reserved = bodyBytes
+		} else {
+			r = withoutTraceBodies(r)
+
+			s.Trimmed.Add(1)
+		}
+	}
+
 	select {
-	case s.queue <- r:
+	case s.queue <- vectorItem{record: r, bytes: reserved}:
 		return true
 	default:
+		if reserved > 0 {
+			s.queuedBytes.Add(-reserved)
+		}
+
 		s.Dropped.Add(1)
+
 		return false
 	}
 }
@@ -136,11 +260,19 @@ func (s *VectorSink) Enqueue(r Record) bool {
 // Drain is called once after HTTP handlers have finished publishing.
 func (s *VectorSink) Drain(ctx context.Context) error {
 	close(s.queue)
-	defer s.stop()
+
 	select {
 	case <-s.done:
+		s.stop()
 		return nil
 	case <-ctx.Done():
+		s.stop()
+		<-s.done
+
+		for item := range s.queue {
+			s.queuedBytes.Add(-item.bytes)
+		}
+
 		return ctx.Err()
 	}
 }

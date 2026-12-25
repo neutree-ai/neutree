@@ -30,14 +30,25 @@ func TestSSEWireBoundaries(t *testing.T) {
 	}
 }
 
+func TestSSELongStream(t *testing.T) {
+	chunk := []byte("data: " + strings.Repeat("x", 242) + "\n\n")
+	count := (32<<20)/len(chunk) + 1
+	seen := 0
+	err := ScanSSE(bytes.NewReader(bytes.Repeat(chunk, count)), func(f Frame) error {
+		if !f.HasData {
+			t.Fatal("missing frame data")
+		}
+		seen++
+		return nil
+	})
+	if err != nil || seen != count {
+		t.Fatalf("seen=%d want=%d err=%v", seen, count, err)
+	}
+}
+
 func TestSSELimits(t *testing.T) {
 	one := strings.Repeat("x", MaxFrame-2) + "\n\n"
-	seen := 0
-	err := ScanSSE(io.MultiReader(strings.NewReader(one), strings.NewReader(one), strings.NewReader(one), strings.NewReader(one), strings.NewReader("x")), func(Frame) error { seen++; return nil })
-	if seen != 4 || err == nil || !strings.Contains(err.Error(), "16 MiB") {
-		t.Fatal(seen, err)
-	}
-	err = ScanSSE(strings.NewReader("x"+one), func(Frame) error { t.Fatal("oversize frame delivered"); return nil })
+	err := ScanSSE(strings.NewReader("x"+one), func(Frame) error { t.Fatal("oversize frame delivered"); return nil })
 	if err == nil || !strings.Contains(err.Error(), "4 MiB") {
 		t.Fatal(err)
 	}
