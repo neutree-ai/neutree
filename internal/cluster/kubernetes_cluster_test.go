@@ -336,9 +336,9 @@ func TestClusterDeviceInventory(t *testing.T) {
 	for _, test := range []struct{ name, annotation, failure string }{
 		{"not collected", "", "waiting for Node Agent"},
 		{"empty inventory", "[]", "waiting for Node Agent"},
-		{"invalid inventory", "{", "failed to parse"},
-		{"missing identity", `[{"uuid":"same"},{}]`, "missing device identity"},
-		{"ambiguous identity", `[{"uuid":"same"},{"id":"same"}]`, "duplicate device identity"},
+		{"invalid inventory", "{", "waiting for Node Agent"},
+		{"missing identity", `[{"uuid":"same"},{}]`, "waiting for Node Agent"},
+		{"ambiguous identity", `[{"uuid":"same"},{"id":"same"}]`, "waiting for Node Agent"},
 		{"current inventory", `[{"uuid":"same","memory_mib":15360,"healthy":true},{"uuid":"new"}]`, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -396,9 +396,7 @@ func TestDeviceStatusReadFailureRetainsOnlyMatchingUsability(t *testing.T) {
 	}}
 	provider := &testCordonProvider{name: "test-gpu", readErr: errors.New("read device cordons")}
 	manager := deviceManager{plugins: []accelerator.Plugin{provider}}
-	worker := newNodeWithAnnotations("worker", true, nil, map[string]string{"test-gpu": "true"}, map[string]string{
-		resourceparser.NeutreeAcceleratorDevicesAnnotation: `[{"uuid":"same"},{"uuid":"new"}]`,
-	})
+	worker := newNode("worker", true, nil, map[string]string{"test-gpu": "true"})
 	actual := &v1.NodeResourceStatus{Devices: []*v1.DeviceResource{{UUID: "same", Health: true}, {UUID: "new"}}}
 	state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster}
 	devices, err := manager.Sync(state, []corev1.Node{*worker}, map[string]*v1.NodeResourceStatus{"worker": actual})
@@ -512,7 +510,7 @@ func TestResourceErrorsWithComponentFailure(t *testing.T) {
 	reconciler := NewNativeKubernetesClusterReconciler(store, internalaccelerator.NewManager(), "")
 	err := reconciler.reconcile(state)
 	require.ErrorIs(t, err, registryErr)
-	require.ErrorContains(t, err, resourceparser.NeutreeAcceleratorDevicesAnnotation)
+	require.ErrorContains(t, err, "waiting for Node Agent to report accelerator devices on node worker")
 	require.Contains(t, cluster.Status.ResourceInfo.NodeResources, "worker")
 	require.Equal(t, v1.ClusterPhaseFailed, DetermineClusterPhase(err == nil, cluster))
 }

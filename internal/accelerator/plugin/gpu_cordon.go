@@ -32,33 +32,55 @@ func (*GPUAcceleratorPlugin) MatchNode(labels map[string]string) bool {
 	return labels[NvidiaGPUDiscoveryLabelKey] == NvidiaGPUDiscoveryLabelValue
 }
 
-func (*GPUAcceleratorPlugin) DeviceCordonStatus(_ *accelerator.DeviceCordonContext, nodeName string, labels, annotations map[string]string) ([]string, error) {
-	if labels[NvidiaGPUVirtualizationLabelKey] != "true" {
+func getDeviceCordonNode(ctx context.Context, dc *accelerator.DeviceCordonContext, nodeName string) (*corev1.Node, error) {
+	if dc == nil || dc.Client == nil {
+		return nil, fmt.Errorf("Kubernetes client is required for NVIDIA device scheduling on node %s", nodeName)
+	}
+
+	node := &corev1.Node{}
+	if err := dc.Client.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
+		return nil, fmt.Errorf("get node %s for device scheduling: %w", nodeName, err)
+	}
+
+	// Only HAMi-managed nodes support cordons, including when clearing a stale policy.
+	if node.Labels[NvidiaGPUVirtualizationLabelKey] != "true" {
 		return nil, fmt.Errorf("%s: %w", nodeName, accelerator.ErrDeviceCordonUnavailable)
 	}
 
+	return node, nil
+}
+
+func (*GPUAcceleratorPlugin) DeviceCordonStatus(ctx context.Context, dc *accelerator.DeviceCordonContext, nodeName string) ([]string, error) {
+	node, err := getDeviceCordonNode(ctx, dc, nodeName)
+	if err != nil {
+		return nil, err
+	}
+
+	return deviceCordonsFromNode(node), nil
+}
+
+func deviceCordonsFromNode(node *corev1.Node) []string {
 	var disabled []string
 
-	for id := range strings.SplitSeq(annotations[deviceCordonAnnotation], ",") {
+	for id := range strings.SplitSeq(node.Annotations[deviceCordonAnnotation], ",") {
 		if id = strings.TrimSpace(id); id != "" {
 			disabled = append(disabled, id)
 		}
 	}
 
-	return disabled, nil
+	return disabled
 }
 
 func (plugin *GPUAcceleratorPlugin) SetDeviceCordons(
-	ctx context.Context, dc *accelerator.DeviceCordonContext, nodeName string, deviceIDs []string, writer client.Client,
+	ctx context.Context, dc *accelerator.DeviceCordonContext, nodeName string, deviceIDs []string,
 ) ([]string, error) {
-	node := &corev1.Node{}
-
-	if err := writer.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
-		return nil, fmt.Errorf("get node %s for device scheduling: %w", nodeName, err)
+	node, err := getDeviceCordonNode(ctx, dc, nodeName)
+	if err != nil {
+		return nil, err
 	}
 
-	// Only HAMi-managed nodes accept device cordons. Recheck scope because it may have changed since discovery.
-	if node.Labels[NvidiaGPUVirtualizationLabelKey] != "true" || (len(deviceIDs) > 0 && !plugin.MatchNode(node.Labels)) {
+	// Disappearing hardware must not prevent cleanup of its existing cordons.
+	if len(deviceIDs) > 0 && !plugin.MatchNode(node.Labels) {
 		return nil, fmt.Errorf("node %s is outside device scheduling scope: %w", nodeName, accelerator.ErrDeviceCordonUnavailable)
 	}
 
@@ -80,10 +102,10 @@ func (plugin *GPUAcceleratorPlugin) SetDeviceCordons(
 		}
 
 		patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
-		if err := writer.Patch(ctx, node, patch); err != nil {
+		if err := dc.Client.Patch(ctx, node, patch); err != nil {
 			return nil, fmt.Errorf("set device cordons on %s: %w", nodeName, err)
 		}
 	}
 
-	return plugin.DeviceCordonStatus(dc, nodeName, node.Labels, node.Annotations)
+	return deviceCordonsFromNode(node), nil
 }

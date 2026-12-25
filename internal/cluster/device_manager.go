@@ -2,19 +2,15 @@ package cluster
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	internalaccelerator "github.com/neutree-ai/neutree/internal/accelerator"
-	"github.com/neutree-ai/neutree/internal/accelerator/resourceparser"
 	clusterversion "github.com/neutree-ai/neutree/internal/cluster/version"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
@@ -89,7 +85,7 @@ func (manager *deviceManager) Sync(
 	}
 
 	requireInventory := agent.Contract == clusterversion.NodeAgentContractProfile
-	dc := &accelerator.DeviceCordonContext{Cluster: rc.Cluster}
+	dc := &accelerator.DeviceCordonContext{Cluster: rc.Cluster, Client: rc.ctrClient}
 	result := make(map[string]deviceStatus, len(nodes))
 
 	for index := range nodes {
@@ -103,7 +99,7 @@ func (manager *deviceManager) Sync(
 		if resources != nil {
 			required := requireInventory && (plugin != nil || matchErr != nil)
 
-			present, inventoryErr = currentDeviceIDs(node, resources[node.Name], required)
+			present, inventoryErr = currentDeviceIDs(node.Name, resources[node.Name], required)
 			if inventoryErr != nil {
 				errs = append(errs, inventoryErr)
 			}
@@ -113,14 +109,14 @@ func (manager *deviceManager) Sync(
 			errs = append(errs, matchErr)
 		}
 
-		// Clearing an existing annotation does not require a device inventory.
+		// Restoring scheduling does not require a device inventory.
 		unavailable := resources == nil || inventoryErr != nil
 		if matchErr != nil || (unavailable && len(desired) > 0) {
 			result[node.Name] = deviceStatus{inventoryUnavailable: unavailable}
 			continue
 		}
 
-		status, err := manager.syncNode(ctx, dc, rc.ctrClient, node, plugin, present, desired)
+		status, err := manager.syncNode(ctx, dc, node.Name, plugin, present, desired)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("sync device cordons on node %s: %w", node.Name, err))
 		}
@@ -132,50 +128,10 @@ func (manager *deviceManager) Sync(
 	return result, errors.Join(errs...)
 }
 
-// The node may have been replaced since the resource view was built. Check identities
-// against the live inventory before using the resource view to change device cordons.
-func currentDeviceIDs(node *corev1.Node, resource *v1.NodeResourceStatus, required bool) (sets.Set[string], error) {
+// Only the current resource view can authorize device changes.
+func currentDeviceIDs(nodeName string, resource *v1.NodeResourceStatus, required bool) (sets.Set[string], error) {
 	if resource == nil {
-		return nil, fmt.Errorf("node %s appeared after resource collection", node.Name)
-	}
-
-	if !required && len(resource.Devices) == 0 {
-		return sets.New[string](), nil
-	}
-
-	value := strings.TrimSpace(node.Annotations[resourceparser.NeutreeAcceleratorDevicesAnnotation])
-	var reported []struct {
-		UUID string `json:"uuid"`
-		ID   string `json:"id"`
-	}
-
-	if value != "" {
-		if err := json.Unmarshal([]byte(value), &reported); err != nil {
-			return nil, fmt.Errorf("failed to parse %s on node %s: %w", resourceparser.NeutreeAcceleratorDevicesAnnotation, node.Name, err)
-		}
-	}
-
-	live := sets.New[string]()
-
-	for index, device := range reported {
-		id := strings.TrimSpace(device.UUID)
-		if id == "" {
-			id = strings.TrimSpace(device.ID)
-		}
-
-		if id == "" {
-			return nil, fmt.Errorf("missing device identity at index %d on node %s", index, node.Name)
-		}
-
-		if live.Has(id) {
-			return nil, fmt.Errorf("duplicate device identity %s on node %s", id, node.Name)
-		}
-
-		live.Insert(id)
-	}
-
-	if required && len(resource.Devices) == 0 {
-		return nil, fmt.Errorf("waiting for Node Agent to report accelerator devices on node %s", node.Name)
+		return nil, fmt.Errorf("node %s appeared after resource collection", nodeName)
 	}
 
 	present := sets.New[string]()
@@ -186,15 +142,15 @@ func currentDeviceIDs(node *corev1.Node, resource *v1.NodeResourceStatus, requir
 		}
 	}
 
-	if !live.Equal(present) {
-		return nil, fmt.Errorf("device inventory changed during resource collection on node %s", node.Name)
+	if required && len(present) == 0 {
+		return nil, fmt.Errorf("waiting for Node Agent to report accelerator devices on node %s", nodeName)
 	}
 
 	return present, nil
 }
 
 func (manager *deviceManager) syncNode(
-	ctx context.Context, dc *accelerator.DeviceCordonContext, writer client.Client, node *corev1.Node,
+	ctx context.Context, dc *accelerator.DeviceCordonContext, nodeName string,
 	plugin accelerator.Plugin, present sets.Set[string], desired []string,
 ) (deviceStatus, error) {
 	// A node outside the plugin's supported scope has no device scheduling flag.
@@ -207,7 +163,7 @@ func (manager *deviceManager) syncNode(
 				return status, nil
 			}
 
-			return status, manager.clearNode(ctx, dc, writer, node)
+			return status, manager.clearNode(ctx, dc, nodeName)
 		}
 
 		if plugin == nil {
@@ -218,7 +174,7 @@ func (manager *deviceManager) syncNode(
 	}
 
 	// Report the last confirmed state even when the requested update fails.
-	disabled, err := provider.DeviceCordonStatus(dc, node.Name, node.Labels, node.Annotations)
+	disabled, err := provider.DeviceCordonStatus(ctx, dc, nodeName)
 	if errors.Is(err, accelerator.ErrDeviceCordonUnavailable) {
 		if len(desired) == 0 {
 			return status, nil
@@ -233,17 +189,17 @@ func (manager *deviceManager) syncNode(
 
 	// The running version may still support cordons while the requested agent version changes.
 	if len(desired) > 0 && len(present) == 0 {
-		return deviceStatus{inventoryUnavailable: true}, fmt.Errorf("waiting for Node Agent to report accelerator devices on node %s", node.Name)
+		return deviceStatus{inventoryUnavailable: true}, fmt.Errorf("waiting for Node Agent to report accelerator devices on node %s", nodeName)
 	}
 
 	status.disabled = sets.New(disabled...)
 
-	wanted := desiredDeviceCordons(dc.Cluster, node.Name, present, desired)
+	wanted := desiredDeviceCordons(dc.Cluster, nodeName, present, desired)
 	if wanted.Equal(status.disabled) {
 		return status, nil
 	}
 
-	updated, err := provider.SetDeviceCordons(ctx, dc, node.Name, sets.List(wanted), writer)
+	updated, err := provider.SetDeviceCordons(ctx, dc, nodeName, sets.List(wanted))
 	if err != nil {
 		return status, err
 	}
@@ -274,12 +230,12 @@ func (manager *deviceManager) Cleanup(rc *ReconcileContext, nodes []corev1.Node)
 	ctx, cancel := context.WithTimeout(rc.Ctx, schedulingTimeout)
 	defer cancel()
 
-	dc := &accelerator.DeviceCordonContext{Cluster: rc.Cluster}
+	dc := &accelerator.DeviceCordonContext{Cluster: rc.Cluster, Client: rc.ctrClient}
 	var errs []error
 
 	for index := range nodes {
 		node := &nodes[index]
-		if err := manager.clearNode(ctx, dc, rc.ctrClient, node); err != nil {
+		if err := manager.clearNode(ctx, dc, node.Name); err != nil {
 			errs = append(errs, fmt.Errorf("clear device cordons on node %s: %w", node.Name, err))
 		}
 	}
@@ -287,14 +243,14 @@ func (manager *deviceManager) Cleanup(rc *ReconcileContext, nodes []corev1.Node)
 	return errors.Join(errs...)
 }
 
-func (manager *deviceManager) clearNode(ctx context.Context, dc *accelerator.DeviceCordonContext, writer client.Client, node *corev1.Node) error {
+func (manager *deviceManager) clearNode(ctx context.Context, dc *accelerator.DeviceCordonContext, nodeName string) error {
 	for _, plugin := range manager.plugins {
 		provider, ok := plugin.(accelerator.DeviceCordon)
 		if !ok {
 			continue
 		}
 
-		disabled, err := provider.DeviceCordonStatus(dc, node.Name, node.Labels, node.Annotations)
+		disabled, err := provider.DeviceCordonStatus(ctx, dc, nodeName)
 		if errors.Is(err, accelerator.ErrDeviceCordonUnavailable) {
 			continue
 		}
@@ -307,7 +263,7 @@ func (manager *deviceManager) clearNode(ctx context.Context, dc *accelerator.Dev
 			continue
 		}
 
-		remaining, err := provider.SetDeviceCordons(ctx, dc, node.Name, nil, writer)
+		remaining, err := provider.SetDeviceCordons(ctx, dc, nodeName, nil)
 		if err != nil {
 			return err
 		}

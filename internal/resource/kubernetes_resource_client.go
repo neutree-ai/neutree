@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 	resourceutil "k8s.io/kubectl/pkg/util/resource"
 	"k8s.io/utils/ptr"
@@ -598,15 +599,26 @@ func parseKubernetesNeutreeDeviceResources(
 	}
 
 	devicesWithMinor := make([]kubernetesNeutreeDeviceAnnotation, 0, len(devices))
+	seen := sets.New[string]()
 
-	for _, device := range devices {
-		uuid := kubernetesNeutreeDeviceUUID(device)
-		if uuid == "" || device.MinorNumber == nil {
-			continue
+	// A partial inventory could make an existing cordon look like a removed device.
+	for index := range devices {
+		device := &devices[index]
+
+		device.UUID = kubernetesNeutreeDeviceUUID(*device)
+		if device.UUID == "" {
+			return nil, fmt.Errorf("%s: missing device identity at index %d", resourceparser.NeutreeAcceleratorDevicesAnnotation, index)
 		}
 
-		device.UUID = uuid
-		devicesWithMinor = append(devicesWithMinor, device)
+		if seen.Has(device.UUID) {
+			return nil, fmt.Errorf("%s: duplicate device identity %s", resourceparser.NeutreeAcceleratorDevicesAnnotation, device.UUID)
+		}
+
+		seen.Insert(device.UUID)
+
+		if device.MinorNumber != nil {
+			devicesWithMinor = append(devicesWithMinor, *device)
+		}
 	}
 
 	sort.SliceStable(devicesWithMinor, func(i, j int) bool {
@@ -627,14 +639,9 @@ func parseKubernetesNeutreeDeviceResources(
 	result := make([]kubernetesNeutreeDeviceResource, 0, len(devices))
 
 	for _, device := range devices {
-		uuid := kubernetesNeutreeDeviceUUID(device)
-		if uuid == "" {
-			continue
-		}
-
-		order := orders[uuid]
+		order := orders[device.UUID]
 		result = append(result, kubernetesNeutreeDeviceResource{
-			uuid:        uuid,
+			uuid:        device.UUID,
 			memoryMiB:   device.MemoryMiB,
 			coreUnits:   kubernetesDefaultDeviceCoreUnits,
 			healthy:     device.Healthy,

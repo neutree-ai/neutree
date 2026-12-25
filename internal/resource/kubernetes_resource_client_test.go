@@ -1063,6 +1063,22 @@ func TestK8sResourceClientListNodesSubtractsGPURequestsWhenGPUCountLabelExists(t
 	require.Equal(t, float64(1), available.ProductGroups["NVIDIA-L20"])
 }
 
+func TestParseKubernetesDeviceInventoryRejectsInvalidIdentities(t *testing.T) {
+	for _, test := range []struct{ name, value, failure string }{
+		{"invalid JSON", "{", "failed to parse"},
+		{"missing identity", `[{"uuid":"GPU-a"},{"id":" "}]`, "missing device identity at index 1"},
+		{"duplicate identity", `[{"uuid":"GPU-a"},{"id":" GPU-a "}]`, "duplicate device identity GPU-a"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			devices, err := parseKubernetesNeutreeDeviceResources(map[string]string{
+				resourceparser.NeutreeAcceleratorDevicesAnnotation: test.value,
+			})
+			require.ErrorContains(t, err, test.failure)
+			require.Empty(t, devices)
+		})
+	}
+}
+
 func TestK8sResourceClientListNodesFallsBackToBaseResourcesWhenNeutreeDeviceAnnotationMalformed(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))

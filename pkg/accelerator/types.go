@@ -33,13 +33,15 @@ type NodeMatcher interface {
 
 type DeviceCordonContext struct {
 	Cluster *v1.Cluster
+	// Client is available for Kubernetes clusters. Other backends may leave it nil.
+	Client client.Client
 }
 
 var ErrDeviceCordonUnavailable = errors.New("device scheduling is not enabled on this node")
 
 type DeviceCordon interface {
-	DeviceCordonStatus(dc *DeviceCordonContext, nodeName string, labels, annotations map[string]string) ([]string, error)
-	SetDeviceCordons(ctx context.Context, dc *DeviceCordonContext, nodeName string, deviceIDs []string, writer client.Client) ([]string, error)
+	DeviceCordonStatus(ctx context.Context, dc *DeviceCordonContext, nodeName string) ([]string, error)
+	SetDeviceCordons(ctx context.Context, dc *DeviceCordonContext, nodeName string, deviceIDs []string) ([]string, error)
 }
 
 type Matcher interface {
