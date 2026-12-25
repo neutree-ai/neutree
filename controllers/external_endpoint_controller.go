@@ -97,6 +97,7 @@ func (c *ExternalEndpointController) sync(obj *v1.ExternalEndpoint) error {
 	if err != nil {
 		phase := v1.ExternalEndpointPhaseFAILED
 		statuses := upstreamStatuses
+
 		if errors.Is(err, gateway.ErrDeltaPersist) && obj.Status != nil {
 			switch obj.Status.Phase {
 			case v1.ExternalEndpointPhaseRUNNING, v1.ExternalEndpointPhaseDEGRADED:
@@ -104,6 +105,7 @@ func (c *ExternalEndpointController) sync(obj *v1.ExternalEndpoint) error {
 				statuses = obj.Status.UpstreamStatuses
 			}
 		}
+
 		syncErr := c.updateStatus(obj, phase, err, statuses)
 		if syncErr != nil {
 			klog.Errorf("failed to update external_endpoint %s/%s status: %v",
