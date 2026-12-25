@@ -50,12 +50,14 @@ func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode p
 	var r protocol.Response
 	if decode != nil {
 		r, err = decode.DecodeResponse(raw)
+		if err != nil {
+			return nil, &HTTPError{Status: http.StatusBadGateway, Code: "upstream_error", Message: err.Error()}
+		}
 	} else {
 		r, err = x.observer.ObserveResponse(raw)
-	}
-
-	if err != nil {
-		return nil, err
+		if err != nil {
+			r, _ = (protocol.RawJSONObserver{}).ObserveResponse(raw)
+		}
 	}
 
 	for _, hook := range x.responseHooks {

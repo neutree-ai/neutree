@@ -236,3 +236,58 @@ func TestDelayedHeaderAndFirstSSEData(t *testing.T) {
 		t.Fatalf("unexpected response: status=%d body=%q", resp.StatusCode, string(body))
 	}
 }
+
+func TestInterruptedUsageKeepsReported(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		chunk          string
+		wantPrompt     int64
+		wantCompletion int64
+	}{
+		{
+			name:           "reported larger than estimate",
+			chunk:          `data: {"choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":100,"completion_tokens":50,"total_tokens":150}}` + "\n\n",
+			wantPrompt:     100,
+			wantCompletion: 50,
+		},
+		{
+			name:           "estimate larger than reported",
+			chunk:          `data: {"choices":[{"delta":{"content":"` + strings.Repeat("a", 400) + `"}}],"usage":{"prompt_tokens":100,"completion_tokens":1,"total_tokens":101}}` + "\n\n",
+			wantPrompt:     100,
+			wantCompletion: 100,
+		},
+		{
+			name:           "without usage falls back to estimate",
+			chunk:          `data: {"choices":[{"delta":{"content":"hello"}}],"id":"1"}` + "\n\n",
+			wantPrompt:     1,
+			wantCompletion: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set(internal+"Consumer-Id", "key")
+				io.WriteString(w, tc.chunk)
+				w.(http.Flusher).Flush()
+			}))
+			defer kong.Close()
+
+			s := appFor(t, kong.URL)
+			logs := make(recordSink, 1)
+			s.Sink = logs
+
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, post(chatPath, `{"model":"m","stream":true,"prompt":"hi"}`))
+
+			select {
+			case record := <-logs:
+				u := record["ai"].(Record)["statistics"].(Record)["usage"].(*protocol.Usage)
+				if u.Prompt == nil || *u.Prompt != tc.wantPrompt || u.Completion == nil || *u.Completion != tc.wantCompletion || u.Total != tc.wantPrompt+tc.wantCompletion {
+					t.Fatalf("usage=%+v want prompt=%d completion=%d", u, tc.wantPrompt, tc.wantCompletion)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("missing completion record")
+			}
+		})
+	}
+}

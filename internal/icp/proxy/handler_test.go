@@ -553,3 +553,79 @@ func TestJSONBodyLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestClientCancelStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		wantStatus int
+	}{
+		{"client cancel", 499},
+		{"upstream close", 502},
+		{"total timeout", 504},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.name == "upstream close" {
+					hj, ok := w.(http.Hijacker)
+					if !ok {
+						t.Fatal("ResponseWriter does not support Hijacker")
+					}
+					conn, _, err := hj.Hijack()
+					if err == nil {
+						_ = conn.Close()
+					}
+					return
+				}
+				<-r.Context().Done()
+			}))
+			defer kong.Close()
+
+			s := appFor(t, kong.URL)
+			if tc.name == "total timeout" {
+				s.Options.Total = 50 * time.Millisecond
+			}
+			logs := make(recordSink, 1)
+			s.Sink = logs
+
+			front := httptest.NewServer(s)
+			defer front.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if tc.name == "client cancel" {
+				time.AfterFunc(50*time.Millisecond, cancel)
+			}
+
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, front.URL+chatPath, strings.NewReader(`{"model":"m","messages":[]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+
+			resp, err := front.Client().Do(req)
+			if tc.name == "client cancel" {
+				if err == nil {
+					resp.Body.Close()
+					t.Fatal("expected canceled client request error")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != tc.wantStatus {
+					t.Fatalf("HTTP status=%d want=%d", resp.StatusCode, tc.wantStatus)
+				}
+			}
+
+			select {
+			case rec := <-logs:
+				if got := rec["response"].(Record)["status"]; got != tc.wantStatus {
+					t.Fatalf("recorded status=%v want=%d", got, tc.wantStatus)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("missing completion record")
+			}
+		})
+	}
+}
