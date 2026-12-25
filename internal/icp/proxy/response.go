@@ -108,7 +108,7 @@ func (chain streamChain) finish(rc *RequestContext, sink func(protocol.Event) er
 	return nil
 }
 
-func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameReader, cancel context.CancelCauseFunc, a *Attempt,
+func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameReader, cancel context.CancelCauseFunc,
 	deliver func([]byte, bool) error, keepAlive time.Duration, native protocol.Codec,
 ) error {
 	decode, encode := x.responseCodecs(len(x.streamHooks) > 0, native)
@@ -159,11 +159,6 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 	}
 	chain := streamChain(x.streamHooks)
 	route := func(ev protocol.Event) error {
-		if len(chain) > 0 && ev.Kind != errorType {
-			// A request-scoped hook can retain this attempt's events before commit.
-			a.CanRetry = false
-		}
-
 		switch ev.Kind {
 		case streamEnd:
 			if err := chain.finish(&x.RequestContext, sink); err != nil {
@@ -199,10 +194,11 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 			return err
 		}
 
-		ok, err := x.acceptFrame(f, a.CanRetry)
-		if !ok || err != nil {
-			return err
+		if !x.committed && !f.HasData {
+			return nil
 		}
+
+		var err error
 
 		if decoder != nil {
 			err = decoder.Push(f, func(ev protocol.Event) error { observe(ev); return route(ev) })

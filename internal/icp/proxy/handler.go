@@ -86,7 +86,6 @@ func (x *exchange) fail(w http.ResponseWriter, err error) {
 		err = context.DeadlineExceeded
 	}
 
-	x.Err = err
 	if x.committed {
 		return
 	}
@@ -148,10 +147,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer done()
 
 	x := exchange{
-		CompleteContext: CompleteContext{
-			RequestContext: RequestContext{
-				IngressContext: IngressContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()},
-			},
+		RequestContext: RequestContext{
+			IngressContext: IngressContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()},
 		},
 		started: time.Now(), downstream: r.Context(), traceLimit: s.Options.TraceBodyLimit,
 	}
@@ -271,37 +268,12 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 	}
 }
 
-func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route) error {
-	canReplay := x.replay != nil || out.Body == nil || out.Body == http.NoBody
-	consumer := x.Consumer
-
-	for n := 1; ; n++ {
-		a := Attempt{Request: &x.RequestContext, Number: n, Target: AttemptTarget{URL: x.Config.Kong}}
-		a.UpstreamProtocol = x.targetWire(nil, route)
-		again, err := s.attempt(w, out, x, &a, path, suffix, route, canReplay)
-
-		if !again || out.Context().Err() != nil {
-			return err
-		}
-
-		x.resetResponse(consumer)
-	}
-}
-
-func (x *exchange) targetWire(provider []string, route state.Route) protocol.ID {
-	if !x.managed {
-		return x.Wire
-	}
-
-	if len(provider) == 0 {
-		provider = route.ProtocolsFor(x.Model)
-	}
-
-	if len(provider) != 0 {
+func (x *exchange) targetWire(route state.Route) protocol.ID {
+	if provider := route.ProtocolsFor(x.Model); len(provider) != 0 {
 		if slices.Contains(provider, string(x.Wire)) {
 			return x.Wire
 		}
-		// attemptRequest checks unsupported wire IDs before forwarding native requests.
+		// buildRequest checks unsupported wire IDs before forwarding native requests.
 		return protocol.ID(provider[0])
 	}
 
@@ -337,13 +309,10 @@ func validModel(s string) bool {
 }
 
 func (s *Server) prepareJSON(x *exchange, out *http.Request) error {
-	// Retain a bounded replay body only for JSON inference, never for an opaque upload.
 	raw, err := readBounded(out.Body, s.Options.MaxJSONRequestBytes, http.StatusRequestEntityTooLarge, "request JSON body exceeds limit")
 	if err != nil {
 		return err
 	}
-
-	x.replay = raw
 
 	if x.traceLimit > 0 {
 		x.requestBody = raw[:min(len(raw), x.traceLimit)]
@@ -377,7 +346,7 @@ func readBounded(r io.Reader, n int64, status int, msg string) ([]byte, error) {
 	return b, err
 }
 
-func upstreamRequest(out *http.Request, ctx context.Context, base, path string, replay []byte) (*http.Request, error) {
+func upstreamRequest(out *http.Request, ctx context.Context, base, path string, body []byte) (*http.Request, error) {
 	u, err := url.Parse(strings.TrimSuffix(base, "/") + path)
 	if err != nil {
 		return nil, err
@@ -389,9 +358,9 @@ func upstreamRequest(out *http.Request, ctx context.Context, base, path string, 
 	req.Host = u.Host
 	req.RequestURI = ""
 
-	if replay != nil {
-		req.Body = io.NopCloser(bytes.NewReader(replay))
-		req.ContentLength = int64(len(replay))
+	if body != nil {
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		req.ContentLength = int64(len(body))
 		req.Header.Del("Content-Length")
 	}
 
