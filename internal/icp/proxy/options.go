@@ -19,6 +19,7 @@ type Options struct {
 	Host, ConfigFile, Kong, Vector  string
 	Port                            int
 	VectorQueueSize, VectorWorkers  int
+	VectorQueueMaxBytes             int64
 	Connect, Dial, Total, KeepAlive time.Duration
 	ShutdownDrainTimeout            time.Duration
 	VectorTimeout                   time.Duration
@@ -47,6 +48,7 @@ func ParseOptions(args []string) (Options, error) {
 	f.StringVar(&o.Kong, "kong-url", "http://kong:8000", "Kong URL")
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
 	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 2048, "maximum queued audit records")
+	f.Int64Var(&o.VectorQueueMaxBytes, "vector-queue-max-bytes", defaultVectorQueueMaxBytes, "maximum queued trace body bytes before stripping bodies")
 	f.IntVar(&o.VectorWorkers, "vector-workers", defaultVectorWorkers, "concurrent Vector delivery workers")
 	f.Float64Var(&vectorTimeout, "vector-timeout-seconds", 3, "per-request timeout for Vector delivery")
 	f.Float64Var(&vectorDrain, "vector-drain-timeout-seconds", 5, "shutdown timeout for flushing queued Vector records")
@@ -68,8 +70,8 @@ func ParseOptions(args []string) (Options, error) {
 		return o, fmt.Errorf("multipart limits and timeout must be positive")
 	}
 
-	if o.VectorQueueSize <= 0 || o.VectorWorkers <= 0 || vectorTimeout <= 0 {
-		return o, fmt.Errorf("Vector queue size, workers, and timeout must be positive")
+	if o.VectorQueueSize <= 0 || o.VectorQueueMaxBytes <= 0 || o.VectorWorkers <= 0 || vectorTimeout <= 0 {
+		return o, fmt.Errorf("Vector queue limits, workers, and timeout must be positive")
 	}
 
 	if o.Port < 0 || o.Port > 65535 {

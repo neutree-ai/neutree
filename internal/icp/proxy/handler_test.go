@@ -91,7 +91,7 @@ func TestFrontOwnsMeteringAndIdentity(t *testing.T) {
 			}))
 			defer vector.Close()
 			app := appFor(t, kong.URL)
-			app.Sink = NewVectorSink(vector.URL, 2, 0, 0)
+			app.Sink = NewVectorSink(vector.URL, 2, 0, 0, 0)
 			payload := `{"model":"client-model","stream":true}`
 			if tc.clientUsage {
 				payload = `{"model":"client-model","stream":true,"stream_options":{"include_usage":true}}`

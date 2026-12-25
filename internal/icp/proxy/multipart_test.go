@@ -213,5 +213,91 @@ func TestMultipartGuardsBeforeForwarding(t *testing.T) {
 	if err == nil || bytes.Count(normalized.Bytes(), []byte(`name="model"`)) != 1 || bytes.Contains(normalized.Bytes(), []byte("\r\nbad\r\n")) {
 		t.Fatal("late model escaped validation", err)
 	}
+}
 
+func TestMultipartScope(t *testing.T) {
+	const prefix = "/workspace/ws/endpoint/ep"
+
+	buildMultipart := func(t *testing.T, model string) ([]byte, string) {
+		t.Helper()
+		var b bytes.Buffer
+		m := multipart.NewWriter(&b)
+		part, err := m.CreateFormFile("file", "sample.bin")
+		require.NoError(t, err)
+		_, err = part.Write([]byte("raw-payload-bytes"))
+		require.NoError(t, err)
+		if model != "" {
+			require.NoError(t, m.WriteField("model", model))
+		}
+		require.NoError(t, m.Close())
+		return b.Bytes(), m.FormDataContentType()
+	}
+
+	t.Run("audio transcriptions with model is managed", func(t *testing.T) {
+		var gotModel string
+		kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotModel = r.Header.Get(internal + "Model")
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"text":"ok"}`)
+		}))
+		defer kong.Close()
+
+		s := appFor(t, kong.URL)
+		logs := make(recordSink, 1)
+		s.Sink = logs
+
+		payload, contentType := buildMultipart(t, "whisper-1")
+		req := httptest.NewRequest(http.MethodPost, prefix+"/v1/audio/transcriptions", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", contentType)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "whisper-1", gotModel)
+		record := <-logs
+		require.Equal(t, "whisper-1", record["ai"].(Record)["trace"].(Record)["request_model"])
+	})
+
+	t.Run("audio transcriptions without model returns 400", func(t *testing.T) {
+		kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Fatal("upstream should not be called")
+		}))
+		defer kong.Close()
+
+		s := appFor(t, kong.URL)
+		payload, contentType := buildMultipart(t, "")
+		req := httptest.NewRequest(http.MethodPost, prefix+"/v1/audio/transcriptions", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", contentType)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	for _, suffix := range []string{"/v1/files", "/v1/custom/predict"} {
+		t.Run("passthrough "+suffix+" without model", func(t *testing.T) {
+			var gotBody []byte
+			var gotContentType string
+			kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var err error
+				gotBody, err = io.ReadAll(r.Body)
+				require.NoError(t, err)
+				gotContentType = r.Header.Get("Content-Type")
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"ok":true}`)
+			}))
+			defer kong.Close()
+
+			s := appFor(t, kong.URL)
+			payload, contentType := buildMultipart(t, "")
+			req := httptest.NewRequest(http.MethodPost, prefix+suffix, bytes.NewReader(payload))
+			req.Header.Set("Content-Type", contentType)
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, contentType, gotContentType)
+			require.Equal(t, payload, gotBody)
+		})
+	}
 }
