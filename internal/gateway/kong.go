@@ -1230,7 +1230,7 @@ func (k *Kong) resolveEndpointRef(workspace, endpointName string) (*endpointTarg
 	}
 
 	ep := &endpoints[0]
-	if !isEndpointRoutable(ep) {
+	if !IsEndpointRoutable(ep) {
 		switch {
 		case ep.GetDeletionTimestamp() != "":
 			return nil, fmt.Errorf("internal endpoint %s is deleting", endpointName)
@@ -1309,14 +1309,14 @@ func newEndpointTarget(ep *v1.Endpoint, cluster *v1.Cluster) (*endpointTarget, e
 	return target, nil
 }
 
-// isEndpointRoutable evaluates the endpoint availability state machine:
+// IsEndpointRoutable evaluates the endpoint availability state machine:
 //
 //	Routable = desiredActive && actualServing
 //
 // where desiredActive reads Spec/Metadata (not deleting and target replicas > 0)
 // and actualServing reads Status (Phase == Running, or a transitional phase
 // with ReadyReplicas > 0).
-func isEndpointRoutable(ep *v1.Endpoint) bool {
+func IsEndpointRoutable(ep *v1.Endpoint) bool {
 	if ep == nil || ep.Status == nil {
 		return false
 	}

@@ -367,20 +367,24 @@ func Test_UpdateStatusOnError(t *testing.T) {
 
 }
 
-func TestUpdateStatusOnDeltaPersistErrorPreservesRunningState(t *testing.T) {
+func TestUpdateStatusOnDeltaPersistErrorPreservesRoutableState(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		phase v1.EndpointPhase
+		ready int
 		want  v1.EndpointPhase
 	}{
-		{name: "running stays running", phase: v1.EndpointPhaseRUNNING, want: v1.EndpointPhaseRUNNING},
+		{name: "running stays running", phase: v1.EndpointPhaseRUNNING, ready: 2, want: v1.EndpointPhaseRUNNING},
+		{name: "deploying with ready replicas", phase: v1.EndpointPhaseDEPLOYING, ready: 1, want: v1.EndpointPhaseDEPLOYING},
+		{name: "downloading with ready replicas", phase: v1.EndpointPhaseMODELDOWNLOADING, ready: 1, want: v1.EndpointPhaseMODELDOWNLOADING},
+		{name: "deploying without ready replicas", phase: v1.EndpointPhaseDEPLOYING, want: v1.EndpointPhaseFAILED},
 		{name: "pending becomes failed", phase: v1.EndpointPhasePENDING, want: v1.EndpointPhaseFAILED},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &storagemocks.MockStorage{}
 			obj := &v1.Endpoint{ID: 1, Metadata: &v1.Metadata{Name: "endpoint", Workspace: "default"}, Status: &v1.EndpointStatus{Phase: tc.phase}}
-			if tc.phase == v1.EndpointPhaseRUNNING {
-				obj.Status.Resources = &v1.EndpointResourceStatus{ReadyReplicas: 2, Summary: &v1.EndpointResourceSummary{}}
+			if tc.ready > 0 {
+				obj.Status.Resources = &v1.EndpointResourceStatus{ReadyReplicas: tc.ready, Summary: &v1.EndpointResourceSummary{}}
 				obj.Status.KVCache = &v1.EndpointKVCacheStatus{Provider: "test"}
 			}
 
@@ -390,8 +394,8 @@ func TestUpdateStatusOnDeltaPersistErrorPreservesRunningState(t *testing.T) {
 					return false
 				}
 
-				return tc.phase != v1.EndpointPhaseRUNNING ||
-					(s.Resources != nil && s.Resources.ReadyReplicas == 2 && s.KVCache != nil && s.KVCache.Provider == "test")
+				return tc.want == v1.EndpointPhaseFAILED ||
+					(s.Resources != nil && s.Resources.ReadyReplicas == tc.ready && s.KVCache != nil && s.KVCache.Provider == "test")
 			})).Return(nil)
 			(&EndpointController{storage: store}).updateStatusOnError(obj, gateway.ErrDeltaPersist)
 			store.AssertExpectations(t)
