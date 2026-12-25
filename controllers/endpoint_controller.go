@@ -173,6 +173,7 @@ func (c *EndpointController) updateStatusOnError(obj *v1.Endpoint, err error) {
 		if errors.Is(err, gateway.ErrDeltaPersist) && obj.Status != nil && obj.Status.Phase == v1.EndpointPhaseRUNNING {
 			phase = v1.EndpointPhaseRUNNING
 		}
+
 		status := c.formatStatus(phase, err)
 		// If it's during deletion, mark as deleting
 		if isDelete {

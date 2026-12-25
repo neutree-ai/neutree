@@ -61,6 +61,7 @@ func (s PGDeltaSource) publishSnapshot(ctx context.Context, db *sql.DB, base sta
 				return 0, ctx.Err()
 			case <-time.After(interval):
 			}
+
 			continue
 		}
 
@@ -71,6 +72,7 @@ func (s PGDeltaSource) publishSnapshot(ctx context.Context, db *sql.DB, base sta
 func readSnapshot(ctx context.Context, db *sql.DB, base state.ConfigSnapshot) (event.Event, error) {
 	queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+
 	tx, err := db.BeginTx(queryCtx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return event.Event{}, err
@@ -102,17 +104,21 @@ func readSnapshot(ctx context.Context, db *sql.DB, base state.ConfigSnapshot) (e
 		e, err := r.Event()
 		if err != nil {
 			slog.Error("skipping invalid configuration delta", "rev", r.Rev, "resource", r.Resource, "op", r.Op, "key", r.Key, "error", err)
+
 			if r.Resource == "route" {
 				delete(cfg.Routes, r.Key)
 			}
+
 			continue
 		}
 
 		if err := cfg.Fold(e); err != nil {
 			slog.Error("skipping invalid configuration delta", "rev", r.Rev, "resource", r.Resource, "op", r.Op, "key", r.Key, "error", err)
+
 			if r.Resource == "route" {
 				delete(cfg.Routes, r.Key)
 			}
+
 			continue
 		}
 	}
@@ -153,6 +159,7 @@ func (d listenerDialer) DialTimeout(network, addr string, timeout time.Duration)
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
+
 	dialer := net.Dialer{Timeout: timeout}
 
 	conn, err := dialer.DialContext(d.ctx, network, addr)
@@ -237,6 +244,7 @@ func catchUp(ctx context.Context, db *sql.DB, rev *int64, emit event.Emit) error
 
 		n, err := emitPage(ctx, rows, rev, emit)
 		cancel()
+
 		if err != nil || n < deltaPageSize {
 			return err
 		}
