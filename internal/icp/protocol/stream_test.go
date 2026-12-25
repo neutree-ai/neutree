@@ -330,7 +330,7 @@ func TestResponsesIncompleteItemStatus(t *testing.T) {
 		} `json:"response"`
 	}
 	for _, frame := range frames {
-		if frame.Name == "response.output_item.done" {
+		if frame.Name == responseItemDone {
 			var item struct {
 				Index int `json:"output_index"`
 				Item  struct {
@@ -342,7 +342,7 @@ func TestResponsesIncompleteItemStatus(t *testing.T) {
 			}
 			itemStatus[item.Index] = item.Item.Status
 		}
-		if frame.Name == "response.incomplete" {
+		if frame.Name == responseIncomplete {
 			if err := json.Unmarshal(frame.Data, &final); err != nil {
 				t.Fatal(err)
 			}

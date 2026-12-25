@@ -134,6 +134,13 @@ func WithReconciler(r Reconciler) func(*controller) {
 	}
 }
 
+// WithObjectReader replaces the default reader, which lists every object.
+func WithObjectReader(r ObjectReader) func(*controller) {
+	return func(bc *controller) {
+		bc.BaseController.objReader = r
+	}
+}
+
 func WithObject(obj scheme.Object) func(*controller) {
 	return func(bc *controller) {
 		bc.obj = obj

@@ -12,6 +12,8 @@ var (
 
 func init() { //nolint:gochecknoinits
 	SchemeBuilder.Register(
+		&AlertReceiver{},
+		&AlertReceiverList{},
 		&ApiKey{},
 		&ApiKeyList{},
 		&ApiKeyProject{},
@@ -30,6 +32,8 @@ func init() { //nolint:gochecknoinits
 		&IdentitySourceList{},
 		&ImageRegistry{},
 		&ImageRegistryList{},
+		&Job{},
+		&JobList{},
 		&LogSink{},
 		&LogSinkList{},
 		&ModelCatalog{},
@@ -58,6 +62,7 @@ func init() { //nolint:gochecknoinits
 
 	SchemeBuilder.RegisterTable(
 		map[string]string{
+			"alert_receivers":      "AlertReceiver",
 			"api_keys":             "ApiKey",
 			"api_key_projects":     "ApiKeyProject",
 			"clusters":             "Cluster",
@@ -67,6 +72,7 @@ func init() { //nolint:gochecknoinits
 			"group_policies":       "GroupPolicy",
 			"identity_sources":     "IdentitySource",
 			"image_registries":     "ImageRegistry",
+			"jobs":                 "Job",
 			"log_sinks":            "LogSink",
 			"model_catalogs":       "ModelCatalog",
 			"model_registries":     "ModelRegistry",
