@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/accelerator"
 	clustervalidation "github.com/neutree-ai/neutree/internal/cluster/validation"
 	clusterversion "github.com/neutree-ai/neutree/internal/cluster/version"
 	"github.com/neutree-ai/neutree/internal/middleware"
@@ -76,10 +77,8 @@ type ValidationInput[T any] struct {
 	Operation   clusterValidationOperation
 }
 
-// storageURL is where a PATCH target is resolved, with the caller's own token.
-func (deps *Dependencies) validateClusterRequest() gin.HandlerFunc {
-	s, cacheProviders, storageURL := deps.Storage, deps.ClusterCacheProviders, deps.StorageAccessURL
-
+// PATCH targets are resolved through the storage API with the caller's own token.
+func newClusterRequestValidator(deps *Dependencies) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost && c.Request.Method != http.MethodPatch {
 			c.Next()
@@ -96,12 +95,12 @@ func (deps *Dependencies) validateClusterRequest() gin.HandlerFunc {
 		}
 
 		if input.Operation == clusterValidationSoftDelete {
-			workspace, name, ok := deletionTarget(storageURL, storage.CLUSTERS_TABLE, "cluster")(c)
+			workspace, name, ok := deletionTarget(deps.StorageAccessURL, storage.CLUSTERS_TABLE, "cluster")(c)
 			if !ok {
 				return
 			}
 
-			if err := validateClusterDeletion(s)(workspace, name); err != nil {
+			if err := validateClusterDeletion(deps.Storage)(workspace, name); err != nil {
 				writeClusterDeletionError(c, err)
 
 				return
@@ -112,14 +111,14 @@ func (deps *Dependencies) validateClusterRequest() gin.HandlerFunc {
 			return
 		}
 
-		if validationErr := prepareClusterValidationInput(c, storageURL, input); validationErr != nil {
+		if validationErr := prepareClusterValidationInput(c, deps.StorageAccessURL, input); validationErr != nil {
 			c.JSON(validationErrStatus(validationErr), validationErr)
 			c.Abort()
 
 			return
 		}
 
-		if err := cacheProviders.Validate(input.Current, input.New); err != nil {
+		if err := deps.ClusterCacheProviders.Validate(input.Current, input.New); err != nil {
 			c.AbortWithStatusJSON(http.StatusBadRequest, providerValidationError(err, "10208"))
 			return
 		}
@@ -161,18 +160,11 @@ func (deps *Dependencies) validateClusterRequest() gin.HandlerFunc {
 			return
 		}
 
-		if validationErr := validateClusterAcceleratorVirtualizationInput(s, input); validationErr != nil {
+		if validationErr := validateClusterAcceleratorVirtualizationInput(deps.Storage, input, deps.AcceleratorManager); validationErr != nil {
 			c.JSON(validationErrStatus(validationErr), validationErr)
 			c.Abort()
 
 			return
-		}
-
-		if input.Patch.Spec != nil {
-			if err := validateNewDeviceCordons(deps.AcceleratorManager, input.Current, input.New.Spec); err != nil {
-				c.AbortWithStatusJSON(http.StatusBadRequest, clusterConfigurationUpdateError(err))
-				return
-			}
 		}
 
 		c.Next()
@@ -763,8 +755,14 @@ func countClusterEndpoints(
 }
 
 func validateClusterAcceleratorVirtualizationDisable(
-	s storage.Storage, workspace, name string,
+	s storage.Storage, current *v1.Cluster, next *v1.ClusterSpec,
 ) *validationError {
+	if err := validateRemainingDeviceCordons(current.Status, next); err != nil {
+		return clusterConfigurationUpdateError(err)
+	}
+
+	workspace, name := current.Metadata.Workspace, current.Metadata.Name
+
 	vGPUEndpointCount, err := countClusterEndpoints(s, workspace, name, endpointRequestsVirtualization)
 	if err != nil {
 		return internalServerValidationError()
@@ -875,7 +873,7 @@ func validateClusterAcceleratorVirtualizationPatchIdentity(
 }
 
 func validateClusterAcceleratorVirtualizationInput(
-	s storage.Storage, input *ValidationInput[v1.Cluster],
+	s storage.Storage, input *ValidationInput[v1.Cluster], capabilities accelerator.CapabilityManager,
 ) *validationError {
 	cluster := input.Patch
 	if input.New != nil {
@@ -890,6 +888,10 @@ func validateClusterAcceleratorVirtualizationInput(
 
 	if input.Patch.Spec != nil {
 		if err := validateClusterCordons(cluster.Spec); err != nil {
+			return clusterConfigurationUpdateError(err)
+		}
+
+		if err := validateNewDeviceCordons(capabilities, input.Current, cluster.Spec); err != nil {
 			return clusterConfigurationUpdateError(err)
 		}
 	}
@@ -940,9 +942,7 @@ func validateClusterAcceleratorVirtualizationTransition(
 			s, input.Current.Metadata.Workspace, input.Current.Metadata.Name)
 
 	case currentEnabled && !newEnabled:
-		// Disabling removes HAMi while vGPU endpoints still reference it.
-		return validateClusterAcceleratorVirtualizationDisable(
-			s, input.Current.Metadata.Workspace, input.Current.Metadata.Name)
+		return validateClusterAcceleratorVirtualizationDisable(s, input.Current, input.New.Spec)
 
 	case currentEnabled && newEnabled:
 		return validateClusterAcceleratorVirtualizationModeSwitch(s, input.Current, input.New)
@@ -1087,7 +1087,7 @@ func RegisterClusterRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc
 	proxyGroup.Use(middlewares...)
 
 	handler := CreateStructProxyHandler[v1.Cluster](proxyGroup, deps, storage.CLUSTERS_TABLE)
-	validation := deps.validateClusterRequest()
+	validation := newClusterRequestValidator(deps)
 
 	proxyGroup.GET("", handler)
 	proxyGroup.POST("", validation, handler)

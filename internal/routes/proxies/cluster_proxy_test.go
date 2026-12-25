@@ -29,7 +29,7 @@ import (
 )
 
 func validateClusterRequest(store storage.Storage, providers *clustercache.Providers, url string) gin.HandlerFunc {
-	return (&Dependencies{Storage: store, ClusterCacheProviders: providers, StorageAccessURL: url}).validateClusterRequest()
+	return newClusterRequestValidator(&Dependencies{Storage: store, ClusterCacheProviders: providers, StorageAccessURL: url})
 }
 
 func TestValidateClusterDeletion(t *testing.T) {
@@ -1492,8 +1492,8 @@ func testValidateClusterAcceleratorVirtualizationDisable(t *testing.T) {
 				Filters: clusterEndpointReferenceFilters("default", "gpu-cluster"),
 			}).Return(tt.endpoints, tt.endpointErr).Once()
 
-			err := validateClusterAcceleratorVirtualizationDisable(
-				mockStorage, "default", "gpu-cluster")
+			current := &v1.Cluster{Metadata: &v1.Metadata{Workspace: "default", Name: "gpu-cluster"}}
+			err := validateClusterAcceleratorVirtualizationDisable(mockStorage, current, &v1.ClusterSpec{})
 			if tt.wantCode == "" {
 				assert.Nil(t, err)
 			} else if assert.NotNil(t, err) {
@@ -1743,6 +1743,21 @@ func TestValidateClusterAcceleratorVirtualizationTransitionDispatch(t *testing.T
 		}
 	}
 
+	disableWithCordons := func(remaining ...string) *ValidationInput[v1.Cluster] {
+		current := transitionCluster(true, v1.AcceleratorVirtualizationModeCore)
+		current.Spec.Type = v1.KubernetesClusterType
+		current.Spec.Nodes = []v1.ClusterNodeSpec{{Name: "worker", CordonDevices: []string{"gone", "active", "allowed"}}}
+		current.Status = &v1.ClusterStatus{ResourceInfo: &v1.ClusterResources{NodeResources: map[string]*v1.NodeResourceStatus{
+			"worker": {Devices: []*v1.DeviceResource{{UUID: "active", Usable: pointer.Bool(false)}, {UUID: "allowed", Usable: pointer.Bool(true)}}},
+			"other":  {Devices: []*v1.DeviceResource{{UUID: "gone", Usable: pointer.Bool(false)}}},
+		}}}
+		next := transitionCluster(false, "")
+		next.Spec.Type = v1.KubernetesClusterType
+		next.Spec.Nodes = []v1.ClusterNodeSpec{{Name: "worker", Disable: true, CordonDevices: remaining}}
+
+		return validationInput(current, next)
+	}
+
 	runningGPUEndpoint := v1.Endpoint{
 		Spec: &v1.EndpointSpec{
 			Replicas: v1.ReplicaSpec{Num: pointer.Int(1)},
@@ -1815,6 +1830,30 @@ func TestValidateClusterAcceleratorVirtualizationTransitionDispatch(t *testing.T
 			wantCode:     "10211",
 		},
 		{
+			name:         "disable ignores removed and already schedulable devices on the target node",
+			input:        disableWithCordons("gone", "allowed"),
+			wantListCall: true,
+		},
+		{
+			name:                 "disable rejects a remaining cordoned device even if another device disappeared",
+			input:                disableWithCordons("gone", "active"),
+			wantCode:             "10209",
+			wantNoEndpointLookup: true,
+		},
+		{
+			name:         "disable still checks vGPU endpoints after clearing the last cordon",
+			input:        disableWithCordons(),
+			endpoints:    []v1.Endpoint{vGPUEndpoint},
+			wantListCall: true,
+			wantCode:     "10211",
+		},
+		{
+			name:                 "disable cannot introduce a new device cordon",
+			input:                disableWithCordons("new"),
+			wantCode:             "10209",
+			wantNoEndpointLookup: true,
+		},
+		{
 			name:         "mode switch routes to mode-switch guard",
 			input:        validationInput(transitionCluster(true, v1.AcceleratorVirtualizationModeCore), transitionCluster(true, v1.AcceleratorVirtualizationModeTemplate)),
 			endpoints:    []v1.Endpoint{vGPUEndpoint},
@@ -1870,7 +1909,7 @@ func TestValidateClusterAcceleratorVirtualizationTransitionDispatch(t *testing.T
 				}).Return(tt.endpoints, nil).Once()
 			}
 
-			validationErr := validateClusterAcceleratorVirtualizationInput(mockStorage, tt.input)
+			validationErr := validateClusterAcceleratorVirtualizationInput(mockStorage, tt.input, nil)
 
 			switch {
 			case tt.wantNoGuard:

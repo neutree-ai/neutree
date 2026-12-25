@@ -49,7 +49,7 @@ func TestValidateClusterCordons(t *testing.T) {
 		Nodes: []v1.ClusterNodeSpec{{Name: "worker", Disable: true}}}
 	require.NoError(t, validateClusterCordons(spec))
 	spec.Nodes[0].CordonDevices = []string{"uuid-0"}
-	require.ErrorContains(t, validateClusterCordons(spec), "virtualization")
+	require.ErrorContains(t, validateNewDeviceCordons(nil, nil, spec), "virtualization")
 	spec.AcceleratorVirtualization = &v1.AcceleratorVirtualizationSpec{Enabled: true}
 	spec.Nodes = append(spec.Nodes, v1.ClusterNodeSpec{Name: "second", CordonDevices: []string{"uuid-0"}})
 	require.NoError(t, validateClusterCordons(spec))
@@ -62,7 +62,7 @@ func TestValidateClusterCordons(t *testing.T) {
 	spec.AcceleratorVirtualization.Enabled = false
 	require.NoError(t, validateClusterCordons(spec))
 	spec.Type = v1.SSHClusterType
-	require.ErrorContains(t, validateClusterCordons(spec), "Kubernetes")
+	require.ErrorContains(t, validateClusterCordons(spec), "only supported on Kubernetes clusters")
 	spec.Nodes = nil
 	require.NoError(t, validateClusterCordons(spec))
 }
