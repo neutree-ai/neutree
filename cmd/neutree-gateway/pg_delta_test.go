@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 
-	"github.com/neutree-ai/neutree/internal/gateway"
+	"github.com/neutree-ai/neutree/internal/icp/delta"
 	"github.com/neutree-ai/neutree/internal/icp/event"
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/source"
@@ -25,6 +26,9 @@ import (
 // role used by the migrations. Each invocation owns a fresh database.
 func deltaDatabase(t *testing.T) (string, *sql.DB) {
 	t.Helper()
+	migrations, err := filepath.Glob("../../db/migrations/*_gateway_config_deltas.up.sql")
+	require.NoError(t, err)
+	require.Len(t, migrations, 1)
 	raw := os.Getenv("ICP_TEST_PG_URL")
 	if raw == "" {
 		t.Skip("set ICP_TEST_PG_URL to run PostgreSQL integration tests")
@@ -42,7 +46,13 @@ func deltaDatabase(t *testing.T) (string, *sql.DB) {
 	db, err := sql.Open("postgres", u.String())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	migration, err := os.ReadFile("../../db/migrations/162_gateway_config_deltas.up.sql")
+	_, err = db.Exec("CREATE SCHEMA IF NOT EXISTS api")
+	require.NoError(t, err)
+	kongMigration, err := os.ReadFile("../../db/migrations/005_kong.up.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(kongMigration))
+	require.NoError(t, err)
+	migration, err := os.ReadFile(migrations[0])
 	require.NoError(t, err)
 	_, err = db.Exec(string(migration))
 	require.NoError(t, err)
@@ -93,9 +103,6 @@ func receiveDelta(t *testing.T, events <-chan event.Event) event.Event {
 
 func TestPostgresDeltaSync(t *testing.T) {
 	dsn, db := deltaDatabase(t)
-	writer, err := gateway.NewPGDeltaWriter(dsn)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, writer.Close()) })
 	opts, err := proxy.ParseOptions([]string{"--pg-dsn", dsn, "--kong-url", "http://fallback:8000"})
 	require.NoError(t, err)
 	src := configSource(opts).(source.PGDeltaSource)
@@ -109,7 +116,20 @@ func TestPostgresDeltaSync(t *testing.T) {
 	require.Empty(t, store.Config().Routes)
 
 	appendEvents := func(es ...event.Event) int64 {
-		rev, err := writer.Append(context.Background(), es)
+		records := make([]map[string]any, 0, len(es))
+		for _, e := range es {
+			r, err := delta.FromEvent(e)
+			require.NoError(t, err)
+			item := map[string]any{"resource": r.Resource, "key": r.Key, "op": r.Op}
+			if r.Payload != nil {
+				item["payload"] = json.RawMessage(r.Payload)
+			}
+			records = append(records, item)
+		}
+		payload, err := json.Marshal(records)
+		require.NoError(t, err)
+		var rev int64
+		err = db.QueryRow("SELECT api.append_gateway_config_deltas($1::jsonb)", payload).Scan(&rev)
 		require.NoError(t, err)
 		return rev
 	}

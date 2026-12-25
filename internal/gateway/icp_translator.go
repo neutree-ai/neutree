@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -25,6 +26,8 @@ type ResourceTranslator interface {
 type DeltaWriter interface {
 	Append(context.Context, []event.Event) (rev int64, err error)
 }
+
+var ErrDeltaPersist = errors.New("persist gateway delta")
 
 type EndpointRouteTranslator struct{}
 type ExternalEndpointRouteTranslator struct{}
@@ -92,6 +95,9 @@ func (k *Kong) appendDeltas(events []event.Event) error {
 	defer cancel()
 
 	_, err := k.deltas.Append(ctx, events)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrDeltaPersist, err)
+	}
 
-	return err
+	return nil
 }
