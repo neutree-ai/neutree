@@ -33,7 +33,6 @@ func (h *contractHook) OnStreamOpen(*RequestContext) (bool, func(), error) {
 	}
 	return h.active, func() { *h.release = append(*h.release, h.name) }, nil
 }
-func (h *contractHook) OnComplete(*CompleteContext) {}
 
 type contractOptionBinder struct{ bound, validated bool }
 
@@ -96,7 +95,7 @@ func TestStreamOpenHooksDropInactiveAndRollback(t *testing.T) {
 
 func TestRewriteRequestRefreshesReplayAndPrefix(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"A","messages":[{"role":"user","content":"before"}]}`))
-	x := exchange{CompleteContext: CompleteContext{RequestContext: RequestContext{IngressContext: IngressContext{Request: r}}}}
+	x := exchange{RequestContext: RequestContext{IngressContext: IngressContext{Request: r}}}
 	fields := map[string]json.RawMessage{
 		"model":    json.RawMessage(`"B"`),
 		"messages": json.RawMessage(`[ {"role":"user","content":"after"} ]`),
@@ -115,8 +114,8 @@ func TestRewriteRequestRefreshesReplayAndPrefix(t *testing.T) {
 	if err := x.runRequestHooks(); err == nil || x.rewrite != nil {
 		t.Fatalf("error path left rewrite active: err=%v", err)
 	}
-	if x.Model != "B" || x.Request.Header.Get(internal+"Model") != "B" || len(x.replay) == 0 || x.requestIR != nil || x.encodedBody != nil || x.encodedWire != "" {
-		t.Fatalf("rewrite state: model=%q header=%q replay=%d", x.Model, x.Request.Header.Get(internal+"Model"), len(x.replay))
+	if x.Model != "B" || x.Request.Header.Get(internal+"Model") != "B" {
+		t.Fatalf("rewrite state: model=%q header=%q", x.Model, x.Request.Header.Get(internal+"Model"))
 	}
 	if ValidModel(" B") || ValidModel("B\n") || !ValidModel("B") {
 		t.Fatal("invalid model validation")
@@ -126,22 +125,15 @@ func TestRewriteRequestRefreshesReplayAndPrefix(t *testing.T) {
 func TestRecordReservesTraceAndStatistics(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/", nil)
 	x := exchange{
-		CompleteContext: CompleteContext{RequestContext: RequestContext{IngressContext: IngressContext{
+		RequestContext: RequestContext{IngressContext: IngressContext{
 			Request: r,
 			AuditAI: Record{"trace": "bad", "statistics": "bad", "policy": Record{"outcome": "allow"}},
-		}}},
+		}},
 		started: time.Now(),
 	}
 	got := x.record()["ai"].(Record)
 	if _, ok := got["trace"].(Record); !ok || got["trace"] == "bad" || got["statistics"] == "bad" {
 		t.Fatalf("reserved audit fields: %#v", got)
-	}
-}
-
-func TestTerminalErrorIsNonRetryable(t *testing.T) {
-	err := &HTTPError{Terminal: true, Status: 503, Code: "policy_service_unavailable"}
-	if !terminalError(err) || terminalError(errors.New("ordinary")) {
-		t.Fatal("terminal error classification")
 	}
 }
 

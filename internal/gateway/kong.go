@@ -651,10 +651,8 @@ func (k *Kong) GetEndpointServeUrl(ep *v1.Endpoint) (string, error) {
 func (k *Kong) DeleteEndpoint(ep *v1.Endpoint) error {
 	err := k.deleteEndpointRoute(ep)
 	if err != nil {
-		if v1.IsForceDelete(ep.GetAnnotations()) {
-			if deltaErr := k.appendDeltas([]event.Event{state.RouteDeleteEvent(EndpointRoutePath(ep))}); deltaErr != nil {
-				return errors.Wrapf(err, "failed to delete endpoint route %s and persist tombstone: %v", ep.Metadata.Name, deltaErr)
-			}
+		if deltaErr := k.appendForceDeleteTombstone(v1.IsForceDelete(ep.GetAnnotations()), EndpointRoutePath(ep)); deltaErr != nil {
+			return errors.Wrapf(err, "failed to delete endpoint route %s and persist tombstone: %v", ep.Metadata.Name, deltaErr)
 		}
 
 		return errors.Wrapf(err, "failed to delete endpoint route %s", ep.Metadata.Name)
@@ -662,10 +660,8 @@ func (k *Kong) DeleteEndpoint(ep *v1.Endpoint) error {
 
 	err = k.deleteEndpointService(ep)
 	if err != nil {
-		if v1.IsForceDelete(ep.GetAnnotations()) {
-			if deltaErr := k.appendDeltas([]event.Event{state.RouteDeleteEvent(EndpointRoutePath(ep))}); deltaErr != nil {
-				return errors.Wrapf(err, "failed to delete endpoint service %s and persist tombstone: %v", ep.Metadata.Name, deltaErr)
-			}
+		if deltaErr := k.appendForceDeleteTombstone(v1.IsForceDelete(ep.GetAnnotations()), EndpointRoutePath(ep)); deltaErr != nil {
+			return errors.Wrapf(err, "failed to delete endpoint service %s and persist tombstone: %v", ep.Metadata.Name, deltaErr)
 		}
 
 		return errors.Wrapf(err, "failed to delete endpoint service %s", ep.Metadata.Name)
@@ -677,6 +673,14 @@ func (k *Kong) DeleteEndpoint(ep *v1.Endpoint) error {
 	}
 
 	return k.appendDeltas(events)
+}
+
+func (k *Kong) appendForceDeleteTombstone(force bool, key string) error {
+	if !force {
+		return nil
+	}
+
+	return k.appendDeltas([]event.Event{state.RouteDeleteEvent(key)})
 }
 
 func (k *Kong) generateKeyAuthenticationPlugin() *kong.Plugin {
@@ -1182,10 +1186,8 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 func (k *Kong) DeleteExternalEndpoint(ee *v1.ExternalEndpoint) error {
 	err := k.deleteExternalEndpointRoute(ee)
 	if err != nil {
-		if v1.IsForceDelete(ee.GetAnnotations()) {
-			if deltaErr := k.appendDeltas([]event.Event{state.RouteDeleteEvent(getExternalEndpointRoutePath(ee))}); deltaErr != nil {
-				return errors.Wrapf(err, "failed to delete external endpoint route %s and persist tombstone: %v", ee.Metadata.Name, deltaErr)
-			}
+		if deltaErr := k.appendForceDeleteTombstone(v1.IsForceDelete(ee.GetAnnotations()), getExternalEndpointRoutePath(ee)); deltaErr != nil {
+			return errors.Wrapf(err, "failed to delete external endpoint route %s and persist tombstone: %v", ee.Metadata.Name, deltaErr)
 		}
 
 		return errors.Wrapf(err, "failed to delete external endpoint route %s", ee.Metadata.Name)
@@ -1193,10 +1195,8 @@ func (k *Kong) DeleteExternalEndpoint(ee *v1.ExternalEndpoint) error {
 
 	err = k.deleteExternalEndpointService(ee)
 	if err != nil {
-		if v1.IsForceDelete(ee.GetAnnotations()) {
-			if deltaErr := k.appendDeltas([]event.Event{state.RouteDeleteEvent(getExternalEndpointRoutePath(ee))}); deltaErr != nil {
-				return errors.Wrapf(err, "failed to delete external endpoint service %s and persist tombstone: %v", ee.Metadata.Name, deltaErr)
-			}
+		if deltaErr := k.appendForceDeleteTombstone(v1.IsForceDelete(ee.GetAnnotations()), getExternalEndpointRoutePath(ee)); deltaErr != nil {
+			return errors.Wrapf(err, "failed to delete external endpoint service %s and persist tombstone: %v", ee.Metadata.Name, deltaErr)
 		}
 
 		return errors.Wrapf(err, "failed to delete external endpoint service %s", ee.Metadata.Name)

@@ -22,13 +22,9 @@ type PostgrestDeltaWriter struct {
 	client *postgrest.Client
 }
 
-type noopDeltaWriter struct{}
-
-func (noopDeltaWriter) Append(context.Context, []event.Event) (int64, error) { return 0, nil }
-
 func NewPostgrestDeltaWriter(url, serviceToken string) (DeltaWriter, error) {
-	if url == "" {
-		return noopDeltaWriter{}, nil
+	if url == "" || serviceToken == "" {
+		return nil, nil
 	}
 
 	client := postgrest.NewClient(url, "api", nil)

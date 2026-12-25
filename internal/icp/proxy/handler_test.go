@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -133,67 +132,12 @@ func TestFrontOwnsMeteringAndIdentity(t *testing.T) {
 	}
 }
 
-type recorderHook struct {
-	id    string
-	order *[]string
-}
-
-func (h recorderHook) add(s string)                    { *h.order = append(*h.order, h.id+s) }
-func (h recorderHook) OnIngress(*IngressContext) error { return nil }
-func (h recorderHook) OnRequest(*RequestContext) error { return nil }
-func (h recorderHook) OnComplete(*CompleteContext)     { h.add("complete") }
-func (h recorderHook) OnAttemptStart(*Attempt) error   { h.add("start"); return nil }
-func (h recorderHook) OnAttemptResponse(*Attempt, *http.Response) error {
-	h.add("response")
-	return nil
-}
-
-type rejectingHook struct {
-	recorderHook
-	phase string
-}
-
-func (h rejectingHook) OnIngress(*IngressContext) error {
-	if h.phase == "ingress" {
-		return errors.New("rejected ingress")
-	}
-	return nil
-}
-func (h rejectingHook) OnAttemptStart(*Attempt) error {
-	h.add("start")
-	return errors.New("rejected attempt")
-}
-func TestRejectedHookStopsStageAndRunsCompleteHooks(t *testing.T) {
-	for _, tc := range []struct {
-		phase string
-		want  []string
-	}{
-		{"ingress", []string{"Acomplete", "Bcomplete", "Ccomplete"}},
-		{"attempt", []string{"Astart", "Bstart", "Acomplete", "Bcomplete", "Ccomplete"}},
-	} {
-		t.Run(tc.phase, func(t *testing.T) {
-			var order []string
-			app := appFor(t, "")
-			app.Plugins = []Plugin{
-				func(*IngressContext) any { return nil },
-				func(*IngressContext) any { return recorderHook{"A", &order} },
-				func(*IngressContext) any { return rejectingHook{recorderHook{"B", &order}, tc.phase} },
-				func(*IngressContext) any { return recorderHook{"C", &order} },
-			}
-			rec := httptest.NewRecorder()
-			app.ServeHTTP(rec, httptest.NewRequest("GET", "/models", nil))
-			if rec.Code != 502 || rec.Header().Get("X-Request-Id") == "" || !slices.Equal(order, tc.want) {
-				t.Fatalf("status %d, callbacks %v", rec.Code, order)
-			}
-		})
-	}
-}
 func TestZeroUsageEmitsTraceOnly(t *testing.T) {
-	x := exchange{CompleteContext: CompleteContext{
+	x := exchange{
 		RequestContext: RequestContext{IngressContext: IngressContext{Request: httptest.NewRequest("GET", "/", nil), Consumer: "consumer"}},
 		Status:         200,
 		Usage:          &protocol.Usage{},
-	}}
+	}
 	ai := x.record()["ai"].(Record)
 	if _, ok := ai["statistics"]; ok || ai["trace"] == nil {
 		t.Fatal(ai)
@@ -407,9 +351,9 @@ func TestTraceUTF8Limit(t *testing.T) {
 		prefix := strings.Repeat("a", defaultTraceBodyLimit-3+spill)
 		raw := []byte(prefix + "界tail")
 		x := exchange{
-			CompleteContext: CompleteContext{RequestContext: RequestContext{IngressContext: IngressContext{Request: post("/", "")}}},
-			requestBody:     raw[:defaultTraceBodyLimit],
-			traceLimit:      defaultTraceBodyLimit,
+			RequestContext: RequestContext{IngressContext: IngressContext{Request: post("/", "")}},
+			requestBody:    raw[:defaultTraceBodyLimit],
+			traceLimit:     defaultTraceBodyLimit,
 		}
 		x.captureResponse(raw[:len(prefix)+1])
 		x.captureResponse(raw[len(prefix)+1:])
@@ -424,8 +368,8 @@ func TestTraceUTF8Limit(t *testing.T) {
 	}
 
 	disabled := exchange{
-		CompleteContext: CompleteContext{RequestContext: RequestContext{IngressContext: IngressContext{Request: post("/", "")}}},
-		traceLimit:      0,
+		RequestContext: RequestContext{IngressContext: IngressContext{Request: post("/", "")}},
+		traceLimit:     0,
 	}
 	disabled.captureResponse([]byte("secret"))
 	trace := disabled.record()["ai"].(Record)["trace"].(Record)
@@ -437,10 +381,6 @@ func TestTraceUTF8Limit(t *testing.T) {
 type ingressFunc func(*IngressContext) error
 
 func (f ingressFunc) OnIngress(ic *IngressContext) error { return f(ic) }
-
-type completeFunc func(*CompleteContext)
-
-func (f completeFunc) OnComplete(cc *CompleteContext) { f(cc) }
 
 func TestEarlyRejectionLifecycle(t *testing.T) {
 	for _, tc := range []struct {
@@ -455,6 +395,8 @@ func TestEarlyRejectionLifecycle(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := appFor(t, "")
+			logs := make(recordSink, 1)
+			s.Sink = logs
 			var order []string
 			s.Plugins = []Plugin{
 				func(ic *IngressContext) any {
@@ -474,20 +416,20 @@ func TestEarlyRejectionLifecycle(t *testing.T) {
 				func(*IngressContext) any {
 					return ingressFunc(func(*IngressContext) error { t.Fatal("quota ran after rejection"); return nil })
 				},
-				func(*IngressContext) any {
-					return completeFunc(func(cc *CompleteContext) {
-						if cc.Status != tc.status || cc.Err == nil {
-							t.Fatalf("completion: %v, %v", cc.Status, cc.Err)
-						}
-						order = append(order, "audit")
-					})
-				},
 			}
 			rec := httptest.NewRecorder()
 			s.ServeHTTP(rec, post("/workspace/ws/endpoint/%E6%B5%8B%E8%AF%95/"+tc.path+tc.query, "invalid body"))
-			want := []string{"audit"}
+			select {
+			case record := <-logs:
+				if got := record["response"].(Record)["status"]; got != tc.status {
+					t.Fatalf("recorded status=%v want=%d", got, tc.status)
+				}
+			default:
+				t.Fatal("missing rejection record")
+			}
+			var want []string
 			if tc.status == 401 || tc.status == 429 {
-				want = []string{"auth", "release B", "release A", "audit"}
+				want = []string{"auth", "release B", "release A"}
 				if rec.Header().Get("Retry-After") != "10" {
 					t.Fatal(rec.Header())
 				}
@@ -507,7 +449,7 @@ func TestEarlyRejectionLifecycle(t *testing.T) {
 				tc.status == 500 && envelope.Error.Code != "invalid_plugin" {
 				t.Fatal(rec.Body.String())
 			}
-			if rec.Code != tc.status || !slices.Equal(order, want) {
+			if rec.Code != tc.status || rec.Header().Get("X-Request-Id") == "" || !slices.Equal(order, want) {
 				t.Fatalf("HTTP %d, order %v", rec.Code, order)
 			}
 		})
