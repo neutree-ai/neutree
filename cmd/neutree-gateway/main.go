@@ -110,7 +110,7 @@ func run(args []string) error {
 		return err
 	}
 
-	app.Sink = proxy.NewVectorSink(opts.Vector, opts.VectorQueueSize, opts.VectorWorkers, opts.VectorTimeout)
+	app.Sink = proxy.NewVectorSink(opts.Vector, opts.VectorQueueSize, opts.VectorQueueMaxBytes, opts.VectorWorkers, opts.VectorTimeout)
 
 	return serve(ctx, listener, app)
 }

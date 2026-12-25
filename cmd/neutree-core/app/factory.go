@@ -249,6 +249,29 @@ func NewModelCatalogControllerFactory() ControllerFactory {
 	}
 }
 
+func NewAlertReceiverControllerFactory() ControllerFactory {
+	return func(opts *ControllerOptions) (controllers.Controller, error) {
+		alertReceiverController, err := controllers.NewAlertReceiverController(&controllers.AlertReceiverControllerOption{
+			Storage: opts.config.Storage,
+		})
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to create alert receiver controller")
+		}
+
+		ctrl := controllers.NewController(opts.name,
+			controllers.WithWorkers(opts.config.ControllerConfig.Workers),
+			controllers.WithBeforeReconcileHook(opts.beforeHooks),
+			controllers.WithAfterReconcileHook(opts.afterHooks),
+			controllers.WithReconciler(alertReceiverController),
+			controllers.WithObject(&v1.AlertReceiver{}),
+			controllers.WithScheme(opts.scheme),
+			controllers.WithStorage(opts.storage),
+		)
+
+		return ctrl, nil
+	}
+}
+
 func NewModelRegistryControllerFactory() ControllerFactory {
 	return func(opts *ControllerOptions) (controllers.Controller, error) {
 		modelRegistryController, err := controllers.NewModelRegistryController(&controllers.ModelRegistryControllerOption{
@@ -430,6 +453,34 @@ func NewLogSinkControllerFactory() ControllerFactory {
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed to create log sink controller")
 		}
+
+		return ctrl, nil
+	}
+}
+
+func NewJobControllerFactory() ControllerFactory {
+	return func(opts *ControllerOptions) (controllers.Controller, error) {
+		option := &controllers.JobControllerOption{
+			Storage:        opts.config.Storage,
+			AcceleratorMgr: opts.config.AcceleratorManager,
+		}
+		if cfg := opts.config.JobControllerConfig; cfg != nil {
+			option.JwtSecret = cfg.JwtSecret
+			option.APIExternalURL = cfg.APIExternalURL
+		}
+
+		jobController, err := controllers.NewJobController(option)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to create job controller")
+		}
+
+		ctrl := controllers.NewController(opts.name,
+			controllers.WithWorkers(opts.config.ControllerConfig.Workers),
+			controllers.WithBeforeReconcileHook(opts.beforeHooks),
+			controllers.WithAfterReconcileHook(opts.afterHooks),
+			controllers.WithReconciler(jobController),
+			controllers.WithObjectReader(controllers.NewJobReader(opts.storage, opts.scheme)),
+		)
 
 		return ctrl, nil
 	}

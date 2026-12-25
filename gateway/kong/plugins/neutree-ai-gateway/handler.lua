@@ -1705,13 +1705,43 @@ function AIGatewayHandler:body_filter(conf)
     handle_openai_stream_response(ngx.arg[1], ngx.arg[2])
 end
 
+-- Requests of a consumer with this tag (the control plane's alert probe) are
+-- left out of usage, billing and AI traces. Must match UnmeteredConsumerTag
+-- in internal/gateway/kong_probe.go.
+local UNMETERED_TAG = "neutree-unmetered"
+
+local function is_unmetered_consumer()
+    local c = kong.client.get_consumer()
+    if not c or type(c.tags) ~= "table" then
+        return false
+    end
+    for _, tag in ipairs(c.tags) do
+        if tag == UNMETERED_TAG then
+            return true
+        end
+    end
+    return false
+end
+
 function AIGatewayHandler:log(conf)
     routing.finish(kong.ctx.plugin.routing_state)
+
+    -- Decided here, before any early return, because log runs even when access
+    -- was cut short; neutree-ai-statistics (lower priority) logs after this and
+    -- reads the flag.
+    local unmetered = is_unmetered_consumer()
+    kong.ctx.shared.neutree_unmetered = unmetered
+
     if kong.ctx.shared.neutree_internal_unpacked or kong.ctx.plugin.skip then
         return
     end
 
     local response_status = kong.service.response.get_status()
+
+    if unmetered then
+        return
+    end
+
     -- Emit raw req/res trace for every request (incl. failures).
     local response_body = kong.ctx.plugin.response_body_raw
     if response_body == nil and kong.ctx.plugin.sse_raw_buffer ~= nil then

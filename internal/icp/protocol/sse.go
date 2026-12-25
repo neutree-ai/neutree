@@ -9,7 +9,6 @@ import (
 )
 
 const MaxFrame = 4 << 20
-const MaxStream = 16 << 20
 
 type Frame struct {
 	Raw      []byte
@@ -39,7 +38,6 @@ type FrameReader struct {
 	*bufio.Reader
 	first bool
 	id    string
-	size  int
 }
 
 func NewFrameReader(r io.Reader) *FrameReader {
@@ -78,10 +76,6 @@ func (r *FrameReader) Next() (Frame, error) {
 			}
 		}
 
-		if r.size+len(f.Raw) > MaxStream {
-			return Frame{}, errors.New("SSE stream exceeds 16 MiB")
-		}
-
 		if len(f.Raw) > MaxFrame {
 			return Frame{}, errors.New("SSE frame exceeds 4 MiB")
 		}
@@ -99,7 +93,6 @@ func (r *FrameReader) Next() (Frame, error) {
 		}
 
 		if len(line) == 0 {
-			r.size += len(f.Raw)
 			return f, nil
 		}
 

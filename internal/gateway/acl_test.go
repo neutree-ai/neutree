@@ -238,6 +238,13 @@ func TestGenerateEndpointACLPlugin(t *testing.T) {
 		BuildNeutreeACLGroup("workspace-a", ACLResourceEndpoint, "chat-a"),
 	}, plugin.Config["allow"])
 	assert.Equal(t, true, plugin.Config["hide_groups_header"])
+
+	// With the probe on, the probe consumer is admitted as well.
+	k.probeKey = "probe-key"
+	assert.Equal(t, []string{
+		BuildNeutreeACLGroup("workspace-a", ACLResourceEndpoint, "chat-a"),
+		ProbeACLGroup,
+	}, k.generateEndpointACLPlugin(ep, route).Config["allow"])
 }
 
 func TestGenerateExternalEndpointACLPlugin(t *testing.T) {

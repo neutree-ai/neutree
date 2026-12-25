@@ -277,8 +277,13 @@ var _ = Describe("SSH Endpoint Config", Ordered, Label("endpoint", "ssh", "confi
 			Expect(eaMap).To(HaveKeyWithValue("dtype", "half"))
 			if usesIsolatedEngine() {
 				Expect(eaMap).To(HaveKeyWithValue("enable_force_include_usage", false))
-				Expect(eaMap).To(HaveKeyWithValue("enable_prompt_tokens_details", true))
-				Expect(eaMap).To(HaveKeyWithValue("kv_cache_metrics", true))
+				if expectsVLLMUsageDefaults(profileEngineVersion()) {
+					Expect(eaMap).To(HaveKeyWithValue("enable_prompt_tokens_details", true))
+					Expect(eaMap).To(HaveKeyWithValue("kv_cache_metrics", true))
+				} else {
+					Expect(eaMap).NotTo(HaveKey("enable_prompt_tokens_details"))
+					Expect(eaMap).NotTo(HaveKey("kv_cache_metrics"))
+				}
 				Expect(eaMap).To(HaveKeyWithValue("kv_cache_metrics_sample", 0.02))
 			}
 			Expect(eaMap).To(HaveKey("seed"))
@@ -370,6 +375,10 @@ var _ = Describe("SSH Endpoint Config", Ordered, Label("endpoint", "ssh", "confi
 				Expect(eaMap).To(HaveKeyWithValue("enable_metrics", true))
 				Expect(eaMap).To(HaveKeyWithValue("enable_cache_report", true))
 				Expect(eaMap).To(HaveKeyWithValue("stream_response_default_include_usage", true))
+			} else if profileEngineVersionFor(v1.EngineNameSGLang) == "v0.5.10-p2" {
+				Expect(eaMap).To(HaveKeyWithValue("enable_metrics", true))
+				Expect(eaMap).NotTo(HaveKey("enable_cache_report"))
+				Expect(eaMap).NotTo(HaveKey("stream_response_default_include_usage"))
 			}
 			Expect(eaMap).To(HaveKeyWithValue("dtype", "auto"), "string enum")
 

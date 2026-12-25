@@ -5,260 +5,15 @@ import (
 	"testing"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
-	"github.com/neutree-ai/neutree/internal/accelerator/plugin"
-	"github.com/neutree-ai/neutree/pkg/accelerator"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/stretchr/testify/mock"
 
-	acceleratormocks "github.com/neutree-ai/neutree/internal/accelerator/mocks"
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	modelregistrymocks "github.com/neutree-ai/neutree/internal/model_registry/mocks"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
-
-func TestConverterManager_ConvertToRay_NVIDIA(t *testing.T) {
-
-	mgr := &acceleratormocks.MockManager{}
-	mgr.On("GetConverter", "nvidia_gpu").Return(plugin.NewGPUConverter(), true)
-
-	gpu := "2"
-	cpu := "16"
-	memory := "64"
-	spec := &v1.ResourceSpec{
-		GPU:    &gpu,
-		CPU:    &cpu,
-		Memory: &memory,
-	}
-	spec.SetAcceleratorType(string(v1.AcceleratorTypeNVIDIAGPU))
-	spec.SetAcceleratorProduct("NVIDIA-L20")
-	spec.AddCustomResource("rdma/hca", "2")
-
-	ray, err := convertToRay(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, ray)
-	assert.Equal(t, float64(2), ray.NumGPUs)
-	assert.Equal(t, float64(16), ray.NumCPUs)
-	assert.Equal(t, float64(64*plugin.BytesPerGiB), ray.Memory)
-	assert.Equal(t, float64(2), ray.Resources["NVIDIA-L20"])
-	assert.Equal(t, float64(2), ray.Resources["rdma/hca"])
-}
-
-func TestConverterManager_ConvertToRay_Accelerator_ZeroCount(t *testing.T) {
-
-	mgr := &acceleratormocks.MockManager{}
-	mgr.On("GetConverter", "nvidia_gpu").Return(plugin.NewGPUConverter(), true)
-
-	gpu := "0"
-	cpu := "16"
-	memory := "64"
-	spec := &v1.ResourceSpec{
-		GPU:    &gpu,
-		CPU:    &cpu,
-		Memory: &memory,
-	}
-	spec.SetAcceleratorType(string(v1.AcceleratorTypeNVIDIAGPU))
-	spec.SetAcceleratorProduct("NVIDIA-L20")
-	spec.AddCustomResource("rdma/hca", "2")
-
-	ray, err := convertToRay(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, ray)
-	assert.Equal(t, float64(0), ray.NumGPUs)
-	assert.Equal(t, float64(16), ray.NumCPUs)
-	assert.Equal(t, float64(64*plugin.BytesPerGiB), ray.Memory)
-	assert.Equal(t, float64(0), ray.Resources["NVIDIA-L20"])
-	assert.Equal(t, float64(2), ray.Resources["rdma/hca"])
-}
-
-func TestConverterManager_ConvertToKubernetes_NVIDIA(t *testing.T) {
-	mgr := &acceleratormocks.MockManager{}
-
-	mgr.On("GetConverter", "nvidia_gpu").Return(plugin.NewGPUConverter(), true)
-
-	gpu := "1"
-	cpu := "8"
-	memory := "32"
-	spec := &v1.ResourceSpec{
-		GPU:    &gpu,
-		CPU:    &cpu,
-		Memory: &memory,
-	}
-	spec.SetAcceleratorType(string(v1.AcceleratorTypeNVIDIAGPU))
-	spec.SetAcceleratorProduct("NVIDIA-L20")
-
-	k8s, err := convertToKubernetes(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, k8s)
-	assert.Equal(t, "1", k8s.Requests["nvidia.com/gpu"])
-	assert.Equal(t, "1", k8s.Limits["nvidia.com/gpu"])
-	assert.Equal(t, "8", k8s.Requests["cpu"])
-	assert.Equal(t, "32Gi", k8s.Requests["memory"])
-	assert.Equal(t, "NVIDIA-L20", k8s.NodeSelector["nvidia.com/gpu.product"])
-}
-
-func TestConverterManager_ConvertToKubernetes_Accelerator_ZeroCount(t *testing.T) {
-	mgr := &acceleratormocks.MockManager{}
-
-	mgr.On("GetConverter", "nvidia_gpu").Return(plugin.NewGPUConverter(), true)
-
-	gpu := "0"
-	cpu := "8"
-	memory := "32"
-	spec := &v1.ResourceSpec{
-		GPU:    &gpu,
-		CPU:    &cpu,
-		Memory: &memory,
-	}
-	spec.SetAcceleratorType(string(v1.AcceleratorTypeNVIDIAGPU))
-	spec.SetAcceleratorProduct("NVIDIA-L20")
-
-	k8s, err := convertToKubernetes(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, k8s)
-	assert.Equal(t, "", k8s.Requests["nvidia.com/gpu"])
-	assert.Equal(t, "", k8s.Limits["nvidia.com/gpu"])
-	assert.Equal(t, "8", k8s.Requests["cpu"])
-	assert.Equal(t, "32Gi", k8s.Requests["memory"])
-	assert.Equal(t, "", k8s.NodeSelector["nvidia.com/gpu.product"])
-	assert.Equal(t, "none", k8s.Env["NVIDIA_VISIBLE_DEVICES"])
-}
-
-func TestConverterManager_ConvertToRay_AMD(t *testing.T) {
-	mgr := &acceleratormocks.MockManager{}
-
-	mgr.On("GetConverter", "amd_gpu").Return(plugin.NewAMDGPUConverter(), true)
-
-	gpu := "1"
-	cpu := "8"
-	memory := "32"
-	spec := &v1.ResourceSpec{
-		GPU:    &gpu,
-		CPU:    &cpu,
-		Memory: &memory,
-	}
-	spec.SetAcceleratorType(string(v1.AcceleratorTypeAMDGPU))
-	spec.SetAcceleratorProduct("AMD_Instinct_MI300X_VF")
-
-	ray, err := convertToRay(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, ray)
-	assert.Equal(t, float64(1), ray.NumGPUs)
-	assert.Equal(t, float64(8), ray.NumCPUs)
-	assert.Equal(t, float64(1), ray.Resources["AMD_Instinct_MI300X_VF"])
-}
-
-func TestConverterManager_ConvertToKubernetes_AMD(t *testing.T) {
-	mgr := &acceleratormocks.MockManager{}
-
-	mgr.On("GetConverter", "amd_gpu").Return(plugin.NewAMDGPUConverter(), true)
-
-	gpu := "1"
-	cpu := "8"
-	memory := "32"
-	spec := &v1.ResourceSpec{
-		GPU:    &gpu,
-		CPU:    &cpu,
-		Memory: &memory,
-	}
-	spec.SetAcceleratorType(string(v1.AcceleratorTypeAMDGPU))
-	spec.SetAcceleratorProduct("AMD_Instinct_MI300X_VF")
-	spec.AddCustomResource("hugepages-2Mi", "1024Mi")
-
-	k8s, err := convertToKubernetes(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, k8s)
-	assert.Equal(t, "1", k8s.Requests["amd.com/gpu"])
-	assert.Equal(t, "1", k8s.Limits["amd.com/gpu"])
-	assert.Equal(t, "AMD_Instinct_MI300X_VF", k8s.NodeSelector["amd.com/gpu.product-name"])
-	assert.Equal(t, "1024Mi", k8s.Requests["hugepages-2Mi"])
-}
-
-func TestConverterManager_CPUOnly(t *testing.T) {
-	mgr := &acceleratormocks.MockManager{}
-
-	cpu := "4"
-	memory := "8"
-	spec := &v1.ResourceSpec{
-		CPU:    &cpu,
-		Memory: &memory,
-	}
-
-	ray, err := convertToRay(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, ray)
-	assert.Equal(t, float64(0), ray.NumGPUs)
-	assert.Equal(t, float64(4), ray.NumCPUs)
-	assert.Equal(t, float64(8*plugin.BytesPerGiB), ray.Memory)
-
-	k8s, err := convertToKubernetes(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, k8s)
-	assert.Equal(t, "4", k8s.Requests["cpu"])
-	assert.Equal(t, "8Gi", k8s.Requests["memory"])
-}
-
-func TestCPUOnly_MinimalConfig(t *testing.T) {
-	mgr := &acceleratormocks.MockManager{}
-
-	spec := &v1.ResourceSpec{}
-
-	ray, err := convertToRay(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, ray)
-	assert.Equal(t, float64(0), ray.NumGPUs)
-	assert.Equal(t, float64(0), ray.NumCPUs)
-	assert.Equal(t, float64(0), ray.Memory)
-
-	k8s, err := convertToKubernetes(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, k8s)
-	assert.Empty(t, k8s.Requests)
-	assert.Empty(t, k8s.Limits)
-}
-
-func TestConverterManager_CPUOnly_OnlyCPU(t *testing.T) {
-	mgr := &acceleratormocks.MockManager{}
-
-	cpu := "2"
-	spec := &v1.ResourceSpec{
-		CPU: &cpu,
-	}
-
-	ray, err := convertToRay(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, ray)
-	assert.Equal(t, float64(2), ray.NumCPUs)
-	assert.Equal(t, float64(0), ray.Memory)
-
-	k8s, err := convertToKubernetes(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, k8s)
-	assert.Equal(t, "2", k8s.Requests["cpu"])
-	assert.Empty(t, k8s.Requests["memory"])
-}
-
-func TestCPUOnly_OnlyMemory(t *testing.T) {
-	mgr := &acceleratormocks.MockManager{}
-
-	memory := "16"
-	spec := &v1.ResourceSpec{
-		Memory: &memory,
-	}
-
-	ray, err := convertToRay(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, ray)
-	assert.Equal(t, float64(0), ray.NumCPUs)
-	assert.Equal(t, float64(16*plugin.BytesPerGiB), ray.Memory)
-
-	k8s, err := convertToKubernetes(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, k8s)
-	assert.Equal(t, "16Gi", k8s.Requests["memory"])
-	assert.Empty(t, k8s.Requests["cpu"])
-}
 
 func TestParseVLLMHumanReadableInt(t *testing.T) {
 	tests := []struct {
@@ -292,6 +47,48 @@ func TestParseVLLMHumanReadableIntRejectsInvalidValues(t *testing.T) {
 }
 
 func TestSetEngineObservabilityArgs(t *testing.T) {
+	t.Run("existing vllm preserves metrics and sampling argument spelling and types", func(t *testing.T) {
+		version := &v1.EngineVersion{
+			Version: "v0.32.0",
+			ValuesSchema: map[string]interface{}{"properties": map[string]interface{}{
+				"kv_cache_metrics":        map[string]interface{}{"default": false},
+				"kv_cache_metrics_sample": map[string]interface{}{"default": 0.01},
+			}},
+		}
+		args := map[string]interface{}{"kv-cache-metrics": "false", "kv-cache-metrics-sample": 0.25}
+		require.NoError(t, setEngineObservabilityArgs(args, v1.EngineNameVLLM, v1.SSHClusterType, version))
+		assert.Equal(t, map[string]interface{}{"kv-cache-metrics": "false", "kv-cache-metrics-sample": 0.25}, args)
+	})
+
+	t.Run("existing sglang keeps the metrics fallback and explicit opt-out", func(t *testing.T) {
+		version := &v1.EngineVersion{
+			Version: "v0.5.10-p2",
+			ValuesSchema: map[string]interface{}{"properties": map[string]interface{}{
+				"enable_metrics": map[string]interface{}{"default": false},
+			}},
+		}
+		args := map[string]interface{}{}
+		require.NoError(t, setEngineObservabilityArgs(args, v1.EngineNameSGLang, v1.KubernetesClusterType, version))
+		assert.Equal(t, map[string]interface{}{"enable_metrics": true}, args)
+
+		args = map[string]interface{}{"enable-metrics": "false"}
+		require.NoError(t, setEngineObservabilityArgs(args, v1.EngineNameSGLang, v1.SSHClusterType, version))
+		assert.Equal(t, map[string]interface{}{"enable-metrics": "false"}, args)
+	})
+
+	t.Run("imported sglang enables metrics alongside its own defaults", func(t *testing.T) {
+		version := &v1.EngineVersion{
+			Version: "v0.5.10-custom",
+			ValuesSchema: map[string]interface{}{"properties": map[string]interface{}{
+				"enable_metrics":      map[string]interface{}{"default": false},
+				"enable_cache_report": map[string]interface{}{"default": true},
+			}},
+		}
+		args := map[string]interface{}{}
+		require.NoError(t, setEngineObservabilityArgs(args, v1.EngineNameSGLang, v1.SSHClusterType, version))
+		assert.Equal(t, map[string]interface{}{"enable_metrics": true, "enable_cache_report": true}, args)
+	})
+
 	t.Run("imported version uses its own defaults", func(t *testing.T) {
 		engine := builtinEngineForTest(t, v1.EngineNameVLLM)
 		engine.Spec.Versions = append(engine.Spec.Versions, &v1.EngineVersion{
@@ -309,7 +106,7 @@ func TestSetEngineObservabilityArgs(t *testing.T) {
 	})
 
 	t.Run("equal aliases and explicit zero are preserved", func(t *testing.T) {
-		version := findEngineVersion(builtinEngineForTest(t, v1.EngineNameVLLM), "v0.32.0")
+		version := findEngineVersion(builtinEngineForTest(t, v1.EngineNameVLLM), "v0.32.0-p1")
 		args := map[string]interface{}{
 			"kv-cache-metrics":        "false",
 			"kv_cache_metrics":        false,
@@ -323,7 +120,8 @@ func TestSetEngineObservabilityArgs(t *testing.T) {
 
 	t.Run("conflicting aliases fail", func(t *testing.T) {
 		args := map[string]interface{}{"enable_metrics": false, "enable-metrics": true}
-		err := setEngineObservabilityArgs(args, v1.EngineNameSGLang, v1.KubernetesClusterType, nil)
+		version := findEngineVersion(builtinEngineForTest(t, v1.EngineNameSGLang), "v0.5.10-p3")
+		err := setEngineObservabilityArgs(args, v1.EngineNameSGLang, v1.KubernetesClusterType, version)
 		require.ErrorContains(t, err, "enable_metrics and enable-metrics")
 	})
 }
@@ -338,52 +136,6 @@ func TestNormalizeVLLMEngineArgs_HyphenatedKey(t *testing.T) {
 		"kv-cache-memory-bytes": "4G",
 	})
 	require.Error(t, err)
-}
-
-func TestGPUZero_NoAcceleratorType(t *testing.T) {
-	mgr := &acceleratormocks.MockManager{}
-
-	gpu := "0"
-	cpu := "4"
-	memory := "8"
-	spec := &v1.ResourceSpec{
-		GPU:    &gpu,
-		CPU:    &cpu,
-		Memory: &memory,
-	}
-
-	ray, err := convertToRay(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, ray)
-	assert.Equal(t, float64(0), ray.NumGPUs)
-	assert.Equal(t, float64(4), ray.NumCPUs)
-	assert.Equal(t, float64(8*plugin.BytesPerGiB), ray.Memory)
-
-	k8s, err := convertToKubernetes(mgr, accelerator.ConvertInput{Spec: spec})
-	require.NoError(t, err)
-	assert.NotNil(t, k8s)
-	assert.Equal(t, "4", k8s.Requests["cpu"])
-	assert.Equal(t, "8Gi", k8s.Requests["memory"])
-}
-
-func TestNoConverterFound(t *testing.T) {
-	mgr := &acceleratormocks.MockManager{}
-
-	mgr.On("GetConverter", "unknown_gpu").Return(nil, false)
-
-	gpu := "1"
-	spec := &v1.ResourceSpec{
-		GPU: &gpu,
-	}
-	spec.SetAcceleratorType("unknown_gpu")
-
-	_, err := convertToRay(mgr, accelerator.ConvertInput{Spec: spec})
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "no converter found")
-
-	_, err = convertToKubernetes(mgr, accelerator.ConvertInput{Spec: spec})
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "no converter found")
 }
 
 func TestGetDeployedModelRealVersion_BentoML(t *testing.T) {

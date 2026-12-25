@@ -324,6 +324,7 @@ func runtimePodNodeNameIndex(object client.Object) []string {
 }
 
 type fakeRuntimeDashboard struct {
+	dashboard.DashboardService
 	nodes        []v1.NodeSummary
 	applications *dashboard.RayServeApplicationsResponse
 	actors       map[string]dashboard.Actor

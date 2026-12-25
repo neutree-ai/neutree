@@ -13,6 +13,7 @@ import (
 
 	"github.com/neutree-ai/neutree/cmd/neutree-core/app/config"
 	"github.com/neutree-ai/neutree/controllers"
+	"github.com/neutree-ai/neutree/internal/alert"
 	"github.com/neutree-ai/neutree/internal/cron"
 	"github.com/neutree-ai/neutree/internal/leader"
 	"github.com/neutree-ai/neutree/internal/lease"
@@ -30,10 +31,15 @@ const (
 	// never silently weakens the other.
 	readHeaderTimeout = 5 * time.Second
 
-	// leaseReleaseTimeout bounds how long Run waits for the elector to give
-	// up the lease on shutdown so a standby can take over without waiting
-	// for the lease to expire.
-	leaseReleaseTimeout = 5 * time.Second
+	// leaderStopTimeout bounds how long Run waits, from the start of the
+	// shutdown, for the elector to give up the lease and for the leader work
+	// to stop, alertStopTimeout included. It stays inside Docker Compose's
+	// default 10s stop grace period.
+	leaderStopTimeout = 9 * time.Second
+
+	// alertStopTimeout bounds the wait for the alert outbox to record the
+	// deliveries the shutdown cut short.
+	alertStopTimeout = 8 * time.Second
 )
 
 // App represents the main application
@@ -94,7 +100,7 @@ func (a *App) Run(ctx context.Context) error {
 		defer close(electorDone)
 
 		err := a.elector().Run(ctx, func(leaderCtx context.Context) {
-			a.startLeaderWork(leaderCtx)
+			a.runLeaderWork(leaderCtx)
 		})
 		if err != nil {
 			trySend(leaderErr, fmt.Errorf("leader election: %w", err))
@@ -116,6 +122,8 @@ func (a *App) Run(ctx context.Context) error {
 	// Cancelling lets the elector release the lease while the server drains.
 	cancel()
 
+	leaderStopped := time.After(leaderStopTimeout)
+
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 	defer shutdownCancel()
 
@@ -129,8 +137,8 @@ func (a *App) Run(ctx context.Context) error {
 
 	select {
 	case <-electorDone:
-	case <-time.After(leaseReleaseTimeout):
-		klog.Warningf("Leader election did not stop within %v", leaseReleaseTimeout)
+	case <-leaderStopped:
+		klog.Warningf("Leader election and leader work did not stop within %v", leaderStopTimeout)
 	}
 
 	return runErr
@@ -154,19 +162,36 @@ var (
 	leaseCleanupAge = time.Hour
 )
 
-// startLeaderWork starts everything that must run on exactly one replica.
-func (a *App) startLeaderWork(ctx context.Context) {
+// runLeaderWork runs everything that must run on exactly one replica until
+// ctx ends, then waits a bounded time for the alert outbox to stop.
+func (a *App) runLeaderWork(ctx context.Context) {
 	klog.Infof("Starting leader-only background work")
+
+	// Endpoint probes authenticate as the gateway's probe consumer, so they wait for it.
+	gatewayReady := make(chan struct{})
 
 	if a.config.Gateway != nil {
 		// A new leader often takes over while the gateway is also recovering;
 		// exiting here would hand the lease around without anyone making progress.
-		go a.initGatewayWithRetry(ctx)
+		go func() {
+			if a.initGatewayWithRetry(ctx) {
+				close(gatewayReady)
+			}
+		}()
+	} else {
+		close(gatewayReady)
 	}
 
 	go a.config.ObsCollectConfigManager.Start(ctx)
 
 	go cron.StartCrons(ctx, a.config.Storage) //nolint:errcheck
+
+	var alertRules []alert.Rule
+	if a.config.NewAlertRules != nil {
+		alertRules = a.config.NewAlertRules(gatewayReady)
+	}
+
+	alertStopped := alert.Start(ctx, a.config.Storage, a.config.AlertOptions, alertRules...)
 
 	if a.config.LeaseCleaner != nil {
 		go wait.UntilWithContext(ctx, func(ctx context.Context) {
@@ -180,6 +205,14 @@ func (a *App) startLeaderWork(ctx context.Context) {
 			ctrl.Start(ctx)
 		}(name, ctrl)
 	}
+
+	<-ctx.Done()
+
+	select {
+	case <-alertStopped:
+	case <-time.After(alertStopTimeout):
+		klog.Warningf("Alert outbox did not stop within %v", alertStopTimeout)
+	}
 }
 
 func trySend(ch chan<- error, err error) {
@@ -190,22 +223,22 @@ func trySend(ch chan<- error, err error) {
 }
 
 // initGatewayWithRetry keeps calling Gateway.Init until it succeeds or the
-// leader context ends. Init is idempotent (get-or-create).
-func (a *App) initGatewayWithRetry(ctx context.Context) {
+// leader context ends, and reports whether it succeeded. Init is idempotent (get-or-create).
+func (a *App) initGatewayWithRetry(ctx context.Context) bool {
 	backoff := gatewayInitBackoffMin
 
 	for {
 		err := a.config.Gateway.Init()
 		if err == nil {
 			klog.Infof("Gateway initialized")
-			return
+			return true
 		}
 
 		klog.Warningf("Init gateway failed, retrying in %v: %v", backoff, err)
 
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(backoff):
 		}
 

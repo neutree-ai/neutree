@@ -1,0 +1,2 @@
+-- PostgreSQL cannot remove an enum value; the alert permissions stay in the
+-- type. 161's down removes them from every role.
