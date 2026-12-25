@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"slices"
 	"sort"
 	"strconv"
@@ -17,6 +16,8 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/icp/event"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/internal/utils"
 	"github.com/neutree-ai/neutree/pkg/storage"
@@ -29,10 +30,7 @@ func init() { //nolint:gochecknoinits
 }
 
 type Kong struct {
-	deltas interface {
-		DeltaWriter
-		io.Closer
-	}
+	deltas            DeltaWriter
 	kongClient        *kong.Client
 	storage           storage.Storage
 	logRemoteWriteUrl string
@@ -60,24 +58,14 @@ func newKong(opts GatewayOptions) (Gateway, error) {
 		probeKey:          opts.ProbeKey,
 	}
 
-	if opts.PGDSN != "" {
-		w, err := NewPGDeltaWriter(opts.PGDSN)
-		if err != nil {
-			return nil, err
-		}
-
-		k.deltas = w
+	w, err := NewPostgrestDeltaWriter(opts.QuotaAPIURL, opts.ServiceToken)
+	if err != nil {
+		return nil, err
 	}
+
+	k.deltas = w
 
 	return k, nil
-}
-
-func (k *Kong) Close() error {
-	if k.deltas != nil {
-		return k.deltas.Close()
-	}
-
-	return nil
 }
 
 func (k *Kong) Init() error {
@@ -598,6 +586,9 @@ func (k *Kong) SyncEndpoint(ep *v1.Endpoint) error {
 	if err != nil {
 		return err
 	}
+	if err := k.appendDeltas(events); err != nil {
+		return err
+	}
 
 	gwService, err := k.syncEndpointService(ep, target.address)
 	if err != nil {
@@ -649,7 +640,7 @@ func (k *Kong) SyncEndpoint(ep *v1.Endpoint) error {
 		}
 	}
 
-	return k.appendDeltas(events)
+	return nil
 }
 
 func (k *Kong) GetEndpointServeUrl(ep *v1.Endpoint) (string, error) {
@@ -659,11 +650,21 @@ func (k *Kong) GetEndpointServeUrl(ep *v1.Endpoint) (string, error) {
 func (k *Kong) DeleteEndpoint(ep *v1.Endpoint) error {
 	err := k.deleteEndpointRoute(ep)
 	if err != nil {
+		if v1.IsForceDelete(ep.GetAnnotations()) {
+			if deltaErr := k.appendDeltas([]event.Event{state.RouteDeleteEvent(EndpointRoutePath(ep))}); deltaErr != nil {
+				return errors.Wrapf(err, "failed to delete endpoint route %s and persist tombstone: %v", ep.Metadata.Name, deltaErr)
+			}
+		}
 		return errors.Wrapf(err, "failed to delete endpoint route %s", ep.Metadata.Name)
 	}
 
 	err = k.deleteEndpointService(ep)
 	if err != nil {
+		if v1.IsForceDelete(ep.GetAnnotations()) {
+			if deltaErr := k.appendDeltas([]event.Event{state.RouteDeleteEvent(EndpointRoutePath(ep))}); deltaErr != nil {
+				return errors.Wrapf(err, "failed to delete endpoint service %s and persist tombstone: %v", ep.Metadata.Name, deltaErr)
+			}
+		}
 		return errors.Wrapf(err, "failed to delete endpoint service %s", ep.Metadata.Name)
 	}
 
@@ -1109,6 +1110,9 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 	if err != nil {
 		return statuses, err
 	}
+	if err := k.appendDeltas(events); err != nil {
+		return statuses, err
+	}
 
 	// Kong requires a service address even when no target is available. The
 	// plugin rejects inference requests before proxying in that state.
@@ -1167,18 +1171,28 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 		}
 	}
 
-	return statuses, k.appendDeltas(events)
+	return statuses, nil
 }
 
 // DeleteExternalEndpoint removes an external endpoint configuration from Kong
 func (k *Kong) DeleteExternalEndpoint(ee *v1.ExternalEndpoint) error {
 	err := k.deleteExternalEndpointRoute(ee)
 	if err != nil {
+		if v1.IsForceDelete(ee.GetAnnotations()) {
+			if deltaErr := k.appendDeltas([]event.Event{state.RouteDeleteEvent(getExternalEndpointRoutePath(ee))}); deltaErr != nil {
+				return errors.Wrapf(err, "failed to delete external endpoint route %s and persist tombstone: %v", ee.Metadata.Name, deltaErr)
+			}
+		}
 		return errors.Wrapf(err, "failed to delete external endpoint route %s", ee.Metadata.Name)
 	}
 
 	err = k.deleteExternalEndpointService(ee)
 	if err != nil {
+		if v1.IsForceDelete(ee.GetAnnotations()) {
+			if deltaErr := k.appendDeltas([]event.Event{state.RouteDeleteEvent(getExternalEndpointRoutePath(ee))}); deltaErr != nil {
+				return errors.Wrapf(err, "failed to delete external endpoint service %s and persist tombstone: %v", ee.Metadata.Name, deltaErr)
+			}
+		}
 		return errors.Wrapf(err, "failed to delete external endpoint service %s", ee.Metadata.Name)
 	}
 

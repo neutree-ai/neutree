@@ -169,7 +169,11 @@ func (c *EndpointController) updateStatusOnError(obj *v1.Endpoint, err error) {
 
 	// If there's an error from sync, mark as failed
 	if err != nil {
-		status := c.formatStatus(v1.EndpointPhaseFAILED, err)
+		phase := v1.EndpointPhaseFAILED
+		if errors.Is(err, gateway.ErrDeltaPersist) && obj.Status != nil && obj.Status.Phase == v1.EndpointPhaseRUNNING {
+			phase = v1.EndpointPhaseRUNNING
+		}
+		status := c.formatStatus(phase, err)
 		// If it's during deletion, mark as deleting
 		if isDelete {
 			status = c.formatStatus(v1.EndpointPhaseDELETING, err)

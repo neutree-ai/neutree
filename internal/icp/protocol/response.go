@@ -67,6 +67,15 @@ func responsesIncompleteReason(reason string) string {
 	return "max_output_tokens"
 }
 
+// UpstreamError reports an explicit error object returned in an upstream JSON payload.
+type UpstreamError struct {
+	Message string
+}
+
+func (e *UpstreamError) Error() string {
+	return "upstream error: " + e.Message
+}
+
 type responseHeader struct {
 	ID, Model, Status string
 	StopReason        string                  `json:"stop_reason"`
@@ -76,10 +85,6 @@ type responseHeader struct {
 }
 
 func (h *responseHeader) metadata(wire ID) (Response, error) {
-	if h.Error != nil {
-		return Response{}, fmt.Errorf("upstream error: %s", h.Error.Message)
-	}
-
 	reason := h.StopReason
 
 	if wire == OpenAIResponses {
@@ -90,8 +95,13 @@ func (h *responseHeader) metadata(wire ID) (Response, error) {
 	}
 
 	u, err := decodeUsage(wire, h.Usage, nil)
+	r := Response{ID: h.ID, Model: h.Model, FinishReason: decodeFinish(reason), Usage: u}
 
-	return Response{ID: h.ID, Model: h.Model, FinishReason: decodeFinish(reason), Usage: u}, err
+	if h.Error != nil {
+		return r, &UpstreamError{Message: h.Error.Message}
+	}
+
+	return r, err
 }
 
 // ObserveResponse reads native Anthropic or Responses metadata without decoding
@@ -121,9 +131,14 @@ func (c wireCodec) DecodeResponse(raw []byte) (Response, error) {
 
 	wire := ID(c)
 	r, err := v.metadata(wire)
+	var upErr *UpstreamError
 
-	if err != nil {
+	if err != nil && !errors.As(err, &upErr) {
 		return r, err
+	}
+
+	if upErr != nil && wire != OpenAIResponses {
+		return r, upErr
 	}
 
 	switch wire {
@@ -153,6 +168,10 @@ func (c wireCodec) DecodeResponse(raw []byte) (Response, error) {
 				}
 			}
 		}
+	}
+
+	if upErr != nil {
+		return r, upErr
 	}
 
 	return r, err

@@ -251,6 +251,7 @@ db-test: ## Run database tests with isolated PostgreSQL
 	@cd db && docker compose -f docker-compose.test.yml up -d postgrest
 	@echo "Running database tests..."
 	@cd db/dbtest && go test -count=1 -v ./... || (cd .. && docker compose -f docker-compose.test.yml down -v && exit 1)
+	@ICP_TEST_PG_URL="postgres://postgres:pgpassword@localhost:5432/neutree_test?sslmode=disable" go test -count=1 -v ./cmd/neutree-gateway -run '^TestPostgresDeltaSync$$' || (docker compose -f db/docker-compose.test.yml down -v && exit 1)
 	@echo "Cleaning up test database..."
 	@cd db && docker compose -f docker-compose.test.yml down -v
 
