@@ -172,6 +172,25 @@ through Kubernetes Service discovery for LoadBalancer installs.
 {{- end -}}
 
 {{/*
+URL jobs on clusters upload artifacts to. api.externalUrl wins; otherwise the
+API Ingress, or the Service, which neutree-core resolves to its NodePort or
+LoadBalancer address.
+*/}}
+{{- define "neutree.api.externalUrl" -}}
+{{- $url := printf "http://%s-api-service:3000" (include "neutree.fullname" .) -}}
+{{- if .Values.api.externalUrl -}}
+{{- $url = tpl (toString .Values.api.externalUrl) . | trimSuffix "/" -}}
+{{- else if and .Values.api.ingress.enabled .Values.api.ingress.host -}}
+{{- $scheme := "http" -}}
+{{- if gt (len .Values.api.ingress.tls) 0 -}}
+{{- $scheme = "https" -}}
+{{- end -}}
+{{- $url = printf "%s://%s" $scheme (tpl (toString .Values.api.ingress.host) .) -}}
+{{- end -}}
+{{- $url -}}
+{{- end -}}
+
+{{/*
 Choose the metrics remote-write URL for neutree-core and vmagent.
 Priority:
 1. metrics.remoteWriteUrl explicit override

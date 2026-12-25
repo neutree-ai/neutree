@@ -97,6 +97,15 @@ func validateWorkspaceDeletion(s storage.Storage) middleware.DeletionValidatorFu
 
 		counts[storage.ROLE_ASSIGNMENT_TABLE] = count
 
+		activeJobs, err := countActiveJobs(s, []storage.Filter{
+			{Column: "metadata->>workspace", Operator: "eq", Value: name},
+		})
+		if err != nil {
+			return fmt.Errorf("failed to count jobs: %w", err)
+		}
+
+		counts[storage.JOB_TABLE] = activeJobs
+
 		totalCount := 0
 		for _, count := range counts {
 			totalCount += count

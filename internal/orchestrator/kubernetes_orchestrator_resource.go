@@ -17,9 +17,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/internal/cluster"
 	"github.com/neutree-ai/neutree/internal/util"
-	"github.com/neutree-ai/neutree/pkg/accelerator"
+	accpkg "github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 const (
@@ -304,7 +305,7 @@ func escapeForYAMLDoubleQuote(s string) string {
 
 // setResourceVariables sets resource specifications and node selector
 func (k *kubernetesOrchestrator) setResourceVariables(data *DeploymentManifestVariables, endpoint *v1.Endpoint, deployedCluster *v1.Cluster) error {
-	resourceSpec, err := convertToKubernetes(k.acceleratorMgr, accelerator.ConvertInput{
+	resourceSpec, err := accelerator.ConvertToKubernetes(k.acceleratorMgr, accpkg.ConvertInput{
 		Cluster:  deployedCluster,
 		Endpoint: endpoint,
 		Spec:     endpoint.Spec.Resources,

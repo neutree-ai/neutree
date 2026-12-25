@@ -206,6 +206,7 @@ func TestRayEvidenceHelpersHandleProcRoots(t *testing.T) {
 }
 
 type fakeRayDashboardService struct {
+	dashboard.DashboardService
 	nodes           []v1.NodeSummary
 	applications    *dashboard.RayServeApplicationsResponse
 	applicationsErr error

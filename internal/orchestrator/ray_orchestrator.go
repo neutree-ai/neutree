@@ -970,7 +970,7 @@ func EndpointToApplication(endpoint *v1.Endpoint, deployedCluster *v1.Cluster,
 		}
 	}
 
-	rayResource, err := convertToRay(acceleratorMgr, accpkg.ConvertInput{
+	rayResource, err := accelerator.ConvertToRay(acceleratorMgr, accpkg.ConvertInput{
 		Cluster:  deployedCluster,
 		Endpoint: endpoint,
 		Spec:     endpoint.Spec.Resources,

@@ -42,7 +42,7 @@ func deltaDatabase(t *testing.T) (string, *sql.DB) {
 	db, err := sql.Open("postgres", u.String())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	migration, err := os.ReadFile("../../db/migrations/154_gateway_config_deltas.up.sql")
+	migration, err := os.ReadFile("../../db/migrations/162_gateway_config_deltas.up.sql")
 	require.NoError(t, err)
 	_, err = db.Exec(string(migration))
 	require.NoError(t, err)

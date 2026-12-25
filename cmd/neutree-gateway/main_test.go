@@ -48,7 +48,7 @@ func TestShutdownWaitsForStreamAndVector(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := proxy.NewServer(opts, store)
-	s.Sink = proxy.NewVectorSink(vector.URL, 4, 0, 0)
+	s.Sink = proxy.NewVectorSink(vector.URL, 4, 0, 0, 0)
 	ctx, signal := context.WithCancel(context.Background())
 	defer signal()
 	done := make(chan error, 1)
