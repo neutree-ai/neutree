@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -79,9 +80,17 @@ func TestFrontOwnsMeteringAndIdentity(t *testing.T) {
 				}
 			}))
 			defer kong.Close()
+			records := make(chan map[string]any, 1)
+			vector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var rec map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&rec); err != nil {
+					t.Error(err)
+				}
+				records <- rec
+			}))
+			defer vector.Close()
 			app := appFor(t, kong.URL)
-			records := make(recordSink, 1)
-			app.Sink = records
+			app.Sink = NewVectorSink(vector.URL, 2, 0, 0, 0)
 			payload := `{"model":"client-model","stream":true}`
 			if tc.clientUsage {
 				payload = `{"model":"client-model","stream":true,"stream_options":{"include_usage":true}}`
@@ -92,6 +101,11 @@ func TestFrontOwnsMeteringAndIdentity(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer client")
 			rec := httptest.NewRecorder()
 			app.ServeHTTP(rec, req)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if err := app.Sink.Drain(ctx); err != nil {
+				t.Fatal(err)
+			}
 			if rec.Code != status || calls.Load() != 1 || rec.Header().Get(internal+"Consumer-Id") != "" {
 				t.Fatal(rec.Code, calls.Load(), rec.Header())
 			}
@@ -100,19 +114,19 @@ func TestFrontOwnsMeteringAndIdentity(t *testing.T) {
 			}
 			select {
 			case r := <-records:
-				ai := r["ai"].(Record)
+				ai := r["ai"].(map[string]any)
 				u, ok := ai["statistics"]
 				if ok != (status == 200) {
 					t.Fatal(ai)
 				}
-				if ok && u.(Record)["usage"].(*protocol.Usage).Total != 15 {
+				if ok && u.(map[string]any)["usage"].(map[string]any)["total_tokens"] != float64(15) {
 					t.Fatal(u)
 				}
-				if r["consumer"].(Record)["custom_id"] != "consumer" || r["request"].(Record)["uri"] != tc.path+"?keep=1" {
+				if r["consumer"].(map[string]any)["custom_id"] != "consumer" || r["request"].(map[string]any)["uri"] != tc.path+"?keep=1" {
 					t.Fatal(r)
 				}
-			case <-time.After(time.Second):
-				t.Fatal("missing usage record")
+			case <-ctx.Done():
+				t.Fatal("missing Vector record")
 			}
 		})
 	}
@@ -269,6 +283,10 @@ func TestFrontManagedInferenceRoutes(t *testing.T) {
 		{"embeddings", "application/json", usage, 200},
 		{"rerank", "application/json", usage, 200},
 		{"images/generations", "application/json", usage, 200},
+		{"audio/transcriptions", "application/json", "vendor payload", 200},
+		{"audio/transcriptions", "application/vendor+json; charset=utf-8", usage, 200},
+		{"audio/transcriptions", "application/json", `{"text":"ok","usage":{"type":"duration","seconds":1}}`, 200},
+		{"audio/transcriptions", "text/plain", "backend unavailable", 503},
 	} {
 		t.Run(tc.path+"/"+tc.media, func(t *testing.T) {
 			path := "/workspace/ws/endpoint/ep/v1/" + tc.path
@@ -297,6 +315,14 @@ func TestFrontManagedInferenceRoutes(t *testing.T) {
 			logs := make(recordSink, 1)
 			s.Sink = logs
 			r := post(path, `{"model":"m","stream":true}`)
+			if tc.path == "audio/transcriptions" {
+				var body bytes.Buffer
+				m := multipart.NewWriter(&body)
+				m.WriteField("model", "m")
+				m.Close()
+				r = httptest.NewRequest("POST", path, &body)
+				r.Header.Set("Content-Type", m.FormDataContentType())
+			}
 			rec := httptest.NewRecorder()
 			s.ServeHTTP(rec, r)
 			if rec.Code != tc.status || rec.Body.String() != tc.reply {

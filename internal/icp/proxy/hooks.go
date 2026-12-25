@@ -36,8 +36,8 @@ func (ic *IngressContext) Defer(fn func()) {
 }
 
 // RequestContext extends IngressContext with Stage 2 inspected request state before OnRequest.
-// Model and Envelope are populated for managed JSON requests. Passthrough requests leave
-// these fields empty.
+// Model is set for managed JSON and multipart requests; Envelope is set only for managed
+// JSON (Envelope.Fields is nil for multipart and passthrough).
 type RequestContext struct {
 	IngressContext
 	Model    string
@@ -62,7 +62,7 @@ func runCleanup(fns []func()) {
 //	Request (once per client request)
 //	├── Plugin(ic)                   FIFO: instantiate hooks (IngressContext ready)
 //	├── OnIngress(ic)                FIFO: before body read (auth, admission, rate limit)
-//	├── [inspect body]               managed JSON -> Model+Envelope; passthrough -> skipped
+//	├── [inspect body]               managed JSON -> Model+Envelope; multipart -> Model; passthrough -> skipped
 //	├── OnRequest(rc)                FIFO: after inspection when applicable; Stage 2 fields may be empty
 //	├── [upstream round-trip]
 //	│   ├── ResponseHook(rc, resp)   FIFO: inspect/mutate managed JSON before commit
@@ -77,8 +77,8 @@ type IngressHook interface {
 	OnIngress(*IngressContext) error
 }
 
-// RequestHook runs after request inspection when applicable. For passthrough requests
-// Model and Envelope.Fields are empty.
+// RequestHook runs after request inspection when applicable. For passthrough
+// requests Model is empty; for multipart and passthrough Envelope.Fields is nil.
 type RequestHook interface {
 	OnRequest(*RequestContext) error
 }

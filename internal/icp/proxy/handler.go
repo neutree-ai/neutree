@@ -22,21 +22,38 @@ import (
 )
 
 type Server struct {
-	Options   Options
-	Store     *state.Store
-	Codecs    map[protocol.ID]protocol.Codec
-	Observers map[protocol.ID]protocol.Observer
-	Sink      UsageSink
-	Plugins   []Plugin
-	Draining  atomic.Bool
-	transport *http.Transport
+	Options    Options
+	Store      *state.Store
+	Codecs     map[protocol.ID]protocol.Codec
+	Observers  map[protocol.ID]protocol.Observer
+	Sink       UsageSink
+	Plugins    []Plugin
+	Draining   atomic.Bool
+	spillSlots chan struct{}
+	transport  *http.Transport
 }
 
 func NewServer(o Options, s *state.Store) *Server {
+	if o.MultipartPrefixLimit <= 0 {
+		o.MultipartPrefixLimit = 64 << 20
+	}
+
+	if o.MultipartSpillThreshold <= 0 {
+		o.MultipartSpillThreshold = sniffBytes
+	}
+
+	if o.MultipartSpillSlots <= 0 {
+		o.MultipartSpillSlots = 16
+	}
+
+	if o.MultipartModelTimeout <= 0 {
+		o.MultipartModelTimeout = 60 * time.Second
+	}
+
 	dialer := net.Dialer{Timeout: o.Dial, KeepAlive: 30 * time.Second}
 
 	return &Server{
-		Options: o, Store: s,
+		Options: o, Store: s, spillSlots: make(chan struct{}, o.MultipartSpillSlots),
 		Observers: protocol.Observers(), Codecs: protocol.Codecs(),
 		transport: &http.Transport{
 			DialContext: dialer.DialContext, DisableCompression: true,
@@ -143,12 +160,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.EscapedPath()
 	suffix, key, pathErr := requestRoute(path)
 	x.Wire = protocol.Detect(suffix)
-	media, _, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
+	media, params, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
 
 	if out.Method == http.MethodPost && key != "" {
-		// Native media endpoints expose usage without a conversational codec.
+		// Multipart and native media endpoints expose usage without a conversational codec.
 		nativeMedia := strings.HasPrefix(suffix, "/v1/images/") || strings.HasPrefix(suffix, "/v1/audio/")
-		x.managed = x.Wire != "" || media == jsonMediaType && nativeMedia
+		x.managed = x.Wire != "" || (media == "multipart/form-data" || media == jsonMediaType) && nativeMedia
 	}
 
 	defer x.complete(s.Sink)
@@ -179,7 +196,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.forward(w, out, &x, path, suffix, key, media)
+	s.forward(w, out, &x, path, suffix, key, media, params["boundary"])
 }
 
 func requestRoute(path string) (suffix, key string, err error) {
@@ -204,8 +221,8 @@ func requestRoute(path string) (suffix, key string, err error) {
 	return suffix, key, nil
 }
 
-func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix, routeKey, media string) {
-	if err := s.prepare(x, out, media); err != nil {
+func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix, routeKey, media, boundary string) {
+	if err := s.prepare(w, x, out, media, boundary); err != nil {
 		x.fail(w, err)
 		return
 	}
@@ -267,9 +284,13 @@ func (x *exchange) targetWire(route state.Route) protocol.ID {
 	return x.Wire
 }
 
-func (s *Server) prepare(x *exchange, out *http.Request, media string) error {
+func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, media, boundary string) error {
 	if out.Method != http.MethodPost {
 		return nil
+	}
+
+	if media == "multipart/form-data" && x.Wire == "" && x.managed {
+		return s.prepareMultipart(w, x, out, boundary)
 	}
 
 	if !x.managed {
