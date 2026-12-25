@@ -11,15 +11,8 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
-// Key is the full decoded gateway route path. Deletes have no Object.
-type ResourceChange struct {
-	Kind, Key string
-	Object    any
-}
-
 type ResourceTranslator interface {
-	Kind() string
-	Translate(context.Context, ResourceChange) ([]event.Event, error)
+	Translate(context.Context) ([]event.Event, error)
 }
 
 // Append commits a batch in order and returns its last revision.
@@ -29,37 +22,30 @@ type DeltaWriter interface {
 
 var ErrDeltaPersist = errors.New("persist gateway delta")
 
-type EndpointRouteTranslator struct{}
-type ExternalEndpointRouteTranslator struct{}
+type EndpointRouteTranslator struct {
+	Target *endpointTarget
+}
 
-func (EndpointRouteTranslator) Kind() string         { return "Endpoint" }
-func (ExternalEndpointRouteTranslator) Kind() string { return "ExternalEndpoint" }
+type ExternalEndpointRouteTranslator struct {
+	Compiled *compiledExternalEndpoint
+}
 
-func (EndpointRouteTranslator) Translate(_ context.Context, ch ResourceChange) ([]event.Event, error) {
-	if ch.Object == nil {
-		return []event.Event{state.RouteDeleteEvent(ch.Key)}, nil
+func (t EndpointRouteTranslator) Translate(_ context.Context) ([]event.Event, error) {
+	input := t.Target
+	if input == nil || input.endpoint == nil || input.endpoint.Metadata == nil || input.endpoint.Spec == nil {
+		return nil, errors.New("invalid endpoint target")
 	}
 
-	input, ok := ch.Object.(*endpointTarget)
-	if !ok || input == nil || input.endpoint == nil || input.endpoint.Metadata == nil || input.endpoint.Spec == nil {
-		return nil, fmt.Errorf("invalid Endpoint in route change %q", ch.Key)
-	}
-
-	ep := input.endpoint
-	key := EndpointRoutePath(ep)
+	key := EndpointRoutePath(input.endpoint)
 	route := state.Route{SupportedProtocols: input.protocols}
 
 	return []event.Event{state.RouteUpsertEvent(key, route)}, nil
 }
 
-func (ExternalEndpointRouteTranslator) Translate(_ context.Context, ch ResourceChange) ([]event.Event, error) {
-	if ch.Object == nil {
-		return []event.Event{state.RouteDeleteEvent(ch.Key)}, nil
-	}
-
-	input, ok := ch.Object.(*compiledExternalEndpoint)
-	if !ok || input == nil || input.endpoint == nil || input.endpoint.Metadata == nil {
-		return nil, fmt.Errorf("invalid ExternalEndpoint in route change %q", ch.Key)
+func (t ExternalEndpointRouteTranslator) Translate(_ context.Context) ([]event.Event, error) {
+	input := t.Compiled
+	if input == nil || input.endpoint == nil || input.endpoint.Metadata == nil {
+		return nil, errors.New("invalid compiled external endpoint")
 	}
 
 	key := getExternalEndpointRoutePath(input.endpoint)
@@ -78,12 +64,12 @@ func (ExternalEndpointRouteTranslator) Translate(_ context.Context, ch ResourceC
 	return []event.Event{state.RouteUpsertEvent(key, route)}, nil
 }
 
-func (k *Kong) translate(t ResourceTranslator, change ResourceChange) ([]event.Event, error) {
+func (k *Kong) translate(t ResourceTranslator) ([]event.Event, error) {
 	if k.deltas == nil {
 		return nil, nil
 	}
 
-	return t.Translate(context.Background(), change)
+	return t.Translate(context.Background())
 }
 
 func (k *Kong) appendDeltas(events []event.Event) error {

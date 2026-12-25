@@ -582,7 +582,7 @@ func (k *Kong) SyncEndpoint(ep *v1.Endpoint) error {
 		return err
 	}
 
-	events, err := k.translate(EndpointRouteTranslator{}, ResourceChange{Object: target})
+	events, err := k.translate(EndpointRouteTranslator{Target: target})
 	if err != nil {
 		return err
 	}
@@ -667,12 +667,7 @@ func (k *Kong) DeleteEndpoint(ep *v1.Endpoint) error {
 		return errors.Wrapf(err, "failed to delete endpoint service %s", ep.Metadata.Name)
 	}
 
-	events, err := k.translate(EndpointRouteTranslator{}, ResourceChange{Key: EndpointRoutePath(ep)})
-	if err != nil {
-		return err
-	}
-
-	return k.appendDeltas(events)
+	return k.appendDeltas([]event.Event{state.RouteDeleteEvent(EndpointRoutePath(ep))})
 }
 
 func (k *Kong) appendForceDeleteTombstone(force bool, key string) error {
@@ -1113,7 +1108,7 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 		return statuses, errors.Wrap(err, "invalid model routes")
 	}
 
-	events, err := k.translate(ExternalEndpointRouteTranslator{}, ResourceChange{Object: compiled})
+	events, err := k.translate(ExternalEndpointRouteTranslator{Compiled: compiled})
 	if err != nil {
 		return statuses, err
 	}
@@ -1202,12 +1197,7 @@ func (k *Kong) DeleteExternalEndpoint(ee *v1.ExternalEndpoint) error {
 		return errors.Wrapf(err, "failed to delete external endpoint service %s", ee.Metadata.Name)
 	}
 
-	events, err := k.translate(ExternalEndpointRouteTranslator{}, ResourceChange{Key: getExternalEndpointRoutePath(ee)})
-	if err != nil {
-		return err
-	}
-
-	return k.appendDeltas(events)
+	return k.appendDeltas([]event.Event{state.RouteDeleteEvent(getExternalEndpointRoutePath(ee))})
 }
 
 // GetExternalEndpointServeUrl returns the external endpoint serving url
