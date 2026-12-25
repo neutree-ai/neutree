@@ -104,7 +104,16 @@ func (c *ExternalEndpointController) sync(obj *v1.ExternalEndpoint) error {
 	// sync external endpoint when not deleting
 	upstreamStatuses, err := c.gw.SyncExternalEndpoint(obj)
 	if err != nil {
-		syncErr := c.updateStatus(obj, v1.ExternalEndpointPhaseFAILED, err, upstreamStatuses)
+		phase := v1.ExternalEndpointPhaseFAILED
+		statuses := upstreamStatuses
+		if errors.Is(err, gateway.ErrDeltaPersist) && obj.Status != nil {
+			switch obj.Status.Phase {
+			case v1.ExternalEndpointPhaseRUNNING, v1.ExternalEndpointPhaseDEGRADED:
+				phase = obj.Status.Phase
+				statuses = obj.Status.UpstreamStatuses
+			}
+		}
+		syncErr := c.updateStatus(obj, phase, err, statuses)
 		if syncErr != nil {
 			klog.Errorf("failed to update external_endpoint %s/%s status: %v",
 				obj.Metadata.Workspace, obj.Metadata.Name, syncErr)

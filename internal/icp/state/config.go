@@ -44,7 +44,7 @@ func PolicyDeleteEvent(key string) event.Event {
 type Route struct {
 	SupportedProtocols []string                              `json:"supported_protocols,omitempty"`
 	ModelProtocols     map[string][]string                   `json:"model_protocols,omitempty"`
-	ModelDefaults      map[string]map[string]json.RawMessage `json:"model_defaults"`
+	ModelDefaults      map[string]map[string]json.RawMessage `json:"model_defaults,omitempty"`
 }
 
 func (r Route) ProtocolsFor(model string) []string {
