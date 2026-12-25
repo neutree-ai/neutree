@@ -87,7 +87,7 @@ func (k *Kong) translate(t ResourceTranslator, change ResourceChange) ([]event.E
 }
 
 func (k *Kong) appendDeltas(events []event.Event) error {
-	if len(events) == 0 {
+	if k.deltas == nil || len(events) == 0 {
 		return nil
 	}
 

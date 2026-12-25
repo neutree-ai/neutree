@@ -7,10 +7,12 @@ import (
 	"time"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/gateway"
 	gatewaymocks "github.com/neutree-ai/neutree/internal/gateway/mocks"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 func newTestExternalEndpointController(store *storagemocks.MockStorage, gw *gatewaymocks.MockGateway) *ExternalEndpointController {
@@ -162,6 +164,42 @@ func TestExternalEndpointController_Sync_Deletion(t *testing.T) {
 				assert.NoError(t, err)
 			}
 			ms.AssertExpectations(t)
+			gw.AssertExpectations(t)
+		})
+	}
+}
+
+func TestExternalEndpointDeltaPersistErrorPreservesServingState(t *testing.T) {
+	old := []v1.ExternalEndpointUpstreamStatus{{Ref: "upstream", Phase: v1.ExternalEndpointUpstreamPhaseReady}}
+	for _, tc := range []struct {
+		name      string
+		phase     v1.ExternalEndpointPhase
+		wantPhase v1.ExternalEndpointPhase
+	}{
+		{name: "degraded keeps serving state", phase: v1.ExternalEndpointPhaseDEGRADED, wantPhase: v1.ExternalEndpointPhaseDEGRADED},
+		{name: "pending becomes failed", phase: v1.ExternalEndpointPhasePENDING, wantPhase: v1.ExternalEndpointPhaseFAILED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &storagemocks.MockStorage{}
+			gw := &gatewaymocks.MockGateway{}
+			obj := ee(1, tc.phase)
+			obj.Status.UpstreamStatuses = old
+			gw.On("SyncExternalEndpoint", mock.Anything).Return([]v1.ExternalEndpointUpstreamStatus{{Ref: "new"}}, gateway.ErrDeltaPersist)
+			if tc.phase == v1.ExternalEndpointPhaseDEGRADED {
+				gw.On("GetExternalEndpointServeUrl", mock.Anything).Return("http://serve", nil)
+			}
+			store.On("UpdateExternalEndpoint", "1", mock.MatchedBy(func(ee *v1.ExternalEndpoint) bool {
+				if ee.Status == nil || ee.Status.Phase != tc.wantPhase {
+					return false
+				}
+				if tc.wantPhase == v1.ExternalEndpointPhaseDEGRADED {
+					return len(ee.Status.UpstreamStatuses) == 1 && ee.Status.UpstreamStatuses[0].Ref == "upstream"
+				}
+				return len(ee.Status.UpstreamStatuses) == 1 && ee.Status.UpstreamStatuses[0].Ref == "new"
+			})).Return(nil)
+			c := newTestExternalEndpointController(store, gw)
+			require.ErrorIs(t, c.sync(obj), gateway.ErrDeltaPersist)
+			store.AssertExpectations(t)
 			gw.AssertExpectations(t)
 		})
 	}

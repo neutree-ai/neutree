@@ -9,6 +9,7 @@ import (
 	"time"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/gateway"
 	gatewaymocks "github.com/neutree-ai/neutree/internal/gateway/mocks"
 	"github.com/neutree-ai/neutree/internal/orchestrator"
 	orchestratormocks "github.com/neutree-ai/neutree/internal/orchestrator/mocks"
@@ -364,6 +365,27 @@ func Test_UpdateStatusOnError(t *testing.T) {
 		})
 	}
 
+}
+
+func TestUpdateStatusOnDeltaPersistErrorPreservesRunningState(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		phase v1.EndpointPhase
+		want  v1.EndpointPhase
+	}{
+		{name: "running stays running", phase: v1.EndpointPhaseRUNNING, want: v1.EndpointPhaseRUNNING},
+		{name: "pending becomes failed", phase: v1.EndpointPhasePENDING, want: v1.EndpointPhaseFAILED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &storagemocks.MockStorage{}
+			obj := &v1.Endpoint{ID: 1, Metadata: &v1.Metadata{Name: "endpoint", Workspace: "default"}, Status: &v1.EndpointStatus{Phase: tc.phase}}
+			store.On("UpdateEndpoint", "1", mock.MatchedBy(func(ep *v1.Endpoint) bool {
+				return ep.Status != nil && ep.Status.Phase == tc.want && ep.Status.ErrorMessage != ""
+			})).Return(nil)
+			(&EndpointController{storage: store}).updateStatusOnError(obj, gateway.ErrDeltaPersist)
+			store.AssertExpectations(t)
+		})
+	}
 }
 
 func Test_ShouldUpdateStatus(t *testing.T) {

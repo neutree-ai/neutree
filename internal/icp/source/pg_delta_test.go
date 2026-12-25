@@ -71,6 +71,47 @@ func TestPublishSnapshot(t *testing.T) {
 	}
 }
 
+func TestPublishSnapshotSkipsUnknownAndInvalidRoutes(t *testing.T) {
+	db, mock := deltaDB(t)
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT COALESCE").WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(3))
+	mock.ExpectQuery("SELECT DISTINCT ON").WillReturnRows(deltaRows().
+		AddRow(1, "route", "upsert", "static", []byte(`{"supported_protocols": [}`)).
+		AddRow(2, "policy", "upsert", "static", []byte(`{"ignored": true}`)).
+		AddRow(3, "route", "upsert", "healthy", []byte(`{"supported_protocols":["openai.chat"]}`)))
+	mock.ExpectCommit()
+
+	base := state.ConfigSnapshot{Kong: "http://base:8000", Routes: map[string]state.Route{"static": {}}}
+	src := PGDeltaSource{}
+	var snapshot event.Event
+	rev, err := src.publishSnapshot(context.Background(), db, base, time.Hour, func(_ context.Context, e event.Event) error {
+		snapshot = e
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(3), rev)
+	var store state.Store
+	require.NoError(t, store.Apply(snapshot))
+	require.NotContains(t, store.Config().Routes, "static")
+	require.Contains(t, store.Config().Routes, "healthy")
+}
+
+func TestPublishSnapshotReturnsEmitErrorWithoutRetry(t *testing.T) {
+	db, mock := deltaDB(t)
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT COALESCE").WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(0))
+	mock.ExpectQuery("SELECT DISTINCT ON").WillReturnRows(deltaRows())
+	mock.ExpectCommit()
+
+	want := errors.New("emit failed")
+	src := PGDeltaSource{}
+	_, err := src.publishSnapshot(context.Background(), db, state.ConfigSnapshot{Kong: "http://base:8000"}, time.Hour, func(context.Context, event.Event) error {
+		return want
+	})
+	require.ErrorIs(t, err, want)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestCatchUpSkipsInvalidAndResumesAfterReadError(t *testing.T) {
 	db, mock := deltaDB(t)
 	ctx := context.Background()

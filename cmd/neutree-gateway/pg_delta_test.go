@@ -24,7 +24,7 @@ import (
 
 // ICP_TEST_PG_URL points to a test cluster with CREATEDB and the service_role
 // role used by the migrations. Each invocation owns a fresh database.
-func deltaDatabase(t *testing.T) (string, *sql.DB) {
+func deltaDatabase(t *testing.T) (string, string, *sql.DB) {
 	t.Helper()
 	migrations, err := filepath.Glob("../../db/migrations/*_gateway_config_deltas.up.sql")
 	require.NoError(t, err)
@@ -43,6 +43,8 @@ func deltaDatabase(t *testing.T) (string, *sql.DB) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _, err := admin.Exec("DROP DATABASE " + pq.QuoteIdentifier(name)); require.NoError(t, err) })
 	u.Path = "/" + name
+	kongURL := *u
+	kongURL.User = url.UserPassword("kong_admin", "kong_admin_password")
 	db, err := sql.Open("postgres", u.String())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -56,7 +58,7 @@ func deltaDatabase(t *testing.T) (string, *sql.DB) {
 	require.NoError(t, err)
 	_, err = db.Exec(string(migration))
 	require.NoError(t, err)
-	return u.String(), db
+	return u.String(), kongURL.String(), db
 }
 
 func startDeltaSource(t *testing.T, s source.PGDeltaSource) (<-chan event.Event, func()) {
@@ -102,10 +104,13 @@ func receiveDelta(t *testing.T, events <-chan event.Event) event.Event {
 }
 
 func TestPostgresDeltaSync(t *testing.T) {
-	dsn, db := deltaDatabase(t)
-	opts, err := proxy.ParseOptions([]string{"--pg-dsn", dsn, "--kong-url", "http://fallback:8000"})
-	require.NoError(t, err)
-	src := configSource(opts).(source.PGDeltaSource)
+	_, kongDSN, db := deltaDatabase(t)
+	var err error
+	src := source.PGDeltaSource{DSN: kongDSN, Base: source.StaticConfigSource{Config: state.ConfigSnapshot{Kong: "http://fallback:8000"}}}
+	var canInsert, canDelete bool
+	require.NoError(t, db.QueryRow("SELECT has_table_privilege('kong_admin', 'neutree_gateway.config_deltas', 'INSERT'), has_table_privilege('kong_admin', 'neutree_gateway.config_deltas', 'DELETE')").Scan(&canInsert, &canDelete))
+	require.False(t, canInsert)
+	require.False(t, canDelete)
 	src.PollInterval = time.Hour // reconnect must wake the reader without a poll
 	events, stop := startDeltaSource(t, src)
 	snapshot := receiveDelta(t, events)
@@ -126,8 +131,8 @@ func TestPostgresDeltaSync(t *testing.T) {
 			}
 			records = append(records, item)
 		}
-		payload, err := json.Marshal(records)
-		require.NoError(t, err)
+		payload, marshalErr := json.Marshal(records)
+		require.NoError(t, marshalErr)
 		var rev int64
 		err = db.QueryRow("SELECT api.append_gateway_config_deltas($1::jsonb)", payload).Scan(&rev)
 		require.NoError(t, err)

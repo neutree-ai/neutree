@@ -28,10 +28,11 @@ func (s PGDeltaSource) Run(ctx context.Context, emit event.Emit) error {
 		return err
 	}
 
-	db, err := sql.Open("postgres", s.DSN)
+	connector, err := pq.NewConnector(s.DSN)
 	if err != nil {
 		return err
 	}
+	db := sql.OpenDB(connector)
 
 	defer db.Close()
 	db.SetMaxOpenConns(1)
