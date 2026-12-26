@@ -27,8 +27,9 @@
 
 Python unit tests use **pytest** and **Python 3.12**. The local
 `make python-test` target and the `python-test` CI job collect tests under
-`cluster-image-builder/` and `python/`. The generated
-`cluster-image-builder/downloader/` copy is excluded to avoid duplicate tests.
+`cluster-image-builder/` and `python/`, and then under `tools/llm-bench/`. The
+generated `cluster-image-builder/downloader/` copy is excluded to avoid
+duplicate tests.
 
 ### Running tests
 
@@ -56,7 +57,7 @@ PYTHONPATH=python:cluster-image-builder python3.12 -m pytest path/to/test_module
 - Place tests beside the source file and name them `test_<module>.py`; a suite
   that exercises several related modules together may use a descriptive
   `test_<suite>.py` name. Add or update tests when changing a Python module;
-  files under the two collection roots are discovered automatically.
+  files under the collection roots are discovered automatically.
 - Use `test_` function names and `pytest.mark.parametrize` for input variations.
   Cover expected behavior, invalid inputs, and relevant failure paths.
 - Keep unit tests independent of GPUs, inference engine installations, model

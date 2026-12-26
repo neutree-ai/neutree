@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/mock"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/dataset/builtin"
 	"github.com/neutree-ai/neutree/pkg/storage"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
@@ -17,8 +18,9 @@ import (
 // newTestWorkspaceController is a helper to create a WorkspaceController with mocked storage for testing.
 func newTestWorkspaceController(storage *storagemocks.MockStorage, engines []*v1.Engine) *WorkspaceController {
 	c, _ := NewWorkspaceController(&WorkspaceControllerOption{
-		Storage:        storage,
-		BuiltinEngines: func() ([]*v1.Engine, error) { return engines, nil },
+		Storage:         storage,
+		BuiltinEngines:  func() ([]*v1.Engine, error) { return engines, nil },
+		BuiltinDatasets: func() ([]builtin.Dataset, error) { return nil, nil },
 	})
 
 	return c
@@ -91,6 +93,7 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 				// provisioned into this workspace.
 				s.On("ListModelRegistry", mock.Anything).Return(nil, nil)
 				s.On("ListJob", mock.Anything).Return(nil, nil)
+				s.On("ListDataset", mock.Anything).Return(nil, nil)
 				s.On("UpdateWorkspace", workspaceIDStr, mock.MatchedBy(func(r *v1.Workspace) bool {
 					return r.Status != nil && r.Status.Phase == v1.WorkspacePhaseDELETED && r.Status.ErrorMessage == ""
 				})).Return(nil).Once()
@@ -106,6 +109,7 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 				// provisioned into this workspace.
 				s.On("ListModelRegistry", mock.Anything).Return(nil, nil)
 				s.On("ListJob", mock.Anything).Return(nil, nil)
+				s.On("ListDataset", mock.Anything).Return(nil, nil)
 				s.On("UpdateWorkspace", workspaceIDStr, mock.MatchedBy(func(r *v1.Workspace) bool {
 					return r.Status != nil && r.Status.Phase == v1.WorkspacePhaseDELETED
 				})).Return(assert.AnError).Once()
@@ -121,6 +125,7 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 				// provisioned into this workspace.
 				s.On("ListModelRegistry", mock.Anything).Return(nil, nil)
 				s.On("ListJob", mock.Anything).Return(nil, nil)
+				s.On("ListDataset", mock.Anything).Return(nil, nil)
 				s.On("UpdateWorkspace", workspaceIDStr, mock.MatchedBy(func(r *v1.Workspace) bool {
 					return r.Status != nil && r.Status.Phase == v1.WorkspacePhaseDELETED && r.Status.ErrorMessage == ""
 				})).Return(nil).Once()

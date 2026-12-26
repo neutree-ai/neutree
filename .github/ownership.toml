@@ -41,7 +41,7 @@ apiserver  = ["cmd/neutree-api/**", "internal/routes/**", "internal/middleware/*
 controller = ["controllers/**", "cmd/neutree-core/**", "internal/cron/**", "pkg/scheme/**", "internal/leader/**", "internal/lease/**"]
 gateway    = ["internal/gateway/**", "internal/icp/**", "cmd/neutree-gateway/**", "gateway/**"]
 cli        = ["cmd/neutree-cli/**", "internal/cli/**", "pkg/client/**"]
-runtime    = ["cluster-image-builder/**", "python/**", "cmd/neutree-node-agent/**", "pkg/nodeagent/**"]
+runtime    = ["cluster-image-builder/**", "python/**", "tools/**", "cmd/neutree-node-agent/**", "pkg/nodeagent/**"]
 adapters   = ["internal/**", "pkg/**"]
 delivery   = ["deploy/**", "observability/**", "scripts/**", "Dockerfile*", ".github/workflows/release*", ".github/workflows/daily-build.yaml", ".github/workflows/cleanup-nightly.yaml"]
 e2e        = ["tests/**"]
@@ -353,6 +353,23 @@ paths = [
   "pkg/client/job*.go",
   "docs/job-artifacts.md",
   "db/dbtest/job_*test.go",
+]
+
+[[unit]]
+id = "dataset"
+kind = "domain"
+title = "Datasets: built-in and access log request sets, their build jobs and preview, and the llm-bench tool"
+owners = ["Yuyz0112"]
+paths = [
+  "api/v1/dataset_types*.go",
+  "controllers/dataset_*.go",
+  "controllers/workspace_dataset*.go",
+  "internal/dataset/",
+  "internal/routes/datasets/",
+  "internal/routes/logs/dataset_*.go",
+  "internal/routes/proxies/dataset_*.go",
+  "db/dbtest/dataset_test.go",
+  "tools/llm-bench/",
 ]
 
 [[unit]]
