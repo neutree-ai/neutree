@@ -39,15 +39,19 @@ func NewServer(o Options, s *state.Store) *Server {
 	if o.MultipartPrefixLimit <= 0 {
 		o.MultipartPrefixLimit = 64 << 20
 	}
+
 	if o.MultipartSpillThreshold <= 0 {
 		o.MultipartSpillThreshold = sniffBytes
 	}
+
 	if o.MultipartSpillSlots <= 0 {
 		o.MultipartSpillSlots = 16
 	}
+
 	if o.MultipartModelTimeout <= 0 {
 		o.MultipartModelTimeout = 60 * time.Second
 	}
+
 	dialer := net.Dialer{Timeout: o.Dial, KeepAlive: 30 * time.Second}
 
 	return &Server{
@@ -328,7 +332,6 @@ func (x *exchange) runRequestHooks() error {
 
 func (x *exchange) targetWire(route state.Route) protocol.ID {
 	if provider := route.ProtocolsFor(x.Model); len(provider) != 0 {
-
 		if slices.Contains(provider, string(x.Wire)) {
 			return x.Wire
 		}
@@ -347,6 +350,7 @@ func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, 
 	if out.Method != http.MethodPost {
 		return nil
 	}
+
 	if media == "multipart/form-data" && x.Wire == "" && x.managed {
 		return s.prepareMultipart(w, x, out, boundary)
 	}
