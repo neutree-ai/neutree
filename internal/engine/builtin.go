@@ -131,12 +131,12 @@ func GetBuiltinEngines() ([]*v1.Engine, error) {
 			Spec: &v1.EngineSpec{
 				Versions: []*v1.EngineVersion{
 					{
-						Version:      "v0.5.10-p3",
+						Version:      "v0.5.10-p4",
 						ValuesSchema: sglangV0_5_10EngineSchema,
 						Images: map[string]*v1.EngineImage{
 							"nvidia_gpu": {
 								ImageName: "neutree/engine-sglang",
-								Tag:       "v0.5.10-p3-ray2.53.0",
+								Tag:       "v0.5.10-p4-ray2.53.0",
 							},
 						},
 						DeployTemplate: map[string]map[string]string{

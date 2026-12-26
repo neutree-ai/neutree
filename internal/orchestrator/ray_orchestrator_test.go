@@ -2448,7 +2448,7 @@ func TestEndpointToApplication_EngineObservability(t *testing.T) {
 		{
 			name:       "sglang defaults",
 			engineName: v1.EngineNameSGLang,
-			version:    "v0.5.10-p3",
+			version:    "v0.5.10-p4",
 			expectedArgs: map[string]interface{}{
 				"enable_metrics":                        true,
 				"stream_response_default_include_usage": true,
@@ -2458,7 +2458,7 @@ func TestEndpointToApplication_EngineObservability(t *testing.T) {
 		{
 			name:       "sglang explicit flags reach ServerArgs as booleans",
 			engineName: v1.EngineNameSGLang,
-			version:    "v0.5.10-p3",
+			version:    "v0.5.10-p4",
 			args: map[string]interface{}{
 				"enable-metrics":                        false,
 				"stream-response-default-include-usage": "false",
@@ -2498,7 +2498,7 @@ func TestEndpointToApplication_EngineObservability(t *testing.T) {
 		{
 			name:         "legacy sglang preserves hyphenated metrics",
 			engineName:   v1.EngineNameSGLang,
-			version:      "v0.5.10-p3",
+			version:      "v0.5.10-p4",
 			legacy:       true,
 			args:         map[string]interface{}{"enable-metrics": false},
 			expectedArgs: map[string]interface{}{"enable-metrics": false},
