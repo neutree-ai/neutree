@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/neutree-ai/neutree/internal/gatewaypolicy"
 	"github.com/neutree-ai/neutree/internal/icp/event"
 	"github.com/neutree-ai/neutree/internal/icp/source"
 	"github.com/neutree-ai/neutree/internal/icp/state"
@@ -68,4 +69,45 @@ func TestPostgresConfigSync(t *testing.T) {
 	require.Never(t, func() bool { return store.Config() != before }, 5*src.PollInterval, 10*time.Millisecond)
 	set(nil)
 	waitFor(nil)
+}
+
+func TestGatewayPolicyProjection(t *testing.T) {
+	db := GetTestDB(t)
+	writer := NewTestStorage(t)
+	scope := gatewaypolicy.Scope{ScopeType: gatewaypolicy.Workspace, Workspace: "projection-test"}
+	t.Cleanup(func() { require.NoError(t, scope.Delete(writer)) })
+	chain := func(id string) state.PolicyChain {
+		return state.PolicyChain{Request: []state.PolicyItem{{ID: id, URL: "https://policy.example"}}}
+	}
+	params := scope.Params()
+	params["p_chain"] = chain("intent")
+	params["p_compiled_chain"] = chain("compiled")
+	require.NoError(t, writer.CallDatabaseFunction("upsert_gateway_policy", params, nil))
+
+	read := func() string {
+		t.Helper()
+		var id string
+		require.NoError(t, db.QueryRow(`SELECT payload #>> '{request,0,id}' FROM neutree_gateway.config_entries
+ WHERE resource='policy' AND key=$1`, scope.Key()).Scan(&id))
+		return id
+	}
+	require.Equal(t, "compiled", read())
+	reconcile := func(expected string) bool {
+		t.Helper()
+		params := scope.Params()
+		params["p_expected_chain"] = chain(expected)
+		params["p_compiled_chain"] = chain("recompiled")
+		var applied bool
+		require.NoError(t, writer.CallDatabaseFunction("reconcile_gateway_policy", params, &applied))
+		return applied
+	}
+	require.False(t, reconcile("stale"))
+	require.Equal(t, "compiled", read())
+	require.True(t, reconcile("intent"))
+	require.Equal(t, "recompiled", read())
+	require.NoError(t, scope.Delete(writer))
+	require.False(t, reconcile("intent"))
+	var exists bool
+	require.NoError(t, db.QueryRow(`SELECT EXISTS(SELECT FROM neutree_gateway.config_entries WHERE resource='policy' AND key=$1)`, scope.Key()).Scan(&exists))
+	require.False(t, exists)
 }

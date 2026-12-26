@@ -54,6 +54,7 @@ type APIConfig struct {
 
 	// External services
 	StorageAccessURL        string
+	CalloutBuiltinBaseURL   string
 	AuthEndpoint            string
 	GrafanaURL              string
 	AITraceStoreURL         string

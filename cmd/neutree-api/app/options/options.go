@@ -118,11 +118,12 @@ func (o *Options) Config() (*config.APIConfig, error) {
 		PublicRegistryQueryCacheTTL: o.API.PublicRegistryQueryCacheTTL,
 		UploadStreams:               o.API.UploadStreams,
 
-		StorageAccessURL: o.Storage.AccessURL,
-		AuthEndpoint:     o.External.AuthEndpoint,
-		GrafanaURL:       o.External.GrafanaURL,
-		AITraceStoreURL:  o.External.AITraceStoreURL,
-		MetricsURL:       o.External.MetricsURL,
-		Version:          version.Get().AppVersion,
+		StorageAccessURL:      o.Storage.AccessURL,
+		CalloutBuiltinBaseURL: o.API.CalloutBuiltinBaseURL,
+		AuthEndpoint:          o.External.AuthEndpoint,
+		GrafanaURL:            o.External.GrafanaURL,
+		AITraceStoreURL:       o.External.AITraceStoreURL,
+		MetricsURL:            o.External.MetricsURL,
+		Version:               version.Get().AppVersion,
 	}, nil
 }

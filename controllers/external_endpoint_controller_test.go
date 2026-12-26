@@ -115,6 +115,7 @@ func TestExternalEndpointController_Sync_Deletion(t *testing.T) {
 			name: "phase=DELETED deletes from DB",
 			in:   eeDel(id, v1.ExternalEndpointPhaseDELETED),
 			setup: func(s *storagemocks.MockStorage, g *gatewaymocks.MockGateway) {
+				expectPolicyRemoval(s, "route:/workspace/default/external-endpoint/test-ext-ep-1")
 				s.On("DeleteExternalEndpoint", strconv.Itoa(id)).Return(nil)
 			},
 			wantErr: false,
@@ -123,6 +124,7 @@ func TestExternalEndpointController_Sync_Deletion(t *testing.T) {
 			name: "phase=DELETED delete fails returns error",
 			in:   eeDel(id, v1.ExternalEndpointPhaseDELETED),
 			setup: func(s *storagemocks.MockStorage, g *gatewaymocks.MockGateway) {
+				expectPolicyRemoval(s, "route:/workspace/default/external-endpoint/test-ext-ep-1")
 				s.On("DeleteExternalEndpoint", strconv.Itoa(id)).Return(assert.AnError)
 			},
 			wantErr: true,

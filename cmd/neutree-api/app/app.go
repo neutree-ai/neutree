@@ -10,6 +10,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
+	"github.com/neutree-ai/neutree/internal/routes/gatewaypolicies"
 )
 
 const (
@@ -41,6 +42,12 @@ func NewApp(c *config.APIConfig) *App {
 // Run starts the API application
 func (a *App) Run(ctx context.Context) error {
 	klog.Infof("Starting Neutree API Application")
+
+	if a.config.Storage != nil {
+		if err := gatewaypolicies.Reconcile(a.config.Storage, a.config.CalloutBuiltinBaseURL); err != nil {
+			return fmt.Errorf("reconcile gateway policies: %w", err)
+		}
+	}
 
 	// Start API server
 	serverAddr := fmt.Sprintf("%s:%d", a.config.ServerConfig.Host, a.config.ServerConfig.Port)

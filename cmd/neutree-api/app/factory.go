@@ -15,6 +15,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/routes/billing"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
+	"github.com/neutree-ai/neutree/internal/routes/gatewaypolicies"
 	"github.com/neutree-ai/neutree/internal/routes/grafana"
 	"github.com/neutree-ai/neutree/internal/routes/images"
 	"github.com/neutree-ai/neutree/internal/routes/jobs"
@@ -27,6 +28,12 @@ import (
 )
 
 type Middleware gin.HandlerFunc
+
+func registerGatewayPolicies(opts *RouteOptions) error {
+	gatewaypolicies.Register(opts.Group, opts.Middlewares, opts.Config.Storage, opts.Config.StorageAccessURL, opts.Config.CalloutBuiltinBaseURL)
+
+	return nil
+}
 
 type RouteFactory func(deps *RouteOptions) error
 
