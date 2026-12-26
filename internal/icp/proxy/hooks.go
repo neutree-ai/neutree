@@ -34,7 +34,7 @@ type IngressContext struct {
 	cleanup []func()
 }
 
-// Defer schedules request-scoped cleanup in LIFO order before CompleteHook observers run.
+// Defer schedules request-scoped cleanup in LIFO order before usage reporting.
 func (ic *IngressContext) Defer(fn func()) {
 	if fn != nil {
 		ic.cleanup = append(ic.cleanup, fn)
@@ -42,35 +42,14 @@ func (ic *IngressContext) Defer(fn func()) {
 }
 
 // RequestContext extends IngressContext with Stage 2 inspected request state before OnRequest.
-// Model is set for managed JSON and multipart requests; Envelope is set only for managed
-// JSON (Envelope.Fields is nil for multipart and passthrough).
+// Model and Envelope are populated for managed JSON requests. Passthrough requests leave
+// these fields empty.
 type RequestContext struct {
 	IngressContext
 	Model    string
 	Envelope protocol.Envelope
 
 	rewrite func(map[string]json.RawMessage) error
-}
-
-// CompleteContext extends RequestContext with Stage 3 final outcome metadata before OnComplete.
-// Upstream metadata and Usage remain empty if the request is rejected before receiving an
-// upstream response.
-type CompleteContext struct {
-	RequestContext
-	Upstream, UpstreamModel                string
-	ResponseModel, MessageID, FinishReason string
-	Usage                                  *protocol.Usage
-	Status                                 int
-	Err                                    error
-}
-
-type Attempt struct {
-	Request          *RequestContext
-	Target           AttemptTarget
-	UpstreamProtocol protocol.ID
-	// CanRetry allows another attempt after a retryable failure with a replayable body.
-	CanRetry bool
-	Number   int
 }
 
 func runCleanup(fns []func()) {
@@ -81,29 +60,24 @@ func runCleanup(fns []func()) {
 	}
 }
 
-type AttemptTarget struct{ URL string }
-
 // Plugin creates a per-request hook instance implementing one or more hook interfaces
 // below (or returns nil to opt out of this request). Every hook interface method runs
 // in FIFO registration order; request-scoped resource cleanups use ic.Defer and
-// unwind in LIFO order before OnComplete.
+// unwind in LIFO order before usage reporting.
 //
 // Request & plugin lifecycle:
 //
 //	Request (once per client request)
 //	├── Plugin(ic)                   FIFO: instantiate hooks (IngressContext ready)
 //	├── OnIngress(ic)                FIFO: before body read (auth, admission, rate limit)
-//	├── [inspect body]               managed JSON -> Model+Envelope; multipart -> Model; passthrough -> skipped
+//	├── [inspect body]               managed JSON -> Model+Envelope; passthrough -> skipped
 //	├── OnRequest(rc)                FIFO: after inspection when applicable; Stage 2 fields may be empty
-//	├── Attempt #1..N (repeatable while uncommitted and CanRetry is true)
-//	│   ├── OnAttemptStart(a)        FIFO: before upstream round-trip (select target/wire/retry)
-//	│   ├── [upstream round-trip]
-//	│   ├── ResponseHook(rc, resp)   FIFO: (non-streaming managed JSON) inspect/mutate AI body before commit
-//	│   ├── StreamHook(rc, ...)      FIFO: (streaming managed SSE) inspect/mutate events; commits on first emit
-//	│   ├── OnAttemptResponse(a, r)  FIFO: commit gate right before writing HTTP status/headers to client
+//	├── [upstream round-trip]
+//	│   ├── ResponseHook(rc, resp)   FIFO: inspect/mutate managed JSON before commit
+//	│   ├── StreamHook(rc, ...)      FIFO: inspect/mutate managed SSE events before delivery
 //	│   └── [write body to client]
-//	├── ic.Defer(...)                LIFO: request-scoped resource cleanup (runs before OnComplete)
-//	└── OnComplete(cc)               FIFO: unconditional outcome observer (upstream metadata empty on early reject)
+//	├── ic.Defer(...)                LIFO: request-scoped cleanup, including on early rejection
+//	└── UsageSink.Enqueue            Record managed requests when a sink is configured
 type Plugin func(*IngressContext) any
 
 // IngressHook runs before reading the request body (Stage 1 fields ready).
@@ -111,27 +85,13 @@ type IngressHook interface {
 	OnIngress(*IngressContext) error
 }
 
-// RequestHook runs after request inspection when applicable. For passthrough
-// requests Model is empty; for multipart and passthrough Envelope.Fields is nil.
+// RequestHook runs after request inspection when applicable. For passthrough requests
+// Model and Envelope.Fields are empty.
 type RequestHook interface {
 	OnRequest(*RequestContext) error
 }
 
-// CompleteHook observes the final outcome unconditionally (FIFO), even when an
-// earlier stage rejected the request. Use ic.Defer (LIFO) for resource cleanup.
-type CompleteHook interface {
-	OnComplete(*CompleteContext)
-}
-
-// AttemptHook wraps each upstream attempt in FIFO order. OnAttemptResponse is
-// the commit gate right before writing HTTP headers to the client.
-type AttemptHook interface {
-	OnAttemptStart(*Attempt) error
-	OnAttemptResponse(*Attempt, *http.Response) error
-}
-
-// ResponseHook inspects or mutates a decoded non-streaming managed AI response
-// inside an attempt, before OnAttemptResponse commits HTTP headers.
+// ResponseHook inspects or mutates a decoded non-streaming managed AI response before commit.
 type ResponseHook interface {
 	OnCanonicalResponse(*RequestContext, *protocol.Response) error
 }
@@ -153,7 +113,12 @@ type StreamFlushHook interface {
 }
 
 type exchange struct {
-	CompleteContext
+	RequestContext
+	Upstream, UpstreamModel                string
+	ResponseModel, MessageID, FinishReason string
+	Usage                                  *protocol.Usage
+	Status                                 int
+
 	downstream                   context.Context
 	streamHooks                  []StreamHook
 	responseHooks                []ResponseHook
@@ -165,19 +130,7 @@ type exchange struct {
 	managed, committed, terminal bool
 	requestBody, responseBody    []byte
 	started                      time.Time
-	replay                       []byte // original request bytes
-	requestIR                    *protocol.Request
-	encodedWire                  protocol.ID
-	encodedBody                  []byte
 	traceLimit                   int
-}
-
-func (x *exchange) resetResponse(consumer string) {
-	x.Consumer, x.Upstream, x.UpstreamModel = consumer, "", ""
-	x.MessageID, x.ResponseModel, x.FinishReason = "", "", ""
-	x.Usage, x.clientCodec, x.upstreamCodec = nil, nil, nil
-	x.usageFinal, x.terminal, x.streaming = false, false, false
-	x.outputBytes, x.responseBody = 0, nil
 }
 
 const defaultTraceBodyLimit = 2 << 20
@@ -269,7 +222,7 @@ func (x *exchange) appendHook(value any) error {
 
 func (x *exchange) appendHookValue(h any) error {
 	switch h.(type) {
-	case IngressHook, RequestHook, AttemptHook, StreamHook, ResponseHook, CompleteHook:
+	case IngressHook, RequestHook, StreamHook, ResponseHook:
 		x.hooks = append(x.hooks, h)
 		if stream, ok := h.(StreamHook); ok {
 			x.streamHooks = append(x.streamHooks, stream)
@@ -328,12 +281,6 @@ func (x *exchange) complete(sink UsageSink) {
 	}
 
 	runCleanup(x.cleanup)
-
-	for _, h := range x.hooks {
-		if hook, ok := h.(CompleteHook); ok {
-			hook.OnComplete(&x.CompleteContext)
-		}
-	}
 
 	if (x.managed || x.AuditRequired) && sink != nil {
 		sink.Enqueue(x.record())

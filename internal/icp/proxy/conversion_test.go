@@ -27,6 +27,11 @@ func TestConvertedStreamMeteringAndTermination(t *testing.T) {
 		if r.URL.Path != chatPath {
 			t.Error(r.URL.Path)
 		}
+		var fields map[string]json.RawMessage
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&fields)) {
+			return
+		}
+		assert.JSONEq(t, `{"include_usage":true}`, string(fields["stream_options"]))
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set(internal+"Consumer-Id", "key")
 		if r.URL.Query().Has("cut") {
@@ -353,6 +358,13 @@ func TestExternalEndpointModelProtocols(t *testing.T) {
 			body := fmt.Sprintf(`{ "model":%q, "messages":[{"role":"system","content":"guide"},{"role":"user","content":"hi"}] }`, tc.model)
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, prefix+tc.wire.Path(), r.URL.Path)
+				assert.Equal(t, "q=1", r.URL.RawQuery)
+				assert.Empty(t, r.Header.Values("Anthropic-Beta"))
+				if tc.wire == protocol.AnthropicMessages {
+					assert.Equal(t, "2023-06-01", r.Header.Get("Anthropic-Version"))
+				} else {
+					assert.Empty(t, r.Header.Values("Anthropic-Version"))
+				}
 				raw, err := io.ReadAll(r.Body)
 				if !assert.NoError(t, err) {
 					return
@@ -383,7 +395,10 @@ func TestExternalEndpointModelProtocols(t *testing.T) {
 				delete(s.Codecs, protocol.OpenAIChat)
 			}
 			rec := httptest.NewRecorder()
-			s.ServeHTTP(rec, post(prefix+protocol.OpenAIChat.Path(), body))
+			req := post(prefix+protocol.OpenAIChat.Path()+"?q=1", body)
+			req.Header.Set("Anthropic-Version", "client-version")
+			req.Header.Set("Anthropic-Beta", "unused")
+			s.ServeHTTP(rec, req)
 			require.Equal(t, 200, rec.Code, rec.Body.String())
 			if tc.wire == protocol.OpenAIChat {
 				require.Equal(t, nativeReply, rec.Body.String())
@@ -395,96 +410,6 @@ func TestExternalEndpointModelProtocols(t *testing.T) {
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &chat))
 			require.Len(t, chat.Choices, 1)
 			require.Equal(t, "answer", chat.Choices[0].Message.Content)
-		})
-	}
-}
-
-type countingRequestDecoder struct {
-	protocol.Codec
-	calls int
-}
-
-func (c *countingRequestDecoder) DecodeRequest(env protocol.Envelope) (protocol.Request, error) {
-	c.calls++
-	return c.Codec.DecodeRequest(env)
-}
-
-func TestProtocolFailover(t *testing.T) {
-	const prefix = "/workspace/ws/external-endpoint/ee"
-	for _, status := range []int{http.StatusServiceUnavailable, http.StatusOK} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, prefix+"/v1/messages", r.URL.Path)
-				assert.Equal(t, "2023-06-01", r.Header.Get("Anthropic-Version"))
-				var fields map[string]json.RawMessage
-				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&fields)) {
-					return
-				}
-				assert.JSONEq(t, `"guide"`, string(fields["system"]))
-				assert.JSONEq(t, `[{"role":"user","content":[{"type":"text","text":"hi"}]}]`, string(fields["messages"]))
-				w.Header().Set(internal+"Consumer-Id", "rejected")
-				w.Header().Set(internal+"Selected-Upstream", "primary")
-				if status == http.StatusServiceUnavailable {
-					w.WriteHeader(status)
-					return
-				}
-				w.Header().Set("Content-Type", "text/event-stream")
-				io.WriteString(w, "event: error\ndata: "+`{"type":"error","error":{"type":"overloaded_error","message":"busy"}}`+"\n\n")
-			}))
-			defer primary.Close()
-			backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, prefix+"/v1/chat/completions", r.URL.Path)
-				assert.Empty(t, r.Header.Values("Anthropic-Version"))
-				assert.Empty(t, r.Header.Values("Anthropic-Beta"))
-				var fields map[string]json.RawMessage
-				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&fields)) {
-					return
-				}
-				assert.JSONEq(t, `[{"role":"system","content":"guide"},{"role":"user","content":"hi"}]`, string(fields["messages"]))
-				assert.JSONEq(t, `{"include_usage":true}`, string(fields["stream_options"]))
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.Header().Set(internal+"Consumer-Id", "winner")
-				w.Header().Set(internal+"Selected-Upstream", "backup")
-				io.WriteString(w, "data: "+`{"id":"backup-id","model":"served","choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}`+"\n\ndata: "+`{"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2}}`+"\n\ndata: [DONE]\n\n")
-			}))
-			defer backup.Close()
-			s := appFor(t, primary.URL)
-			require.NoError(t, s.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{"anthropic.messages"}})))
-			decoder := &countingRequestDecoder{Codec: s.Codecs[protocol.OpenAIResponses]}
-			s.Codecs[protocol.OpenAIResponses] = decoder
-			logs := make(recordSink, 1)
-			s.Sink = logs
-			attempts := 0
-			s.Plugins = []Plugin{func(*IngressContext) any {
-				return planAttempt(func(a *Attempt) error {
-					attempts++
-					if a.Number == 1 {
-						a.CanRetry = true
-						return nil
-					}
-					assert.Empty(t, a.Request.Consumer)
-					a.Target.URL, a.UpstreamProtocol = backup.URL, protocol.OpenAIChat
-					return nil
-				})
-			}}
-			r := post(prefix+"/v1/responses", `{"model":"m","instructions":"guide","input":"hi","stream":true}`)
-			r.Header.Set("Anthropic-Beta", "unused")
-			rec := httptest.NewRecorder()
-			s.ServeHTTP(rec, r)
-			require.Equal(t, 2, attempts)
-			require.Equal(t, 1, decoder.calls)
-			require.Equal(t, 200, rec.Code)
-			out := rec.Body.String()
-			require.Contains(t, out, "event: response.output_text.delta")
-			require.Contains(t, out, `"delta":"answer"`)
-			require.Contains(t, out, "event: response.completed")
-			require.NotContains(t, out, "event: error")
-			require.NotContains(t, out, "[DONE]")
-			record := <-logs
-			require.Equal(t, "winner", record["consumer"].(Record)["custom_id"])
-			ai := record["ai"].(Record)
-			require.Equal(t, "backup", ai["trace"].(Record)["upstream"])
-			require.Equal(t, int64(9), ai["statistics"].(Record)["usage"].(*protocol.Usage).Total)
 		})
 	}
 }

@@ -9,14 +9,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kong/go-kong/kong"
 	"github.com/pkg/errors"
+	"github.com/supabase-community/postgrest-go"
 	"go.openly.dev/pointy"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
-	"github.com/neutree-ai/neutree/internal/icp/event"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/internal/utils"
@@ -25,12 +26,15 @@ import (
 
 var _ Gateway = &Kong{}
 
+// ErrConfigPersist distinguishes projection failures from workload failures.
+var ErrConfigPersist = errors.New("persist gateway configuration")
+
 func init() { //nolint:gochecknoinits
 	registerGateway("kong", newKong)
 }
 
 type Kong struct {
-	deltas            DeltaWriter
+	configClient      *postgrest.Client
 	kongClient        *kong.Client
 	storage           storage.Storage
 	logRemoteWriteUrl string
@@ -58,12 +62,13 @@ func newKong(opts GatewayOptions) (Gateway, error) {
 		probeKey:          opts.ProbeKey,
 	}
 
-	w, err := NewPostgrestDeltaWriter(opts.QuotaAPIURL, opts.ServiceToken)
-	if err != nil {
-		return nil, err
+	if opts.QuotaAPIURL != "" && opts.ServiceToken != "" {
+		k.configClient = postgrest.NewClient(opts.QuotaAPIURL, "api", nil)
+		if k.configClient.ClientError != nil {
+			return nil, k.configClient.ClientError
+		}
+		k.configClient.SetAuthToken(opts.ServiceToken)
 	}
-
-	k.deltas = w
 
 	return k, nil
 }
@@ -576,18 +581,44 @@ func (k *Kong) DeleteCluster(cluster *v1.Cluster) error {
 	return nil
 }
 
+// A nil route removes the projection. An empty route is a valid configuration.
+func (k *Kong) setRouteConfig(key string, route *state.Route) error {
+	if k.configClient == nil {
+		return nil
+	}
+
+	if route != nil {
+		for model, ids := range route.ModelProtocols {
+			if err := v1.ValidateSupportedProtocols(ids); err != nil {
+				return fmt.Errorf("%s model %q: %w", key, model, err)
+			}
+		}
+
+		if err := route.ValidateProtocols(); err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	_, _, err := k.configClient.From("rpc/set_gateway_config_entry").Insert(
+		map[string]any{"p_resource": "route", "p_key": key, "p_payload": route}, false, "", "", "",
+	).ExecuteWithContext(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrConfigPersist, err)
+	}
+
+	return nil
+}
+
 func (k *Kong) SyncEndpoint(ep *v1.Endpoint) error {
 	target, err := k.resolveEndpointTarget(ep)
 	if err != nil {
 		return err
 	}
 
-	events, err := k.translate(EndpointRouteTranslator{}, ResourceChange{Object: target})
-	if err != nil {
-		return err
-	}
-
-	if err := k.appendDeltas(events); err != nil {
+	if err := k.setRouteConfig(EndpointRoutePath(ep), &state.Route{SupportedProtocols: target.protocols}); err != nil {
 		return err
 	}
 
@@ -651,32 +682,28 @@ func (k *Kong) GetEndpointServeUrl(ep *v1.Endpoint) (string, error) {
 func (k *Kong) DeleteEndpoint(ep *v1.Endpoint) error {
 	err := k.deleteEndpointRoute(ep)
 	if err != nil {
-		if v1.IsForceDelete(ep.GetAnnotations()) {
-			if deltaErr := k.appendDeltas([]event.Event{state.RouteDeleteEvent(EndpointRoutePath(ep))}); deltaErr != nil {
-				return errors.Wrapf(err, "failed to delete endpoint route %s and persist tombstone: %v", ep.Metadata.Name, deltaErr)
-			}
-		}
-
-		return errors.Wrapf(err, "failed to delete endpoint route %s", ep.Metadata.Name)
+		err = errors.Wrapf(err, "failed to delete endpoint route %s", ep.Metadata.Name)
+	} else {
+		err = errors.Wrapf(k.deleteEndpointService(ep), "failed to delete endpoint service %s", ep.Metadata.Name)
 	}
 
-	err = k.deleteEndpointService(ep)
-	if err != nil {
-		if v1.IsForceDelete(ep.GetAnnotations()) {
-			if deltaErr := k.appendDeltas([]event.Event{state.RouteDeleteEvent(EndpointRoutePath(ep))}); deltaErr != nil {
-				return errors.Wrapf(err, "failed to delete endpoint service %s and persist tombstone: %v", ep.Metadata.Name, deltaErr)
-			}
-		}
+	return k.deleteRouteConfig(EndpointRoutePath(ep), v1.IsForceDelete(ep.GetAnnotations()), err)
+}
 
-		return errors.Wrapf(err, "failed to delete endpoint service %s", ep.Metadata.Name)
+func (k *Kong) deleteRouteConfig(key string, force bool, kongErr error) error {
+	if kongErr != nil && !force {
+		return kongErr
 	}
 
-	events, err := k.translate(EndpointRouteTranslator{}, ResourceChange{Key: EndpointRoutePath(ep)})
-	if err != nil {
-		return err
+	configErr := k.setRouteConfig(key, nil)
+	if kongErr == nil {
+		return configErr
+	}
+	if configErr != nil {
+		return fmt.Errorf("%w: %w", kongErr, configErr)
 	}
 
-	return k.appendDeltas(events)
+	return kongErr
 }
 
 func (k *Kong) generateKeyAuthenticationPlugin() *kong.Plugin {
@@ -1109,12 +1136,9 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 		return statuses, errors.Wrap(err, "invalid model routes")
 	}
 
-	events, err := k.translate(ExternalEndpointRouteTranslator{}, ResourceChange{Object: compiled})
-	if err != nil {
-		return statuses, err
-	}
-
-	if err := k.appendDeltas(events); err != nil {
+	if err := k.setRouteConfig(getExternalEndpointRoutePath(ee), &state.Route{
+		ModelProtocols: compiled.modelProtocols, ModelDefaults: compiled.modelDefaults,
+	}); err != nil {
 		return statuses, err
 	}
 
@@ -1182,32 +1206,12 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 func (k *Kong) DeleteExternalEndpoint(ee *v1.ExternalEndpoint) error {
 	err := k.deleteExternalEndpointRoute(ee)
 	if err != nil {
-		if v1.IsForceDelete(ee.GetAnnotations()) {
-			if deltaErr := k.appendDeltas([]event.Event{state.RouteDeleteEvent(getExternalEndpointRoutePath(ee))}); deltaErr != nil {
-				return errors.Wrapf(err, "failed to delete external endpoint route %s and persist tombstone: %v", ee.Metadata.Name, deltaErr)
-			}
-		}
-
-		return errors.Wrapf(err, "failed to delete external endpoint route %s", ee.Metadata.Name)
+		err = errors.Wrapf(err, "failed to delete external endpoint route %s", ee.Metadata.Name)
+	} else {
+		err = errors.Wrapf(k.deleteExternalEndpointService(ee), "failed to delete external endpoint service %s", ee.Metadata.Name)
 	}
 
-	err = k.deleteExternalEndpointService(ee)
-	if err != nil {
-		if v1.IsForceDelete(ee.GetAnnotations()) {
-			if deltaErr := k.appendDeltas([]event.Event{state.RouteDeleteEvent(getExternalEndpointRoutePath(ee))}); deltaErr != nil {
-				return errors.Wrapf(err, "failed to delete external endpoint service %s and persist tombstone: %v", ee.Metadata.Name, deltaErr)
-			}
-		}
-
-		return errors.Wrapf(err, "failed to delete external endpoint service %s", ee.Metadata.Name)
-	}
-
-	events, err := k.translate(ExternalEndpointRouteTranslator{}, ResourceChange{Key: getExternalEndpointRoutePath(ee)})
-	if err != nil {
-		return err
-	}
-
-	return k.appendDeltas(events)
+	return k.deleteRouteConfig(getExternalEndpointRoutePath(ee), v1.IsForceDelete(ee.GetAnnotations()), err)
 }
 
 // GetExternalEndpointServeUrl returns the external endpoint serving url
@@ -1240,7 +1244,7 @@ func (k *Kong) resolveEndpointRef(workspace, endpointName string) (*endpointTarg
 	}
 
 	ep := &endpoints[0]
-	if !isEndpointRoutable(ep) {
+	if !IsEndpointRoutable(ep) {
 		switch {
 		case ep.GetDeletionTimestamp() != "":
 			return nil, fmt.Errorf("internal endpoint %s is deleting", endpointName)
@@ -1300,7 +1304,6 @@ func (k *Kong) resolveEndpointRef(workspace, endpointName string) (*endpointTarg
 }
 
 type endpointTarget struct {
-	endpoint  *v1.Endpoint
 	address   *util.URLComponents
 	protocols []string
 }
@@ -1311,7 +1314,7 @@ func newEndpointTarget(ep *v1.Endpoint, cluster *v1.Cluster) (*endpointTarget, e
 		return nil, errors.Wrap(err, "failed to get endpoint serve address")
 	}
 
-	target := &endpointTarget{endpoint: ep, address: address}
+	target := &endpointTarget{address: address}
 	if model := ep.Spec.Model; model == nil || model.Task == "" || model.Task == v1.TextGenerationModelTask {
 		target.protocols = []string{v1.ProtocolOpenAIChat}
 	}
@@ -1319,14 +1322,14 @@ func newEndpointTarget(ep *v1.Endpoint, cluster *v1.Cluster) (*endpointTarget, e
 	return target, nil
 }
 
-// isEndpointRoutable evaluates the endpoint availability state machine:
+// IsEndpointRoutable evaluates the endpoint availability state machine:
 //
 //	Routable = desiredActive && actualServing
 //
 // where desiredActive reads Spec/Metadata (not deleting and target replicas > 0)
 // and actualServing reads Status (Phase == Running, or a transitional phase
 // with ReadyReplicas > 0).
-func isEndpointRoutable(ep *v1.Endpoint) bool {
+func IsEndpointRoutable(ep *v1.Endpoint) bool {
 	if ep == nil || ep.Status == nil {
 		return false
 	}
