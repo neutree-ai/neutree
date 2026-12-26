@@ -14,7 +14,7 @@ const (
 	defaultModelVersion           = "latest"
 	maintainedVLLMVersionPrevious = "v0.24.0-p3"
 	maintainedVLLMVersionCurrent  = "v0.32.0-p1"
-	maintainedSGLangVersion       = "v0.5.10-p3"
+	maintainedSGLangVersion       = "v0.5.10-p4"
 	// defaultEngineName is the engine looked up by helpers that don't take an
 	// explicit engine name (renderEndpoint default, profileEngineVersion, etc.).
 	// Tests that target a different engine pass it via withEngine(name, version).
@@ -27,6 +27,10 @@ var maintainedVLLMVersions = []string{
 
 func expectsVLLMUsageDefaults(version string) bool {
 	return version == maintainedVLLMVersionPrevious || version == maintainedVLLMVersionCurrent
+}
+
+func expectsSGLangUsageDefaults(version string) bool {
+	return version == "v0.5.10-p3" || version == maintainedSGLangVersion
 }
 
 // EngineProfile carries per-engine configuration loaded from the test profile

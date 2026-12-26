@@ -371,7 +371,7 @@ var _ = Describe("SSH Endpoint Config", Ordered, Label("endpoint", "ssh", "confi
 			Expect(eaMap["mem_fraction_static"]).To(BeNumerically("~", 0.85, 1e-9), "number/float")
 
 			Expect(eaMap).To(HaveKeyWithValue("disable_cuda_graph", true), "boolean")
-			if usesIsolatedEngine() && profileEngineVersionFor(v1.EngineNameSGLang) == maintainedSGLangVersion {
+			if usesIsolatedEngine() && expectsSGLangUsageDefaults(profileEngineVersionFor(v1.EngineNameSGLang)) {
 				Expect(eaMap).To(HaveKeyWithValue("enable_metrics", true))
 				Expect(eaMap).To(HaveKeyWithValue("enable_cache_report", true))
 				Expect(eaMap).To(HaveKeyWithValue("stream_response_default_include_usage", true))

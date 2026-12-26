@@ -120,7 +120,7 @@ func TestSetEngineObservabilityArgs(t *testing.T) {
 
 	t.Run("conflicting aliases fail", func(t *testing.T) {
 		args := map[string]interface{}{"enable_metrics": false, "enable-metrics": true}
-		version := findEngineVersion(builtinEngineForTest(t, v1.EngineNameSGLang), "v0.5.10-p3")
+		version := findEngineVersion(builtinEngineForTest(t, v1.EngineNameSGLang), "v0.5.10-p4")
 		err := setEngineObservabilityArgs(args, v1.EngineNameSGLang, v1.KubernetesClusterType, version)
 		require.ErrorContains(t, err, "enable_metrics and enable-metrics")
 	})
