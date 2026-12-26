@@ -16,21 +16,25 @@ func Reconcile(store storage.Storage, builtinBaseURL string) error {
 		return err
 	}
 
-	var policies []json.RawMessage
+	var policies []struct {
+		policyMetadata
+		Chain json.RawMessage `json:"chain"`
+	}
+
 	if err := store.GenericQuery(table, "*", nil, &policies); err != nil {
 		return err
 	}
 
 	// Keep the last projection of incompatible intents. Neither the raw row
 	// nor decoder errors are safe to log because policies can contain credentials.
-	for i, raw := range policies {
-		var policy GatewayPolicy
-		if err := json.Unmarshal(raw, &policy); err != nil {
-			klog.Errorf("Skipping gateway policy row %d: cannot decode intent", i)
+	for _, policy := range policies {
+		var chain apiChain[intentItem]
+		if err := json.Unmarshal(policy.Chain, &chain); err != nil {
+			klog.Errorf("Skipping gateway policy %d: cannot decode intent", policy.ID)
 			continue
 		}
 
-		_, compiled, err := NormalizeAndCompile(builtinBaseURL, policy.Chain)
+		_, compiled, err := NormalizeAndCompile(builtinBaseURL, chain)
 		if err != nil {
 			klog.Errorf("Skipping gateway policy %d: cannot compile intent", policy.ID)
 			continue
