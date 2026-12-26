@@ -20,8 +20,8 @@ CREATE UNIQUE INDEX gateway_policies_scope_unique ON api.gateway_policies
     (scope_type, (COALESCE(workspace, '')), (COALESCE(target_kind, '')), (COALESCE(target_name, '')));
 
 ALTER TABLE api.gateway_policies ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON api.gateway_policies FROM PUBLIC, api_user;
-REVOKE ALL ON SEQUENCE api.gateway_policies_id_seq FROM PUBLIC, api_user;
+REVOKE ALL ON api.gateway_policies FROM PUBLIC, anonymous, api_user;
+REVOKE ALL ON SEQUENCE api.gateway_policies_id_seq FROM PUBLIC, anonymous, api_user;
 GRANT SELECT, INSERT, UPDATE, DELETE ON api.gateway_policies TO service_role;
 GRANT USAGE ON SEQUENCE api.gateway_policies_id_seq TO service_role;
 
@@ -85,9 +85,9 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION api.upsert_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) FROM PUBLIC, api_user;
-REVOKE ALL ON FUNCTION api.reconcile_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) FROM PUBLIC, api_user;
-REVOKE ALL ON FUNCTION api.delete_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, api_user;
+REVOKE ALL ON FUNCTION api.upsert_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) FROM PUBLIC, anonymous, api_user;
+REVOKE ALL ON FUNCTION api.reconcile_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) FROM PUBLIC, anonymous, api_user;
+REVOKE ALL ON FUNCTION api.delete_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anonymous, api_user;
 GRANT EXECUTE ON FUNCTION api.upsert_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) TO service_role;
 GRANT EXECUTE ON FUNCTION api.reconcile_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) TO service_role;
 GRANT EXECUTE ON FUNCTION api.delete_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT) TO service_role;
