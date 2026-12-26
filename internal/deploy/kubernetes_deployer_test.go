@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -274,6 +275,31 @@ func TestKubernetesDeployer_LabelsAppliedToObjects(t *testing.T) {
 			t.Errorf("Object missing label %s=%s, got %v", k, v, objLabels)
 		}
 	}
+}
+
+func TestDeleteOwnedPreservesReplacementAndSnapshot(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	store := fake.NewClientBuilder().WithScheme(scheme).Build()
+	ctx := context.Background()
+	owner := map[string]string{"endpoint": "chat"}
+	deployer := NewKubernetesDeployer(store, "default", "chat", "deployment")
+	snapshot := `[{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"settings","namespace":"default"}}]`
+	require.NoError(t, deployer.configStore.Set(ctx, "default", "chat", "deployment", snapshot, map[string]string{"endpoint": "chat"}))
+	replacement := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: "settings", Namespace: "default", Labels: map[string]string{"endpoint": "other"},
+	}}
+	require.NoError(t, store.Create(ctx, replacement))
+	deployer.WithOwnerLabels(owner)
+	_, err := deployer.WithNewObjects(&unstructured.UnstructuredList{}).Apply(ctx)
+	require.ErrorContains(t, err, "ownership label")
+	finished, err := deployer.Delete(ctx)
+	require.ErrorContains(t, err, "ownership label")
+	require.False(t, finished)
+	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(replacement), &corev1.ConfigMap{}))
+	stored, err := deployer.configStore.Get(ctx, "default", "chat", "deployment")
+	require.NoError(t, err)
+	require.Equal(t, snapshot, stored)
 }
 
 func TestKubernetesDeployer_DeleteCleansConfigMapOnSecondPass(t *testing.T) {

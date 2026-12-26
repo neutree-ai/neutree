@@ -1,12 +1,59 @@
 package resource
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/neutree-ai/neutree/pkg/client"
 	"github.com/neutree-ai/neutree/pkg/scheme"
 )
+
+func TestParseEndpointFullSpecWithPlacement(t *testing.T) {
+	registry, err := client.BuildScheme()
+	require.NoError(t, err)
+	objects, err := ParseMultiDocYAML([]byte(`
+kind: Endpoint
+api_version: v1
+metadata:
+  name: chat
+  workspace: default
+spec:
+  cluster: inference
+  engine: {engine: vllm, version: v0.32.0}
+  model: {registry: models, name: chat}
+  replicas: {num: 0}
+  resources: {gpu: "1", accelerator: {type: nvidia_gpu, product: NVIDIA-L20}}
+  variables: {engine_args: {enable_prefix_caching: true}}
+  deployment_options: {startup_timeout_seconds: 900}
+  env: {LANG: C}
+  placement:
+    node_selector: {pool: inference}
+    device_selector:
+      - node: gpu-a
+        ids: [GPU-11111111-1111-1111-1111-111111111111]
+      - node: gpu-b
+        ids: [GPU-22222222-2222-2222-2222-222222222222]
+`), scheme.NewCodecFactory(registry).Decoder())
+	require.NoError(t, err)
+	require.Len(t, objects, 1)
+
+	raw, err := json.Marshal(objects[0].GetSpec())
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"cluster":"inference","engine":{"engine":"vllm","version":"v0.32.0"},
+		"model":{"registry":"models","name":"chat"},"replicas":{"num":0},
+		"resources":{"gpu":"1","accelerator":{"type":"nvidia_gpu","product":"NVIDIA-L20"}},
+		"variables":{"engine_args":{"enable_prefix_caching":true}},
+		"deployment_options":{"startup_timeout_seconds":900},"env":{"LANG":"C"},
+		"placement":{"node_selector":{"pool":"inference"},"device_selector":[
+			{"node":"gpu-a","ids":["GPU-11111111-1111-1111-1111-111111111111"]},
+			{"node":"gpu-b","ids":["GPU-22222222-2222-2222-2222-222222222222"]}
+		]}
+	}`, string(raw))
+}
 
 // fakeObject implements scheme.Object for testing.
 type fakeObject struct {

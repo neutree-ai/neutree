@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
@@ -53,6 +54,29 @@ func (c *GPUConverter) ConvertToRay(input accelerator.ConvertInput) (*v1.RayReso
 	}
 
 	return res, nil
+}
+
+var physicalGPUUUID = regexp.MustCompile(`^GPU-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+
+func (c *GPUConverter) DevicePlacement(input accelerator.ConvertInput, ids []string) (accelerator.DevicePlacement, error) {
+	if input.Cluster == nil || !input.Cluster.Spec.AcceleratorVirtualizationEnabled() || input.Spec == nil ||
+		input.Spec.GetAcceleratorType() != string(v1.AcceleratorTypeNVIDIAGPU) || len(ids) == 0 {
+		return accelerator.DevicePlacement{}, fmt.Errorf("NVIDIA device selection requires HAMi-managed GPUs")
+	}
+
+	for _, id := range ids {
+		if !physicalGPUUUID.MatchString(id) {
+			return accelerator.DevicePlacement{}, fmt.Errorf("expected a physical NVIDIA GPU UUID, got %q", id)
+		}
+	}
+
+	return accelerator.DevicePlacement{
+		Resource:   c.kubernetesResourceName,
+		ScopeLabel: NvidiaGPUVirtualizationLabelKey,
+		AllowKey:   "nvidia.com/use-gpuuuid",
+		ExcludeKey: "nvidia.com/nouse-gpuuuid",
+		IDs:        ids,
+	}, nil
 }
 
 // ConvertToKubernetes converts to Kubernetes resource configuration

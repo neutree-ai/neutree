@@ -11,7 +11,10 @@ import (
 
 type Feature string
 
-const FeatureDeviceCordon Feature = "device_cordon"
+const (
+	FeatureDeviceCordon    Feature = "device_cordon"
+	FeatureDevicePlacement Feature = "device_placement"
+)
 
 type FeatureCompatibility struct {
 	ClusterTypes           []string `json:"cluster_types"`

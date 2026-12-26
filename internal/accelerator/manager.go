@@ -60,6 +60,7 @@ type registerPlugin struct {
 type CapabilityManager interface {
 	publicaccelerator.PluginProvider
 	GetCapabilities() map[string]publicaccelerator.Capabilities
+	GetConverter(acceleratorType string) (plugin.ResourceConverter, bool)
 }
 
 func ReservedNodeLabels(registry publicaccelerator.PluginProvider) sets.Set[string] {

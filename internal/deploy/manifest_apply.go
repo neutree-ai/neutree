@@ -14,6 +14,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/util"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -30,6 +31,7 @@ type ManifestApply struct {
 	lastAppliedConfigJSON string
 	newObjects            *unstructured.UnstructuredList
 	mutates               []Mutate
+	owner                 map[string]string
 	logger                klog.Logger
 }
 
@@ -235,7 +237,24 @@ func (m *ManifestApply) ApplyManifests(
 			"name", obj.GetName(),
 			"namespace", obj.GetNamespace())
 
-		if err := m.ctrlClient.Delete(ctx, obj); err != nil {
+		var options []client.DeleteOption
+
+		if len(m.owner) > 0 {
+			if err := m.ctrlClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+				if apierrors.IsNotFound(err) {
+					continue
+				}
+
+				return 0, errors.Wrapf(err, "read removed resource %s", obj.GetName())
+			}
+
+			options, err = ownedDeleteOptions(obj, m.owner)
+			if err != nil {
+				return 0, err
+			}
+		}
+
+		if err := m.ctrlClient.Delete(ctx, obj, options...); err != nil {
 			if !apierrors.IsNotFound(err) {
 				klog.ErrorS(err, "Failed to delete resource",
 					"kind", obj.GetKind(),
@@ -294,7 +313,7 @@ func (m *ManifestApply) addLiveDriftedObjects(ctx context.Context, diff *Manifes
 				newObj.GetKind(), newObj.GetNamespace(), newObj.GetName())
 		}
 
-		drifted, err := specDrifted(newObj, liveObj)
+		drifted, err := SpecDrifted(newObj, liveObj)
 		if err != nil {
 			return errors.Wrapf(err, "failed to compare live object %s/%s/%s",
 				newObj.GetKind(), newObj.GetNamespace(), newObj.GetName())
@@ -317,7 +336,7 @@ func (m *ManifestApply) addLiveDriftedObjects(ctx context.Context, diff *Manifes
 	return nil
 }
 
-func specDrifted(desiredObj, liveObj *unstructured.Unstructured) (bool, error) {
+func SpecDrifted(desiredObj, liveObj *unstructured.Unstructured) (bool, error) {
 	desiredSpec, found, err := unstructured.NestedFieldNoCopy(desiredObj.Object, "spec")
 	if err != nil {
 		return false, err
@@ -373,8 +392,24 @@ func containsDesiredFields(desired, live interface{}) bool {
 	}
 }
 
-func (m *ManifestApply) Delete(
-	ctx context.Context) (bool, error) {
+func ownedDeleteOptions(obj client.Object, owner map[string]string) ([]client.DeleteOption, error) {
+	if len(owner) == 0 {
+		return nil, nil
+	}
+
+	values := obj.GetLabels()
+	for key, expected := range owner {
+		if actual, found := values[key]; !found || actual != expected {
+			return nil, fmt.Errorf("refusing to delete %s: ownership label %q does not match", client.ObjectKeyFromObject(obj), key)
+		}
+	}
+
+	uid, version := obj.GetUID(), obj.GetResourceVersion()
+
+	return []client.DeleteOption{&client.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}}}, nil
+}
+
+func (m *ManifestApply) Delete(ctx context.Context) (bool, error) {
 	if m.lastAppliedConfigJSON == "" {
 		m.logger.V(4).Info("No last applied configuration, skipping deletion")
 		return true, nil
@@ -409,6 +444,11 @@ func (m *ManifestApply) Delete(
 				obj.GetName())
 		}
 
+		options, err := ownedDeleteOptions(obj, m.owner)
+		if err != nil {
+			return false, err
+		}
+
 		deleteFinished = false
 
 		if obj.GetDeletionTimestamp() != nil {
@@ -416,8 +456,12 @@ func (m *ManifestApply) Delete(
 			continue
 		}
 
-		if err := m.ctrlClient.Delete(ctx, obj); err != nil {
+		if err := m.ctrlClient.Delete(ctx, obj, options...); err != nil {
 			if !apierrors.IsNotFound(err) {
+				if len(m.owner) > 0 {
+					return false, errors.Wrapf(err, "delete owned resource %s/%s", obj.GetKind(), obj.GetName())
+				}
+
 				klog.ErrorS(err, "Failed to delete resource",
 					"kind", obj.GetKind(),
 					"namespace", obj.GetNamespace(),

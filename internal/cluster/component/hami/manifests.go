@@ -1,6 +1,7 @@
 package hami
 
 import (
+	"fmt"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -107,6 +108,20 @@ func (h *HAMiComponent) buildChartValues(scopePlan NodeScopePlan, hamiVersion st
 	}
 
 	return mergeChartValues(values, h.protectedChartValues(hamiVersion))
+}
+
+func EffectiveSchedulerName(config *v1.AcceleratorVirtualizationSpec) (string, error) {
+	name, found := config.ConfigPatch["schedulerName"]
+	if !found {
+		return SchedulerName, nil
+	}
+
+	value, valid := name.(string)
+	if !valid || value == "" {
+		return "", fmt.Errorf("invalid HAMi scheduler name")
+	}
+
+	return value, nil
 }
 
 func userVirtualizationConfigPatch(configPatch map[string]interface{}) map[string]interface{} {

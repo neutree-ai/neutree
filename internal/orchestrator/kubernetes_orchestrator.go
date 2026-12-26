@@ -25,7 +25,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -143,10 +142,14 @@ func (k *kubernetesOrchestrator) validateDependencies(ctx *OrchestratorContext) 
 }
 
 func validateAcceleratorVirtualizationDependencies(ctx *OrchestratorContext) error {
-	if ctx.Endpoint == nil ||
-		ctx.Endpoint.Spec == nil ||
-		ctx.Endpoint.Spec.Resources == nil ||
-		!ctx.Endpoint.Spec.Resources.HasAcceleratorVirtualization() {
+	if ctx.Endpoint == nil || ctx.Endpoint.Spec == nil {
+		return nil
+	}
+
+	spec := ctx.Endpoint.Spec
+
+	selectDevices := spec.Placement != nil && len(spec.Placement.DeviceSelector) > 0
+	if !selectDevices && (spec.Resources == nil || !spec.Resources.HasAcceleratorVirtualization()) {
 		return nil
 	}
 
@@ -159,7 +162,8 @@ func validateAcceleratorVirtualizationDependencies(ctx *OrchestratorContext) err
 	}
 
 	acceleratorVirtualizationStatus := acceleratorVirtualizationComponentStatus(ctx.Cluster)
-	if acceleratorVirtualizationStatus == nil || acceleratorVirtualizationStatus.Phase != v1.ComponentPhaseReady {
+	if acceleratorVirtualizationStatus == nil || acceleratorVirtualizationStatus.Phase != v1.ComponentPhaseReady ||
+		(selectDevices && !acceleratorVirtualizationStatus.Managed) {
 		statusDetails := ""
 		if acceleratorVirtualizationStatus != nil {
 			statusDetails = fmt.Sprintf(": %s %s", acceleratorVirtualizationStatus.Reason, acceleratorVirtualizationStatus.Message)
@@ -283,6 +287,8 @@ func (k *kubernetesOrchestrator) createEndpoint(ctx *OrchestratorContext) error 
 			return errors.Wrapf(err, "failed to get existing deployment for endpoint %s", ctx.Endpoint.Metadata.WorkspaceName())
 		}
 		// Deployment does not exist yet (first deploy) — nothing to preserve.
+	} else if !ownsInferenceDeployment(existingDep.Labels, ctx) {
+		return fmt.Errorf("deployment %s/%s is not owned by this endpoint", namespace, existingDep.Name)
 	} else if existingDep.Annotations != nil {
 		storedHash := existingDep.Annotations[annEndpointSpecHash]
 		storedVersion := existingDep.Annotations[annNeutreeVersion]
@@ -317,6 +323,12 @@ func (k *kubernetesOrchestrator) createEndpoint(ctx *OrchestratorContext) error 
 		return err
 	}
 
+	if ctx.Endpoint.Spec.Placement != nil {
+		if err := k.applyPlacement(ctx, deploymentObjects); err != nil {
+			return errors.Wrap(err, "configure endpoint placement")
+		}
+	}
+
 	applier := deploy.NewKubernetesDeployer(
 		ctx.ctrClient,
 		namespace,
@@ -324,12 +336,7 @@ func (k *kubernetesOrchestrator) createEndpoint(ctx *OrchestratorContext) error 
 		"deployment",               // componentName
 	).
 		WithNewObjects(deploymentObjects).
-		WithLabels(map[string]string{
-			"endpoint":                         ctx.Endpoint.Metadata.Name,
-			v1.NeutreeClusterLabelKey:          ctx.Cluster.Metadata.Name,
-			v1.NeutreeClusterWorkspaceLabelKey: ctx.Cluster.Metadata.Workspace,
-			v1.LabelManagedBy:                  v1.LabelManagedByValue,
-		}).
+		WithOwnerLabels(inferenceDeploymentLabels(ctx)).
 		WithMutate(func(obj *unstructured.Unstructured) error {
 			// Inject spec hash and NeutreeVersion as annotations on the Deployment
 			// so they are included in the SSA apply and managed by the field owner.
@@ -359,34 +366,75 @@ func (k *kubernetesOrchestrator) createEndpoint(ctx *OrchestratorContext) error 
 			"changedObjects", changedCount)
 	}
 
-	// Bootstrap: patch annotations on Deployments that don't have them yet.
-	// WithMutate only runs on changed objects (spec diff > 0). For no-op reconciles
-	// (e.g., existing endpoints deployed before this code, or stable endpoints after
-	// a cluster upgrade where NeutreeVersion was preserved), this patch is the only
-	// path that writes/refreshes annotations. Annotation-only changes do not trigger
-	// a rollout.
-	dep := &appsv1.Deployment{}
-	if err := ctx.ctrClient.Get(context.Background(), client.ObjectKey{
-		Namespace: namespace,
-		Name:      ctx.Endpoint.Metadata.Name,
-	}, dep); err == nil {
-		if dep.Annotations == nil || dep.Annotations[annNeutreeVersion] == "" || dep.Annotations[annEndpointSpecHash] == "" {
-			patch := client.MergeFrom(dep.DeepCopy())
-
-			if dep.Annotations == nil {
-				dep.Annotations = make(map[string]string)
-			}
-
-			dep.Annotations[annEndpointSpecHash] = currentSpecHash
-			dep.Annotations[annNeutreeVersion] = renderVars.NeutreeVersion
-
-			if patchErr := ctx.ctrClient.Patch(context.Background(), dep, patch); patchErr != nil {
-				ctx.logger.Error(patchErr, "Failed to bootstrap deployment annotations")
-			}
-		}
+	if existingDep.Name != "" && (existingDep.Annotations[annEndpointSpecHash] != currentSpecHash ||
+		existingDep.Annotations[annNeutreeVersion] != renderVars.NeutreeVersion) {
+		return syncDeploymentAnnotations(ctx, deploymentObjects, currentSpecHash, renderVars.NeutreeVersion)
 	}
 
 	return nil
+}
+
+func inferenceDeploymentLabels(ctx *OrchestratorContext) map[string]string {
+	return map[string]string{
+		"endpoint":                         ctx.Endpoint.Metadata.Name,
+		v1.NeutreeClusterLabelKey:          ctx.Cluster.Metadata.Name,
+		v1.NeutreeClusterWorkspaceLabelKey: ctx.Cluster.Metadata.Workspace,
+		v1.LabelManagedBy:                  v1.LabelManagedByValue,
+	}
+}
+
+func ownsInferenceDeployment(values map[string]string, ctx *OrchestratorContext) bool {
+	for key, expected := range inferenceDeploymentLabels(ctx) {
+		if value, found := values[key]; !found || value != expected {
+			return false
+		}
+	}
+
+	return true
+}
+
+func syncDeploymentAnnotations(ctx *OrchestratorContext, objects *unstructured.UnstructuredList, hash, version string) error {
+	target, err := inferenceDeployment(objects, util.ClusterNamespace(ctx.Cluster), ctx.Endpoint.Metadata.Name)
+	if err != nil {
+		return err
+	}
+
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(target.GroupVersionKind())
+
+	if err := ctx.ctrClient.Get(context.Background(), client.ObjectKeyFromObject(target), live); err != nil {
+		return fmt.Errorf("read deployment to confirm configuration: %w", err)
+	}
+
+	if !ownsInferenceDeployment(live.GetLabels(), ctx) {
+		return fmt.Errorf("deployment %s is not owned by this endpoint", live.GetName())
+	}
+
+	annotations := live.GetAnnotations()
+	if annotations[annEndpointSpecHash] == hash && annotations[annNeutreeVersion] == version {
+		return nil
+	}
+
+	drifted, err := deploy.SpecDrifted(target, live)
+	if err != nil {
+		return err
+	}
+
+	if drifted {
+		return fmt.Errorf("deployment %s has not converged to the desired configuration", live.GetName())
+	}
+
+	patch := client.MergeFromWithOptions(live.DeepCopy(), client.MergeFromWithOptimisticLock{})
+
+	if annotations == nil {
+		annotations = make(map[string]string)
+	}
+
+	annotations[annEndpointSpecHash] = hash
+	annotations[annNeutreeVersion] = version
+	live.SetAnnotations(annotations)
+
+	return ctx.ctrClient.Patch(context.Background(), live, patch)
 }
 
 // PauseEndpoint scales the endpoint's K8s deployment to zero replicas.
@@ -500,12 +548,18 @@ func (k *kubernetesOrchestrator) pauseEndpoint(ctx *OrchestratorContext) error {
 		return errors.Wrapf(err, "failed to get deployment for endpoint %s", ctx.Endpoint.Metadata.WorkspaceName())
 	}
 
+	if !ownsInferenceDeployment(dep.Labels, ctx) {
+		return fmt.Errorf("deployment %s/%s is not owned by this endpoint", namespace, dep.Name)
+	}
+
 	if dep.Spec.Replicas != nil && *dep.Spec.Replicas == 0 {
 		ctx.logger.V(4).Info("Deployment already at replicas=0, treating pause as no-op")
 		return nil
 	}
 
-	patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"replicas":0}}`))
+	patch := client.MergeFromWithOptions(dep.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	dep.Spec.Replicas = new(int32)
+
 	if err := ctx.ctrClient.Patch(context.Background(), dep, patch); err != nil {
 		return errors.Wrapf(err, "failed to patch endpoint %s replicas to 0", ctx.Endpoint.Metadata.WorkspaceName())
 	}
@@ -519,7 +573,7 @@ func (k *kubernetesOrchestrator) deleteEndpoint(ctx *OrchestratorContext) error 
 		util.ClusterNamespace(ctx.Cluster),
 		ctx.Endpoint.Metadata.Name,
 		"deployment",
-	).WithLogger(ctx.logger)
+	).WithOwnerLabels(inferenceDeploymentLabels(ctx)).WithLogger(ctx.logger)
 
 	// Delete all resources
 	deleteFinished, err := applier.Delete(context.Background())
@@ -596,6 +650,16 @@ func (k *kubernetesOrchestrator) getEndpointStats(
 	// The deletion path has already established that no Pods remain. Historical
 	// provider state must not prevent the endpoint from completing deletion.
 	if status.Phase == v1.EndpointPhaseDELETED {
+		snapshot, err := deploy.NewConfigStore(ctrlClient).Get(context.Background(), namespace, endpoint.Metadata.Name, "deployment")
+		if err != nil {
+			return nil, errors.Wrapf(err, "check manifest cleanup for endpoint %s", endpoint.Metadata.WorkspaceName())
+		}
+
+		if snapshot != "" {
+			status.Phase = v1.EndpointPhaseDELETING
+			status.ErrorMessage = "Endpoint deleting in progress: waiting for manifest cleanup"
+		}
+
 		return status, nil
 	}
 

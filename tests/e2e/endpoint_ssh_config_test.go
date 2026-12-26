@@ -68,6 +68,20 @@ var _ = Describe("SSH Endpoint Config", Ordered, Label("endpoint", "ssh", "confi
 		teardownCluster(clusterName)
 	})
 
+	It("rejects placement on a static Ray cluster", Label("placement"), func() {
+		name := "e2e-ray-placement-" + Cfg.RunID
+		path, _ := renderEndpoint(name, clusterName, withPlacement(&v1.Placement{
+			NodeSelector: map[string]string{"pool": "inference"},
+		}))
+		DeferCleanup(removeFileIfExists, path)
+		result := RunCLI("apply", "-f", path)
+		if result.ExitCode == 0 {
+			DeferCleanup(deleteEndpoint, name)
+		}
+		ExpectFailed(result)
+		Expect(result.String()).To(ContainSubstring("spec.placement requires a Kubernetes cluster"))
+	})
+
 	// --- Config Verification via Ray Dashboard ---
 
 	Describe("Config Verification", Ordered, func() {

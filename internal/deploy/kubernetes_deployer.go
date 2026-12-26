@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/pkg/errors"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,6 +23,7 @@ type KubernetesDeployer struct {
 	newObjects  *unstructured.UnstructuredList
 	mutates     []Mutate
 	labels      map[string]string
+	owner       map[string]string
 	logger      klog.Logger
 }
 
@@ -84,6 +86,11 @@ func (a *KubernetesDeployer) WithLogger(logger klog.Logger) *KubernetesDeployer 
 	return a
 }
 
+func (a *KubernetesDeployer) WithOwnerLabels(owner map[string]string) *KubernetesDeployer {
+	a.owner = owner
+	return a.WithLabels(owner)
+}
+
 // Apply applies the resources to Kubernetes with automatic configuration management
 // Returns the number of changed objects and any error
 func (a *KubernetesDeployer) Apply(ctx context.Context) (int, error) {
@@ -92,8 +99,14 @@ func (a *KubernetesDeployer) Apply(ctx context.Context) (int, error) {
 	}
 
 	// 1. Load last applied config from ConfigMap
-	lastAppliedConfig, err := a.configStore.Get(ctx, a.namespace, a.resourceName, a.componentName)
+	snapshot := &corev1.ConfigMap{}
+
+	lastAppliedConfig, err := a.configStore.load(ctx, a.namespace, a.resourceName, a.componentName, snapshot)
 	if err != nil {
+		if len(a.owner) != 0 {
+			return 0, errors.Wrap(err, "read owned manifest snapshot")
+		}
+
 		a.logger.Error(err, "Failed to load last applied config, using empty",
 			"resourceName", a.resourceName,
 			"componentName", a.componentName)
@@ -101,11 +114,18 @@ func (a *KubernetesDeployer) Apply(ctx context.Context) (int, error) {
 		lastAppliedConfig = ""
 	}
 
+	if snapshot.Name != "" && len(a.owner) > 0 {
+		if _, err := ownedDeleteOptions(snapshot, a.owner); err != nil {
+			return 0, err
+		}
+	}
+
 	// 2. Apply manifests using ManifestApply
 	manifestApply := NewManifestApply(a.ctrlClient, a.namespace).
 		WithLastAppliedConfig(lastAppliedConfig).
 		WithNewObjects(a.newObjects).
 		WithLogger(a.logger)
+	manifestApply.owner = a.owner
 
 	for _, mutate := range a.mutates {
 		manifestApply = manifestApply.WithMutate(mutate)
@@ -120,11 +140,19 @@ func (a *KubernetesDeployer) Apply(ctx context.Context) (int, error) {
 	if changedCount > 0 {
 		newConfigJSON, err := json.Marshal(a.newObjects.Items)
 		if err != nil {
+			if len(a.owner) > 0 {
+				return 0, errors.Wrap(err, "marshal owned manifest snapshot")
+			}
+
 			a.logger.Error(err, "Failed to marshal new config")
 			// Don't return error as resources were successfully applied
 		} else {
 			err = a.configStore.Set(ctx, a.namespace, a.resourceName, a.componentName, string(newConfigJSON), a.labels)
 			if err != nil {
+				if len(a.owner) > 0 {
+					return 0, errors.Wrap(err, "save owned manifest snapshot")
+				}
+
 				a.logger.Error(err, "Failed to save config to ConfigMap")
 				// Don't return error as resources were successfully applied
 			} else {
@@ -142,7 +170,9 @@ func (a *KubernetesDeployer) Apply(ctx context.Context) (int, error) {
 // Returns true if deletion is complete, false if still in progress
 func (a *KubernetesDeployer) Delete(ctx context.Context) (bool, error) {
 	// 1. Load last applied config from ConfigMap
-	lastAppliedConfig, err := a.configStore.Get(ctx, a.namespace, a.resourceName, a.componentName)
+	snapshot := &corev1.ConfigMap{}
+
+	lastAppliedConfig, err := a.configStore.load(ctx, a.namespace, a.resourceName, a.componentName, snapshot)
 	if err != nil {
 		a.logger.Error(err, "Failed to load last applied config for deletion")
 		return false, err
@@ -153,10 +183,17 @@ func (a *KubernetesDeployer) Delete(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 
+	options, err := ownedDeleteOptions(snapshot, a.owner)
+	if err != nil {
+		return false, err
+	}
+
 	// 2. Delete resources using ManifestApply
 	manifestApply := NewManifestApply(a.ctrlClient, a.namespace).
 		WithLastAppliedConfig(lastAppliedConfig).
 		WithLogger(a.logger)
+
+	manifestApply.owner = a.owner
 
 	deleteFinished, err := manifestApply.Delete(ctx)
 	if err != nil {
@@ -165,6 +202,14 @@ func (a *KubernetesDeployer) Delete(ctx context.Context) (bool, error) {
 
 	// 3. Clean up ConfigMap if deletion is complete
 	if deleteFinished {
+		if len(a.owner) > 0 {
+			if err := client.IgnoreNotFound(a.ctrlClient.Delete(ctx, snapshot, options...)); err != nil {
+				return false, errors.Wrapf(err, "delete manifest snapshot %s/%s", snapshot.Namespace, snapshot.Name)
+			}
+
+			return true, nil
+		}
+
 		err = a.configStore.Delete(ctx, a.namespace, a.resourceName, a.componentName)
 		if err != nil {
 			a.logger.Error(err, "Failed to delete ConfigMap")
