@@ -494,8 +494,10 @@ func (c *NativeKubernetesClusterReconciler) cleanupScheduling(rc *ReconcileConte
 	}
 
 	var errs []error
+
 	if restoreNodes {
-		errs = append(errs, c.nodeManager.Cleanup(rc, nodes.Items))
+		_, labelErr := syncNodeLabels(ctx, rc, nodes.Items, nil)
+		errs = append(errs, labelErr, c.nodeManager.Cleanup(rc, nodes.Items))
 	}
 
 	if restoreDevices {
@@ -520,9 +522,20 @@ func (c *NativeKubernetesClusterReconciler) syncNodeResources(rc *ReconcileConte
 		return errors.Wrap(err, "list nodes for scheduling")
 	}
 
+	labelErrors, labelErr := syncNodeLabels(ctx, rc, nodes.Items, rc.Cluster.Spec.Nodes)
+	current.NodeLabelErrors = labelErrors
+
+	for index := range nodes.Items {
+		node := &nodes.Items[index]
+		if observed := current.NodeResources[node.Name]; observed != nil {
+			observed.UID = string(node.UID)
+			observed.Labels = node.Labels
+		}
+	}
+
 	devices, deviceErr := c.deviceManager.Sync(rc, nodes.Items, current.NodeResources)
 	if devices == nil {
-		return deviceErr
+		return utilerrors.NewAggregate([]error{labelErr, deviceErr})
 	}
 
 	// Keep scheduling writes independent after collection succeeds.
@@ -541,7 +554,7 @@ func (c *NativeKubernetesClusterReconciler) syncNodeResources(rc *ReconcileConte
 
 	rc.Cluster.Status.ResourceInfo = current
 
-	return utilerrors.NewAggregate([]error{nodeErr, deviceErr})
+	return utilerrors.NewAggregate([]error{nodeErr, deviceErr, labelErr})
 }
 
 // calculateResources calculates the allocatable and available resources of the cluster.

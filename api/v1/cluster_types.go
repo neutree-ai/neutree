@@ -43,9 +43,11 @@ type ClusterSpec struct {
 }
 
 type ClusterNodeSpec struct {
-	Name          string   `json:"name" yaml:"name"`
-	Disable       bool     `json:"disable,omitempty" yaml:"disable,omitempty"`
-	CordonDevices []string `json:"cordon_devices,omitempty" yaml:"cordon_devices,omitempty"`
+	Name          string            `json:"name" yaml:"name"`
+	UID           string            `json:"uid,omitempty" yaml:"uid,omitempty"`
+	Labels        map[string]string `json:"labels,omitzero" yaml:"labels"`
+	Disable       bool              `json:"disable,omitempty" yaml:"disable,omitempty"`
+	CordonDevices []string          `json:"cordon_devices,omitempty" yaml:"cordon_devices,omitempty"`
 }
 
 type ClusterUpgradeStrategy struct {

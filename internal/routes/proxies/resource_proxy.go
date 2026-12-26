@@ -17,6 +17,36 @@ import (
 	"github.com/neutree-ai/neutree/pkg/callerlookup"
 )
 
+func replaceSpecField(request *http.Request, payload map[string]json.RawMessage, key string, value any) ([]byte, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload["spec"], &fields); err != nil {
+		return nil, err
+	}
+
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+
+	fields[key] = encoded
+
+	payload["spec"], err = json.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	request.Body = io.NopCloser(bytes.NewReader(body))
+	request.ContentLength = int64(len(body))
+	request.Header.Set("Content-Length", fmt.Sprintf("%d", len(body)))
+
+	return body, nil
+}
+
 // FieldSelector defines which fields to include or exclude in responses
 type FieldSelector struct {
 	// Fields to exclude from response, using dot-separated paths as keys

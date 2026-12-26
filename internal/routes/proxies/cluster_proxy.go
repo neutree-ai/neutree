@@ -159,6 +159,11 @@ func newClusterRequestValidator(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
+		if input.Operation == clusterValidationCreate && input.Patch.Spec != nil && hasNodeLabels(input.Patch.Spec.Nodes) {
+			rejectValidation(c, clusterConfigurationUpdateError(errors.New("configure node labels after Kubernetes node discovery")))
+			return
+		}
+
 		if err := validateClusterCordons(deps.AcceleratorManager, input.Current, input.Patch.Spec); err != nil {
 			c.AbortWithStatusJSON(http.StatusBadRequest, clusterConfigurationUpdateError(err))
 			return
@@ -683,6 +688,10 @@ func clusterPatchUpdateFilters(patch v1.Cluster, queryParams url.Values) url.Val
 // resolveClusterForPatchUpdate reads the PATCH target as the caller, so a row
 // the caller cannot see is neither validated against nor counted.
 func resolveClusterForPatchUpdate(c *gin.Context, storageURL string, filters url.Values) (*v1.Cluster, error) {
+	if cached, ok := c.Value(clusterPatchTarget).(*v1.Cluster); ok {
+		return cached, nil
+	}
+
 	clusters, err := lookupAsCaller[v1.Cluster](c, storageURL, storage.CLUSTERS_TABLE, "*", filters)
 	if err != nil {
 		return nil, err

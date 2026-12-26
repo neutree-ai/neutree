@@ -129,6 +129,9 @@ func NewBuilder() *Builder {
 	// Register default middleware handlers
 	defaultMiddlewareInits := map[string]MiddlewareFactory{
 		"auth": CommonMiddlewareFactory(middleware.Auth),
+		"cluster-node-labels": func(deps *MiddlewareOptions) gin.HandlerFunc {
+			return proxies.PrepareClusterNodeLabels(deps.Config.StorageAccessURL)
+		},
 	}
 
 	for name, middlewareInit := range defaultMiddlewareInits {
@@ -156,7 +159,7 @@ func NewBuilder() *Builder {
 		"rest/roles":                        {"auth"},
 		"rest/role-assignments":             {"auth"},
 		"rest/user-profiles":                {"auth"},
-		"rest/clusters":                     {"auth"},
+		"rest/clusters":                     {"auth", "cluster-node-labels"},
 		"clusters":                          {"auth"},
 		"images":                            {"auth"},
 		"rest/static-node-clusters":         {"auth"},
