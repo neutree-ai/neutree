@@ -101,11 +101,6 @@ func post(path, body string) *http.Request {
 	return r
 }
 
-type attemptPlan func(*proxy.Attempt) error
-
-func (p attemptPlan) OnAttemptStart(a *proxy.Attempt) error                { return p(a) }
-func (attemptPlan) OnAttemptResponse(*proxy.Attempt, *http.Response) error { return nil }
-
 func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 	orig := `{"model":"A","messages":[{"role":"user","content":"before"}],"vendor_field":9}`
 	policy := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -172,57 +167,6 @@ func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 	}
 }
 
-func TestCalloutRewriteIsStableAcrossReplayAttempts(t *testing.T) {
-	var decisions atomic.Int32
-	policy := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		decisions.Add(1)
-		io.WriteString(w, `{"decision":"allow","mutations":{"model":"B","messages":[{"id":0,"text":"rewritten"}]}}`)
-	})
-
-	type request struct {
-		body, model string
-		length      int64
-	}
-	received := make(chan request, 2)
-	backend := func(status int) *httptest.Server {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Error(err)
-			}
-			received <- request{string(body), r.Header.Get(proxyInternal + "Model"), r.ContentLength}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(status)
-			io.WriteString(w, `{"model":"B","choices":[]}`)
-		}))
-		t.Cleanup(server.Close)
-		return server
-	}
-	primary, backup := backend(http.StatusServiceUnavailable), backend(http.StatusOK)
-	item := state.PolicyItem{ID: "rewrite", URL: policy.URL, Input: "conversation", AllowMutations: []string{"model", "messages"}}
-	app := calloutApp(t, primary.URL, policy, state.PolicyChain{Request: []state.PolicyItem{item}})
-	app.Plugins = append(app.Plugins, func(*proxy.IngressContext) any {
-		return attemptPlan(func(a *proxy.Attempt) error {
-			a.CanRetry = a.Number == 1
-			if a.Number == 2 {
-				a.Target.URL = backup.URL
-			}
-			return nil
-		})
-	})
-	rec := httptest.NewRecorder()
-	app.ServeHTTP(rec, post(chatPath, `{"model":"A","messages":[{"role":"user","content":"original"}]}`))
-	if rec.Code != http.StatusOK || decisions.Load() != 1 || len(received) != 2 {
-		t.Fatalf("status=%d policy calls=%d attempts=%d", rec.Code, decisions.Load(), len(received))
-	}
-	first, second := <-received, <-received
-	env, err := protocol.Inspect([]byte(first.body))
-	if err != nil || first != second || first.length != int64(len(first.body)) || first.model != "B" || env.Model != "B" ||
-		!strings.Contains(first.body, `"content":"rewritten"`) {
-		t.Fatalf("inconsistent replay: first=%+v second=%+v err=%v", first, second, err)
-	}
-}
-
 func TestCalloutAdmission(t *testing.T) {
 	for _, stage := range []string{"ingress", "request"} {
 		for _, mode := range []string{"deny", "error_open", "error_close"} {
@@ -284,9 +228,6 @@ func TestOutputTimeoutDoesNotReplay(t *testing.T) {
 	}))
 	defer kong.Close()
 	app := calloutApp(t, kong.URL, svc, state.PolicyChain{Response: []state.PolicyItem{{ID: "slow", URL: svc.URL, TimeoutMS: 40}}})
-	app.Plugins = append(app.Plugins, func(*proxy.IngressContext) any {
-		return attemptPlan(func(a *proxy.Attempt) error { a.CanRetry = a.Number == 1; return nil })
-	})
 	rec := httptest.NewRecorder()
 	app.ServeHTTP(rec, post(chatPath, `{"model":"m"}`))
 	if rec.Code != 503 || upstream.Load() != 1 || !strings.Contains(rec.Body.String(), "policy_service_unavailable") {
@@ -344,9 +285,6 @@ func TestStreamWindowApprovalAndPostCommitDeny(t *testing.T) {
 	defer kong.Close()
 	p := state.PolicyItem{ID: "guard", URL: svc.URL, WindowBytes: 512, HoldbackBytes: 2, WindowMaxWaitMS: 20, AllowMutations: []string{"text"}}
 	app := calloutApp(t, kong.URL, svc, state.PolicyChain{ResponseStream: []state.PolicyItem{p}})
-	app.Plugins = append(app.Plugins, func(*proxy.IngressContext) any {
-		return attemptPlan(func(a *proxy.Attempt) error { a.CanRetry = a.Number == 1; return nil })
-	})
 	rec := httptest.NewRecorder()
 	app.ServeHTTP(rec, post(chatPath, `{"model":"m","stream":true}`))
 	b := rec.Body.String()

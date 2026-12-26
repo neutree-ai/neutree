@@ -39,9 +39,7 @@ func run(args []string) error {
 
 	store := &state.Store{}
 	app := proxy.NewServer(opts, store)
-	var calloutPlugin *callout.Plugin
-
-	calloutPlugin = callout.New(calloutOpts)
+	calloutPlugin := callout.New(calloutOpts)
 	app.Plugins = append(app.Plugins, calloutPlugin.Factory())
 	app.MetricsWriters = append(app.MetricsWriters, calloutPlugin.WriteMetrics)
 
@@ -61,28 +59,10 @@ func run(args []string) error {
 		}()
 	}
 
-	var onReject func()
-	if calloutPlugin != nil {
-		onReject = calloutPlugin.RecordConfigRejected
-	}
-
-	start(configSource(opts, onReject), func(ctx context.Context, e event.Event) error {
+	start(configSource(opts, calloutPlugin.RecordConfigRejected), func(ctx context.Context, e event.Event) error {
 		first := store.Config() == nil
 		if err := store.Apply(e); err != nil {
-			if first {
-				return err
-			}
-
-			switch e.Kind {
-			case state.ConfigReplace, state.PolicyUpsert, state.PolicyDelete:
-				if onReject != nil {
-					onReject()
-				}
-			}
-
-			slog.Error("rejecting configuration", "rev", e.Rev, "kind", e.Kind, "key", e.Key, "error", err)
-
-			return nil
+			return err
 		}
 
 		if first {
@@ -118,7 +98,7 @@ func run(args []string) error {
 func configSource(opts proxy.Options, onReject func()) event.Source {
 	base := source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}}
 	if opts.PGDSN != "" {
-		return source.PGDeltaSource{DSN: opts.PGDSN, Base: base, OnReject: onReject}
+		return source.PGConfigSource{DSN: opts.PGDSN, Base: base, OnReject: onReject}
 	}
 
 	return base

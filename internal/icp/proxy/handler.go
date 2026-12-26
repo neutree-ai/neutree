@@ -39,19 +39,15 @@ func NewServer(o Options, s *state.Store) *Server {
 	if o.MultipartPrefixLimit <= 0 {
 		o.MultipartPrefixLimit = 64 << 20
 	}
-
 	if o.MultipartSpillThreshold <= 0 {
 		o.MultipartSpillThreshold = sniffBytes
 	}
-
 	if o.MultipartSpillSlots <= 0 {
 		o.MultipartSpillSlots = 16
 	}
-
 	if o.MultipartModelTimeout <= 0 {
 		o.MultipartModelTimeout = 60 * time.Second
 	}
-
 	dialer := net.Dialer{Timeout: o.Dial, KeepAlive: 30 * time.Second}
 
 	return &Server{
@@ -89,7 +85,6 @@ func (x *exchange) fail(w http.ResponseWriter, err error) {
 		err = context.DeadlineExceeded
 	}
 
-	x.Err = err
 	if x.committed {
 		return
 	}
@@ -158,10 +153,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer done()
 
 	x := exchange{
-		CompleteContext: CompleteContext{
-			RequestContext: RequestContext{
-				IngressContext: IngressContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()},
-			},
+		RequestContext: RequestContext{
+			IngressContext: IngressContext{Request: out, Config: s.Store.Config(), ID: uuid.NewString()},
 		},
 		started: time.Now(), downstream: r.Context(), traceLimit: s.Options.TraceBodyLimit,
 	}
@@ -183,7 +176,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	media, params, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
 
 	if out.Method == http.MethodPost && key != "" {
-		// Multipart and native media endpoints expose usage without a conversational codec.
+		// Native media endpoints expose usage without a conversational codec.
 		nativeMedia := strings.HasPrefix(suffix, "/v1/images/") || strings.HasPrefix(suffix, "/v1/audio/")
 		x.managed = x.Wire != "" || (media == "multipart/form-data" || media == jsonMediaType) && nativeMedia
 	}
@@ -247,7 +240,6 @@ func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
 	}
 
 	x.Envelope, x.Model = env, env.Model
-	x.replay, x.requestIR, x.encodedBody, x.encodedWire = raw, nil, nil, ""
 	x.Request.Header.Set(internal+"Model", x.Model)
 
 	return nil
@@ -334,37 +326,13 @@ func (x *exchange) runRequestHooks() error {
 	return nil
 }
 
-func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route) error {
-	canReplay := x.replay != nil || out.Body == nil || out.Body == http.NoBody
-	consumer := x.Consumer
+func (x *exchange) targetWire(route state.Route) protocol.ID {
+	if provider := route.ProtocolsFor(x.Model); len(provider) != 0 {
 
-	for n := 1; ; n++ {
-		a := Attempt{Request: &x.RequestContext, Number: n, Target: AttemptTarget{URL: x.Config.Kong}}
-		a.UpstreamProtocol = x.targetWire(nil, route)
-		again, err := s.attempt(w, out, x, &a, path, suffix, route, canReplay)
-
-		if !again || out.Context().Err() != nil {
-			return err
-		}
-
-		x.resetResponse(consumer)
-	}
-}
-
-func (x *exchange) targetWire(provider []string, route state.Route) protocol.ID {
-	if !x.managed {
-		return x.Wire
-	}
-
-	if len(provider) == 0 {
-		provider = route.ProtocolsFor(x.Model)
-	}
-
-	if len(provider) != 0 {
 		if slices.Contains(provider, string(x.Wire)) {
 			return x.Wire
 		}
-		// attemptRequest checks unsupported wire IDs before forwarding native requests.
+		// buildRequest checks unsupported wire IDs before forwarding native requests.
 		return protocol.ID(provider[0])
 	}
 
@@ -379,7 +347,6 @@ func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, 
 	if out.Method != http.MethodPost {
 		return nil
 	}
-
 	if media == "multipart/form-data" && x.Wire == "" && x.managed {
 		return s.prepareMultipart(w, x, out, boundary)
 	}
@@ -396,13 +363,10 @@ func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, 
 }
 
 func (s *Server) prepareJSON(x *exchange, out *http.Request) error {
-	// Retain a bounded replay body only for JSON inference, never for an opaque upload.
 	raw, err := readBounded(out.Body, s.Options.MaxJSONRequestBytes, http.StatusRequestEntityTooLarge, "request JSON body exceeds limit")
 	if err != nil {
 		return err
 	}
-
-	x.replay = raw
 
 	if x.traceLimit > 0 {
 		x.requestBody = raw[:min(len(raw), x.traceLimit)]
@@ -436,7 +400,7 @@ func readBounded(r io.Reader, n int64, status int, msg string) ([]byte, error) {
 	return b, err
 }
 
-func upstreamRequest(out *http.Request, ctx context.Context, base, path string, replay []byte) (*http.Request, error) {
+func upstreamRequest(out *http.Request, ctx context.Context, base, path string, body []byte) (*http.Request, error) {
 	u, err := url.Parse(strings.TrimSuffix(base, "/") + path)
 	if err != nil {
 		return nil, err
@@ -448,9 +412,9 @@ func upstreamRequest(out *http.Request, ctx context.Context, base, path string, 
 	req.Host = u.Host
 	req.RequestURI = ""
 
-	if replay != nil {
-		req.Body = io.NopCloser(bytes.NewReader(replay))
-		req.ContentLength = int64(len(replay))
+	if body != nil {
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		req.ContentLength = int64(len(body))
 		req.Header.Del("Content-Length")
 	}
 
