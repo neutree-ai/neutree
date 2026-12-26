@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/pkg/errors"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -141,8 +142,14 @@ func (a *KubernetesDeployer) Apply(ctx context.Context) (int, error) {
 // Delete removes the resources from Kubernetes and cleans up configuration
 // Returns true if deletion is complete, false if still in progress
 func (a *KubernetesDeployer) Delete(ctx context.Context) (bool, error) {
+	return a.DeleteOwned(ctx, nil)
+}
+
+func (a *KubernetesDeployer) DeleteOwned(ctx context.Context, owner map[string]string) (bool, error) {
 	// 1. Load last applied config from ConfigMap
-	lastAppliedConfig, err := a.configStore.Get(ctx, a.namespace, a.resourceName, a.componentName)
+	snapshot := &corev1.ConfigMap{}
+
+	lastAppliedConfig, err := a.configStore.load(ctx, a.namespace, a.resourceName, a.componentName, snapshot)
 	if err != nil {
 		a.logger.Error(err, "Failed to load last applied config for deletion")
 		return false, err
@@ -153,18 +160,31 @@ func (a *KubernetesDeployer) Delete(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 
+	options, err := ownedDeleteOptions(snapshot, owner)
+	if err != nil {
+		return false, err
+	}
+
 	// 2. Delete resources using ManifestApply
 	manifestApply := NewManifestApply(a.ctrlClient, a.namespace).
 		WithLastAppliedConfig(lastAppliedConfig).
 		WithLogger(a.logger)
 
-	deleteFinished, err := manifestApply.Delete(ctx)
+	deleteFinished, err := manifestApply.deleteOwned(ctx, owner)
 	if err != nil {
 		return deleteFinished, err
 	}
 
 	// 3. Clean up ConfigMap if deletion is complete
 	if deleteFinished {
+		if len(owner) > 0 {
+			if err := client.IgnoreNotFound(a.ctrlClient.Delete(ctx, snapshot, options...)); err != nil {
+				return false, errors.Wrapf(err, "delete manifest snapshot %s/%s", snapshot.Namespace, snapshot.Name)
+			}
+
+			return true, nil
+		}
+
 		err = a.configStore.Delete(ctx, a.namespace, a.resourceName, a.componentName)
 		if err != nil {
 			a.logger.Error(err, "Failed to delete ConfigMap")

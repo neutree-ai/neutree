@@ -6,8 +6,29 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
+	"github.com/stretchr/testify/require"
 	"k8s.io/utils/pointer"
 )
+
+func TestGPUDeviceSelection(t *testing.T) {
+	input := accelerator.ConvertInput{
+		Cluster: &v1.Cluster{Spec: &v1.ClusterSpec{AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: true}}},
+		Spec:    &v1.ResourceSpec{Accelerator: map[string]string{"type": "nvidia_gpu"}},
+	}
+	groups := []v1.DeviceSelector{{Node: "gpu-a", IDs: []string{"GPU-aabbccdd-1111-2222-3333-444444444444"}}}
+	selection, err := accelerator.ResolveDevicePlacement(NewGPUConverter(), input, groups)
+	require.NoError(t, err)
+	require.Equal(t, "nvidia.com/use-gpuuuid", selection.AllowKey)
+	require.Equal(t, "nvidia.com/nouse-gpuuuid", selection.ExcludeKey)
+	require.Equal(t, groups[0].IDs[0], selection.AllowedIDs)
+	_, err = accelerator.ResolveDevicePlacement(nil, input, groups)
+	require.Error(t, err)
+	for _, id := range []string{"GPU-1", "MIG-GPU-aabbccdd-1111-2222-3333-444444444444/1/1", "0"} {
+		groups[0].IDs[0] = id
+		_, err := accelerator.ResolveDevicePlacement(NewGPUConverter(), input, groups)
+		require.Error(t, err)
+	}
+}
 
 func TestNVIDIAGPU_ConvertToKubernetes(t *testing.T) {
 	tests := []struct {

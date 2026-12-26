@@ -36,6 +36,7 @@ func TestAnnotationWriterPatchesOnlyLocalNodeAndPods(t *testing.T) {
 			localPod := &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "replica-a", Namespace: "default",
+					UID:         "pod-a",
 					Annotations: map[string]string{resourceparser.NeutreeAcceleratorAllocationsAnnotation: `[{"uuid":"GPU-retained"}]`},
 				},
 				Spec: corev1.PodSpec{NodeName: "node-a"},
@@ -81,6 +82,8 @@ func TestAnnotationWriterPatchesOnlyLocalNodeAndPods(t *testing.T) {
 						WorkloadType: "endpoint",
 						Endpoint:     "chat",
 						ReplicaID:    "default/replica-a",
+						PodUID:       "pod-a",
+						ContainerID:  "runtime://main",
 						Devices: []v1.DeviceAllocation{
 							{
 								UUID:          "GPU-abc",
@@ -130,6 +133,8 @@ func TestAnnotationWriterPatchesOnlyLocalNodeAndPods(t *testing.T) {
 			var patchedPod corev1.Pod
 			require.NoError(t, ctrClient.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "replica-a"}, &patchedPod))
 			assert.Contains(t, patchedPod.Annotations[resourceparser.NeutreeAcceleratorAllocationsAnnotation], "GPU-abc")
+			assert.Contains(t, patchedPod.Annotations[resourceparser.NeutreeAcceleratorAllocationsAnnotation], `"pod_uid":"pod-a"`)
+			assert.Contains(t, patchedPod.Annotations[resourceparser.NeutreeAcceleratorAllocationsAnnotation], `"container_id":"runtime://main"`)
 			assert.Contains(t, patchedPod.Annotations[resourceparser.NeutreeAcceleratorAllocationsAnnotation], `"vdevice_index":"1"`)
 			assert.Contains(t, patchedPod.Annotations[resourceparser.NeutreeAcceleratorAllocationsAnnotation], `"memory_mib":8192`)
 			assert.Contains(t, patchedPod.Annotations[resourceparser.NeutreeAcceleratorAllocationsAnnotation], `"used_memory_mib":4096`)

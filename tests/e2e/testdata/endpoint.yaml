@@ -4,6 +4,9 @@ metadata:
   name: {{ .E2E_ENDPOINT_NAME }}
   workspace: {{ .E2E_WORKSPACE }}
 spec:
+{{- with index . "E2E_PLACEMENT" }}
+  placement: {{ . }}
+{{- end }}
   cluster: {{ .E2E_CLUSTER_NAME }}
   engine:
     engine: {{ .E2E_ENGINE_NAME }}

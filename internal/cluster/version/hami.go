@@ -9,7 +9,7 @@ import (
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
-const MinVirtualizationClusterVersion = "v1.1.0"
+const MinVirtualizationClusterVersion = accelerator.MinVirtualizationClusterVersion
 
 const (
 	HAMiImageRegistry     = "docker.io"

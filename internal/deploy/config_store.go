@@ -39,7 +39,10 @@ func (s *ConfigStore) buildConfigMapName(resourceName, componentName string) str
 // Get retrieves the last applied configuration from ConfigMap
 // Returns empty string if ConfigMap doesn't exist (first deployment)
 func (s *ConfigStore) Get(ctx context.Context, namespace, resourceName, componentName string) (string, error) {
-	cm := &corev1.ConfigMap{}
+	return s.load(ctx, namespace, resourceName, componentName, &corev1.ConfigMap{})
+}
+
+func (s *ConfigStore) load(ctx context.Context, namespace, resourceName, componentName string, cm *corev1.ConfigMap) (string, error) {
 	key := client.ObjectKey{
 		Namespace: namespace,
 		Name:      s.buildConfigMapName(resourceName, componentName),

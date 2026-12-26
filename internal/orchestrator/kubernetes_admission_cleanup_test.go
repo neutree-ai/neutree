@@ -65,6 +65,25 @@ func TestCleanupUnexpectedAdmissionPods(t *testing.T) {
 	}
 }
 
+func TestPlacementCleanupChecksReplicaSetOwnership(t *testing.T) {
+	ctx, deployment, pod := admissionCleanupFixtures()
+	ctx.Endpoint.Spec = &v1.EndpointSpec{Placement: &v1.Placement{NodeSelector: map[string]string{"pool": "blue"}}}
+	deployment.Labels = inferenceDeploymentLabels(ctx)
+	replicaSet := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
+		Name: "replicas", Namespace: deployment.Namespace, UID: "replicas-uid",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(deployment, appsv1.SchemeGroupVersion.WithKind("Deployment"))},
+	}}
+	pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(replicaSet, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}
+	other := pod.DeepCopy()
+	other.Name = "other"
+	other.UID = "other-pod"
+	other.OwnerReferences[0].UID = "previous-replicas-uid"
+	ctx.ctrClient = admissionCleanupClient(t, deployment, replicaSet, pod, other)
+	cleanupUnexpectedAdmissionPods(ctx)
+	require.True(t, apierrors.IsNotFound(ctx.ctrClient.Get(context.Background(), client.ObjectKeyFromObject(pod), &corev1.Pod{})))
+	require.NoError(t, ctx.ctrClient.Get(context.Background(), client.ObjectKeyFromObject(other), &corev1.Pod{}))
+}
+
 func TestCleanupUnexpectedAdmissionPodsDeleteFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

@@ -14,6 +14,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/internal/accelerator/plugin"
 	"github.com/neutree-ai/neutree/internal/accelerator/resourceparser"
+	"github.com/neutree-ai/neutree/internal/deploy"
 	"github.com/neutree-ai/neutree/internal/engine"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/pkg/errors"
@@ -3661,6 +3662,24 @@ func TestKubernetesOrchestrator_getEndpointStats(t *testing.T) {
 			expectError:   false,
 		},
 		{
+			name: "wait for the placement snapshot after deleting a paused deployment",
+			inputEndpoint: func() *v1.Endpoint {
+				ep := newEndpoint()
+				ep.Metadata.DeletionTimestamp = "2024-01-01T00:00:00Z"
+				ep.Spec.Replicas.Num = pointer.Int(0)
+				ep.Spec.Placement = &v1.Placement{NodeSelector: map[string]string{"pool": "blue"}}
+				return ep
+			},
+			setupMock: func(t *testing.T) *FakeK8sClient {
+				store := NewFakeK8sClient(t)
+				snapshot := `[{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"chat-model","namespace":"test-namespace"}}]`
+				require.NoError(t, deploy.NewConfigStore(store).Set(context.Background(), "test-namespace", "chat-model", "deployment", snapshot, nil))
+				return store
+			},
+			expectedPhase:  v1.EndpointPhaseDELETING,
+			expectErrorMsg: "waiting for manifest cleanup",
+		},
+		{
 			name: "return Deleting when deployment gone but pods still terminating",
 			inputEndpoint: func() *v1.Endpoint {
 				ep := newEndpoint()
@@ -4418,9 +4437,17 @@ func TestKubernetesOrchestrator_pauseEndpoint(t *testing.T) {
 	tests := []struct {
 		name             string
 		seedReplicas     *int32 // nil => no deployment
+		placement        *v1.Placement
 		expectError      bool
 		expectedReplicas *int32
 	}{
+		{
+			name:             "placement refuses to pause a replacement owned by another workload",
+			seedReplicas:     int32Ptr(1),
+			placement:        &v1.Placement{NodeSelector: map[string]string{"pool": "blue"}},
+			expectError:      true,
+			expectedReplicas: int32Ptr(1),
+		},
 		{
 			name:             "patches replicas to 0 when deployment exists with replicas=1",
 			seedReplicas:     int32Ptr(1),
@@ -4452,6 +4479,7 @@ func TestKubernetesOrchestrator_pauseEndpoint(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeClient := NewFakeK8sClient(t)
 			ctx := makePauseTestCtx(fakeClient, name)
+			ctx.Endpoint.Spec.Placement = tt.placement
 			if tt.seedReplicas != nil {
 				createTestDeployment(t, fakeClient, ctx, name, *tt.seedReplicas)
 			}
@@ -4459,10 +4487,10 @@ func TestKubernetesOrchestrator_pauseEndpoint(t *testing.T) {
 			o := &kubernetesOrchestrator{}
 			err := o.pauseEndpoint(ctx)
 			if tt.expectError {
-				require.Error(t, err)
-				return
+				require.ErrorContains(t, err, "not owned")
+			} else {
+				require.NoError(t, err)
 			}
-			require.NoError(t, err)
 
 			if tt.expectedReplicas == nil {
 				return

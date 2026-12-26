@@ -28,6 +28,8 @@ func NewApplyCmd() *cobra.Command {
 		Long: `Apply creates or updates resources defined in a multi-document YAML file.
 
 By default, resources that already exist are skipped. Use --force-update to update existing resources.
+For Endpoint updates, use the latest CLI and supply the full desired spec.
+Omitting placement from a replacement spec clears all user placement constraints.
 
 Examples:
   # Apply resources from a file

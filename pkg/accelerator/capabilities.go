@@ -12,8 +12,10 @@ import (
 type Feature string
 
 const (
-	FeatureDeviceCordon           Feature = "device_cordon"
-	MinDeviceCordonClusterVersion string  = "1.3.1-0"
+	FeatureDeviceCordon             Feature = "device_cordon"
+	FeatureDevicePlacement          Feature = "device_placement"
+	MinVirtualizationClusterVersion         = "v1.1.0"
+	MinDeviceCordonClusterVersion   string  = "1.3.1-0"
 )
 
 type FeatureCompatibility struct {

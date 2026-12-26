@@ -58,6 +58,7 @@ type registerPlugin struct {
 
 type CapabilityManager interface {
 	GetCapabilities() map[string]publicaccelerator.Capabilities
+	GetConverter(acceleratorType string) (plugin.ResourceConverter, bool)
 }
 
 type manager struct {

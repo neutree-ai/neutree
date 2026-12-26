@@ -10,6 +10,7 @@ import (
 const (
 	NeutreeAcceleratorDevicesAnnotation     = "neutree.ai/accelerator-devices"
 	NeutreeAcceleratorAllocationsAnnotation = "neutree.ai/accelerator-allocations"
+	PlacementContainerAnnotation            = "neutree.ai/placement-container"
 )
 
 // ResourceParser handles standard accelerator resource semantics. Kubernetes

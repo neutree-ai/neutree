@@ -13,11 +13,74 @@ import (
 
 	"github.com/gin-gonic/gin"
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/pkg/callerlookup"
 	"github.com/neutree-ai/neutree/pkg/storage"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestEndpointPlacementRequest(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"device_selector":[]}`, `{"node_selector":null}`} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPatch, "/endpoints", strings.NewReader(`{"spec":{"cluster":"gpu","placement":`+raw+`,"env":{"LANG":"C"}}}`))
+		input, validationErr := readEndpointValidationInput(ctx)
+		require.Nil(t, validationErr)
+		require.Nil(t, input.Patch.Spec.Placement)
+		body, err := io.ReadAll(ctx.Request.Body)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"spec":{"cluster":"gpu","placement":null,"env":{"LANG":"C"}}}`, string(body))
+	}
+
+	cluster := &v1.Cluster{Metadata: &v1.Metadata{Name: "ray", Workspace: "default"}, Spec: &v1.ClusterSpec{Type: v1.SSHClusterType}}
+	store := &fakeClusterStorage{clusters: []v1.Cluster{*cluster}}
+	spec := &v1.EndpointSpec{Cluster: "ray", Placement: &v1.Placement{NodeSelector: map[string]string{"pool": "inference"}}}
+	input := &endpointValidationInput{New: &v1.Endpoint{Spec: spec}}
+	validationErr := validateEndpointPlacement(store, input, nil)
+	require.NotNil(t, validationErr)
+	require.Contains(t, validationErr.Hint, "Kubernetes")
+}
+
+func TestEndpointPlacementAdmission(t *testing.T) {
+	id := "GPU-11111111-1111-1111-1111-111111111111"
+	cluster := clusterWithNVIDIAGPUProduct("Tesla-T4", 16384, []*v1.DeviceResource{healthyDevice(id, "Tesla-T4", 16384, 100)})
+	markClusterVGPUReady(cluster, "cluster-a", "team-a")
+	cluster.Status.Version = "v1.3.0"
+	cluster.Status.ComponentStatus[v1.ComponentStatusAcceleratorVirtualizationKey].Managed = true
+	store := &fakeClusterStorage{clusters: []v1.Cluster{*cluster}}
+	endpoint := endpointWithVGPU("cluster-a", "team-a")
+	endpoint.Spec.Engine = &v1.EndpointEngineSpec{Engine: testEngineName, Version: testEngineVersion}
+	count := 1
+	endpoint.Spec.Replicas.Num = &count
+	endpoint.Spec.Placement = &v1.Placement{
+		NodeSelector:   map[string]string{"pool": "inference"},
+		DeviceSelector: []v1.DeviceSelector{{Node: "node-0", IDs: []string{id}}},
+	}
+	body, err := json.Marshal(endpoint)
+	require.NoError(t, err)
+	response, called := runEndpointVGPUValidationWithHandler(http.MethodPost, string(body), store)
+	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
+	require.True(t, called)
+
+	store.endpoints = []v1.Endpoint{*endpoint}
+	cluster.Status.ResourceInfo.NodeResources = nil
+	replace := func(replicas int) (*httptest.ResponseRecorder, bool) {
+		spec := *endpoint.Spec
+		spec.Replicas.Num = &replicas
+		body, err := json.Marshal(&v1.Endpoint{Spec: &spec})
+		require.NoError(t, err)
+		return runEndpointVGPUValidationWithPath(http.MethodPatch, "/endpoints?id=eq.1", string(body), store)
+	}
+	response, called = replace(0)
+	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
+	require.True(t, called)
+	count = 0
+	response, called = replace(1)
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	require.False(t, called)
+	require.Contains(t, response.Body.String(), "inventory")
+}
 
 func TestValidateEndpointVGPUResourceShape(t *testing.T) {
 	t.Run("allows non vGPU endpoint resources", func(t *testing.T) {
@@ -1439,6 +1502,28 @@ func TestBuildPostgrestEndpointPatchValidationNew(t *testing.T) {
 		assert  func(*testing.T, *v1.Endpoint, *v1.Endpoint)
 	}{
 		{
+			name: "metadata changes preserve both placement constraints",
+			body: `{"metadata":{"name":"chat","workspace":"default"}}`,
+			assert: func(t *testing.T, current, next *v1.Endpoint) {
+				assert.Equal(t, current.Spec.Placement, next.Spec.Placement)
+			},
+		},
+		{
+			name: "a full replacement without placement clears both selectors",
+			body: `{"spec":{"cluster":"cluster-a","engine":{"engine":"vllm","version":"v0.32.0"},"replicas":{"num":1}}}`,
+			assert: func(t *testing.T, current, next *v1.Endpoint) {
+				assert.NotNil(t, current.Spec.Placement)
+				assert.Nil(t, next.Spec.Placement)
+			},
+		},
+		{
+			name: "a replacement can retain only the node selector",
+			body: `{"spec":{"cluster":"cluster-a","engine":{"engine":"vllm","version":"v0.32.0"},"placement":{"node_selector":{"pool":"inference"}}}}`,
+			assert: func(t *testing.T, current, next *v1.Endpoint) {
+				assert.Equal(t, &v1.Placement{NodeSelector: current.Spec.Placement.NodeSelector}, next.Spec.Placement)
+			},
+		},
+		{
 			name: "replaces a supplied spec composite without mutating Current",
 			body: `{"spec":{"replicas":{"num":0}}}`,
 			assert: func(t *testing.T, current, next *v1.Endpoint) {
@@ -1463,6 +1548,10 @@ func TestBuildPostgrestEndpointPatchValidationNew(t *testing.T) {
 			current := &v1.Endpoint{Spec: &v1.EndpointSpec{
 				Cluster:   "cluster-a",
 				Resources: &v1.ResourceSpec{GPU: &gpu},
+				Placement: &v1.Placement{
+					NodeSelector:   map[string]string{"pool": "inference"},
+					DeviceSelector: []v1.DeviceSelector{{Node: "gpu-a", IDs: []string{"GPU-11111111-1111-1111-1111-111111111111"}}},
+				},
 			}}
 
 			next, err := buildPostgrestEndpointPatchValidationNew(current, []byte(tt.body))
@@ -1597,7 +1686,7 @@ func TestValidateEndpointSoftDelete(t *testing.T) {
 			router := gin.New()
 			router.PATCH(
 				"/endpoints",
-				validateEndpoint("http://lookup.invalid"),
+				validateEndpoint(&Dependencies{StorageAccessURL: "http://lookup.invalid"}),
 				func(c *gin.Context) {
 					handlerCalled = true
 
@@ -1704,7 +1793,7 @@ func runEndpointVGPUValidationWithHandlerAndPath(
 	router.Handle(
 		method,
 		"/endpoints",
-		validateEndpoint(upstream.URL),
+		validateEndpoint(&Dependencies{StorageAccessURL: upstream.URL, AcceleratorManager: accelerator.NewManager()}),
 		func(c *gin.Context) {
 			handlerCalled = true
 			c.Status(http.StatusNoContent)

@@ -36,27 +36,13 @@ func applyStartupTimeout(objects *unstructured.UnstructuredList, namespace, endp
 		return errors.Errorf("timeout must not exceed %d seconds", math.MaxInt32)
 	}
 
-	deploymentIndex := -1
-
-	for i := range objects.Items {
-		obj := &objects.Items[i]
-		if obj.GetAPIVersion() != "apps/v1" || obj.GetKind() != deploymentKind || obj.GetNamespace() != namespace || obj.GetName() != endpointName {
-			continue
-		}
-
-		if deploymentIndex != -1 {
-			return errors.Errorf("template must define exactly one apps/v1 Deployment %s/%s", namespace, endpointName)
-		}
-
-		deploymentIndex = i
-	}
-
-	if deploymentIndex == -1 {
-		return errors.Errorf("template must define apps/v1 Deployment %s/%s", namespace, endpointName)
+	target, err := inferenceDeployment(objects, namespace, endpointName)
+	if err != nil {
+		return err
 	}
 
 	var deployment appsv1.Deployment
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(objects.Items[deploymentIndex].Object, &deployment); err != nil {
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(target.Object, &deployment); err != nil {
 		return errors.Wrap(err, "template Deployment must be a valid apps/v1 Deployment")
 	}
 
@@ -92,9 +78,32 @@ func applyStartupTimeout(objects *unstructured.UnstructuredList, namespace, endp
 		return errors.Wrap(err, "failed to configure startup timeout")
 	}
 
-	objects.Items[deploymentIndex].Object = converted
+	target.Object = converted
 
 	return nil
+}
+
+func inferenceDeployment(objects *unstructured.UnstructuredList, namespace, endpointName string) (*unstructured.Unstructured, error) {
+	var target *unstructured.Unstructured
+
+	for index := range objects.Items {
+		obj := &objects.Items[index]
+		if obj.GetAPIVersion() != "apps/v1" || obj.GetKind() != deploymentKind || obj.GetNamespace() != namespace || obj.GetName() != endpointName {
+			continue
+		}
+
+		if target != nil {
+			return nil, errors.Errorf("template must define exactly one apps/v1 Deployment %s/%s", namespace, endpointName)
+		}
+
+		target = obj
+	}
+
+	if target == nil {
+		return nil, errors.Errorf("template must define apps/v1 Deployment %s/%s", namespace, endpointName)
+	}
+
+	return target, nil
 }
 
 // engineContainer returns the container running the engine, or nil when the template names it differently.

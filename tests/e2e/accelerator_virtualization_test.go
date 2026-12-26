@@ -86,6 +86,18 @@ var _ = Describe("K8s Accelerator Virtualization", Ordered,
 			productName = expectNVIDIAVirtualizedClusterResources(cluster)
 		})
 
+		It("preserves a selected parent device and labels across pause and resume", Label("placement"), func() {
+			if profileModelName() == "" {
+				Skip("The placement test requires a model")
+			}
+
+			cluster := eventuallyVirtualizedClusterResourceInfo(clusterName)
+			product := expectNVIDIAVirtualizedClusterResources(cluster)
+			SetupModelRegistry()
+			DeferCleanup(TeardownModelRegistry)
+			verifyPlacementLifecycle(cluster, product)
+		})
+
 		It("should deploy a vGPU endpoint and expose endpoint resource allocation", func() {
 			if profileModelName() == "" {
 				Skip("Model name not configured in profile, skipping vGPU endpoint happy path")

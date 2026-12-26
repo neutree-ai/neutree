@@ -1355,10 +1355,15 @@ type endpointOpts struct {
 	env               map[string]string
 	forceUpdate       bool
 	replicas          int
+	placement         *v1.Placement
 }
 
 // EndpointOption configures a single field of endpointOpts.
 type EndpointOption func(*endpointOpts)
+
+func withPlacement(placement *v1.Placement) EndpointOption {
+	return func(options *endpointOpts) { options.placement = placement }
+}
 
 func withEngineVersion(v string) EndpointOption {
 	return func(o *endpointOpts) { o.engineVersion = v }
@@ -1475,6 +1480,13 @@ func renderEndpoint(name, cluster string, opts ...EndpointOption) (string, *endp
 		"E2E_ENGINE_ARGS":                               o.engineArgs,
 		"E2E_ENV":                                       o.env,
 		"E2E_REPLICAS_NUM":                              o.replicas,
+	}
+
+	if o.placement != nil {
+		encoded, err := json.Marshal(o.placement)
+		Expect(err).NotTo(HaveOccurred())
+
+		data["E2E_PLACEMENT"] = string(encoded)
 	}
 
 	yamlPath, err := renderTemplateToTempFile(filepath.Join("testdata", "endpoint.yaml"), data)

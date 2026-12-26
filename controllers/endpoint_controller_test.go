@@ -174,6 +174,32 @@ func TestEndpointController_Sync_CreateUpdate(t *testing.T) {
 
 /* ---------- Reconcile ---------- */
 
+func TestEndpointControllerWithdrawsMisplacedEndpoint(t *testing.T) {
+	previous := orchestrator.NewOrchestrator
+	t.Cleanup(func() { orchestrator.NewOrchestrator = previous })
+	store := &storagemocks.MockStorage{}
+	runtime := &orchestratormocks.MockOrchestrator{}
+	controller := newTestEndpointController(store, runtime)
+	gw := &gatewaymocks.MockGateway{}
+	controller.gw = gw
+	endpoint := ep(1, v1.EndpointPhaseRUNNING)
+	endpoint.Spec.Placement = &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "worker", IDs: []string{"GPU-a"}}}}
+	store.On("ListCluster", mock.Anything).Return([]v1.Cluster{{}}, nil)
+	store.On("UpdateEndpoint", "1", mock.MatchedBy(func(update *v1.Endpoint) bool {
+		return update.Status.Phase == v1.EndpointPhaseFAILED && update.Status.ErrorMessage != ""
+	})).Return(nil).Twice()
+	runtime.On("CreateEndpoint", endpoint).Return(orchestrator.ErrDeviceOutsidePool).Twice()
+	gw.On("DeleteEndpoint", endpoint).Return(assert.AnError).Once()
+	gw.On("DeleteEndpoint", endpoint).Return(nil).Once()
+	err := controller.sync(endpoint)
+	require.ErrorIs(t, err, assert.AnError)
+	require.ErrorIs(t, err, orchestrator.ErrDeviceOutsidePool)
+	require.ErrorIs(t, controller.sync(endpoint), orchestrator.ErrDeviceOutsidePool)
+	gw.AssertNotCalled(t, "SyncEndpoint", mock.Anything)
+	gw.AssertExpectations(t)
+	store.AssertExpectations(t)
+}
+
 func TestEndpointController_Reconcile(t *testing.T) {
 	id := 1
 	tests := []struct {
