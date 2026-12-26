@@ -20,7 +20,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator"
-	"github.com/neutree-ai/neutree/internal/cluster"
+	"github.com/neutree-ai/neutree/internal/constants"
 	"github.com/neutree-ai/neutree/internal/util"
 	accpkg "github.com/neutree-ai/neutree/pkg/accelerator"
 )
@@ -135,7 +135,7 @@ func (k *kubernetesRunner) render(job *v1.Job, platformEnv map[string]string) (*
 					RestartPolicy: corev1.RestartPolicyNever,
 					NodeSelector:  res.NodeSelector,
 					ImagePullSecrets: []corev1.LocalObjectReference{
-						{Name: cluster.ImagePullSecretName},
+						{Name: constants.ImagePullSecretName},
 					},
 					Containers: []corev1.Container{{
 						Name:                     containerName,

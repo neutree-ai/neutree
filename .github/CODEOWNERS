@@ -43,6 +43,7 @@
 /internal/cluster/staticnode/ @Levi080513
 /internal/cluster/validation/ @Levi080513
 /internal/cluster/version/ @Levi080513
+/internal/constants/cluster*.go @Levi080513
 /internal/accelerator/ @Levi080513
 /internal/resource/*.go @Levi080513
 /internal/ray/ @Levi080513

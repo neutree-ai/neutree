@@ -18,7 +18,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator"
-	"github.com/neutree-ai/neutree/internal/cluster"
+	"github.com/neutree-ai/neutree/internal/constants"
 	"github.com/neutree-ai/neutree/internal/util"
 	accpkg "github.com/neutree-ai/neutree/pkg/accelerator"
 )
@@ -81,7 +81,7 @@ func (k *kubernetesOrchestrator) setBasicVariables(data *DeploymentManifestVaria
 	data.Workspace = deployedCluster.Metadata.Workspace
 	data.EngineName = engine.Metadata.Name
 	data.EngineVersion = endpoint.Spec.Engine.Version
-	data.ImagePullSecret = cluster.ImagePullSecretName
+	data.ImagePullSecret = constants.ImagePullSecretName
 	data.Replicas = int32(*endpoint.Spec.Replicas.Num)
 	data.RoutingLogic = "roundrobin"
 	data.NeutreeVersion = deployedCluster.Spec.Version
