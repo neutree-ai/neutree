@@ -159,6 +159,15 @@ uv pip install -r curate/requirements.txt && .venv/bin/python curate/curate.py  
 docker build --platform linux/amd64 -t llm-bench:dev .
 ```
 
+To release a version, set it in `pyproject.toml` and as `LLMBench` in `internal/component/version.go`, then run the
+`release-llm-bench` workflow. A published version is never overwritten. For an installation without internet access,
+run `make build-tool-package` in the repository root and import the result:
+
+```sh
+neutree-cli import tool -p neutree-llm-bench-<version>-amd64.tar.gz --mirror-registry <host> \
+  --registry-project <repository of the image registry> --registry-username <user> --registry-password <password>
+```
+
 The build downloads ShareGPT and the tokenizer, checks their sha256, and puts about 9 MB of selected text into the
 image. The builtin datasets use other conversations. A large dataset repeats text, but two requests never start with the
 same text unless they share a prefix in the source. At run time the image needs only the control plane and the

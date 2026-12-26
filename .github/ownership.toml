@@ -346,7 +346,7 @@ paths = [
   "api/v1/job_types*.go",
   "cmd/neutree-cli/app/cmd/artifacts/",
   "cmd/neutree-cli/app/cmd/logs/",
-  "controllers/owned_job.go",
+  "controllers/owned_job*.go",
   "controllers/job_controller*.go",
   "internal/jobrunner/",
   "internal/routes/jobs/",
@@ -385,6 +385,7 @@ paths = [
   "internal/routes/proxies/dataset_*.go",
   "db/dbtest/dataset_test.go",
   "tools/llm-bench/",
+  ".github/workflows/release-llm-bench.yaml",
 ]
 
 [[unit]]

@@ -19,7 +19,9 @@ var errAuthenticationFailed = errors.New("registry authentication failed: check 
 var errCredentialCheck = errors.New("could not verify registry credentials")
 
 type ImageService interface {
-	CheckImageExists(image string, auth authn.Authenticator) (bool, error)
+	// CheckImageExists returns false only when the registry answers that it does
+	// not have the image. Every other problem is an error.
+	CheckImageExists(ctx context.Context, image string, auth authn.Authenticator, useHTTP bool) (bool, error)
 	// CheckPullPermission checks if the provided auth has pull permission for the image
 	CheckPullPermission(image string, auth authn.Authenticator, useHTTP bool) (bool, error)
 	ListImageTags(imageRepo string, auth authn.Authenticator, useHTTP bool) ([]string, error)
@@ -39,18 +41,20 @@ func NewImageService() ImageService {
 	}
 }
 
-func (svc *imageService) CheckImageExists(image string, auth authn.Authenticator) (bool, error) {
-	ref, err := name.ParseReference(image)
+func (svc *imageService) CheckImageExists(ctx context.Context, image string, auth authn.Authenticator, useHTTP bool) (bool, error) {
+	ref, err := name.ParseReference(image, registryNameOptions(useHTTP)...)
 	if err != nil {
 		return false, errors.Wrap(err, "failed to parse image "+image)
 	}
 
-	_, err = remote.Head(ref, remote.WithAuth(auth), remote.WithTransport(svc.transport))
+	_, err = remote.Head(ref, remote.WithContext(ctx), remote.WithAuth(auth),
+		remote.WithTransport(svc.registryTransport(ref.Context().Registry.RegistryStr(), useHTTP)))
 	if err != nil {
-		if transportErr, ok := err.(*transport.Error); ok {
-			if transportErr.StatusCode == http.StatusNotFound {
-				return false, nil
-			}
+		// A 404 of /v2/ or of the token service says nothing about the image.
+		var transportErr *transport.Error
+		if errors.As(err, &transportErr) && transportErr.StatusCode == http.StatusNotFound &&
+			transportErr.Request != nil && strings.Contains(transportErr.Request.URL.Path, "/manifests/") {
+			return false, nil
 		}
 
 		return false, errors.Wrap(err, "failed to request image "+image)

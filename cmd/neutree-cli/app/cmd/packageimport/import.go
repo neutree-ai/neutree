@@ -14,13 +14,14 @@ var (
 func NewImportCmd() *cobra.Command {
 	importCmd := &cobra.Command{
 		Use:   "import",
-		Short: "Import Neutree packages including engines, clusters, and control plane components",
+		Short: "Import Neutree packages including engines, clusters, tools, and control plane components",
 		Long: `Import Neutree packages into the system.
 
 This command provides subcommands to import different types of Neutree packages:
   • engine       - Import engine version packages with model serving images
   • cluster      - Import cluster image packages for compute clusters
   • controlplane - Import control plane component images
+  • tool         - Import tool packages, such as llm-bench for datasets and benchmarks
   • validate     - Validate package structure without importing
 
 All packages follow a standard format containing a manifest.yaml and container images.
@@ -40,6 +41,7 @@ Use the appropriate subcommand based on the package type you want to import.
 	importCmd.AddCommand(NewEngineImportCmd())
 	importCmd.AddCommand(NewValidateCmd())
 	importCmd.AddCommand(NewControlPlaneImportCmd())
+	importCmd.AddCommand(NewToolImportCmd())
 
 	return importCmd
 }

@@ -1,0 +1,36 @@
+name: release-llm-bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "the git tag or commit to build; its internal/component/version.go sets the image version"
+        required: true
+        type: string
+
+# Two runs at the same time could both find the version unpublished.
+concurrency: release-llm-bench
+
+jobs:
+  build-amd64-image:
+    runs-on: ubuntu-22.04
+    name: build and push amd64 image
+    env:
+      IMAGE_PROJECT: ${{ secrets.RELEASE_SERVE_IMAGE_PROJECT }}
+      IMAGE_REPO: ${{ secrets.SERVE_IMAGE_REPO }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - name: Login docker
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.SERVE_IMAGE_REPO }}
+          username: ${{ secrets.SERVE_IMAGE_PUSH_USERNAME }}
+          password: ${{ secrets.SERVE_IMAGE_PUSH_TOKEN }}
+      - name: Check that the version is not published yet
+        run: make check-llm-bench-unpublished
+      - name: Build amd64 image
+        run: make docker-build-llm-bench
+      - name: Push amd64 image
+        run: make docker-push-llm-bench
