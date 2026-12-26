@@ -34,14 +34,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           BASE: ${{ github.event.pull_request.base.ref }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           # GitHub reads CODEOWNERS from the base branch, so use its rules too.
+          # The PR's own rules only label the files that the base does not cover.
           rules=.github/ownership.toml
           if git show "origin/${BASE}:.github/ownership.toml" > "$RUNNER_TEMP/base.toml" 2>/dev/null; then
             rules="$RUNNER_TEMP/base.toml"
           fi
           gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" --jq '.[].filename' \
-            | python3 scripts/codeowner/ownership.py --rules "$rules" pr-comment > "$RUNNER_TEMP/comment.md"
+            | python3 scripts/codeowner/ownership.py --rules "$rules" pr-comment \
+                --head-rules .github/ownership.toml --author "$AUTHOR" > "$RUNNER_TEMP/comment.md"
       - name: Post or update comment
         env:
           GH_TOKEN: ${{ github.token }}
