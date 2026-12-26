@@ -27,7 +27,6 @@
       "type": "string",
       "enum": [
         "aiter",
-        "ascend",
         "cutlass_mla",
         "dual_chunk_flash_attn",
         "fa3",
@@ -125,7 +124,6 @@
       "type": "string",
       "enum": [
         "aiter",
-        "ascend",
         "cutlass_mla",
         "dual_chunk_flash_attn",
         "fa3",
@@ -287,7 +285,6 @@
       "description": "The backend for disaggregation transfer. Default is mooncake.",
       "type": "string",
       "enum": [
-        "ascend",
         "fake",
         "mooncake",
         "mori",
@@ -855,8 +852,7 @@
       "type": "string",
       "enum": [
         "direct",
-        "kernel",
-        "kernel_ascend"
+        "kernel"
       ],
       "default": "kernel"
     },
@@ -1090,7 +1086,6 @@
       "description": "Choose the kernel backend for multi-LoRA serving.",
       "type": "string",
       "enum": [
-        "ascend",
         "csgmv",
         "torch_native",
         "triton"
@@ -1198,7 +1193,6 @@
       "type": "string",
       "enum": [
         "aiter_attn",
-        "ascend_attn",
         "fa3",
         "fa4",
         "flashinfer_cudnn",
@@ -1254,7 +1248,6 @@
       "description": "Choose the backend for MoE A2A.",
       "type": "string",
       "enum": [
-        "ascend_fuseep",
         "deepep",
         "flashinfer",
         "mooncake",
@@ -1421,7 +1414,6 @@
       "type": "string",
       "enum": [
         "aiter",
-        "ascend",
         "cutlass_mla",
         "dual_chunk_flash_attn",
         "fa3",
@@ -1589,7 +1581,6 @@
       "description": "Choose the kernels for sampling layers.",
       "type": "string",
       "enum": [
-        "ascend",
         "flashinfer",
         "pytorch"
       ]
@@ -1758,7 +1749,6 @@
       "description": "Choose the backend for MoE A2A in speculative decoding",
       "type": "string",
       "enum": [
-        "ascend_fuseep",
         "deepep",
         "flashinfer",
         "mooncake",
