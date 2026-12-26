@@ -520,21 +520,18 @@ func (c *NativeKubernetesClusterReconciler) syncNodeResources(rc *ReconcileConte
 		return errors.Wrap(err, "list nodes for scheduling")
 	}
 
-	devices, deviceErr := c.deviceManager.Sync(rc, nodes.Items, current.NodeResources)
-	if devices == nil {
-		return deviceErr
-	}
-
 	// Keep scheduling writes independent after collection succeeds.
+	devices, deviceErr := c.deviceManager.Sync(rc, nodes.Items, current.NodeResources)
 	unschedulable, nodeErr := c.nodeManager.Sync(rc, nodes.Items)
+
 	for name, node := range current.NodeResources {
 		if disabled, ok := unschedulable[name]; ok {
 			node.Unschedulable = ptr.To(disabled)
 		}
 
-		if disabled := devices[name]; disabled != nil {
+		if disabled := devices[name]; deviceErr == nil && disabled != nil {
 			for _, device := range node.Devices {
-				device.Usable = ptr.To(!disabled.Has(device.UUID))
+				device.Unschedulable = ptr.To(disabled.Has(device.UUID))
 			}
 		}
 	}
@@ -554,6 +551,7 @@ func (c *NativeKubernetesClusterReconciler) calculateResources(
 	}
 
 	resourceClient := resourceview.NewK8sResourceClient(reconcileCtx.ctrClient, parsers)
+	resourceClient.RequireDeviceInventory = c.deviceManager.requiresInventory
 	resourceBuilder := resourceview.NewResourceViewBuilder(resourceClient)
 
 	return resourceBuilder.BuildClusterResources(reconcileCtx.Ctx, reconcileCtx.Cluster)

@@ -11,10 +11,7 @@ import (
 
 type Feature string
 
-const (
-	FeatureDeviceCordon           Feature = "device_cordon"
-	MinDeviceCordonClusterVersion string  = "1.3.1-0"
-)
+const FeatureDeviceCordon Feature = "device_cordon"
 
 type FeatureCompatibility struct {
 	ClusterTypes           []string `json:"cluster_types"`
@@ -42,11 +39,10 @@ func (rule FeatureCompatibility) SupportsVersion(clusterVersion string) bool {
 	return !version.LessThan(floor)
 }
 
-func (rule FeatureCompatibility) Supports(cluster *v1.Cluster) bool {
-	if cluster.Status == nil || !slices.Contains(rule.ClusterTypes, cluster.Spec.Type) ||
-		(rule.RequiresVirtualization && !cluster.Spec.AcceleratorVirtualizationEnabled()) {
-		return false
-	}
+func (rule FeatureCompatibility) SupportsCluster(cluster *v1.Cluster) bool {
+	return cluster.Status != nil && slices.Contains(rule.ClusterTypes, cluster.Spec.Type) && rule.SupportsVersion(cluster.Status.Version)
+}
 
-	return rule.SupportsVersion(cluster.Status.Version)
+func (rule FeatureCompatibility) Supports(cluster *v1.Cluster) bool {
+	return rule.SupportsCluster(cluster) && (!rule.RequiresVirtualization || cluster.Spec.AcceleratorVirtualizationEnabled())
 }

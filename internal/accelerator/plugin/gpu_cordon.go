@@ -21,7 +21,7 @@ func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
 	return accelerator.Capabilities{
 		accelerator.FeatureDeviceCordon: {
 			ClusterTypes:           []string{v1.KubernetesClusterType},
-			MinClusterVersion:      accelerator.MinDeviceCordonClusterVersion,
+			MinClusterVersion:      "1.3.1-0",
 			RequiresVirtualization: true,
 		},
 	}

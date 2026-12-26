@@ -33,7 +33,7 @@ func TestDeviceCordonCapabilitiesForMultipleNodes(t *testing.T) {
 	}
 	nodes := make(map[string]*v1.NodeResourceStatus)
 	for _, policy := range spec.Nodes {
-		node := &v1.NodeResourceStatus{Devices: []*v1.DeviceResource{{UUID: policy.CordonDevices[0], Usable: ptr.To(true)}}}
+		node := &v1.NodeResourceStatus{Devices: []*v1.DeviceResource{{UUID: policy.CordonDevices[0], Unschedulable: ptr.To(false)}}}
 		node.Allocatable = &v1.ResourceInfo{AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{v1.AcceleratorTypeNVIDIAGPU: {}}}
 		nodes[policy.Name] = node
 	}
@@ -65,7 +65,7 @@ func TestNewDeviceCordonsCheckCompatibilityAndAllowRemoval(t *testing.T) {
 	node.Allocatable.AcceleratorGroups = map[v1.AcceleratorType]*v1.AcceleratorGroup{v1.AcceleratorTypeNVIDIAGPU: {}}
 	node.Devices = []*v1.DeviceResource{{UUID: "new"}}
 	require.ErrorContains(t, validateClusterCordons(manager, current, spec), "worker")
-	node.Devices[0].Usable = ptr.To(true)
+	node.Devices[0].Unschedulable = ptr.To(false)
 	current.Status.Version = "v1.3.1-rc.1"
 	require.NoError(t, validateClusterCordons(manager, current, spec))
 	current.Status.Version = "v1.3.0"

@@ -356,7 +356,7 @@ func TestClusterPatchForwardsSchedulingPolicies(t *testing.T) {
 				if request.Method == http.MethodGet {
 					writer.Header().Set("Content-Type", "application/json")
 					_, _ = fmt.Fprintf(writer, `[{"id":1,"metadata":{"workspace":"default","name":"example","update_timestamp":%q},
-						"status":{"version":"v1.3.1","resource_info":{"node_resources":{"worker":{"allocatable":{"accelerator_groups":{"nvidia_gpu":{}}},"devices":[{"uuid":"GPU-a","usable":false},{"uuid":"GPU-b","usable":true}]}}}},
+						"status":{"version":"v1.3.1","resource_info":{"node_resources":{"worker":{"allocatable":{"accelerator_groups":{"nvidia_gpu":{}}},"devices":[{"uuid":"GPU-a","unschedulable":true},{"uuid":"GPU-b","unschedulable":false}]}}}},
 						"spec":{"version":"v1.3.1","type":"kubernetes","image_registry":"registry","config":%s,"accelerator_virtualization":{"enabled":true},"nodes":%s}}]`, timestamp, config, policy)
 					return
 				}
@@ -1758,8 +1758,8 @@ func TestValidateClusterAcceleratorVirtualizationTransitionDispatch(t *testing.T
 		current.Spec.Type = v1.KubernetesClusterType
 		current.Spec.Nodes = []v1.ClusterNodeSpec{{Name: "worker", CordonDevices: []string{"gone", "active", "allowed"}}}
 		current.Status = &v1.ClusterStatus{ResourceInfo: &v1.ClusterResources{NodeResources: map[string]*v1.NodeResourceStatus{
-			"worker": {Devices: []*v1.DeviceResource{{UUID: "active", Usable: pointer.Bool(false)}, {UUID: "allowed", Usable: pointer.Bool(true)}}},
-			"other":  {Devices: []*v1.DeviceResource{{UUID: "gone", Usable: pointer.Bool(false)}}},
+			"worker": {Devices: []*v1.DeviceResource{{UUID: "active", Unschedulable: pointer.Bool(true)}, {UUID: "allowed", Unschedulable: pointer.Bool(false)}}},
+			"other":  {Devices: []*v1.DeviceResource{{UUID: "gone", Unschedulable: pointer.Bool(true)}}},
 		}}}
 		next := transitionCluster(false, "")
 		next.Spec.Type = v1.KubernetesClusterType

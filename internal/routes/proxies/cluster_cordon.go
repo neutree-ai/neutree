@@ -84,7 +84,7 @@ func validateDeviceCordonSupport(manager accelerator.CapabilityManager, target *
 		}
 
 		// Only matched nodes report a scheduling state, including when all devices are disabled.
-		if !slices.ContainsFunc(node.Devices, func(device *v1.DeviceResource) bool { return device.Usable != nil }) {
+		if !slices.ContainsFunc(node.Devices, func(device *v1.DeviceResource) bool { return device.Unschedulable != nil }) {
 			return fmt.Errorf("device scheduling is unavailable on node %s", name)
 		}
 	}
@@ -108,7 +108,7 @@ func validateRemainingDeviceCordons(status *v1.ClusterStatus, next *v1.ClusterSp
 		remaining := sets.New(policy.CordonDevices...)
 
 		for _, device := range node.Devices {
-			if device.Usable != nil && !*device.Usable && remaining.Has(device.UUID) {
+			if device.Unschedulable != nil && *device.Unschedulable && remaining.Has(device.UUID) {
 				return fmt.Errorf("clear the cordon on device %s on node %s before disabling accelerator virtualization", device.UUID, policy.Name)
 			}
 		}

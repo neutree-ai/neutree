@@ -30,40 +30,29 @@ func newDeviceManager(provider accelerator.PluginProvider) deviceManager {
 	return manager
 }
 
-// Resolve the eligible plugins once per cluster, before inspecting individual nodes.
-func (manager *deviceManager) cordonProviders(cluster *v1.Cluster, cleanup bool) []accelerator.DeviceCordon {
-	var providers []accelerator.DeviceCordon
-
+func (manager *deviceManager) requiresInventory(cluster *v1.Cluster, labels map[string]string) bool {
 	for _, plugin := range manager.plugins {
-		rule := plugin.Capabilities()[accelerator.FeatureDeviceCordon]
-		if cleanup {
-			// The desired spec already has virtualization disabled during teardown.
-			rule.RequiresVirtualization = false
-		}
-
-		if rule.Supports(cluster) {
-			providers = append(providers, plugin)
+		if plugin.MatchNode(labels) && plugin.Capabilities()[accelerator.FeatureDeviceCordon].Supports(cluster) {
+			return true
 		}
 	}
 
-	return providers
+	return false
 }
 
-// Sync returns nil only when inventory collection fails before any scheduling writes.
 func (manager *deviceManager) Sync(
 	rc *ReconcileContext, nodes []corev1.Node, resources map[string]*v1.NodeResourceStatus,
 ) (map[string]sets.Set[string], error) {
 	result := make(map[string]sets.Set[string])
 
-	providers := manager.cordonProviders(rc.Cluster, false)
-	if len(providers) == 0 {
-		return result, nil
-	}
-
-	// Collect only matching nodes and validate their inventories before any writes.
+	// Resolve ambiguous matches before writing any device policy.
 	matches := make(map[string]accelerator.DeviceCordon)
 
-	for _, provider := range providers {
+	for _, provider := range manager.plugins {
+		if !provider.Capabilities()[accelerator.FeatureDeviceCordon].Supports(rc.Cluster) {
+			continue
+		}
+
 		for index := range nodes {
 			node := &nodes[index]
 			if !provider.MatchNode(node.Labels) {
@@ -150,18 +139,18 @@ func desiredDeviceCordons(cluster *v1.Cluster, name string, devices []*v1.Device
 
 // Cleanup reads the live cordons before the virtualization component removes its labels.
 func (manager *deviceManager) Cleanup(rc *ReconcileContext, nodes []corev1.Node) error {
-	providers := manager.cordonProviders(rc.Cluster, true)
-	if len(providers) == 0 {
-		return nil
-	}
-
 	ctx, cancel := context.WithTimeout(rc.Ctx, schedulingTimeout)
 	defer cancel()
 
 	dc := &accelerator.DeviceCordonContext{Cluster: rc.Cluster, Client: rc.ctrClient}
 	var errs []error
 
-	for _, provider := range providers {
+	for _, provider := range manager.plugins {
+		// The target spec may already have virtualization turned off.
+		if !provider.Capabilities()[accelerator.FeatureDeviceCordon].SupportsCluster(rc.Cluster) {
+			continue
+		}
+
 		for index := range nodes {
 			name := nodes[index].Name
 			if _, err := applyDeviceCordons(ctx, dc, provider, name, nil); err != nil {
