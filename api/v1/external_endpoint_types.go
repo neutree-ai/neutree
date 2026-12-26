@@ -128,7 +128,7 @@ type ExternalEndpointModelRoute struct {
 	DefaultParameters map[string]json.RawMessage `json:"default_parameters,omitempty"`
 }
 
-const maxJSSafeInteger int64 = 9007199254740991
+const maxJSSafeInteger = 9007199254740991
 
 // ValidateModelDefaultParameters validates per-model default request parameters
 // shared by control-plane admission and gateway translation.
@@ -176,19 +176,14 @@ func validateModelDefaultJSONValue(key string, raw json.RawMessage) error {
 func validateModelDefaultNumbers(key string, value any) error {
 	switch v := value.(type) {
 	case json.Number:
-		s := v.String()
-		if !strings.ContainsAny(s, ".eE") {
-			n, err := strconv.ParseInt(s, 10, 64)
-			if err != nil || n < -maxJSSafeInteger || n > maxJSSafeInteger {
-				return fmt.Errorf("default parameter %q integer %s exceeds safe integer range", key, s)
-			}
-
-			return nil
+		f, err := v.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Errorf("default parameter %q number %s must be finite", key, v)
 		}
 
-		f, err := strconv.ParseFloat(s, 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-			return fmt.Errorf("default parameter %q number %s must be finite", key, s)
+		// JSONB can expand exponent notation into an integer on readback.
+		if math.Abs(f) > maxJSSafeInteger {
+			return fmt.Errorf("default parameter %q integer %s exceeds safe integer range", key, v)
 		}
 	case []any:
 		for _, item := range v {
