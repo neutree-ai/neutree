@@ -115,6 +115,7 @@ func routeSnapshot(kong string, raw, prevRaw map[string]string, prevGood state.C
 	for key, payload := range raw {
 		var route state.Route
 		err := json.Unmarshal([]byte(payload), &route)
+
 		if err == nil {
 			err = next.Fold(state.RouteUpsertEvent(key, route))
 		}
