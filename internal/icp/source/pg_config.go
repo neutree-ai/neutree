@@ -111,6 +111,8 @@ func readEntries(ctx context.Context, db *sql.DB) (map[configKey]string, error) 
 	return raw, rows.Err()
 }
 
+const policyResource = "policy"
+
 type configKey struct {
 	resource, key string
 }
@@ -127,13 +129,13 @@ func (s PGConfigSource) snapshot(kong string, raw, prevRaw map[configKey]string,
 			// A policy may contain credentials. Never log the payload or decoder errors.
 			slog.Error("rejecting invalid gateway configuration", "resource", k.resource, "key", k.key)
 
-			if k.resource == "policy" && s.OnReject != nil {
+			if k.resource == policyResource && s.OnReject != nil {
 				s.OnReject()
 			}
 		}
 
 		// Unchanged or rejected entries retain their last valid value. Absent keys disappear.
-		if k.resource == "policy" {
+		if k.resource == policyResource {
 			if old, ok := prevGood.Policies[k.key]; ok {
 				next.Policies[k.key] = old
 			}
@@ -146,7 +148,7 @@ func (s PGConfigSource) snapshot(kong string, raw, prevRaw map[configKey]string,
 }
 
 func foldEntry(next *state.ConfigSnapshot, k configKey, payload string) error {
-	if k.resource == "policy" {
+	if k.resource == policyResource {
 		var chain state.PolicyChain
 		if err := json.Unmarshal([]byte(payload), &chain); err != nil {
 			return err

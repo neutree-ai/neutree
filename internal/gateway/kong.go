@@ -67,6 +67,7 @@ func newKong(opts GatewayOptions) (Gateway, error) {
 		if k.configClient.ClientError != nil {
 			return nil, k.configClient.ClientError
 		}
+
 		k.configClient.SetAuthToken(opts.ServiceToken)
 	}
 
@@ -699,6 +700,7 @@ func (k *Kong) deleteRouteConfig(key string, force bool, kongErr error) error {
 	if kongErr == nil {
 		return configErr
 	}
+
 	if configErr != nil {
 		return fmt.Errorf("%w: %w", kongErr, configErr)
 	}
