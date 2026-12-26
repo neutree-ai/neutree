@@ -1004,6 +1004,9 @@ func TestK8sResourceClientListNodesSubtractsGPURequestsWhenGPUCountLabelExists(t
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "gpu-node",
 			Labels: map[string]string{
+				corev1.LabelHostname:                      "gpu-node",
+				"neutree.ai/team":                         "blue",
+				"example.com/worker":                      "",
 				plugin.NvidiaGPUKubernetesNodeSelectorKey: "NVIDIA-L20",
 				plugin.NvidiaGPUCountResource:             "2",
 			},
@@ -1053,6 +1056,7 @@ func TestK8sResourceClientListNodesSubtractsGPURequestsWhenGPUCountLabelExists(t
 	require.Len(t, nodes, 1)
 	require.NotNil(t, nodes[0].Status.Unschedulable)
 	require.True(t, *nodes[0].Status.Unschedulable)
+	require.Equal(t, node.Labels, nodes[0].Status.Labels)
 
 	allocatable := nodes[0].Status.Allocatable.AcceleratorGroups[v1.AcceleratorTypeNVIDIAGPU]
 	require.Equal(t, float64(2), allocatable.Quantity)

@@ -1045,6 +1045,10 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 					Build(),
 			}
 
+			for _, node := range tt.nodes {
+				tt.expectedResources.NodeResources[node.GetName()].Labels = node.GetLabels()
+			}
+
 			resources, err := cluster.calculateResources(reconcileCtx)
 			require.NoError(t, err)
 			equal, diff, err := util.JsonEqual(resources, tt.expectedResources)
