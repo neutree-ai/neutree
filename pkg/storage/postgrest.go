@@ -462,7 +462,7 @@ func (s *postgrestStorage) GetCluster(id string) (*v1.Cluster, error) {
 
 func parseResponse(response interface{}, responseContent []byte) error {
 	if err := json.Unmarshal(responseContent, response); err != nil {
-		return errors.Wrapf(err, "failed to parse response: %v Raw response: %s", err, string(responseContent))
+		return errors.Wrap(err, "failed to parse response")
 	}
 
 	return nil
@@ -922,6 +922,10 @@ func (s *postgrestStorage) ListEndpoint(option ListOption) ([]v1.Endpoint, error
 }
 
 func (s *postgrestStorage) CallDatabaseFunction(method string, params map[string]interface{}, result interface{}) error {
+	if params == nil {
+		params = map[string]interface{}{}
+	}
+
 	response, _, err := s.postgrestClient.From("rpc/"+method).Insert(params, false, "", "", "").Execute()
 	if err != nil {
 		return errors.Wrapf(err, "rpc %s failed", method)
@@ -932,7 +936,7 @@ func (s *postgrestStorage) CallDatabaseFunction(method string, params map[string
 	}
 
 	if err := json.Unmarshal(response, result); err != nil {
-		return errors.Wrapf(err, "failed to unmarshal response, raw: %s", response)
+		return errors.Wrapf(err, "failed to unmarshal response for rpc %s", method)
 	}
 
 	return nil
@@ -1021,7 +1025,7 @@ func (s *postgrestObjectStorage) Get(id string, obj scheme.Object) error {
 
 	var rawItems []json.RawMessage
 	if err := parseResponse(&rawItems, responseContent); err != nil {
-		return errors.Wrapf(err, "failed to parse list response. Raw response: %s", string(responseContent))
+		return errors.Wrap(err, "failed to parse list response")
 	}
 
 	if len(rawItems) == 0 {
@@ -1047,7 +1051,7 @@ func (s *postgrestObjectStorage) List(obj scheme.ObjectList, option ListOption) 
 
 	var rawItems []json.RawMessage
 	if err := json.Unmarshal(responseContent, &rawItems); err != nil {
-		return errors.Wrapf(err, "failed to parse list response. Raw response: %s", string(responseContent))
+		return errors.Wrap(err, "failed to parse list response")
 	}
 
 	items := make([]scheme.Object, 0, len(rawItems))

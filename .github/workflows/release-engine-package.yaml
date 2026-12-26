@@ -48,16 +48,17 @@ on:
       SERVE_IMAGE_PUSH_USERNAME:
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   release-package:
     runs-on: ["serve-builder", "X64"]
-    permissions:
-      contents: read
+    outputs:
+      manifest_version: ${{ steps.package.outputs.manifest_version }}
+      package_arch: ${{ steps.package.outputs.package_arch }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
 
       - name: Resolve package metadata
         id: package
@@ -182,6 +183,16 @@ jobs:
           curl --fail -T "$checksum" "$package_url"
           curl --fail -T "$manifest" "$package_url"
 
+  update-package-metadata:
+    needs: release-package
+    runs-on: ["serve-builder", "X64"]
+    container: python:3.11-bookworm
+    timeout-minutes: 30
+    env:
+      ENGINE: ${{ inputs.engine }}
+      MANIFEST_VERSION: ${{ needs.release-package.outputs.manifest_version }}
+      PACKAGE_ARCH: ${{ needs.release-package.outputs.package_arch }}
+    steps:
       - name: Checkout shared Quick Start implementation
         uses: actions/checkout@v4
         with:
@@ -190,12 +201,14 @@ jobs:
           token: ${{ secrets.AUTH_TOKEN }}
           path: .bootstrap-shell
           persist-credentials: false
+
+      - name: Check publisher Python
+        run: |
+          python3 -c 'import sys; print(sys.version); sys.exit(0 if sys.version_info >= (3, 9) else "Python 3.9 or newer is required")'
+
       - name: Register the completed Engine package
         shell: bash
         env:
-          ENGINE: ${{ inputs.engine }}
-          MANIFEST_VERSION: ${{ steps.package.outputs.manifest_version }}
-          PACKAGE_ARCH: ${{ steps.package.outputs.package_arch }}
           ENGINE_PACKAGE_FILE_SERVER_URL: ${{ secrets.ENGINE_PACKAGE_FILE_SERVER_URL }}
           ARTIFACT_URL: ${{ secrets.ARTIFACT_URL }}
           PLATFORM_RELEASE_VERSION: v1.4.0
@@ -211,9 +224,6 @@ jobs:
         if: ${{ success() }}
         shell: bash
         env:
-          ENGINE: ${{ inputs.engine }}
-          MANIFEST_VERSION: ${{ steps.package.outputs.manifest_version }}
-          PACKAGE_ARCH: ${{ steps.package.outputs.package_arch }}
           ENGINE_PACKAGE_FILE_SERVER_URL: ${{ secrets.ENGINE_PACKAGE_FILE_SERVER_URL }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: |
