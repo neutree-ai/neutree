@@ -154,7 +154,7 @@ func TestSSHFileClient_WriteFile_UploadsAndInstallsAtomically(t *testing.T) {
 
 	mockExec.On("Execute", mock.Anything, "scp", mock.MatchedBy(func(args []string) bool {
 		joined := strings.Join(args, " ")
-		return strings.Contains(joined, "-i "+testSSHPrivateKey) &&
+		return strings.HasPrefix(joined, strings.Join(testSSHBaseOptions, " ")+" -i "+testSSHPrivateKey+" ") &&
 			strings.Contains(joined, testSSHUser+"@"+testSSHIP+":/tmp/neutree-remote-file-")
 	})).Return([]byte(""), nil).Once()
 
