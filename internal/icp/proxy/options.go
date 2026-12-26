@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"time"
 )
 
@@ -15,6 +16,7 @@ type Options struct {
 	MultipartSpillThreshold         int
 	MultipartSpillSlots             int
 	MultipartModelTimeout           time.Duration
+	PGDSN                           string
 	TraceBodyLimit                  int
 	Host, ConfigFile, Kong, Vector  string
 	Port                            int
@@ -47,6 +49,7 @@ func ParseOptions(args []string) (Options, error) {
 	f.IntVar(&o.TraceBodyLimit, "trace-body-limit-bytes", defaultTraceBodyLimit, "maximum bytes captured per request/response trace body (0 disables)")
 	f.StringVar(&o.Kong, "kong-url", "http://kong:8000", "Kong URL")
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
+	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration (set connect_timeout=10 to bound the handshake)")
 	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 2048, "maximum queued audit records")
 	f.Int64Var(&o.VectorQueueMaxBytes, "vector-queue-max-bytes", defaultVectorQueueMaxBytes, "maximum queued trace body bytes before stripping bodies")
 	f.IntVar(&o.VectorWorkers, "vector-workers", defaultVectorWorkers, "concurrent Vector delivery workers")
@@ -56,6 +59,20 @@ func ParseOptions(args []string) (Options, error) {
 
 	if err := f.Parse(args); err != nil {
 		return o, err
+	}
+
+	if _, ok := os.LookupEnv("NEUTREE_GATEWAY_PG_DSN"); ok {
+		flagSet := false
+
+		f.Visit(func(flag *flag.Flag) {
+			if flag.Name == "pg-dsn" {
+				flagSet = true
+			}
+		})
+
+		if !flagSet {
+			o.PGDSN = os.Getenv("NEUTREE_GATEWAY_PG_DSN")
+		}
 	}
 
 	if f.NArg() > 0 {

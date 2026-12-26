@@ -52,12 +52,20 @@ func run(args []string) error {
 		}()
 	}
 
-	start(source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}}, func(_ context.Context, e event.Event) error {
+	start(configSource(opts), func(ctx context.Context, e event.Event) error {
+		first := store.Config() == nil
+
 		if err := store.Apply(e); err != nil {
 			return err
 		}
 
-		initial <- nil
+		if first {
+			select {
+			case initial <- nil:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 
 		return nil
 	})
@@ -79,6 +87,15 @@ func run(args []string) error {
 	app.Sink = proxy.NewVectorSink(opts.Vector, opts.VectorQueueSize, opts.VectorQueueMaxBytes, opts.VectorWorkers, opts.VectorTimeout)
 
 	return serve(ctx, listener, app)
+}
+
+func configSource(opts proxy.Options) event.Source {
+	base := source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}}
+	if opts.PGDSN != "" {
+		return source.PGConfigSource{DSN: opts.PGDSN, Base: base}
+	}
+
+	return base
 }
 
 func serve(ctx context.Context, listener net.Listener, app *proxy.Server) error {

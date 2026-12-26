@@ -152,6 +152,7 @@
 /internal/routes/proxies/external_endpoint_*.go @Yuyz0112 @ZeroLiu2018
 /tests/e2e/external_endpoint_test.go @Yuyz0112 @ZeroLiu2018
 /db/dbtest/gateway_acl_permission_test.go @Yuyz0112 @ZeroLiu2018
+/db/dbtest/gateway_config_test.go @Yuyz0112 @ZeroLiu2018
 /db/dbtest/model_invoke_test.go @Yuyz0112 @ZeroLiu2018
 /db/dbtest/service_account_gateway_test.go @Yuyz0112 @ZeroLiu2018
 
