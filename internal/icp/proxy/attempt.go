@@ -2,10 +2,8 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
@@ -15,7 +13,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
-// Timers cancel only this upstream attempt. The handler owns all downstream writes.
+// Timers cancel only the upstream request. The handler owns all downstream writes.
 func deadline(d time.Duration, cancel context.CancelCauseFunc) func() {
 	if d <= 0 {
 		return func() {}
@@ -26,25 +24,13 @@ func deadline(d time.Duration, cancel context.CancelCauseFunc) func() {
 	return func() { t.Stop() }
 }
 
-func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, a *Attempt, path, suffix string,
-	route state.Route, canReplay bool,
-) (bool, error) {
+func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route) error {
 	ctx, cancel := context.WithCancelCause(out.Context())
 	defer cancel(nil)
 
-	for _, h := range x.hooks {
-		if hook, ok := h.(AttemptHook); ok {
-			if err := hook.OnAttemptStart(a); err != nil {
-				return false, err
-			}
-		}
-	}
-
-	a.CanRetry = a.CanRetry && canReplay
-
-	req, err := s.attemptRequest(ctx, out, x, a, path, suffix, route)
+	req, err := s.buildRequest(ctx, out, x, path, suffix, route)
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	acquired := deadline(s.Options.Connect, cancel)
@@ -60,17 +46,10 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 			err = cause
 		}
 
-		return a.CanRetry, err
+		return err
 	}
 
 	defer resp.Body.Close()
-
-	if a.CanRetry {
-		switch resp.StatusCode {
-		case 429, 502, 503, 504:
-			return true, errors.New(resp.Status)
-		}
-	}
 
 	if x.managed {
 		x.Consumer = resp.Header.Get(internal + "Consumer-Id")
@@ -84,51 +63,28 @@ func (s *Server) attempt(w http.ResponseWriter, out *http.Request, x *exchange, 
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 
 	stream := relaysSSE(x, resp.StatusCode, media)
-	if stream && len(x.streamHooks) > 0 {
-		a.CanRetry = false
-	}
 
-	err = s.relayResponse(w, x, a, resp, cancel, stream, media)
-
-	if terminalError(err) {
-		return false, err
-	}
+	err = s.relayResponse(w, x, resp, cancel, stream, media)
 
 	if cause := context.Cause(ctx); cause != nil && (err != nil || !x.terminal) {
 		err = cause
 	}
 
 	if err != nil && x.committed && !stream && x.downstream.Err() == nil {
-		x.Err = err
 		// net/http must not produce a clean chunked EOF after a partial binary/JSON body.
 		panic(http.ErrAbortHandler)
 	}
-	var network net.Error
-	retryable := errors.Is(err, errFirstEvent) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &network)
 
-	return a.CanRetry && !x.committed && retryable, err
+	return err
 }
 
-func terminalError(err error) bool {
-	var h *HTTPError
-	return errors.As(err, &h) && h.Terminal
-}
-
-func (x *exchange) commit(w http.ResponseWriter, resp *http.Response, a *Attempt) error {
+func (x *exchange) commit(w http.ResponseWriter, resp *http.Response) error {
 	if x.committed {
 		return nil
 	}
 
 	if err := x.Request.Context().Err(); err != nil {
 		return err
-	}
-
-	for _, h := range x.hooks {
-		if hook, ok := h.(AttemptHook); ok {
-			if err := hook.OnAttemptResponse(a, resp); err != nil {
-				return err
-			}
-		}
 	}
 
 	for k, v := range resp.Header {
@@ -143,13 +99,12 @@ func (x *exchange) commit(w http.ResponseWriter, resp *http.Response, a *Attempt
 	return nil
 }
 
-func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, resp *http.Response,
+func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, resp *http.Response,
 	cancel context.CancelCauseFunc, stream bool, media string,
 ) error {
-	x.streaming = false
 	jsonBody := media == jsonMediaType || strings.HasPrefix(media, "application/") && strings.HasSuffix(media, "+json")
 	textBody := x.Wire != "" || jsonBody || strings.HasPrefix(media, "text/")
-	commit := func() error { return x.commit(w, resp, a) }
+	commit := func() error { return x.commit(w, resp) }
 	deliver := func(data []byte, flush bool) error {
 		if err := commit(); err != nil {
 			return err
@@ -181,10 +136,6 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 		frames := protocol.NewFrameReader(resp.Body)
 		x.streaming = true
 
-		if len(x.streamHooks) > 0 {
-			a.CanRetry = false
-		}
-
 		releases, err := x.openStreamHooks()
 		if err != nil {
 			return err
@@ -198,7 +149,7 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 			}()
 		}
 
-		return x.streamResponse(w, frames, cancel, a, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
+		return x.streamResponse(w, frames, cancel, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
 	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode/100 != 2:
 		b, err := readBounded(resp.Body, s.Options.MaxJSONResponseBytes, http.StatusBadGateway, "upstream response body exceeds limit")
 		if err != nil {
@@ -210,9 +161,6 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, a *Attempt, r
 
 		return deliver(protocol.UpstreamErrorEnvelope(x.Wire, resp.StatusCode, b, x.clientCodec == nil), false)
 	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode == 200:
-		if len(x.responseHooks) > 0 {
-			a.CanRetry = false
-		}
 
 		decode, encode := x.responseCodecs(len(x.responseHooks) > 0, s.Codecs[x.Wire])
 		b, err := x.jsonResponse(resp.Body, s.Options.MaxJSONResponseBytes, decode, encode)
@@ -290,24 +238,6 @@ func copyBody(reader io.Reader, commit func() error, deliver func([]byte, bool) 
 	return err
 }
 
-var errFirstEvent = errors.New("upstream returned an error as its first SSE event")
-
 func relaysSSE(x *exchange, status int, media string) bool {
 	return status == 200 && media == "text/event-stream" && x.managed
-}
-
-func (x *exchange) acceptFrame(f protocol.Frame, canRetry bool) (bool, error) {
-	if x.committed {
-		return true, nil
-	}
-
-	if !f.HasData {
-		return false, nil
-	}
-
-	if canRetry && f.Failed() {
-		return false, errFirstEvent
-	}
-
-	return true, nil
 }

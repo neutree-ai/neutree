@@ -3,7 +3,7 @@ package gatewaypolicies
 import "github.com/neutree-ai/neutree/pkg/storage"
 
 // Reconcile recompiles every stored intent before the API starts serving traffic.
-// The RPC compares the expected intent while holding the shared delta lock, so a
+// The RPC locks the matching intent before replacing its compiled policy, so a
 // concurrent PUT cannot publish an older compiled result.
 func Reconcile(store storage.Storage, builtinBaseURL string) error {
 	if err := ValidateBuiltinBaseURL(builtinBaseURL); err != nil {

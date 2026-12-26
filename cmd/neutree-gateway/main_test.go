@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/neutree-ai/neutree/internal/icp/event"
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
@@ -153,4 +156,13 @@ func TestShutdownCancelsAfterDrainTimeout(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("upstream stream was not canceled after drain timeout")
 	}
+}
+
+func TestStaticConfigWithoutPostgres(t *testing.T) {
+	opts, err := proxy.ParseOptions([]string{"--kong-url", "http://static:8000"})
+	require.NoError(t, err)
+	var store state.Store
+	err = configSource(opts, nil).Run(context.Background(), func(_ context.Context, e event.Event) error { return store.Apply(e) })
+	require.NoError(t, err)
+	require.Equal(t, "http://static:8000", store.Config().Kong)
 }
