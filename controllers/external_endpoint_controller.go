@@ -98,7 +98,7 @@ func (c *ExternalEndpointController) sync(obj *v1.ExternalEndpoint) error {
 		phase := v1.ExternalEndpointPhaseFAILED
 		statuses := upstreamStatuses
 
-		if errors.Is(err, gateway.ErrDeltaPersist) && obj.Status != nil {
+		if errors.Is(err, gateway.ErrConfigPersist) && obj.Status != nil {
 			switch obj.Status.Phase {
 			case v1.ExternalEndpointPhaseRUNNING, v1.ExternalEndpointPhaseDEGRADED:
 				phase = obj.Status.Phase

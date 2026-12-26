@@ -367,7 +367,7 @@ func Test_UpdateStatusOnError(t *testing.T) {
 
 }
 
-func TestUpdateStatusOnDeltaPersistErrorPreservesRoutableState(t *testing.T) {
+func TestUpdateStatusOnConfigPersistErrorPreservesRoutableState(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		phase v1.EndpointPhase
@@ -397,7 +397,7 @@ func TestUpdateStatusOnDeltaPersistErrorPreservesRoutableState(t *testing.T) {
 				return tc.want == v1.EndpointPhaseFAILED ||
 					(s.Resources != nil && s.Resources.ReadyReplicas == tc.ready && s.KVCache != nil && s.KVCache.Provider == "test")
 			})).Return(nil)
-			(&EndpointController{storage: store}).updateStatusOnError(obj, gateway.ErrDeltaPersist)
+			(&EndpointController{storage: store}).updateStatusOnError(obj, gateway.ErrConfigPersist)
 			store.AssertExpectations(t)
 		})
 	}

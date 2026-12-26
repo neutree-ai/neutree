@@ -128,7 +128,7 @@ func TestExternalEndpointController_Sync_Deletion(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "gateway tombstone failure keeps resource retryable",
+			name: "gateway config deletion failure keeps resource retryable",
 			in:   eeDel(id, v1.ExternalEndpointPhaseRUNNING),
 			setup: func(s *storagemocks.MockStorage, g *gatewaymocks.MockGateway) {
 				g.On("DeleteExternalEndpoint", mock.Anything).Return(assert.AnError)
@@ -169,7 +169,7 @@ func TestExternalEndpointController_Sync_Deletion(t *testing.T) {
 	}
 }
 
-func TestExternalEndpointDeltaPersistErrorPreservesServingState(t *testing.T) {
+func TestExternalEndpointConfigPersistErrorPreservesServingState(t *testing.T) {
 	old := []v1.ExternalEndpointUpstreamStatus{{Ref: "upstream", Phase: v1.ExternalEndpointUpstreamPhaseReady}}
 	for _, tc := range []struct {
 		name      string
@@ -184,7 +184,7 @@ func TestExternalEndpointDeltaPersistErrorPreservesServingState(t *testing.T) {
 			gw := &gatewaymocks.MockGateway{}
 			obj := ee(1, tc.phase)
 			obj.Status.UpstreamStatuses = old
-			gw.On("SyncExternalEndpoint", mock.Anything).Return([]v1.ExternalEndpointUpstreamStatus{{Ref: "new"}}, gateway.ErrDeltaPersist)
+			gw.On("SyncExternalEndpoint", mock.Anything).Return([]v1.ExternalEndpointUpstreamStatus{{Ref: "new"}}, gateway.ErrConfigPersist)
 			if tc.phase == v1.ExternalEndpointPhaseDEGRADED {
 				gw.On("GetExternalEndpointServeUrl", mock.Anything).Return("http://serve", nil)
 			}
@@ -198,7 +198,7 @@ func TestExternalEndpointDeltaPersistErrorPreservesServingState(t *testing.T) {
 				return len(ee.Status.UpstreamStatuses) == 1 && ee.Status.UpstreamStatuses[0].Ref == "new"
 			})).Return(nil)
 			c := newTestExternalEndpointController(store, gw)
-			require.ErrorIs(t, c.sync(obj), gateway.ErrDeltaPersist)
+			require.ErrorIs(t, c.sync(obj), gateway.ErrConfigPersist)
 			store.AssertExpectations(t)
 			gw.AssertExpectations(t)
 		})

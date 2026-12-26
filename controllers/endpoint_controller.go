@@ -173,8 +173,8 @@ func (c *EndpointController) updateStatusOnError(obj *v1.Endpoint, err error) {
 		switch {
 		case isDelete:
 			status = c.formatStatus(v1.EndpointPhaseDELETING, err)
-		case errors.Is(err, gateway.ErrDeltaPersist) && gateway.IsEndpointRoutable(obj):
-			// Delta persistence failed before we could observe the workload again.
+		case errors.Is(err, gateway.ErrConfigPersist) && gateway.IsEndpointRoutable(obj):
+			// Gateway config persistence failed before we could observe the workload again.
 			previous := *obj.Status
 			previous.ErrorMessage = FormatErrorForStatus(err)
 			status = &previous

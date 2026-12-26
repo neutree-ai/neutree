@@ -55,13 +55,7 @@ func run(args []string) error {
 	start(configSource(opts), func(ctx context.Context, e event.Event) error {
 		first := store.Config() == nil
 		if err := store.Apply(e); err != nil {
-			if first {
-				return err
-			}
-
-			slog.Error("rejecting configuration", "rev", e.Rev, "kind", e.Kind, "key", e.Key, "error", err)
-
-			return nil
+			return err
 		}
 
 		if first {
@@ -97,7 +91,7 @@ func run(args []string) error {
 func configSource(opts proxy.Options) event.Source {
 	base := source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}}
 	if opts.PGDSN != "" {
-		return source.PGDeltaSource{DSN: opts.PGDSN, Base: base}
+		return source.PGConfigSource{DSN: opts.PGDSN, Base: base}
 	}
 
 	return base

@@ -117,7 +117,7 @@ func normalizeRoute(r Route) (Route, error) {
 	return r, nil
 }
 
-// Clone copies the configuration maps so a source can fold deltas into a private snapshot.
+// Clone copies the configuration maps so a source can fold entries into a private snapshot.
 func (c ConfigSnapshot) Clone() ConfigSnapshot {
 	c.Routes = maps.Clone(c.Routes)
 
