@@ -161,7 +161,6 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, resp *http.Re
 
 		return deliver(protocol.UpstreamErrorEnvelope(x.Wire, resp.StatusCode, b, x.clientCodec == nil), false)
 	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode == 200:
-
 		decode, encode := x.responseCodecs(len(x.responseHooks) > 0, s.Codecs[x.Wire])
 		b, err := x.jsonResponse(resp.Body, s.Options.MaxJSONResponseBytes, decode, encode)
 
