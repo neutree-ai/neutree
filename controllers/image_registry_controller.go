@@ -71,7 +71,7 @@ func (c *ImageRegistryController) sync(obj *v1.ImageRegistry) error {
 		klog.Infof("Deleting image registry %s", obj.Metadata.Name)
 
 		// No cleanup operations needed for image registry deletion
-		updateErr := c.updateStatus(obj, v1.ImageRegistryPhaseDELETED, nil, obj.Status.GetCapabilities())
+		updateErr := c.updateStatus(obj, v1.ImageRegistryPhaseDELETED, "", obj.Status.GetCapabilities())
 		if updateErr != nil {
 			klog.Errorf("failed to update image registry %s/%s status: %v",
 				obj.Metadata.Workspace, obj.Metadata.Name, updateErr)
@@ -96,14 +96,27 @@ func (c *ImageRegistryController) sync(obj *v1.ImageRegistry) error {
 			phase = v1.ImageRegistryPhaseFAILED
 		}
 
+		message := FormatErrorForStatus(err)
+
+		// A rate limit says nothing about the registry's settings, so what was
+		// known stays. A registry that was never checked stays Pending: the
+		// limit can hit before the credentials and the pull access are proven.
+		if registry.IsRateLimited(err) {
+			phase = v1.ImageRegistryPhasePENDING
+
+			if obj.Status != nil && obj.Status.Phase != "" {
+				phase, message = obj.Status.Phase, obj.Status.ErrorMessage
+			}
+		}
+
 		// Skip update if already in correct phase and no error change
 		if obj.Status != nil && obj.Status.Phase == phase &&
-			(err != nil) == (obj.Status.ErrorMessage != "") &&
+			(message != "") == (obj.Status.ErrorMessage != "") &&
 			sameCapabilities(obj.Status.Capabilities, capabilities) {
 			return
 		}
 
-		updateErr := c.updateStatus(obj, phase, err, capabilities)
+		updateErr := c.updateStatus(obj, phase, message, capabilities)
 		if updateErr != nil {
 			klog.Errorf("failed to update image registry %s/%s status: %v",
 				obj.Metadata.Workspace, obj.Metadata.Name, updateErr)
@@ -204,11 +217,11 @@ func (c *ImageRegistryController) connectImageRegistry(imageRegistry *v1.ImageRe
 }
 
 func (c *ImageRegistryController) updateStatus(obj *v1.ImageRegistry, phase v1.ImageRegistryPhase,
-	err error, capabilities *v1.ImageRegistryCapabilities) error {
+	message string, capabilities *v1.ImageRegistryCapabilities) error {
 	newStatus := &v1.ImageRegistryStatus{
 		LastTransitionTime: FormatStatusTime(),
 		Phase:              phase,
-		ErrorMessage:       FormatErrorForStatus(err),
+		ErrorMessage:       message,
 		Capabilities:       capabilities,
 	}
 
