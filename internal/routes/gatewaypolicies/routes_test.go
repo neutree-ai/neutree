@@ -200,7 +200,7 @@ func TestCredentialEdits(t *testing.T) {
 						Chain map[string][]map[string]any `json:"p_chain"`
 					}
 					assert.NoError(t, json.NewDecoder(r.Body).Decode(&params))
-			expected := map[string]any{"id": "p", "url": tc.url, "fail_mode": "close"}
+					expected := map[string]any{"id": "p", "url": tc.url, "fail_mode": "close"}
 					if tc.want != "" {
 						expected["credential"] = tc.want
 					}
@@ -305,4 +305,34 @@ func TestEffectivePolicy(t *testing.T) {
 		require.Equal(t, 200, w.Code)
 		assert.JSONEq(t, `{"stages":{"ingress":[],"request":[{"scope":"global","count":1},{"scope":"workspace","count":1},{"scope":"route","count":1}],"response":[],"response_stream":[]}}`, w.Body.String())
 	}
+}
+
+func TestReconcileSkipsIncompatiblePolicies(t *testing.T) {
+	var applied atomic.Int32
+	db := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gateway_policies":
+			fmt.Fprintf(w, `[
+				{"scope_type":"global","chain":{"request":[{"unknown_field":true}]}},
+				{"scope_type":"workspace","workspace":"prod","chain":{"request":[{"id":"bad","url":"invalid"}]}},
+				%s
+			]`, routeBody)
+		case "/rpc/reconcile_gateway_policy":
+			var params struct {
+				Key string `json:"p_scope_key"`
+			}
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&params))
+			assert.Equal(t, "route:/workspace/prod/external-endpoint/chat", params.Key)
+			applied.Add(1)
+			fmt.Fprint(w, "true")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer db.Close()
+
+	store, err := storage.New(storage.Options{AccessURL: db.URL, Scheme: "api", JwtSecret: "test-secret"})
+	require.NoError(t, err)
+	require.NoError(t, Reconcile(store, "http://neutree-callout:8090"))
+	require.Equal(t, int32(1), applied.Load())
 }

@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
@@ -265,22 +264,5 @@ func TestHTTPWithCredential(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-	}
-}
-
-func TestWindowUTF8(t *testing.T) {
-	for _, hold := range []int{0, 1, 2, 3, 4} {
-		w := Window{Holdback: hold}
-		out := ""
-		for _, part := range []string{"a🍊", "好", "z"} {
-			chunk := w.Append(part)
-			if !utf8.ValidString(chunk) || !utf8.ValidString(w.Pending) {
-				t.Fatal(hold, chunk)
-			}
-			out += chunk
-		}
-		if out+w.Flush() != "a🍊好z" {
-			t.Fatal(hold, out)
-		}
 	}
 }

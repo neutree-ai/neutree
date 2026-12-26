@@ -72,6 +72,9 @@ func conversionUnavailable() error {
 
 func (s *Server) encodeRequest(x *exchange, wire protocol.ID, route state.Route) ([]byte, error) {
 	defaults := route.ModelDefaults[x.Model]
+	if wire.Path() == "" {
+		defaults = nil
+	}
 
 	if wire == x.Wire {
 		body, err := protocol.RewriteSame(wire, x.Envelope, defaults)
