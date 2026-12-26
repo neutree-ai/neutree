@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -72,13 +71,11 @@ func (c *GPUConverter) DevicePlacement(input accelerator.ConvertInput, ids []str
 	}
 
 	return accelerator.DevicePlacement{
-		Resource:        c.kubernetesResourceName,
-		ScopeLabel:      NvidiaGPUVirtualizationLabelKey,
-		RegistrationKey: "hami.io/node-nvidia-register",
-		AllocationKey:   "hami.io/vgpu-devices-allocated",
-		AllowKey:        "nvidia.com/use-gpuuuid",
-		ExcludeKey:      "nvidia.com/nouse-gpuuuid",
-		AllowedIDs:      strings.Join(ids, ","),
+		Resource:   c.kubernetesResourceName,
+		ScopeLabel: NvidiaGPUVirtualizationLabelKey,
+		AllowKey:   "nvidia.com/use-gpuuuid",
+		ExcludeKey: "nvidia.com/nouse-gpuuuid",
+		IDs:        ids,
 	}, nil
 }
 

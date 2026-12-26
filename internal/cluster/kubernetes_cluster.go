@@ -35,6 +35,7 @@ type NativeKubernetesClusterReconciler struct {
 	storage               storage.Storage
 	acceleratorMgr        accelerator.Manager
 	nodeManager           nodeManager
+	reservedNodeLabels    []string
 	deviceManager         deviceManager
 	metricsRemoteWriteURL string
 }
@@ -43,11 +44,14 @@ func NewNativeKubernetesClusterReconciler(
 	storage storage.Storage,
 	acceleratorMgr accelerator.Manager,
 	metricsRemoteWriteURL string) *NativeKubernetesClusterReconciler {
+	reserved := accelerator.ReservedNodeLabels(acceleratorMgr)
+
 	c := &NativeKubernetesClusterReconciler{
 		metricsRemoteWriteURL: metricsRemoteWriteURL,
 		storage:               storage,
 		acceleratorMgr:        acceleratorMgr,
-		nodeManager:           nodeManager{reservedLabels: accelerator.ReservedNodeLabels(acceleratorMgr)},
+		nodeManager:           nodeManager{reservedLabels: reserved},
+		reservedNodeLabels:    sets.List(reserved),
 		deviceManager:         newDeviceManager(acceleratorMgr),
 	}
 
@@ -523,24 +527,20 @@ func (c *NativeKubernetesClusterReconciler) syncNodeResources(rc *ReconcileConte
 		return errors.Wrap(err, "list nodes for scheduling")
 	}
 
-	devices, deviceErr := c.deviceManager.Sync(rc, nodes.Items, current.NodeResources)
-	if devices == nil {
-		return deviceErr
-	}
-
 	// Keep scheduling writes independent after collection succeeds.
+	devices, deviceErr := c.deviceManager.Sync(rc, nodes.Items, current.NodeResources)
 	observed, nodeErr := c.nodeManager.Sync(rc, nodes.Items)
-	current.ReservedNodeLabels = sets.List(c.nodeManager.reservedLabels)
+	current.ReservedNodeLabels = c.reservedNodeLabels
 
 	for name, node := range current.NodeResources {
-		if actual := observed[name]; actual != nil {
-			node.Unschedulable = ptr.To(actual.Spec.Unschedulable)
-			node.Labels = actual.Labels
+		if actual, found := observed[name]; found {
+			node.Unschedulable = ptr.To(actual.unschedulable)
+			node.Labels = actual.labels
 		}
 
-		if disabled := devices[name]; disabled != nil {
+		if disabled := devices[name]; deviceErr == nil && disabled != nil {
 			for _, device := range node.Devices {
-				device.Usable = ptr.To(!disabled.Has(device.UUID))
+				device.Unschedulable = ptr.To(disabled.Has(device.UUID))
 			}
 		}
 	}
@@ -560,6 +560,7 @@ func (c *NativeKubernetesClusterReconciler) calculateResources(
 	}
 
 	resourceClient := resourceview.NewK8sResourceClient(reconcileCtx.ctrClient, parsers)
+	resourceClient.RequireDeviceInventory = c.deviceManager.requiresInventory
 	resourceBuilder := resourceview.NewResourceViewBuilder(resourceClient)
 
 	return resourceBuilder.BuildClusterResources(reconcileCtx.Ctx, reconcileCtx.Cluster)

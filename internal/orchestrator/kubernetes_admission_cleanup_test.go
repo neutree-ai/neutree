@@ -49,11 +49,11 @@ func TestCleanupUnexpectedAdmissionPods(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, deployment, pod := admissionCleanupFixtures()
+			ctx, deployment, replicaSet, pod := admissionCleanupFixtures()
 			if tc.mutate != nil {
 				tc.mutate(pod)
 			}
-			ctx.ctrClient = admissionCleanupClient(t, deployment, pod)
+			ctx.ctrClient = admissionCleanupClient(t, deployment, replicaSet, pod)
 			cleanupUnexpectedAdmissionPods(ctx)
 			err := ctx.ctrClient.Get(context.Background(), client.ObjectKeyFromObject(pod), &corev1.Pod{})
 			if tc.remove {
@@ -65,15 +65,8 @@ func TestCleanupUnexpectedAdmissionPods(t *testing.T) {
 	}
 }
 
-func TestPlacementCleanupChecksReplicaSetOwnership(t *testing.T) {
-	ctx, deployment, pod := admissionCleanupFixtures()
-	ctx.Endpoint.Spec = &v1.EndpointSpec{Placement: &v1.Placement{NodeSelector: map[string]string{"pool": "blue"}}}
-	deployment.Labels = inferenceDeploymentLabels(ctx)
-	replicaSet := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
-		Name: "replicas", Namespace: deployment.Namespace, UID: "replicas-uid",
-		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(deployment, appsv1.SchemeGroupVersion.WithKind("Deployment"))},
-	}}
-	pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(replicaSet, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}
+func TestAdmissionCleanupChecksReplicaSetOwnership(t *testing.T) {
+	ctx, deployment, replicaSet, pod := admissionCleanupFixtures()
 	other := pod.DeepCopy()
 	other.Name = "other"
 	other.UID = "other-pod"
@@ -93,11 +86,11 @@ func TestCleanupUnexpectedAdmissionPodsDeleteFailures(t *testing.T) {
 		{name: "replacement Pod is protected by the UID precondition", replace: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, deployment, pod := admissionCleanupFixtures()
+			ctx, deployment, replicaSet, pod := admissionCleanupFixtures()
 			other := pod.DeepCopy()
 			other.Name = "second-failed-pod"
 			other.UID = "second-pod-uid"
-			base := admissionCleanupClient(t, deployment, pod, other)
+			base := admissionCleanupClient(t, deployment, replicaSet, pod, other)
 			ctx.ctrClient = interceptor.NewClient(base, interceptor.Funcs{
 				Delete: func(callCtx context.Context, c client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
 					options := &client.DeleteOptions{}
@@ -134,7 +127,7 @@ func TestCleanupUnexpectedAdmissionPodsDeleteFailures(t *testing.T) {
 	}
 }
 
-func admissionCleanupFixtures() (*OrchestratorContext, *appsv1.Deployment, *corev1.Pod) {
+func admissionCleanupFixtures() (*OrchestratorContext, *appsv1.Deployment, *appsv1.ReplicaSet, *corev1.Pod) {
 	cluster := &v1.Cluster{Metadata: &v1.Metadata{Name: "cluster", Workspace: "workspace"}}
 	namespace := util.ClusterNamespace(cluster)
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "endpoint", Namespace: namespace, UID: "deployment-uid"}, Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"endpoint": "endpoint"}}}}
@@ -142,9 +135,16 @@ func admissionCleanupFixtures() (*OrchestratorContext, *appsv1.Deployment, *core
 		ObjectMeta: metav1.ObjectMeta{Name: "failed-pod", Namespace: namespace, UID: "pod-uid", Labels: map[string]string{"endpoint": "endpoint"}},
 		Status:     corev1.PodStatus{Phase: corev1.PodFailed, Reason: "UnexpectedAdmissionError"},
 	}
-	return &OrchestratorContext{
+	ctx := &OrchestratorContext{
 		Cluster: cluster, Endpoint: &v1.Endpoint{Metadata: &v1.Metadata{Name: deployment.Name}}, logger: klog.Background(),
-	}, deployment, pod
+	}
+	deployment.Labels = inferenceDeploymentLabels(ctx)
+	replicaSet := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
+		Name: "replicas", Namespace: deployment.Namespace, UID: "replicas-uid",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(deployment, appsv1.SchemeGroupVersion.WithKind("Deployment"))},
+	}}
+	pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(replicaSet, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}
+	return ctx, deployment, replicaSet, pod
 }
 
 func admissionCleanupClient(t *testing.T, objects ...client.Object) client.WithWatch {

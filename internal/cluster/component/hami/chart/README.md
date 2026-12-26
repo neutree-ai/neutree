@@ -61,7 +61,8 @@ Neutree is the sole writer of `hami.io/device-cordon` on nodes with
 `neutree.ai/nvidia-vgpu-enabled=true`. It reconciles the entire UUID list
 and removes the annotation when the list is empty. Manual edits on these
 nodes can be overwritten. Restoring a device only affects future allocations.
-The NVIDIA plugin reports `usable` from the node annotation. HAMi processes
+The NVIDIA plugin reports `unschedulable` from the node annotation. Only
+`true` blocks new scheduling. HAMi processes
 annotation changes asynchronously, so configuration and scheduling may briefly
 differ. Running replicas keep their allocations.
 

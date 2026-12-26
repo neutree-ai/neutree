@@ -8,7 +8,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/neutree-ai/neutree/internal/accelerator/resourceparser"
 	"github.com/neutree-ai/neutree/pkg/nodeagent/adapter"
 )
 
@@ -146,21 +145,8 @@ func allocatableResources(resources corev1.ResourceList) map[string]int64 {
 
 func endpointPodEvidence(pods []corev1.Pod) []adapter.EndpointPodEvidence {
 	evidence := make([]adapter.EndpointPodEvidence, 0, len(pods))
-
 	for _, pod := range pods {
-		var containerID string
-
-		if name := pod.Annotations[resourceparser.PlacementContainerAnnotation]; name != "" {
-			for _, status := range pod.Status.ContainerStatuses {
-				if status.Name == name && status.State.Running != nil {
-					containerID = status.ContainerID
-					break
-				}
-			}
-		}
-
 		evidence = append(evidence, adapter.EndpointPodEvidence{
-			ContainerID: containerID,
 			Namespace:   pod.Namespace,
 			Name:        pod.Name,
 			UID:         string(pod.UID),

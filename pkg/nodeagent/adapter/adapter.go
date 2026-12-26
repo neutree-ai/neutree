@@ -150,7 +150,6 @@ type ContainerDevices struct {
 
 // EndpointPodEvidence is a copied local endpoint Pod identity and metadata.
 type EndpointPodEvidence struct {
-	ContainerID string
 	Namespace   string
 	Name        string
 	UID         string
@@ -314,7 +313,6 @@ func (e KubernetesEvidence) Clone() KubernetesEvidence {
 	result.EndpointPods = make([]EndpointPodEvidence, 0, len(e.EndpointPods))
 	for _, pod := range e.EndpointPods {
 		result.EndpointPods = append(result.EndpointPods, EndpointPodEvidence{
-			ContainerID: pod.ContainerID,
 			Namespace:   pod.Namespace,
 			Name:        pod.Name,
 			UID:         pod.UID,

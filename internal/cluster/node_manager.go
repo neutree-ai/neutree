@@ -22,7 +22,12 @@ type nodeManager struct {
 	reservedLabels sets.Set[string]
 }
 
-func (manager *nodeManager) Sync(rc *ReconcileContext, nodes []corev1.Node) (map[string]*corev1.Node, error) {
+type nodeSchedulingStatus struct {
+	unschedulable bool
+	labels        map[string]string
+}
+
+func (manager *nodeManager) Sync(rc *ReconcileContext, nodes []corev1.Node) (map[string]nodeSchedulingStatus, error) {
 	return manager.apply(rc, nodes, rc.Cluster.Spec.Nodes)
 }
 
@@ -35,7 +40,7 @@ func (manager *nodeManager) Cleanup(rc *ReconcileContext, nodes []corev1.Node) e
 
 func (manager *nodeManager) apply(
 	rc *ReconcileContext, nodes []corev1.Node, policies []v1.ClusterNodeSpec,
-) (map[string]*corev1.Node, error) {
+) (map[string]nodeSchedulingStatus, error) {
 	ctx, cancel := context.WithTimeout(rc.Ctx, schedulingTimeout)
 	defer cancel()
 
@@ -44,7 +49,7 @@ func (manager *nodeManager) apply(
 		targets[policy.Name] = policy
 	}
 
-	observed := make(map[string]*corev1.Node, len(nodes))
+	observed := make(map[string]nodeSchedulingStatus, len(nodes))
 	var errs []error
 
 	for index := range nodes {
@@ -52,7 +57,7 @@ func (manager *nodeManager) apply(
 		policy := targets[node.Name]
 		delete(targets, node.Name)
 
-		observed[node.Name] = node
+		observed[node.Name] = nodeSchedulingStatus{unschedulable: node.Spec.Unschedulable, labels: node.Labels}
 		labels := maps.Clone(node.Labels)
 		maps.DeleteFunc(labels, func(key, _ string) bool {
 			return strings.HasPrefix(key, v1.NodeLabelPrefix) && !manager.reservedLabels.Has(key)
@@ -77,7 +82,7 @@ func (manager *nodeManager) apply(
 			continue
 		}
 
-		observed[node.Name] = updated
+		observed[node.Name] = nodeSchedulingStatus{unschedulable: updated.Spec.Unschedulable, labels: updated.Labels}
 	}
 
 	for name := range targets {

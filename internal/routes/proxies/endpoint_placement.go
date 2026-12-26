@@ -73,12 +73,7 @@ func validateEndpointPlacement(store endpointTargetReader, input *endpointValida
 	}
 
 	if endpointReplicaCount(spec) == 0 {
-		active := *input.New
-		candidate := *spec
-		candidate.Replicas.Num = nil
-		active.Spec = &candidate
-
-		if validationErr := validateEndpointResourceShape(store, &active); validationErr != nil {
+		if validationErr := validateAcceleratorResources(store, input.New); validationErr != nil {
 			return validationErr
 		}
 	}

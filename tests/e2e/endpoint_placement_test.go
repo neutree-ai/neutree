@@ -28,7 +28,7 @@ func verifyPlacementLifecycle(cluster v1.Cluster, product string) {
 		}
 
 		for _, device := range info.Devices {
-			if device != nil && device.Product == product && device.Health && device.Available != nil &&
+			if device != nil && (device.Unschedulable == nil || !*device.Unschedulable) && device.Product == product && device.Health && device.Available != nil &&
 				device.Available.MemoryMiB >= vgpuEndpointMemoryMiBValue && device.Available.CoreUnits >= vgpuEndpointCorePercentValue {
 				nodeName, hostname, id = node.Name, node.Labels["kubernetes.io/hostname"], device.UUID
 				break
@@ -95,15 +95,8 @@ func verifyPlacementLifecycle(cluster v1.Cluster, product string) {
 			var observations []map[string]any
 			check.Expect(json.Unmarshal([]byte(pod.Annotations["neutree.ai/accelerator-allocations"]), &observations)).To(Succeed())
 			check.Expect(observations).To(HaveLen(1))
-			check.Expect(observations[0]["pod_uid"]).To(Equal(string(pod.UID)))
-			var current string
-			for _, status := range pod.Status.ContainerStatuses {
-				if status.Name == endpoint.Spec.Engine.Engine {
-					current = status.ContainerID
-				}
-			}
-			check.Expect(current).NotTo(BeEmpty())
-			check.Expect(observations[0]["container_id"]).To(Equal(current))
+			check.Expect(observations[0]["uuid"]).To(Equal(id))
+			check.Expect(observations[0]["node_id"]).To(Equal(nodeName))
 		}, TerminalPhaseTimeout, 5*time.Second).Should(Succeed())
 		if checkChat {
 			code, body, err := inferChatWithModel(endpoint.Status.ServiceURL, endpoint.Status.ServedModels[0], "Hello")

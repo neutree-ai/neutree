@@ -51,30 +51,29 @@ func TestEndpointDevicePoolCapacity(t *testing.T) {
 		Replicas:  ReplicaSpec{Num: &replicas},
 	}
 	groups := []DeviceSelector{{Node: "node-a", IDs: []string{"a", "b", "c"}}, {Node: "node-b", IDs: []string{"d"}}}
-	require.ErrorContains(t, spec.ValidateDevicePool(cluster, groups, true), "cannot fit")
+	require.ErrorContains(t, spec.validateDevicePool(cluster, groups), "cannot fit")
 	replicas = 1
-	require.NoError(t, spec.ValidateDevicePool(cluster, groups, true))
-	require.ErrorContains(t, spec.ValidateDevicePool(cluster, []DeviceSelector{{Node: "node-b", IDs: []string{"a"}}}, true), "no L20")
+	require.NoError(t, spec.validateDevicePool(cluster, groups))
+	require.ErrorContains(t, spec.validateDevicePool(cluster, []DeviceSelector{{Node: "node-b", IDs: []string{"a"}}}), "no L20")
 
-	blocked, usable := true, false
+	blocked := true
 	node := inventory.NodeResources["node-a"]
 	node.Unschedulable = &blocked
-	require.ErrorContains(t, spec.ValidateDevicePool(cluster, groups, true), "cannot fit")
+	require.ErrorContains(t, spec.validateDevicePool(cluster, groups), "cannot fit")
 	node.Unschedulable = nil
 	cluster.Spec.Nodes = []ClusterNodeSpec{{Name: "node-a", CordonDevices: []string{"a"}}}
-	require.NoError(t, spec.ValidateDevicePool(cluster, groups, true))
-	node.Devices[1].Usable = &usable
-	require.ErrorContains(t, spec.ValidateDevicePool(cluster, groups, true), "cannot fit")
-	require.NoError(t, spec.ValidateDevicePool(cluster, groups, false))
-	node.Devices[1].Usable = nil
+	require.NoError(t, spec.validateDevicePool(cluster, groups))
+	node.Devices[1].Unschedulable = &blocked
+	require.ErrorContains(t, spec.validateDevicePool(cluster, groups), "cannot fit")
+	node.Devices[1].Unschedulable = nil
 	cluster.Spec.Nodes = nil
 
 	spec.Resources.Accelerator[AcceleratorVirtualizationMemoryMiBKey] = "8192"
 	spec.Resources.Accelerator[AcceleratorVirtualizationCorePercentKey] = "50"
 	replicas = 2
-	require.NoError(t, spec.ValidateDevicePool(cluster, groups, true))
+	require.NoError(t, spec.validateDevicePool(cluster, groups))
 	replicas = 3
-	require.Error(t, spec.ValidateDevicePool(cluster, groups, true))
+	require.Error(t, spec.validateDevicePool(cluster, groups))
 	delete(spec.Resources.Accelerator, AcceleratorVirtualizationCorePercentKey)
-	require.Error(t, spec.ValidateDevicePool(cluster, groups, true))
+	require.Error(t, spec.validateDevicePool(cluster, groups))
 }

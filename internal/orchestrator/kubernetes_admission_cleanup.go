@@ -51,8 +51,7 @@ func cleanupUnexpectedAdmissionPods(ctx *OrchestratorContext) {
 		return
 	}
 
-	guarded := ctx.Endpoint.Spec != nil && ctx.Endpoint.Spec.Placement != nil
-	if guarded && !ownsInferenceDeployment(deployment.Labels, ctx) {
+	if !ownsInferenceDeployment(deployment.Labels, ctx) {
 		return
 	}
 
@@ -76,15 +75,13 @@ func cleanupUnexpectedAdmissionPods(ctx *OrchestratorContext) {
 			continue
 		}
 
-		if guarded {
-			owned, err := ownsInferencePod(ctx.ctrClient, deployment, pod, observed)
-			if err != nil {
-				ctx.logger.Error(err, "Failed to check admission Pod ownership", "pod", pod.Name)
-			}
+		owned, err := ownsInferencePod(ctx.ctrClient, deployment, pod, observed)
+		if err != nil {
+			ctx.logger.Error(err, "Failed to check admission Pod ownership", "pod", pod.Name)
+		}
 
-			if !owned {
-				continue
-			}
+		if !owned {
+			continue
 		}
 
 		// The Pod name may have been reused since the list; delete only the observed UID.

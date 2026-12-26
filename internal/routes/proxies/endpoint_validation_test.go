@@ -59,6 +59,12 @@ func TestEndpointPlacementAdmission(t *testing.T) {
 	}
 	body, err := json.Marshal(endpoint)
 	require.NoError(t, err)
+	store.clusters[0].Status.Version = "v1.3.0-rc.1"
+	rejected, forwarded := runEndpointVGPUValidationWithHandler(http.MethodPost, string(body), store)
+	require.Equal(t, http.StatusBadRequest, rejected.Code)
+	require.Contains(t, rejected.Body.String(), "v1.3.0")
+	require.False(t, forwarded)
+	store.clusters[0].Status.Version = "v1.3.0"
 	response, called := runEndpointVGPUValidationWithHandler(http.MethodPost, string(body), store)
 	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
 	require.True(t, called)

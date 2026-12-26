@@ -92,22 +92,10 @@ func (spec *EndpointSpec) ValidatePlacement(cluster *Cluster) error {
 		return fmt.Errorf("device selection requires a ready, managed HAMi component")
 	}
 
-	return spec.ValidateDevicePool(cluster, spec.Placement.DeviceSelector, true)
+	return spec.validateDevicePool(cluster, spec.Placement.DeviceSelector)
 }
 
-func (cluster *Cluster) NodePolicy(name string) ClusterNodeSpec {
-	if cluster.Spec != nil {
-		for _, policy := range cluster.Spec.Nodes {
-			if policy.Name == name {
-				return policy
-			}
-		}
-	}
-
-	return ClusterNodeSpec{}
-}
-
-func (spec *EndpointSpec) ValidateDevicePool(cluster *Cluster, groups []DeviceSelector, checkScheduling bool) error {
+func (spec *EndpointSpec) validateDevicePool(cluster *Cluster, groups []DeviceSelector) error {
 	resources := spec.Resources
 	if resources == nil || resources.GetAcceleratorType() == "" || resources.GetAcceleratorProduct() == "" {
 		return fmt.Errorf("spec.placement.device_selector requires an accelerator type and product")
@@ -124,6 +112,11 @@ func (spec *EndpointSpec) ValidateDevicePool(cluster *Cluster, groups []DeviceSe
 
 	inventory := cluster.Status.ResourceInfo
 
+	policies := make(map[string]ClusterNodeSpec, len(cluster.Spec.Nodes))
+	for _, policy := range cluster.Spec.Nodes {
+		policies[policy.Name] = policy
+	}
+
 	target := 1
 	if spec.Replicas.Num != nil {
 		target = max(1, *spec.Replicas.Num)
@@ -138,16 +131,16 @@ func (spec *EndpointSpec) ValidateDevicePool(cluster *Cluster, groups []DeviceSe
 		}
 
 		slots := make([]int, 0, len(group.IDs))
-		policy := cluster.NodePolicy(group.Node)
+		policy := policies[group.Node]
 		disabled := policy.Disable || (node.Unschedulable != nil && *node.Unschedulable)
 
 		for _, id := range group.IDs {
-			shares, err := resources.deviceShares(node, id, target, checkScheduling)
+			shares, err := resources.deviceShares(node, id, target)
 			if err != nil {
 				return fmt.Errorf("node %q: %w", group.Node, err)
 			}
 
-			if checkScheduling && (disabled || slices.Contains(policy.CordonDevices, id)) {
+			if disabled || slices.Contains(policy.CordonDevices, id) {
 				continue
 			}
 
@@ -173,7 +166,7 @@ func (spec *EndpointSpec) ValidateDevicePool(cluster *Cluster, groups []DeviceSe
 	return nil
 }
 
-func (resources *ResourceSpec) deviceShares(node *NodeResourceStatus, id string, target int, checkScheduling bool) (int, error) {
+func (resources *ResourceSpec) deviceShares(node *NodeResourceStatus, id string, target int) (int, error) {
 	var selected *DeviceResource
 
 	for _, device := range node.Devices {
@@ -192,7 +185,7 @@ func (resources *ResourceSpec) deviceShares(node *NodeResourceStatus, id string,
 		return 0, fmt.Errorf("no %s device with ID %q", resources.GetAcceleratorProduct(), id)
 	}
 
-	if checkScheduling && selected.Usable != nil && !*selected.Usable {
+	if selected.Unschedulable != nil && *selected.Unschedulable {
 		return 0, nil
 	}
 

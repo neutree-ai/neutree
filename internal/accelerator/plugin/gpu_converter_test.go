@@ -20,7 +20,7 @@ func TestGPUDeviceSelection(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "nvidia.com/use-gpuuuid", selection.AllowKey)
 	require.Equal(t, "nvidia.com/nouse-gpuuuid", selection.ExcludeKey)
-	require.Equal(t, groups[0].IDs[0], selection.AllowedIDs)
+	require.Equal(t, groups[0].IDs, selection.IDs)
 	_, err = accelerator.ResolveDevicePlacement(nil, input, groups)
 	require.Error(t, err)
 	for _, id := range []string{"GPU-1", "MIG-GPU-aabbccdd-1111-2222-3333-444444444444/1/1", "0"} {

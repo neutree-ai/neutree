@@ -145,10 +145,6 @@ func (w *AnnotationWriter) writePodAllocations(
 }
 
 func allocationMatchesPod(allocation v1.StaticNodeAllocationStatus, pod corev1.Pod) bool {
-	if allocation.PodUID != "" && allocation.PodUID != string(pod.UID) {
-		return false
-	}
-
 	namespacedName := pod.Namespace + "/" + pod.Name
 	candidates := []string{allocation.ReplicaID, allocation.InstanceID, allocation.RuntimeID}
 
@@ -176,8 +172,6 @@ type kubernetesDeviceAnnotation struct {
 }
 
 type kubernetesAllocationAnnotation struct {
-	PodUID        string `json:"pod_uid,omitempty"`
-	ContainerID   string `json:"container_id,omitempty"`
 	UUID          string `json:"uuid,omitempty"`
 	Product       string `json:"product,omitempty"`
 	NodeID        string `json:"node_id,omitempty"`
@@ -226,8 +220,6 @@ func kubernetesAllocationAnnotations(allocations []v1.StaticNodeAllocationStatus
 			}
 
 			result = append(result, kubernetesAllocationAnnotation{
-				PodUID:        allocation.PodUID,
-				ContainerID:   allocation.ContainerID,
 				UUID:          device.UUID,
 				Product:       device.Product,
 				NodeID:        device.NodeID,

@@ -71,9 +71,10 @@ type kubernetesNeutreeAcceleratorResources struct {
 }
 
 type K8sResourceClient struct {
-	client       client.Client
-	parsers      map[string]resourceparser.ResourceParser
-	podLogClient util.K8sClient
+	client                 client.Client
+	parsers                map[string]resourceparser.ResourceParser
+	podLogClient           util.K8sClient
+	RequireDeviceInventory func(*v1.Cluster, map[string]string) bool
 }
 
 func NewK8sResourceClient(ctrClient client.Client, parsers map[string]resourceparser.ResourceParser) *K8sResourceClient {
@@ -84,7 +85,7 @@ func NewK8sResourceClient(ctrClient client.Client, parsers map[string]resourcepa
 	}
 }
 
-func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]ResourceNode, error) {
+func (c *K8sResourceClient) ListNodes(ctx context.Context, cluster *v1.Cluster) ([]ResourceNode, error) {
 	nodeList := &corev1.NodeList{}
 	if err := c.client.List(ctx, nodeList); err != nil {
 		return nil, fmt.Errorf("failed to list k8s nodes: %w", err)
@@ -168,6 +169,7 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 				Pods:                 nodeInfo.pods,
 			},
 			c.parsers,
+			c.RequireDeviceInventory != nil && c.RequireDeviceInventory(cluster, nodeInfo.labels),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to transform resources for node %s: %w", nodeID, err)
@@ -433,6 +435,7 @@ func kubernetesPodResourceContext(pod corev1.Pod) resourceparser.KubernetesPodRe
 func transformKubernetesNodeResources(
 	input resourceparser.KubernetesNodeResourceContext,
 	parsers map[string]resourceparser.ResourceParser,
+	requireInventory bool,
 ) (*v1.ResourceStatus, []*v1.DeviceResource, error) {
 	status := newKubernetesResourceStatus(input.AvailableResources, input.AllocatableResources)
 
@@ -446,7 +449,12 @@ func transformKubernetesNodeResources(
 		input.Pods,
 	)
 	if err != nil {
+		if requireInventory {
+			return nil, nil, err
+		}
+
 		klog.Warningf("Skipping Neutree accelerator annotation enhancement for node %s: %v", input.NodeName, err)
+
 		return status, nil, nil
 	}
 
@@ -455,6 +463,14 @@ func transformKubernetesNodeResources(
 		enrichKubernetesResourceMetadata(status, result.AcceleratorMetadata)
 
 		return status, result.Devices, nil
+	}
+
+	if requireInventory {
+		if matched {
+			return nil, nil, fmt.Errorf("cannot identify a single accelerator product for the reported devices")
+		}
+
+		return nil, nil, fmt.Errorf("waiting for Node Agent to report accelerator devices")
 	}
 
 	return status, nil, nil

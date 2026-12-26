@@ -290,7 +290,10 @@ func TestDeleteOwnedPreservesReplacementAndSnapshot(t *testing.T) {
 		Name: "settings", Namespace: "default", Labels: map[string]string{"endpoint": "other"},
 	}}
 	require.NoError(t, store.Create(ctx, replacement))
-	finished, err := deployer.DeleteOwned(ctx, owner)
+	deployer.WithOwnerLabels(owner)
+	_, err := deployer.WithNewObjects(&unstructured.UnstructuredList{}).Apply(ctx)
+	require.ErrorContains(t, err, "ownership label")
+	finished, err := deployer.Delete(ctx)
 	require.ErrorContains(t, err, "ownership label")
 	require.False(t, finished)
 	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(replacement), &corev1.ConfigMap{}))

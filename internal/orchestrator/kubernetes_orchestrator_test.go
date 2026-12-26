@@ -4406,6 +4406,7 @@ func createTestDeployment(t *testing.T, fakeClient *FakeK8sClient, ctx *Orchestr
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: util.ClusterNamespace(ctx.Cluster),
+			Labels:    inferenceDeploymentLabels(ctx),
 		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
@@ -4437,14 +4438,14 @@ func TestKubernetesOrchestrator_pauseEndpoint(t *testing.T) {
 	tests := []struct {
 		name             string
 		seedReplicas     *int32 // nil => no deployment
-		placement        *v1.Placement
+		otherOwner       bool
 		expectError      bool
 		expectedReplicas *int32
 	}{
 		{
-			name:             "placement refuses to pause a replacement owned by another workload",
+			name:             "refuses to pause a replacement even without placement",
 			seedReplicas:     int32Ptr(1),
-			placement:        &v1.Placement{NodeSelector: map[string]string{"pool": "blue"}},
+			otherOwner:       true,
 			expectError:      true,
 			expectedReplicas: int32Ptr(1),
 		},
@@ -4479,10 +4480,13 @@ func TestKubernetesOrchestrator_pauseEndpoint(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeClient := NewFakeK8sClient(t)
 			ctx := makePauseTestCtx(fakeClient, name)
-			ctx.Endpoint.Spec.Placement = tt.placement
+			if tt.otherOwner {
+				ctx.Endpoint.Metadata.Name = "other"
+			}
 			if tt.seedReplicas != nil {
 				createTestDeployment(t, fakeClient, ctx, name, *tt.seedReplicas)
 			}
+			ctx.Endpoint.Metadata.Name = name
 
 			o := &kubernetesOrchestrator{}
 			err := o.pauseEndpoint(ctx)

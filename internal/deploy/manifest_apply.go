@@ -31,6 +31,7 @@ type ManifestApply struct {
 	lastAppliedConfigJSON string
 	newObjects            *unstructured.UnstructuredList
 	mutates               []Mutate
+	owner                 map[string]string
 	logger                klog.Logger
 }
 
@@ -236,7 +237,24 @@ func (m *ManifestApply) ApplyManifests(
 			"name", obj.GetName(),
 			"namespace", obj.GetNamespace())
 
-		if err := m.ctrlClient.Delete(ctx, obj); err != nil {
+		var options []client.DeleteOption
+
+		if len(m.owner) > 0 {
+			if err := m.ctrlClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+				if apierrors.IsNotFound(err) {
+					continue
+				}
+
+				return 0, errors.Wrapf(err, "read removed resource %s", obj.GetName())
+			}
+
+			options, err = ownedDeleteOptions(obj, m.owner)
+			if err != nil {
+				return 0, err
+			}
+		}
+
+		if err := m.ctrlClient.Delete(ctx, obj, options...); err != nil {
 			if !apierrors.IsNotFound(err) {
 				klog.ErrorS(err, "Failed to delete resource",
 					"kind", obj.GetKind(),
@@ -392,10 +410,6 @@ func ownedDeleteOptions(obj client.Object, owner map[string]string) ([]client.De
 }
 
 func (m *ManifestApply) Delete(ctx context.Context) (bool, error) {
-	return m.deleteOwned(ctx, nil)
-}
-
-func (m *ManifestApply) deleteOwned(ctx context.Context, owner map[string]string) (bool, error) {
 	if m.lastAppliedConfigJSON == "" {
 		m.logger.V(4).Info("No last applied configuration, skipping deletion")
 		return true, nil
@@ -430,7 +444,7 @@ func (m *ManifestApply) deleteOwned(ctx context.Context, owner map[string]string
 				obj.GetName())
 		}
 
-		options, err := ownedDeleteOptions(obj, owner)
+		options, err := ownedDeleteOptions(obj, m.owner)
 		if err != nil {
 			return false, err
 		}
@@ -444,7 +458,7 @@ func (m *ManifestApply) deleteOwned(ctx context.Context, owner map[string]string
 
 		if err := m.ctrlClient.Delete(ctx, obj, options...); err != nil {
 			if !apierrors.IsNotFound(err) {
-				if len(owner) > 0 {
+				if len(m.owner) > 0 {
 					return false, errors.Wrapf(err, "delete owned resource %s/%s", obj.GetKind(), obj.GetName())
 				}
 

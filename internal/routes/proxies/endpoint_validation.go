@@ -664,6 +664,12 @@ func validateEndpointResourceShape(store endpointTargetReader, endpoint *v1.Endp
 		return nil
 	}
 
+	return validateAcceleratorResources(store, endpoint)
+}
+
+func validateAcceleratorResources(store endpointTargetReader, endpoint *v1.Endpoint) *validationError {
+	resources := endpoint.Spec.Resources
+
 	// Shared accelerator declaration checks, common to every resource shape.
 	if validationErr := validateAcceleratorDeclaration(resources); validationErr != nil {
 		return validationErr

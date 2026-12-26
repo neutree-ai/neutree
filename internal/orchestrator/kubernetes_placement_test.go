@@ -1,61 +1,73 @@
 package orchestrator
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
-	"github.com/neutree-ai/neutree/pkg/accelerator"
+	"github.com/neutree-ai/neutree/internal/accelerator"
+	"github.com/neutree-ai/neutree/internal/util"
 )
 
-func TestEffectiveDevicePool(t *testing.T) {
-	reader := NewFakeK8sClient(t)
-	policy := accelerator.DevicePlacement{ScopeLabel: "managed", RegistrationKey: "register", AllowKey: "allow", ExcludeKey: "exclude"}
-	for _, node := range []corev1.Node{
-		{ObjectMeta: metav1.ObjectMeta{Name: "gpu-a", Labels: map[string]string{"managed": "true", "pool": "blue", "rack": "3"},
-			Annotations: map[string]string{"register": `[{"id":"GPU-a"},{"id":"GPU-b"},{"id":"GPU-c"}]`}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "gpu-b", Labels: map[string]string{"managed": "true", "pool": "red"},
-			Annotations: map[string]string{"register": `[{"id":"GPU-d"}]`}}},
-	} {
-		require.NoError(t, reader.Create(context.Background(), &node))
+func TestRenderDevicePlacementWithoutInventory(t *testing.T) {
+	ctx := makePauseTestCtx(nil, "chat")
+	ctx.Engine = &v1.Engine{Metadata: &v1.Metadata{Name: "engine"}}
+	ctx.Cluster.Spec.AcceleratorVirtualization = &v1.AcceleratorVirtualizationSpec{Enabled: true, ConfigPatch: map[string]interface{}{"schedulerName": "custom"}}
+	count := "1"
+	ctx.Endpoint.Spec.Resources = &v1.ResourceSpec{GPU: &count, Accelerator: map[string]string{"type": "nvidia_gpu", "product": "Tesla-T4"}}
+	first, second := "GPU-11111111-1111-1111-1111-111111111111", "GPU-22222222-2222-2222-2222-222222222222"
+	ctx.Endpoint.Spec.Placement = &v1.Placement{
+		NodeSelector:   map[string]string{"team": "blue"},
+		DeviceSelector: []v1.DeviceSelector{{Node: "worker-a", IDs: []string{first}}, {Node: "worker-b", IDs: []string{second}}},
 	}
-	requested := []v1.DeviceSelector{{Node: "gpu-a", IDs: []string{"GPU-a", "GPU-b", "GPU-c"}}, {Node: "gpu-b", IDs: []string{"GPU-d"}}}
-	pod := corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"allow": "GPU-a,GPU-b,GPU-d", "exclude": "GPU-a"}},
-		Spec: corev1.PodSpec{
-			NodeSelector: map[string]string{"pool": "blue"},
-			Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
-				NodeSelectorTerms: []corev1.NodeSelectorTerm{
-					{MatchFields: []corev1.NodeSelectorRequirement{{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{"gpu-b"}}}},
-					{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "rack", Operator: corev1.NodeSelectorOpGt, Values: []string{"2"}}}},
-				},
-			}}},
-		},
-	}
-	original := pod.DeepCopy()
-	groups, err := effectiveDevicePool(reader, &pod, requested, policy)
+	objects := &unstructured.UnstructuredList{Items: []unstructured.Unstructured{{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "chat", "namespace": util.ClusterNamespace(ctx.Cluster)},
+		"spec": map[string]any{"template": map[string]any{
+			"metadata": map[string]any{"annotations": map[string]any{"other": "unchanged"}},
+			"spec": map[string]any{
+				"nodeSelector": map[string]any{"rack": "east"},
+				"containers":   []any{map[string]any{"name": "engine", "resources": map[string]any{"limits": map[string]any{"nvidia.com/gpu": "1"}}}},
+			},
+		}},
+	}}}}
+	runtime := &kubernetesOrchestrator{acceleratorMgr: accelerator.NewManager()}
+	require.NoError(t, runtime.applyPlacement(ctx, objects))
+	template, _, err := unstructured.NestedMap(objects.Items[0].Object, "spec", "template")
 	require.NoError(t, err)
-	require.Equal(t, []v1.DeviceSelector{{Node: "gpu-a", IDs: []string{"GPU-b"}}}, groups)
-	require.Equal(t, []string{"GPU-a", "GPU-b", "GPU-c"}, requested[0].IDs)
-	terms := pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	annotations, _, err := unstructured.NestedStringMap(template, "metadata", "annotations")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"other": "unchanged", "nvidia.com/use-gpuuuid": first + "," + second}, annotations)
+	selector, _, err := unstructured.NestedStringMap(template, "spec", "nodeSelector")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"team": "blue", "rack": "east", "neutree.ai/nvidia-vgpu-enabled": "true"}, selector)
+	scheduler, _, err := unstructured.NestedString(template, "spec", "schedulerName")
+	require.NoError(t, err)
+	require.Equal(t, "custom", scheduler)
+	terms, _, err := unstructured.NestedSlice(template, "spec", "affinity", "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms")
+	require.NoError(t, err)
+	require.Len(t, terms, 2)
+	for index, name := range []string{"worker-a", "worker-b"} {
+		require.Equal(t, []any{map[string]any{"key": "metadata.name", "operator": "In", "values": []any{name}}}, terms[index].(map[string]any)["matchFields"])
+	}
+}
+
+func TestRestrictDeviceNodesPreservesTemplateTerms(t *testing.T) {
+	expression := corev1.NodeSelectorRequirement{Key: "rack", Operator: corev1.NodeSelectorOpIn, Values: []string{"east"}}
+	field := corev1.NodeSelectorRequirement{Key: "metadata.name", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"worker-b"}}
+	required := &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{
+		{MatchExpressions: []corev1.NodeSelectorRequirement{expression}, MatchFields: []corev1.NodeSelectorRequirement{field}}, {},
+	}}
+	spec := &corev1.PodSpec{Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: required}}}
+	require.NoError(t, restrictDeviceNodes(spec, []v1.DeviceSelector{{Node: "worker-a"}, {Node: "worker-b"}}))
+	terms := spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
 	require.Len(t, terms, 1)
-	require.Equal(t, []string{"gpu-a"}, terms[0].MatchFields[0].Values)
-	require.Equal(t, "rack", terms[0].MatchExpressions[0].Key)
-	delete(original.Spec.NodeSelector, "pool")
-	groups, err = effectiveDevicePool(reader, original, requested, policy)
-	require.NoError(t, err)
-	require.Equal(t, []v1.DeviceSelector{{Node: "gpu-a", IDs: []string{"GPU-b"}}, {Node: "gpu-b", IDs: []string{"GPU-d"}}}, groups)
-	original.Annotations["exclude"] = "GPU-a,GPU-b,GPU-d"
-	_, err = effectiveDevicePool(reader, original, requested, policy)
-	require.ErrorContains(t, err, "no selected device")
-	delete(original.Annotations, "allow")
-	_, err = effectiveDevicePool(reader, original, []v1.DeviceSelector{{Node: "gpu-a", IDs: []string{"GPU-C"}}}, policy)
-	require.ErrorContains(t, err, "not registered")
+	require.Equal(t, []corev1.NodeSelectorRequirement{expression}, terms[0].MatchExpressions)
+	require.Equal(t, []string{"worker-a"}, terms[0].MatchFields[0].Values)
+	require.ErrorContains(t, restrictDeviceNodes(spec, []v1.DeviceSelector{{Node: "worker-b"}}), "conflict")
 }
 
 func TestPlacementTargetsOnlyMainDeployment(t *testing.T) {

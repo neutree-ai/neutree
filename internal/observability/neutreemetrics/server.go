@@ -456,10 +456,7 @@ func (s *Server) adapterMetricResult(
 			evidence.Clone(),
 		)
 
-		result = result.Clone()
-		bindPlacementAllocations(result.Allocations, evidence.EndpointPods)
-
-		return result, err
+		return result.Clone(), err
 	case v1.SSHClusterType:
 		staticAccelerator, ok := accel.(adapter.StaticAccelerator)
 		if !ok {
@@ -476,30 +473,6 @@ func (s *Server) adapterMetricResult(
 		return result.Clone(), err
 	default:
 		return adapter.MetricResult{}, fmt.Errorf("unsupported cluster type %q", s.config.ClusterType)
-	}
-}
-
-func bindPlacementAllocations(allocations []v1.StaticNodeAllocationStatus, pods []adapter.EndpointPodEvidence) {
-	var observed map[string]adapter.EndpointPodEvidence
-
-	for _, pod := range pods {
-		if pod.ContainerID == "" || pod.UID == "" {
-			continue
-		}
-
-		if observed == nil {
-			observed = make(map[string]adapter.EndpointPodEvidence)
-		}
-
-		observed[pod.Namespace+"/"+pod.Name] = pod
-	}
-
-	for index := range allocations {
-		allocation := &allocations[index]
-		if pod, ok := observed[allocation.RuntimeID]; ok && pod.Labels["endpoint"] == allocation.Endpoint {
-			allocation.PodUID = pod.UID
-			allocation.ContainerID = pod.ContainerID
-		}
 	}
 }
 

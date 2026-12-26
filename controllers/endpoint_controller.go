@@ -1,7 +1,6 @@
 package controllers
 
 import (
-	stderrors "errors"
 	"reflect"
 	"slices"
 	"strconv"
@@ -70,10 +69,6 @@ func (c *EndpointController) sync(obj *v1.Endpoint) error {
 
 	// Defer block to handle status updates for non-deletion paths
 	defer func() {
-		if errors.Is(err, orchestrator.ErrAllocationPending) {
-			return
-		}
-
 		c.updateStatusOnError(obj, err)
 	}()
 
@@ -95,12 +90,6 @@ func (c *EndpointController) sync(obj *v1.Endpoint) error {
 
 	err = o.CreateEndpoint(obj)
 	if err != nil {
-		if errors.Is(err, orchestrator.ErrDeviceOutsidePool) {
-			if withdrawErr := c.gw.DeleteEndpoint(obj); withdrawErr != nil {
-				err = stderrors.Join(err, errors.Wrap(withdrawErr, "withdraw endpoint route"))
-			}
-		}
-
 		return errors.Wrapf(err, "failed to create or update endpoint %s",
 			obj.Metadata.WorkspaceName())
 	}

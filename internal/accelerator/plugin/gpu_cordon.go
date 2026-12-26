@@ -22,7 +22,7 @@ func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
 		accelerator.FeatureDevicePlacement: accelerator.HAMiPlacementCompatibility(),
 		accelerator.FeatureDeviceCordon: {
 			ClusterTypes:           []string{v1.KubernetesClusterType},
-			MinClusterVersion:      accelerator.MinDeviceCordonClusterVersion,
+			MinClusterVersion:      "1.3.1-0",
 			RequiresVirtualization: true,
 		},
 	}

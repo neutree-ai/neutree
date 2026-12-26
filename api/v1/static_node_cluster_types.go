@@ -156,8 +156,6 @@ type StaticNodeAcceleratorDeviceStatus struct {
 }
 
 type StaticNodeAllocationStatus struct {
-	PodUID       string             `json:"-"`
-	ContainerID  string             `json:"-"`
 	WorkloadType string             `json:"workload_type,omitempty"`
 	Workspace    string             `json:"workspace,omitempty"`
 	Endpoint     string             `json:"endpoint,omitempty"`

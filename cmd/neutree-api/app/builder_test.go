@@ -66,7 +66,7 @@ func TestGrafanaProxyAndAuthenticatedMetadata(t *testing.T) {
 	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &capabilities))
 	assert.JSONEq(t, `{
 		"device_cordon":{"cluster_types":["kubernetes"],"min_cluster_version":"1.3.1-0","requires_virtualization":true},
-		"device_placement":{"cluster_types":["kubernetes"],"min_cluster_version":"v1.1.0-0","requires_virtualization":true}
+		"device_placement":{"cluster_types":["kubernetes"],"min_cluster_version":"v1.3.0","requires_virtualization":true}
 	}`, string(capabilities["nvidia_gpu"]))
 	assert.JSONEq(t, `{}`, string(capabilities["amd_gpu"]))
 }

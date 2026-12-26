@@ -149,14 +149,14 @@ type AcceleratorProductMetadata struct {
 }
 
 type DeviceResource struct {
-	UUID        string              `json:"uuid"`
-	Product     string              `json:"product"`
-	Health      bool                `json:"health"`
-	Usable      *bool               `json:"usable,omitempty"`
-	MinorNumber *int                `json:"minor_number,omitempty"`
-	Order       *int                `json:"order,omitempty"`
-	Allocatable *DeviceResourcePool `json:"allocatable,omitempty"`
-	Available   *DeviceResourcePool `json:"available,omitempty"`
+	UUID          string              `json:"uuid"`
+	Product       string              `json:"product"`
+	Health        bool                `json:"health"`
+	Unschedulable *bool               `json:"unschedulable,omitempty"`
+	MinorNumber   *int                `json:"minor_number,omitempty"`
+	Order         *int                `json:"order,omitempty"`
+	Allocatable   *DeviceResourcePool `json:"allocatable,omitempty"`
+	Available     *DeviceResourcePool `json:"available,omitempty"`
 }
 
 type DeviceResourcePool struct {
