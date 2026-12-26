@@ -71,13 +71,16 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
+
 	if _, ok := os.LookupEnv("NEUTREE_GATEWAY_PG_DSN"); ok {
 		flagSet := false
+
 		f.Visit(func(flag *flag.Flag) {
 			if flag.Name == "pg-dsn" {
 				flagSet = true
 			}
 		})
+
 		if !flagSet {
 			o.PGDSN = os.Getenv("NEUTREE_GATEWAY_PG_DSN")
 		}
