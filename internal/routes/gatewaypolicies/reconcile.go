@@ -1,6 +1,12 @@
 package gatewaypolicies
 
-import "github.com/neutree-ai/neutree/pkg/storage"
+import (
+	"encoding/json"
+
+	"k8s.io/klog/v2"
+
+	"github.com/neutree-ai/neutree/pkg/storage"
+)
 
 // Reconcile recompiles every stored intent before the API starts serving traffic.
 // The RPC locks the matching intent before replacing its compiled policy, so a
@@ -10,15 +16,24 @@ func Reconcile(store storage.Storage, builtinBaseURL string) error {
 		return err
 	}
 
-	var policies []GatewayPolicy
+	var policies []json.RawMessage
 	if err := store.GenericQuery(table, "*", nil, &policies); err != nil {
 		return err
 	}
 
-	for _, policy := range policies {
+	// Keep the last projection of incompatible intents. Neither the raw row
+	// nor decoder errors are safe to log because policies can contain credentials.
+	for i, raw := range policies {
+		var policy GatewayPolicy
+		if err := json.Unmarshal(raw, &policy); err != nil {
+			klog.Errorf("Skipping gateway policy row %d: cannot decode intent", i)
+			continue
+		}
+
 		_, compiled, err := NormalizeAndCompile(builtinBaseURL, policy.Chain)
 		if err != nil {
-			return err
+			klog.Errorf("Skipping gateway policy %d: cannot compile intent", policy.ID)
+			continue
 		}
 
 		params := policy.Params()

@@ -230,6 +230,11 @@ func TestValidateModelDefaultParameters(t *testing.T) {
 			wantErr: "safe integer range",
 		},
 		{
+			name:    "unsafe integer in exponent notation",
+			params:  map[string]json.RawMessage{"seed": json.RawMessage(`1e20`)},
+			wantErr: "safe integer range",
+		},
+		{
 			name:    "overflow float",
 			params:  map[string]json.RawMessage{"temp": json.RawMessage(`1e309`)},
 			wantErr: "must be finite",

@@ -39,7 +39,7 @@ api        = ["api/**"]
 db         = ["db/**", "scripts/check-migrations.sh"]
 apiserver  = ["cmd/neutree-api/**", "internal/routes/**", "internal/middleware/**", "internal/auth/**", "pkg/storage/**", "internal/utils/request/**"]
 controller = ["controllers/**", "cmd/neutree-core/**", "internal/cron/**", "pkg/scheme/**", "internal/leader/**", "internal/lease/**"]
-gateway    = ["internal/gateway/**", "internal/icp/**", "gateway/**"]
+gateway    = ["internal/gateway/**", "internal/gatewaypolicy/**", "internal/icp/**", "cmd/neutree-gateway/**", "cmd/neutree-callout/**", "internal/calloutbuiltin/**", "gateway/**"]
 cli        = ["cmd/neutree-cli/**", "internal/cli/**", "pkg/client/**"]
 runtime    = ["cluster-image-builder/**", "python/**", "cmd/neutree-node-agent/**", "pkg/nodeagent/**"]
 adapters   = ["internal/**", "pkg/**"]
@@ -392,12 +392,18 @@ paths = [
   "api/v1/external_endpoint_*.go",
   "controllers/external_endpoint_controller*.go",
   "internal/gateway/",
+  "internal/gatewaypolicy/",
+  "internal/routes/gatewaypolicies/",
   "internal/icp/",
+  "cmd/neutree-gateway/",
+  "cmd/neutree-callout/",
+  "internal/calloutbuiltin/",
   "gateway/kong/plugins/",
   "internal/utils/model_discovery*.go",
   "internal/routes/proxies/external_endpoint_*.go",
   "tests/e2e/external_endpoint_test.go",
   "db/dbtest/gateway_acl_permission_test.go",
+  "db/dbtest/gateway_config_test.go",
   "db/dbtest/model_invoke_test.go",
   "db/dbtest/service_account_gateway_test.go",
 ]

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -40,8 +41,7 @@ func newTestStorage(t *testing.T, accessURL string) Storage {
 
 // dropConn aborts the request at the transport layer (no HTTP response), which
 // is what the ticket's repro produces (dial/i-o timeout, disconnect) and what
-// actually sets postgrest-go's sticky Client.ClientError — a 5xx would not,
-// since RpcWithError doesn't inspect the status code.
+// previously set postgrest-go's sticky Client.ClientError.
 func dropConn(t *testing.T, w http.ResponseWriter) {
 	t.Helper()
 	hj, ok := w.(http.Hijacker)
@@ -49,6 +49,22 @@ func dropConn(t *testing.T, w http.ResponseWriter) {
 	conn, _, err := hj.Hijack()
 	require.NoError(t, err)
 	_ = conn.Close()
+}
+
+func TestCallDatabaseFunctionNoArguments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != "{}" {
+			http.Error(w, "expected an empty object", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte("7"))
+	}))
+	defer server.Close()
+
+	var count int
+	require.NoError(t, newTestStorage(t, server.URL).CallDatabaseFunction("sync_api_key_usage", nil, &count))
+	require.Equal(t, 7, count)
 }
 
 // A failed RPC must not make the next (healthy) RPC report a stale failure.

@@ -11,6 +11,7 @@ IMAGE_PREFIX ?= ${IMAGE_REPO}/${IMAGE_PROJECT}/
 IMAGE_TAG ?= ${shell echo $(VERSION) | awk -F '/' '{print $$NF}'}
 NEUTREE_CORE_IMAGE := $(IMAGE_PREFIX)neutree-core
 NEUTREE_API_IMAGE := $(IMAGE_PREFIX)neutree-api
+NEUTREE_CALLOUT_IMAGE := $(IMAGE_PREFIX)neutree-callout
 NEUTREE_DB_SCRIPTS_IMAGE := $(IMAGE_PREFIX)neutree-db-scripts
 NEUTREE_RUNTIME_IMAGE := $(IMAGE_PREFIX)neutree-runtime
 NEUTREE_NODE_AGENT_IMAGE := $(IMAGE_PREFIX)neutree-node-agent
@@ -105,7 +106,7 @@ build-neutree-node-agent:
 	$(GO) build ${NODE_AGENT_GO_BUILD_ARGS} -o bin/neutree-node-agent ./cmd/neutree-node-agent/main.go
 
 # Choice of images to build/push
-ALL_DOCKER_BUILD ?= core api db-scripts
+ALL_DOCKER_BUILD ?= core api callout db-scripts
 CLUSTER_DOCKER_BUILD ?= runtime node-agent
 
 .PHONY: docker-build-all ## Build all the architecture docker images
@@ -125,6 +126,10 @@ docker-build-core: # build core docker image
 .PHONY: docker-build-api
 docker-build-api: # build api docker image
 	docker build --build-arg ARCH=$(ARCH) --build-arg DEFAULT_CLUSTER_VERSION=$(CLUSTER_VERSION) --build-arg UI_VERSION=$(UI_VERSION) --build-arg GO_BUILD_ARGS=$(GO_BUILD_ARGS) . -t $(NEUTREE_API_IMAGE)-$(ARCH):$(IMAGE_TAG) -f Dockerfile.api
+
+.PHONY: docker-build-callout
+docker-build-callout: # build callout docker image
+	docker build --build-arg ARCH=$(ARCH) --build-arg GO_BUILD_ARGS=$(GO_BUILD_ARGS) . -t $(NEUTREE_CALLOUT_IMAGE)-$(ARCH):$(IMAGE_TAG) -f Dockerfile.callout
 
 .PHONY: docker-build-db-scripts
 docker-build-db-scripts:
@@ -160,6 +165,10 @@ docker-push-core: # push core docker image
 docker-push-api: # push api docker image
 	docker push $(NEUTREE_API_IMAGE)-$(ARCH):$(IMAGE_TAG)
 
+.PHONY: docker-push-callout
+docker-push-callout: # push callout docker image
+	docker push $(NEUTREE_CALLOUT_IMAGE)-$(ARCH):$(IMAGE_TAG)
+
 .PHONY: docker-push-db-scripts
 docker-push-db-scripts: # push db scripts docker image
 	docker push $(NEUTREE_DB_SCRIPTS_IMAGE)-$(ARCH):$(IMAGE_TAG)
@@ -186,6 +195,10 @@ docker-push-manifest-core: ## Push the core manifest docker image.
 .PHONY: docker-push-manifest-api
 docker-push-manifest-api: ## Push the api manifest docker image.
 	docker buildx imagetools create -t $(NEUTREE_API_IMAGE):$(IMAGE_TAG) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(NEUTREE_API_IMAGE)\-&:$(IMAGE_TAG)~g")
+
+.PHONY: docker-push-manifest-callout
+docker-push-manifest-callout: ## Push the callout manifest docker image.
+	docker buildx imagetools create -t $(NEUTREE_CALLOUT_IMAGE):$(IMAGE_TAG) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(NEUTREE_CALLOUT_IMAGE)\-&:$(IMAGE_TAG)~g")
 
 .PHONY: docker-push-manifest-db-scripts
 docker-push-manifest-db-scripts: ## Push the db scripts manifest docker image.

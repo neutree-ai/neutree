@@ -422,17 +422,3 @@ func Prefix(s string, n int) string {
 
 	return s[:n]
 }
-
-type Window struct {
-	Pending  string
-	Holdback int
-}
-
-func (w *Window) Append(s string) string {
-	w.Pending += s
-	part := Prefix(w.Pending, len(w.Pending)-w.Holdback)
-	w.Pending = w.Pending[len(part):]
-
-	return part
-}
-func (w *Window) Flush() string { part := w.Pending; w.Pending = ""; return part }
