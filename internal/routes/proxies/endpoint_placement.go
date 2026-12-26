@@ -1,9 +1,13 @@
 package proxies
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
+	"strconv"
 
 	internalaccelerator "github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
@@ -15,10 +19,33 @@ func normalizePlacementRequest(request *http.Request, input *endpointValidationI
 		return err
 	}
 
-	var err error
-	input.Body, err = replaceSpecField(request, input.RawPayload, "placement", spec.Placement)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(input.RawPayload["spec"], &fields); err != nil {
+		return err
+	}
 
-	return err
+	placement, err := json.Marshal(spec.Placement)
+	if err != nil {
+		return err
+	}
+
+	fields["placement"] = placement
+
+	input.RawPayload["spec"], err = json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+
+	input.Body, err = json.Marshal(input.RawPayload)
+	if err != nil {
+		return err
+	}
+
+	request.Body = io.NopCloser(bytes.NewReader(input.Body))
+	request.ContentLength = int64(len(input.Body))
+	request.Header.Set("Content-Length", strconv.Itoa(len(input.Body)))
+
+	return nil
 }
 
 func validateEndpointPlacement(store endpointTargetReader, input *endpointValidationInput, manager internalaccelerator.CapabilityManager) *validationError {

@@ -76,9 +76,8 @@ func (s *GenericService) endpointForKind(kind string) (string, error) {
 
 // ExistsResult holds the result of an existence check.
 type ExistsResult struct {
-	Exists          bool
-	ID              string
-	UpdateTimestamp string
+	Exists bool
+	ID     string
 }
 
 // Exists checks whether a resource of the given kind with the specified workspace+name already exists.
@@ -109,10 +108,7 @@ func (s *GenericService) Exists(kind, workspace, name string) (*ExistsResult, er
 
 	// Extract the ID from the first matching item
 	var idHolder struct {
-		ID       int `json:"id"`
-		Metadata struct {
-			UpdateTimestamp string `json:"update_timestamp"`
-		} `json:"metadata"`
+		ID int `json:"id"`
 	}
 
 	if err := json.Unmarshal(items[0], &idHolder); err != nil {
@@ -120,9 +116,8 @@ func (s *GenericService) Exists(kind, workspace, name string) (*ExistsResult, er
 	}
 
 	return &ExistsResult{
-		Exists:          true,
-		ID:              fmt.Sprintf("%d", idHolder.ID),
-		UpdateTimestamp: idHolder.Metadata.UpdateTimestamp,
+		Exists: true,
+		ID:     fmt.Sprintf("%d", idHolder.ID),
 	}, nil
 }
 

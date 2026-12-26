@@ -6,7 +6,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/global"
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/cmd/resource"
 	"github.com/neutree-ai/neutree/pkg/client"
@@ -105,10 +104,6 @@ func runApply(opts *applyOptions) error {
 
 		if result.Exists {
 			if opts.forceUpdate {
-				if cluster, ok := res.(*v1.Cluster); ok && cluster.Spec != nil && cluster.Spec.Nodes != nil && cluster.Metadata != nil {
-					cluster.Metadata.UpdateTimestamp = result.UpdateTimestamp
-				}
-
 				if err := c.Generic.Update(kind, result.ID, res); err != nil {
 					fmt.Printf("%-50s failed (%v)\n", label, err)
 
