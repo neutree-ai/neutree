@@ -61,6 +61,7 @@ func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange,
 	cleanInternal(resp.Header)
 
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+
 	stream := relaysSSE(x, resp.StatusCode, media)
 
 	err = s.relayResponse(w, x, resp, cancel, stream, media)
@@ -135,6 +136,19 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, resp *http.Re
 		frames := protocol.NewFrameReader(resp.Body)
 		x.streaming = true
 
+		releases, err := x.openStreamHooks()
+		if err != nil {
+			return err
+		}
+
+		if len(releases) > 0 {
+			defer func() {
+				for i := len(releases) - 1; i >= 0; i-- {
+					releases[i]()
+				}
+			}()
+		}
+
 		return x.streamResponse(w, frames, cancel, deliver, s.Options.KeepAlive, s.Codecs[x.Wire])
 	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode/100 != 2:
 		b, err := readBounded(resp.Body, s.Options.MaxJSONResponseBytes, http.StatusBadGateway, "upstream response body exceeds limit")
@@ -162,6 +176,41 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, resp *http.Re
 	}
 
 	return copyBody(resp.Body, commit, deliver)
+}
+
+// openStreamHooks gives stream plugins one chance to acquire request-scoped resources.
+func (x *exchange) openStreamHooks() ([]func(), error) {
+	var releases []func()
+	active := x.streamHooks[:0]
+
+	for _, hook := range x.streamHooks {
+		open, ok := hook.(StreamOpenHook)
+		if !ok {
+			active = append(active, hook)
+			continue
+		}
+
+		isActive, release, err := open.OnStreamOpen(&x.RequestContext)
+		if err != nil {
+			for i := len(releases) - 1; i >= 0; i-- {
+				releases[i]()
+			}
+
+			return nil, err
+		}
+
+		if release != nil {
+			releases = append(releases, release)
+		}
+
+		if isActive {
+			active = append(active, hook)
+		}
+	}
+
+	x.streamHooks = active
+
+	return releases, nil
 }
 
 func copyBody(reader io.Reader, commit func() error, deliver func([]byte, bool) error) error {

@@ -162,7 +162,7 @@ func TestStaticConfigWithoutPostgres(t *testing.T) {
 	opts, err := proxy.ParseOptions([]string{"--kong-url", "http://static:8000"})
 	require.NoError(t, err)
 	var store state.Store
-	err = configSource(opts).Run(context.Background(), func(_ context.Context, e event.Event) error { return store.Apply(e) })
+	err = configSource(opts, nil).Run(context.Background(), func(_ context.Context, e event.Event) error { return store.Apply(e) })
 	require.NoError(t, err)
 	require.Equal(t, "http://static:8000", store.Config().Kong)
 }

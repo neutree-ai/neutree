@@ -15,13 +15,16 @@ import (
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/icp/event"
+	"github.com/neutree-ai/neutree/internal/icp/plugins/callout"
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/source"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 func run(args []string) error {
-	opts, err := proxy.ParseOptions(args)
+	var calloutOpts callout.Options
+
+	opts, err := proxy.ParseOptions(args, &calloutOpts)
 	if err != nil {
 		return err
 	}
@@ -36,6 +39,10 @@ func run(args []string) error {
 
 	store := &state.Store{}
 	app := proxy.NewServer(opts, store)
+	calloutPlugin := callout.New(calloutOpts)
+	app.Plugins = append(app.Plugins, calloutPlugin.Factory())
+	app.MetricsWriters = append(app.MetricsWriters, calloutPlugin.WriteMetrics)
+
 	initial := make(chan error, 1)
 	start := func(src event.Source, emit event.Emit) {
 		workers.Add(1)
@@ -52,7 +59,7 @@ func run(args []string) error {
 		}()
 	}
 
-	start(configSource(opts), func(ctx context.Context, e event.Event) error {
+	start(configSource(opts, calloutPlugin.RecordConfigRejected), func(ctx context.Context, e event.Event) error {
 		first := store.Config() == nil
 
 		if err := store.Apply(e); err != nil {
@@ -89,10 +96,10 @@ func run(args []string) error {
 	return serve(ctx, listener, app)
 }
 
-func configSource(opts proxy.Options) event.Source {
+func configSource(opts proxy.Options, onReject func()) event.Source {
 	base := source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}}
 	if opts.PGDSN != "" {
-		return source.PGConfigSource{DSN: opts.PGDSN, Base: base}
+		return source.PGConfigSource{DSN: opts.PGDSN, Base: base, OnReject: onReject}
 	}
 
 	return base

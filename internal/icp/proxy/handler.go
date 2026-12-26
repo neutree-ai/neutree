@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -22,15 +23,16 @@ import (
 )
 
 type Server struct {
-	Options    Options
-	Store      *state.Store
-	Codecs     map[protocol.ID]protocol.Codec
-	Observers  map[protocol.ID]protocol.Observer
-	Sink       UsageSink
-	Plugins    []Plugin
-	Draining   atomic.Bool
-	spillSlots chan struct{}
-	transport  *http.Transport
+	Options        Options
+	Store          *state.Store
+	Codecs         map[protocol.ID]protocol.Codec
+	Observers      map[protocol.ID]protocol.Observer
+	Sink           UsageSink
+	Plugins        []Plugin
+	MetricsWriters []func(io.Writer)
+	Draining       atomic.Bool
+	spillSlots     chan struct{}
+	transport      *http.Transport
 }
 
 func NewServer(o Options, s *state.Store) *Server {
@@ -66,6 +68,7 @@ const errorType = "error"
 const jsonMediaType = "application/json"
 
 type HTTPError struct {
+	Terminal      bool
 	Status        int
 	Code, Message string
 	Header        http.Header
@@ -138,6 +141,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.URL.Path == "/metrics" {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		s.metrics(w)
+
+		return
+	}
+
 	if s.Store.Config() == nil {
 		http.Error(w, "not ready", 503)
 		return
@@ -160,10 +170,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.EscapedPath()
 	suffix, key, pathErr := requestRoute(path)
 	x.Wire = protocol.Detect(suffix)
+	x.RouteKey = key
+	x.PathSuffix = suffix
+
+	if parts := strings.Split(key, "/"); len(parts) >= 5 {
+		x.Workspace, x.EndpointType, x.EndpointName = parts[2], parts[3], parts[4]
+	}
+
 	media, params, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
 
 	if out.Method == http.MethodPost && key != "" {
-		// Multipart and native media endpoints expose usage without a conversational codec.
+		// Native media endpoints expose usage without a conversational codec.
 		nativeMedia := strings.HasPrefix(suffix, "/v1/images/") || strings.HasPrefix(suffix, "/v1/audio/")
 		x.managed = x.Wire != "" || (media == "multipart/form-data" || media == jsonMediaType) && nativeMedia
 	}
@@ -199,6 +216,39 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.forward(w, out, &x, path, suffix, key, media, params["boundary"])
 }
 
+func ValidModel(s string) bool {
+	return s != "" && s == strings.TrimSpace(s) && strings.IndexFunc(s, func(r rune) bool { return r < 32 || r == 127 }) < 0
+}
+
+func (rc *RequestContext) RewriteRequest(fields map[string]json.RawMessage) error {
+	if rc.rewrite == nil {
+		return errors.New("request rewrite unavailable")
+	}
+
+	return rc.rewrite(fields)
+}
+
+func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+
+	env, err := protocol.Inspect(raw)
+	if err != nil {
+		return err
+	}
+
+	if !ValidModel(env.Model) {
+		return errors.New("invalid model field")
+	}
+
+	x.Envelope, x.Model = env, env.Model
+	x.Request.Header.Set(internal+"Model", x.Model)
+
+	return nil
+}
+
 func requestRoute(path string) (suffix, key string, err error) {
 	suffix = path
 	p := strings.SplitN(strings.TrimPrefix(path, "/"), "/", 5)
@@ -231,16 +281,9 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 		defer out.Body.Close()
 	}
 
-	for _, h := range x.hooks {
-		hook, ok := h.(RequestHook)
-		if !ok {
-			continue
-		}
-
-		if err := hook.OnRequest(&x.RequestContext); err != nil {
-			x.fail(w, err)
-			return
-		}
+	if err := x.runRequestHooks(); err != nil {
+		x.fail(w, err)
+		return
 	}
 
 	if x.managed {
@@ -266,6 +309,25 @@ func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, 
 	if err := s.dispatch(w, out, x, path, suffix, x.Config.Routes[routeKey]); err != nil {
 		x.fail(w, err)
 	}
+}
+
+func (x *exchange) runRequestHooks() error {
+	x.rewrite = x.RewriteRequest
+
+	defer func() { x.rewrite = nil }()
+
+	for _, h := range x.hooks {
+		hook, ok := h.(RequestHook)
+		if !ok {
+			continue
+		}
+
+		if err := hook.OnRequest(&x.RequestContext); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (x *exchange) targetWire(route state.Route) protocol.ID {
@@ -304,10 +366,6 @@ func (s *Server) prepare(w http.ResponseWriter, x *exchange, out *http.Request, 
 	return s.prepareJSON(x, out)
 }
 
-func validModel(s string) bool {
-	return s != "" && s == strings.TrimSpace(s) && strings.IndexFunc(s, func(r rune) bool { return r < 32 || r == 127 }) < 0
-}
-
 func (s *Server) prepareJSON(x *exchange, out *http.Request) error {
 	raw, err := readBounded(out.Body, s.Options.MaxJSONRequestBytes, http.StatusRequestEntityTooLarge, "request JSON body exceeds limit")
 	if err != nil {
@@ -326,7 +384,7 @@ func (s *Server) prepareJSON(x *exchange, out *http.Request) error {
 	x.Envelope = env
 	x.Model = env.Model
 
-	if !validModel(x.Model) {
+	if !ValidModel(x.Model) {
 		return bad(errors.New("invalid model field"))
 	}
 

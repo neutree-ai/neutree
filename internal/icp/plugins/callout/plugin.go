@@ -1,0 +1,436 @@
+package callout
+
+import (
+	"encoding/json"
+	"maps"
+	"net/http"
+	"slices"
+	"time"
+
+	"golang.org/x/net/http/httpguts"
+
+	"github.com/neutree-ai/neutree/internal/icp/protocol"
+	"github.com/neutree-ai/neutree/internal/icp/proxy"
+	"github.com/neutree-ai/neutree/internal/icp/state"
+)
+
+const (
+	outcomeErrorOpen = "error_open"
+	blockText        = "text"
+	blockRefusal     = "refusal"
+	blockToolUse     = "tool_use"
+	eventBlock       = "block"
+	eventBlockEnd    = "block_end"
+)
+
+type policyHook struct {
+	client    *Client
+	initErr   error
+	id, stage string
+	item      state.PolicyItem
+	metrics   *Metrics
+}
+
+func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, ic *proxy.IngressContext, m *Metrics) []any {
+	var plugins []any
+	var budget streamBudget
+	guard := newStreamSlotGuard(runtime)
+
+	for _, scope := range []string{"global", "workspace:" + ic.Workspace, "route:" + ic.RouteKey} {
+		chain := cfg.Policies[scope]
+		for _, stage := range state.PolicyStages() {
+			for _, item := range chain.Stage(stage) {
+				if (stage == state.StageResponse || stage == state.StageResponseStream) && (ic.Wire.Path() == "" || ic.Request.Method != http.MethodPost) {
+					continue
+				}
+
+				id := scope + "/" + item.ID
+				// Keep a stage adapter on invalid deployment configuration so fail_mode is
+				// applied and audited at that stage. An absent client can never dial.
+				client, initErr := runtime.Client(id, item)
+				h := &policyHook{client: client, initErr: initErr, id: id, stage: stage, item: item, metrics: m}
+				var hook any
+
+				switch stage {
+				case state.StageIngress:
+					hook = ingressCallout{h}
+				case state.StageRequest:
+					hook = requestCallout{h}
+				case state.StageResponse:
+					hook = responseCallout{h}
+				case state.StageResponseStream:
+					hook = newStreamCallout(h, &budget, guard)
+				}
+
+				plugins = append(plugins, hook)
+			}
+		}
+	}
+
+	return plugins
+}
+func (p *policyHook) policyAudit(ic *proxy.IngressContext) proxy.Record {
+	if ic.AuditAI == nil {
+		ic.AuditAI = proxy.Record{}
+	}
+
+	policy, _ := ic.AuditAI["policy"].(proxy.Record)
+	if policy == nil {
+		policy = proxy.Record{}
+		ic.AuditAI["policy"] = policy
+	}
+
+	return policy
+}
+
+func (p *policyHook) audit(ic *proxy.IngressContext, outcome, revision string, tags map[string]string) {
+	policy := p.policyAudit(ic)
+	key := p.id + "#" + p.stage
+
+	rec, _ := policy[key].(proxy.Record)
+	if rec == nil {
+		rec = proxy.Record{"policy_id": p.id, "stage": p.stage}
+		policy[key] = rec
+	}
+
+	rec["outcome"] = outcome
+	if outcome == outcomeErrorOpen {
+		rec["degraded"] = true
+	}
+
+	if revision != "" {
+		if rec["first_revision"] == nil {
+			rec["first_revision"] = revision
+		} else if rec["first_revision"] != revision {
+			rec["revision_changed"] = true
+		}
+
+		rec["last_revision"] = revision
+	}
+
+	if len(tags) > 0 {
+		grouped, _ := policy["audit_tags"].(map[string]map[string]string)
+		if grouped == nil {
+			grouped = map[string]map[string]string{}
+			policy["audit_tags"] = grouped
+		}
+
+		merged := maps.Clone(grouped[p.id])
+		if merged == nil {
+			merged = map[string]string{}
+		}
+
+		for key, value := range tags {
+			merged[key] = value
+		}
+
+		grouped[p.id] = merged
+	}
+}
+func (p *policyHook) failure(ic *proxy.IngressContext) error {
+	p.metrics.Errors.Add(1)
+
+	if p.item.FailMode == state.FailOpen {
+		p.audit(ic, outcomeErrorOpen, "", nil)
+		return nil
+	}
+
+	p.audit(ic, "error_close", "", nil)
+
+	return policyFailure(503, "policy_service_unavailable", "policy service unavailable")
+}
+func policyFailure(status int, code, message string) *proxy.HTTPError {
+	return &proxy.HTTPError{Status: status, Code: code, Message: message, Terminal: true}
+}
+
+type applyPolicy func(map[string]json.RawMessage) error
+
+func (p *policyHook) decide(ic *proxy.IngressContext, data Request, stream bool, apply applyPolicy) error {
+	ic.AuditRequired = true
+	data.APIVersion, data.Stage, data.RequestID, data.PolicyID = "v1", p.stage, ic.ID, p.id
+	data.Timestamp, data.Principal = time.Now().UTC(), nil
+	data.Route = RouteInfo{
+		Key: ic.RouteKey, Workspace: ic.Workspace, EndpointType: ic.EndpointType,
+		EndpointName: ic.EndpointName, WireProtocol: ic.Wire, Stream: stream,
+	}
+	headers := make(http.Header)
+
+	for _, k := range p.item.ForwardHeaders {
+		if HeaderAllowed(k, p.item.ForwardHeaders) {
+			if vs := ic.Request.Header.Values(k); len(vs) > 0 {
+				headers[k] = vs
+			}
+		}
+	}
+
+	data.Headers = headers
+
+	p.metrics.Requests.Add(1)
+
+	if p.initErr != nil {
+		return p.failure(ic)
+	}
+	var tags map[string]string
+
+	res, err := p.client.Do(ic.Request.Context(), data, func(res Response) error {
+		var err error
+		tags, err = p.applyDecision(ic, res, apply)
+
+		return err
+	})
+	if err != nil {
+		if cause := ic.Request.Context().Err(); cause != nil {
+			return cause
+		}
+
+		return p.failure(ic)
+	}
+
+	p.audit(ic, res.Decision, res.PolicyRevision, tags)
+
+	if res.Decision == DecisionDeny {
+		return policyFailure(res.Deny.HTTPStatus, res.Deny.Code, res.Deny.Message)
+	}
+
+	return nil
+}
+
+func (p *policyHook) applyDecision(ic *proxy.IngressContext, res Response, apply applyPolicy) (map[string]string, error) {
+	mut := res.Mutations
+	for k := range mut {
+		if !p.item.SupportsMutation(p.stage, k) || !slices.Contains(p.item.AllowMutations, k) ||
+			res.Decision == DecisionDeny && k != "audit_tags" {
+			return nil, ErrUnavailable
+		}
+	}
+
+	tags, err := p.auditTags(ic, mut["audit_tags"])
+	if err != nil {
+		return nil, err
+	}
+
+	var edits map[string]string
+	if raw, ok := mut["set_headers"]; ok {
+		if err := json.Unmarshal(raw, &edits); err != nil || edits == nil {
+			return nil, ErrUnavailable
+		}
+
+		for k, v := range edits {
+			if !HeaderAllowed(k, p.item.WriteHeaders) || !httpguts.ValidHeaderFieldValue(v) {
+				return nil, ErrUnavailable
+			}
+		}
+	}
+
+	if apply != nil && res.Decision == "allow" {
+		if err := apply(mut); err != nil {
+			return nil, err
+		}
+	}
+
+	for k, v := range edits {
+		ic.Request.Header.Set(k, v)
+	}
+
+	return tags, nil
+}
+
+func (p *policyHook) auditTags(ic *proxy.IngressContext, raw json.RawMessage) (map[string]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+
+	var tags map[string]string
+	if err := json.Unmarshal(raw, &tags); err != nil || tags == nil || len(tags) > 8 {
+		return nil, ErrUnavailable
+	}
+
+	for key, value := range tags {
+		if key == "" || len(key) > 32 || len(value) > 128 || !httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(value) {
+			return nil, ErrUnavailable
+		}
+
+		if p.item.AllowedAuditTagKeys != nil && !slices.Contains(p.item.AllowedAuditTagKeys, key) {
+			delete(tags, key)
+		}
+	}
+
+	if len(tags) > 0 {
+		size := 0
+
+		policy, _ := ic.AuditAI["policy"].(proxy.Record)
+		grouped, _ := policy["audit_tags"].(map[string]map[string]string)
+		merged := maps.Clone(grouped[p.id])
+
+		if merged == nil {
+			merged = map[string]string{}
+		}
+
+		for key, value := range tags {
+			merged[key] = value
+		}
+
+		if len(merged) > 8 {
+			return nil, ErrUnavailable
+		}
+
+		for id, old := range grouped {
+			if id == p.id {
+				continue
+			}
+
+			for k, v := range old {
+				size += len(k) + len(v)
+			}
+		}
+
+		for k, v := range merged {
+			size += len(k) + len(v)
+		}
+
+		if size > 8192 {
+			return nil, ErrUnavailable
+		}
+	}
+
+	return tags, nil
+}
+
+type ingressCallout struct{ *policyHook }
+
+func (p ingressCallout) OnIngress(ic *proxy.IngressContext) error {
+	suffix := ic.PathSuffix
+
+	return p.decide(ic, Request{IngressPayload: &IngressPayload{
+		Method: ic.Request.Method, PathSuffix: suffix,
+		ContentType: ic.Request.Header.Get("Content-Type"), ContentLength: ic.Request.ContentLength,
+	}}, false, nil)
+}
+
+type requestCallout struct{ *policyHook }
+
+func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
+	data := Request{Model: rc.Model}
+	var view *conversationView
+
+	if p.item.Input == state.InputConversation {
+		if rc.Wire.Path() == "" || rc.Envelope.Fields == nil {
+			return policyFailure(415, "unsupported_media_type", "conversation input requires a conversational JSON request")
+		}
+		var err error
+
+		view, err = projectConversation(rc.Envelope, rc.Wire, p.item)
+		if err != nil {
+			return err
+		}
+
+		data.RequestPayload = &RequestPayload{Messages: view.messages, MediaParts: view.media, Truncated: view.truncated}
+	}
+
+	return p.decide(&rc.IngressContext, data, rc.Envelope.Stream, func(mut map[string]json.RawMessage) error {
+		if mut["model"] == nil && mut["messages"] == nil && mut["system_prompt_prefix"] == nil {
+			return nil
+		}
+
+		if rc.Wire.Path() == "" || rc.Envelope.Fields == nil {
+			return ErrUnavailable
+		}
+
+		fields := maps.Clone(rc.Envelope.Fields)
+
+		if raw := mut["model"]; raw != nil {
+			var model string
+			if json.Unmarshal(raw, &model) != nil || !proxy.ValidModel(model) {
+				return ErrUnavailable
+			}
+
+			fields["model"] = raw
+		}
+
+		if mut["messages"] != nil || mut["system_prompt_prefix"] != nil {
+			if view == nil || view.truncated {
+				return ErrUnavailable
+			}
+
+			if err := view.edit(fields, rc.Wire, mut); err != nil {
+				return err
+			}
+		}
+
+		return rc.RewriteRequest(fields)
+	})
+}
+
+type responseCallout struct{ *policyHook }
+
+func (p *policyHook) inspects(kind string) bool {
+	if kind == blockRefusal {
+		kind = blockText
+	}
+
+	if len(p.item.InspectBlocks) == 0 {
+		return kind == blockText
+	}
+
+	return slices.Contains(p.item.InspectBlocks, kind)
+}
+
+type replacement struct {
+	ID   *int    `json:"id"`
+	Text *string `json:"text"`
+}
+
+func (p responseCallout) OnCanonicalResponse(rc *proxy.RequestContext, r *protocol.Response) error {
+	blocks := []Block{}
+
+	for i, b := range r.Blocks {
+		if p.inspects(b.Kind) {
+			block := Block{ID: i, Type: b.Kind}
+
+			switch b.Kind {
+			case blockText, "thinking", blockRefusal:
+				block.Text = b.Text
+			case blockToolUse:
+				block.Name, block.Arguments = b.Name, string(b.Data)
+			}
+
+			blocks = append(blocks, block)
+		}
+	}
+
+	data := Request{Model: rc.Model, ResponsePayload: &ResponsePayload{
+		ResponseModel: r.Model, FinishReason: r.FinishReason, Blocks: blocks,
+	}}
+
+	return p.decide(&rc.IngressContext, data, rc.Envelope.Stream, func(mut map[string]json.RawMessage) error {
+		raw := mut[blockText]
+		if raw == nil {
+			return nil
+		}
+
+		var edits []replacement
+		if err := json.Unmarshal(raw, &edits); err != nil || edits == nil {
+			return ErrUnavailable
+		}
+
+		seen := make(map[int]bool)
+		for _, e := range edits {
+			if e.ID == nil || e.Text == nil || *e.ID < 0 || *e.ID >= len(r.Blocks) || seen[*e.ID] {
+				return ErrUnavailable
+			}
+
+			kind := r.Blocks[*e.ID].Kind
+			if !p.inspects(kind) || kind != blockText && kind != blockRefusal {
+				return ErrUnavailable
+			}
+
+			seen[*e.ID] = true
+		}
+
+		for _, e := range edits {
+			r.Blocks[*e.ID].Text = *e.Text
+		}
+
+		return nil
+	})
+}

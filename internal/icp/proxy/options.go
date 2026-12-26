@@ -9,6 +9,11 @@ import (
 	"time"
 )
 
+type OptionBinder interface {
+	BindFlags(*flag.FlagSet)
+	Validate() error
+}
+
 type Options struct {
 	MaxJSONRequestBytes             int64
 	MaxJSONResponseBytes            int64
@@ -28,7 +33,7 @@ type Options struct {
 	VectorDrainTimeout              time.Duration
 }
 
-func ParseOptions(args []string) (Options, error) {
+func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	var o Options
 	var connect, dial, total, keepAlive, multipartTimeout, shutdownDrain, vectorTimeout, vectorDrain float64
 	f := flag.NewFlagSet("neutree-gateway", flag.ContinueOnError)
@@ -56,6 +61,12 @@ func ParseOptions(args []string) (Options, error) {
 	f.Float64Var(&vectorTimeout, "vector-timeout-seconds", 3, "per-request timeout for Vector delivery")
 	f.Float64Var(&vectorDrain, "vector-drain-timeout-seconds", 5, "shutdown timeout for flushing queued Vector records")
 	f.StringVar(&o.ConfigFile, "config", "", "optional route config JSON")
+
+	for _, extra := range extras {
+		if extra != nil {
+			extra.BindFlags(f)
+		}
+	}
 
 	if err := f.Parse(args); err != nil {
 		return o, err
@@ -109,6 +120,14 @@ func ParseOptions(args []string) (Options, error) {
 	o.ShutdownDrainTimeout = time.Duration(shutdownDrain * 1e9)
 	o.VectorTimeout = time.Duration(vectorTimeout * 1e9)
 	o.VectorDrainTimeout = time.Duration(vectorDrain * 1e9)
+
+	for _, extra := range extras {
+		if extra != nil {
+			if err := extra.Validate(); err != nil {
+				return o, err
+			}
+		}
+	}
 
 	return o, nil
 }

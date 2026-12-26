@@ -127,6 +127,10 @@ type Usage struct {
 }
 
 func ErrorFrame(id ID, sequence int, message string) []byte {
+	return ErrorFrameWithCode(id, sequence, "upstream_error", message)
+}
+
+func ErrorFrameWithCode(id ID, sequence int, code, message string) []byte {
 	var body any
 
 	name := ""
@@ -137,9 +141,9 @@ func ErrorFrame(id ID, sequence int, message string) []byte {
 		body = map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": message}}
 	case OpenAIResponses:
 		name = "event: error\n"
-		body = map[string]any{"type": "error", "code": "upstream_error", "message": message, "param": nil, "sequence_number": sequence}
+		body = map[string]any{"type": "error", "code": code, "message": message, "param": nil, "sequence_number": sequence}
 	default:
-		body = map[string]any{"error": map[string]string{"type": "server_error", "code": "upstream_error", "message": message}}
+		body = map[string]any{"error": map[string]string{"type": "server_error", "code": code, "message": message}}
 	}
 
 	b, _ := json.Marshal(body)

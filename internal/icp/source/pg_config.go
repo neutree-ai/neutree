@@ -19,6 +19,7 @@ type PGConfigSource struct {
 	DSN          string
 	Base         StaticConfigSource
 	PollInterval time.Duration
+	OnReject     func()
 }
 
 func (PGConfigSource) Name() string { return "postgres" }
@@ -29,8 +30,8 @@ func (s PGConfigSource) Run(ctx context.Context, emit event.Emit) error {
 		return err
 	}
 
-	if len(base.Routes) != 0 {
-		return errors.New("static routes cannot be combined with pg-dsn")
+	if len(base.Routes) != 0 || len(base.Policies) != 0 {
+		return errors.New("static routes or policies cannot be combined with pg-dsn")
 	}
 
 	connector, err := pq.NewConnector(s.DSN)
@@ -51,11 +52,11 @@ func (s PGConfigSource) Run(ctx context.Context, emit event.Emit) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	var prevRaw map[string]string
+	var prevRaw map[configKey]string
 	var prevGood state.ConfigSnapshot
 
 	for {
-		raw, err := readRoutes(ctx, db)
+		raw, err := readEntries(ctx, db)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -63,7 +64,7 @@ func (s PGConfigSource) Run(ctx context.Context, emit event.Emit) error {
 
 			slog.Error("reading gateway configuration", "error", err)
 		} else if prevRaw == nil || !maps.Equal(prevRaw, raw) {
-			next := routeSnapshot(base.Kong, raw, prevRaw, prevGood)
+			next := s.snapshot(base.Kong, raw, prevRaw, prevGood)
 
 			if err := emit(ctx, state.ConfigReplaceEvent(next)); err == nil {
 				prevRaw, prevGood = raw, next
@@ -82,54 +83,84 @@ func (s PGConfigSource) Run(ctx context.Context, emit event.Emit) error {
 	}
 }
 
-// Only a complete result can establish that a missing route was deleted.
-func readRoutes(ctx context.Context, db *sql.DB) (map[string]string, error) {
+// Only a complete result can establish that a missing entry was deleted.
+func readEntries(ctx context.Context, db *sql.DB) (map[configKey]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	rows, err := db.QueryContext(ctx, "SELECT key, payload FROM neutree_gateway.config_entries WHERE resource = 'route'")
+	rows, err := db.QueryContext(ctx, "SELECT resource, key, payload FROM neutree_gateway.config_entries WHERE resource IN ('route', 'policy')")
 	if err != nil {
 		return nil, err
 	}
 
 	defer rows.Close()
 
-	raw := make(map[string]string)
+	raw := make(map[configKey]string)
 
 	for rows.Next() {
-		var key, payload string
+		var k configKey
+		var payload string
 
-		if err := rows.Scan(&key, &payload); err != nil {
+		if err := rows.Scan(&k.resource, &k.key, &payload); err != nil {
 			return nil, err
 		}
 
-		raw[key] = payload
+		raw[k] = payload
 	}
 
 	return raw, rows.Err()
 }
 
-func routeSnapshot(kong string, raw, prevRaw map[string]string, prevGood state.ConfigSnapshot) state.ConfigSnapshot {
-	next := state.ConfigSnapshot{Kong: kong, Routes: make(map[string]state.Route, len(raw))}
+const policyResource = "policy"
 
-	for key, payload := range raw {
-		var route state.Route
-		err := json.Unmarshal([]byte(payload), &route)
+type configKey struct {
+	resource, key string
+}
 
-		if err == nil {
-			err = next.Fold(state.RouteUpsertEvent(key, route))
+func (s PGConfigSource) snapshot(kong string, raw, prevRaw map[configKey]string, prevGood state.ConfigSnapshot) state.ConfigSnapshot {
+	next := state.ConfigSnapshot{Kong: kong, Routes: make(map[string]state.Route), Policies: make(map[string]state.PolicyChain)}
+
+	for k, payload := range raw {
+		if prevRaw[k] != payload {
+			if err := foldEntry(&next, k, payload); err == nil {
+				continue
+			}
+
+			// A policy may contain credentials. Never log the payload or decoder errors.
+			slog.Error("rejecting invalid gateway configuration", "resource", k.resource, "key", k.key)
+
+			if k.resource == policyResource && s.OnReject != nil {
+				s.OnReject()
+			}
 		}
 
-		if err != nil {
-			if prevRaw[key] != payload {
-				slog.Error("rejecting invalid gateway route", "key", key)
+		// Unchanged or rejected entries retain their last valid value. Absent keys disappear.
+		if k.resource == policyResource {
+			if old, ok := prevGood.Policies[k.key]; ok {
+				next.Policies[k.key] = old
 			}
-
-			if old, ok := prevGood.Routes[key]; ok {
-				next.Routes[key] = old
-			}
+		} else if old, ok := prevGood.Routes[k.key]; ok {
+			next.Routes[k.key] = old
 		}
 	}
 
 	return next
+}
+
+func foldEntry(next *state.ConfigSnapshot, k configKey, payload string) error {
+	if k.resource == policyResource {
+		var chain state.PolicyChain
+		if err := json.Unmarshal([]byte(payload), &chain); err != nil {
+			return err
+		}
+
+		return next.Fold(state.PolicyUpsertEvent(k.key, chain))
+	}
+
+	var route state.Route
+	if err := json.Unmarshal([]byte(payload), &route); err != nil {
+		return err
+	}
+
+	return next.Fold(state.RouteUpsertEvent(k.key, route))
 }

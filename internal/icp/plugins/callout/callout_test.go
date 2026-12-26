@@ -1,0 +1,268 @@
+package callout
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/neutree-ai/neutree/internal/icp/state"
+)
+
+func testClient(t *testing.T, r *Runtime, s *httptest.Server, id string) *Client {
+	t.Helper()
+	// Use the test server's trusted TLS client. DNS restrictions are exercised separately.
+	r.http.Transport = s.Client().Transport
+	c, err := r.Client(id, state.PolicyItem{ID: id, URL: s.URL, MaxInflight: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+func TestBreakerProbeAndRecovery(t *testing.T) {
+	var hits atomic.Int32
+	probe, release := make(chan struct{}), make(chan struct{})
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n <= 5 {
+			w.WriteHeader(502)
+			return
+		}
+		if n == 6 {
+			close(probe)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		io.WriteString(w, `{"decision":"deny","deny":{"code":"iam_denied"}}`)
+	}))
+	defer s.Close()
+	c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
+	c.item.MaxInflight = 4
+	invoke := func() error { _, err := c.Do(context.Background(), Request{Stage: "request"}, nil); return err }
+	for i := 0; i < 5; i++ {
+		if err := invoke(); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+	}
+	if err := invoke(); !errors.Is(err, ErrOpen) || hits.Load() != 5 {
+		t.Fatal(err, hits.Load())
+	}
+	c.gate.Lock()
+	c.gate.reopen = time.Now()
+	c.gate.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- invoke() }()
+	select {
+	case <-probe:
+	case <-time.After(time.Second):
+		t.Fatal("probe never reached service")
+	}
+	err := invoke()
+	close(release)
+	if !errors.Is(err, ErrOpen) {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := invoke(); err != nil || hits.Load() != 7 {
+		t.Fatal(err, hits.Load())
+	}
+}
+func TestConcurrencyDoesNotTripBreaker(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		select {
+		case <-release:
+			io.WriteString(w, `{"decision":"allow"}`)
+		case <-r.Context().Done():
+		}
+	}))
+	defer s.Close()
+	for _, global := range []bool{false, true} {
+		limit := 2
+		if global {
+			limit = 1
+		}
+		rt := NewRuntime(NetworkOptions{MaxInflightTotal: limit})
+		a := testClient(t, rt, s, "a")
+		b := a
+		if global {
+			b = testClient(t, rt, s, "b")
+		}
+		entered, release = make(chan struct{}), make(chan struct{})
+		done := make(chan error, 1)
+		go func() { _, err := a.Do(context.Background(), Request{}, nil); done <- err }()
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatal("service never entered")
+		}
+		for i := 0; i < 6; i++ {
+			if _, err := b.Do(context.Background(), Request{}, nil); !errors.Is(err, ErrBusy) {
+				t.Fatal(err)
+			}
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Do(context.Background(), Request{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+func TestResponseFailures(t *testing.T) {
+	for _, mode := range []string{"redirect", "status", "oversize", "bad decision", "invalid mutations", "revision"} {
+		t.Run(mode, func(t *testing.T) {
+			var hits atomic.Int32
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				switch mode {
+				case "redirect":
+					http.Redirect(w, r, "/elsewhere", 302)
+				case "status":
+					w.WriteHeader(201)
+				case "oversize":
+					io.WriteString(w, strings.Repeat(" ", 65537))
+				case "bad decision":
+					io.WriteString(w, `{"decision":"ok"}`)
+				default:
+					io.WriteString(w, `{"decision":"allow"}`)
+				}
+			}))
+			defer s.Close()
+			c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
+			if mode == "revision" {
+				c.item.RequiredRevision = "v3"
+			}
+			_, err := c.Do(context.Background(), Request{}, func(Response) error {
+				if mode == "invalid mutations" {
+					return ErrUnavailable
+				}
+				return nil
+			})
+			if !errors.Is(err, ErrUnavailable) || hits.Load() != 1 || c.gate.failures != 1 {
+				t.Fatal(err, hits.Load(), c.gate.failures)
+			}
+		})
+	}
+}
+
+func TestCalloutResponseLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int
+		ok   bool
+	}{
+		{name: "over 64 KiB", size: 70 << 10, ok: true},
+		{name: "over 512 KiB", size: (512 << 10) + 1, ok: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := `{"decision":"allow","padding":"` + strings.Repeat("x", tc.size) + `"}`
+				io.WriteString(w, body)
+			}))
+			defer s.Close()
+
+			c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
+			_, err := c.Do(context.Background(), Request{}, nil)
+			if tc.ok && err != nil || !tc.ok && !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("Do() error = %v, want valid = %v", err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestCalloutParamsAreOmittedAndForwarded(t *testing.T) {
+	want := json.RawMessage(`{"tenant":"ws-a"}`)
+	received := make(chan json.RawMessage, 1)
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		received <- payload.Params
+		io.WriteString(w, `{"decision":"allow"}`)
+	}))
+	defer s.Close()
+
+	rt := NewRuntime(NetworkOptions{})
+	rt.http.Transport = s.Client().Transport
+	c, err := rt.Client("p", state.PolicyItem{ID: "p", URL: s.URL, Params: want})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Do(context.Background(), Request{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-received; !bytes.Equal(got, want) {
+		t.Fatalf("params = %s, want %s", got, want)
+	}
+
+	b, err := json.Marshal(Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte(`"params"`)) {
+		t.Fatalf("unset params was serialized: %s", b)
+	}
+}
+func TestNetworkRestrictions(t *testing.T) {
+	cfg := NetworkOptions{DenyCIDRs: []string{"192.0.2.0/24"}}
+	for _, address := range []string{"localhost:443", "127.0.0.1:80", "[::1]:443", "169.254.169.254:80", "192.0.2.2:443", "0.0.0.0:80"} {
+		_, err := restrictedDialer(cfg)(context.Background(), "tcp", address)
+		if err == nil || !strings.Contains(err.Error(), "restricted") {
+			t.Fatal(address, err)
+		}
+	}
+	rt := NewRuntime(cfg)
+	for _, endpoint := range []string{"ftp://iam.internal/check", "file://iam.internal/check"} {
+		if _, err := rt.Client("scope/p", state.PolicyItem{URL: endpoint}); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(endpoint, err)
+		}
+	}
+}
+
+func TestHTTPWithCredential(t *testing.T) {
+	for _, tc := range []struct{ header, want string }{
+		{"", "Authorization"}, {"X-API-Key", "X-API-Key"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			s := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get(tc.want) != "Bearer  test" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				io.WriteString(w, `{"decision":"allow"}`)
+			})
+
+			rt := NewRuntime(NetworkOptions{})
+			c, err := rt.Client("scope/p", state.PolicyItem{URL: s.URL, Credential: "Bearer  test", CredentialHeader: tc.header})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Do(context.Background(), Request{}, nil); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
