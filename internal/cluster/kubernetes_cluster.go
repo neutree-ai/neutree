@@ -225,10 +225,7 @@ func (c *NativeKubernetesClusterReconciler) reconcileAcceleratorOperators(reconc
 	}
 
 	for _, acceleratorType := range c.acceleratorMgr.SupportPlugins() {
-		plugin, ok := c.acceleratorMgr.GetPlugin(acceleratorType)
-		if !ok {
-			continue
-		}
+		plugin, _ := c.acceleratorMgr.GetPlugin(acceleratorType)
 
 		opCtx := &acceleratoroperator.OperatorContext{Cluster: reconcileCtx.Cluster, Client: reconcileCtx.ctrClient, Namespace: reconcileCtx.clusterNamespace}
 
@@ -369,7 +366,7 @@ func (c *NativeKubernetesClusterReconciler) reconcileDelete(reconcileCtx *Reconc
 		return errors.New("waiting for namespace deletion")
 	}
 
-	if reconcileCtx.Cluster.Status != nil && reconcileCtx.Cluster.Status.Cache != nil {
+	if reconcileCtx.Cluster.Status.Cache != nil {
 		reconcileCtx.ImageRegistry, err = getUsedImageRegistries(reconcileCtx.Cluster, c.storage)
 		if err != nil {
 			return errors.Wrap(err, "get image registry for cache cleanup")
@@ -434,10 +431,7 @@ func (c *NativeKubernetesClusterReconciler) deleteAcceleratorOperators(reconcile
 
 	if c.acceleratorMgr != nil {
 		for _, acceleratorType := range c.acceleratorMgr.SupportPlugins() {
-			plugin, ok := c.acceleratorMgr.GetPlugin(acceleratorType)
-			if !ok {
-				continue
-			}
+			plugin, _ := c.acceleratorMgr.GetPlugin(acceleratorType)
 
 			factory, ok := plugin.(publicaccelerator.OperatorFactory)
 			if !ok {

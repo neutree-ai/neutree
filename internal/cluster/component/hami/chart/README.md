@@ -51,6 +51,9 @@ An absent feature does not permit new restrictions.
 The cluster's optional `spec.nodes` list pairs each Kubernetes node `name`
 with `disable` for node scheduling and `cordon_devices` for NVIDIA GPU UUIDs.
 Node scheduling works on all Kubernetes cluster versions and is independent of HAMi.
+Add device cordons by PATCH after the cluster reports a supported accelerator
+type and device scheduling state for the target node. Cluster creation and
+updates before discovery can still set node scheduling policies.
 PATCH replaces the complete `spec` when supplied. Omitting `nodes` from a new
 spec or sending `null` or `[]` clears all policies. A metadata-only PATCH
 preserves them. A timestamp filter can guard a read-modify-write operation.

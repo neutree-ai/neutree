@@ -16,7 +16,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
-	"github.com/neutree-ai/neutree/internal/accelerator"
 	clustervalidation "github.com/neutree-ai/neutree/internal/cluster/validation"
 	clusterversion "github.com/neutree-ai/neutree/internal/cluster/version"
 	"github.com/neutree-ai/neutree/internal/middleware"
@@ -160,7 +159,12 @@ func newClusterRequestValidator(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
-		if validationErr := validateClusterAcceleratorVirtualizationInput(deps.Storage, input, deps.AcceleratorManager); validationErr != nil {
+		if err := validateClusterCordons(deps.AcceleratorManager, input.Current, input.Patch.Spec); err != nil {
+			c.AbortWithStatusJSON(http.StatusBadRequest, clusterConfigurationUpdateError(err))
+			return
+		}
+
+		if validationErr := validateClusterAcceleratorVirtualizationInput(deps.Storage, input); validationErr != nil {
 			c.JSON(validationErrStatus(validationErr), validationErr)
 			c.Abort()
 
@@ -873,7 +877,7 @@ func validateClusterAcceleratorVirtualizationPatchIdentity(
 }
 
 func validateClusterAcceleratorVirtualizationInput(
-	s storage.Storage, input *ValidationInput[v1.Cluster], capabilities accelerator.CapabilityManager,
+	s storage.Storage, input *ValidationInput[v1.Cluster],
 ) *validationError {
 	cluster := input.Patch
 	if input.New != nil {
@@ -883,12 +887,6 @@ func validateClusterAcceleratorVirtualizationInput(
 	if cluster.Spec != nil && cluster.Spec.Type != "" {
 		if validationErr := validateClusterAcceleratorVirtualizationCluster(cluster); validationErr != nil {
 			return validationErr
-		}
-	}
-
-	if input.Patch.Spec != nil && len(input.Patch.Spec.Nodes) > 0 {
-		if err := validateClusterCordons(capabilities, input.Current, cluster.Spec); err != nil {
-			return clusterConfigurationUpdateError(err)
 		}
 	}
 

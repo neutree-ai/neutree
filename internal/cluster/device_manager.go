@@ -10,19 +10,19 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
-	internalaccelerator "github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 type deviceManager struct {
-	plugins []accelerator.Plugin
+	plugins []accelerator.DeviceCordon
 }
 
 func newDeviceManager(provider accelerator.PluginProvider) deviceManager {
 	manager := deviceManager{}
 
 	for _, name := range provider.SupportPlugins() {
-		if plugin, ok := provider.GetPlugin(name); ok {
+		registered, _ := provider.GetPlugin(name)
+		if plugin, ok := registered.(accelerator.DeviceCordon); ok {
 			manager.plugins = append(manager.plugins, plugin)
 		}
 	}
@@ -31,46 +31,22 @@ func newDeviceManager(provider accelerator.PluginProvider) deviceManager {
 }
 
 // Resolve the eligible plugins once per cluster, before inspecting individual nodes.
-func (manager *deviceManager) cordonProviders(cluster *v1.Cluster, cleanup bool) map[string]accelerator.DeviceCordon {
-	providers := make(map[string]accelerator.DeviceCordon)
+func (manager *deviceManager) cordonProviders(cluster *v1.Cluster, cleanup bool) []accelerator.DeviceCordon {
+	var providers []accelerator.DeviceCordon
 
 	for _, plugin := range manager.plugins {
-		provider, ok := plugin.(accelerator.DeviceCordon)
-		if !ok {
-			continue
-		}
-
-		rule := internalaccelerator.PluginCapabilities(plugin)[accelerator.FeatureDeviceCordon]
+		rule := plugin.Capabilities()[accelerator.FeatureDeviceCordon]
 		if cleanup {
 			// The desired spec already has virtualization disabled during teardown.
 			rule.RequiresVirtualization = false
 		}
 
 		if rule.Supports(cluster) {
-			providers[plugin.Resource()] = provider
+			providers = append(providers, plugin)
 		}
 	}
 
 	return providers
-}
-
-func (manager *deviceManager) match(node *corev1.Node) (accelerator.Plugin, error) {
-	var matched accelerator.Plugin
-
-	for _, plugin := range manager.plugins {
-		matcher, ok := plugin.(accelerator.NodeMatcher)
-		if !ok || !matcher.MatchNode(node.Labels) {
-			continue
-		}
-
-		if matched != nil {
-			return nil, fmt.Errorf("multiple accelerator plugins match node %s: %s and %s", node.Name, matched.Resource(), plugin.Resource())
-		}
-
-		matched = plugin
-	}
-
-	return matched, nil
 }
 
 // Sync returns nil only when inventory collection fails before any scheduling writes.
@@ -84,64 +60,42 @@ func (manager *deviceManager) Sync(
 		return result, nil
 	}
 
-	// Resolve every node before applying either policy.
-	matches := make(map[string]accelerator.Plugin, len(nodes))
+	// Collect only matching nodes and validate their inventories before any writes.
+	matches := make(map[string]accelerator.DeviceCordon)
 
-	for index := range nodes {
-		node := &nodes[index]
+	for _, provider := range providers {
+		for index := range nodes {
+			node := &nodes[index]
+			if !provider.MatchNode(node.Labels) {
+				continue
+			}
 
-		plugin, err := manager.match(node)
-		if err != nil {
-			return nil, err
+			if other, matched := matches[node.Name]; matched {
+				return nil, fmt.Errorf("multiple accelerator plugins match node %s: %s and %s", node.Name, other.Resource(), provider.Resource())
+			}
+
+			resource := resources[node.Name]
+			if resource == nil || len(resource.Devices) == 0 {
+				return nil, fmt.Errorf("waiting for Node Agent to report accelerator devices on node %s", node.Name)
+			}
+
+			matches[node.Name] = provider
 		}
-
-		resource := resources[node.Name]
-		if plugin != nil && providers[plugin.Resource()] != nil && (resource == nil || len(resource.Devices) == 0) {
-			return nil, fmt.Errorf("waiting for Node Agent to report accelerator devices on node %s", node.Name)
-		}
-
-		matches[node.Name] = plugin
 	}
-
-	ctx, cancel := context.WithTimeout(rc.Ctx, schedulingTimeout)
-	defer cancel()
 
 	targets := make(map[string][]string, len(rc.Cluster.Spec.Nodes))
 	for _, policy := range rc.Cluster.Spec.Nodes {
 		targets[policy.Name] = policy.CordonDevices
 	}
 
-	var errs []error
+	ctx, cancel := context.WithTimeout(rc.Ctx, schedulingTimeout)
+	defer cancel()
 
 	dc := &accelerator.DeviceCordonContext{Cluster: rc.Cluster, Client: rc.ctrClient}
+	var errs []error
 
-	for name, plugin := range matches {
-		desired := targets[name]
-		resource := resources[name]
-
-		if plugin == nil {
-			if len(desired) > 0 {
-				errs = append(errs, fmt.Errorf("no accelerator plugin matches node %s", name))
-			} else if (resource != nil && len(resource.Devices) > 0) || previouslyCordoned(rc.Cluster, name) {
-				// Discovery can disappear before the existing policy is cleared.
-				if err := clearNodeCordons(ctx, dc, name, providers); err != nil {
-					errs = append(errs, err)
-				}
-			}
-
-			continue
-		}
-
-		provider := providers[plugin.Resource()]
-		if provider == nil {
-			if len(desired) > 0 {
-				errs = append(errs, fmt.Errorf("accelerator %s on node %s does not support device cordons", plugin.Resource(), name))
-			}
-
-			continue
-		}
-
-		wanted := desiredDeviceCordons(rc.Cluster, name, resource.Devices, desired)
+	for name, provider := range matches {
+		wanted := desiredDeviceCordons(rc.Cluster, name, resources[name].Devices, targets[name])
 
 		disabled, err := applyDeviceCordons(ctx, dc, provider, name, wanted)
 		if err != nil {
@@ -180,25 +134,6 @@ func applyDeviceCordons(
 	return sets.New(updated...), nil
 }
 
-func previouslyCordoned(cluster *v1.Cluster, nodeName string) bool {
-	if cluster.Status.ResourceInfo == nil {
-		return false
-	}
-
-	node := cluster.Status.ResourceInfo.NodeResources[nodeName]
-	if node == nil {
-		return false
-	}
-
-	for _, device := range node.Devices {
-		if device.Usable != nil && !*device.Usable {
-			return true
-		}
-	}
-
-	return false
-}
-
 func desiredDeviceCordons(cluster *v1.Cluster, name string, devices []*v1.DeviceResource, desired []string) sets.Set[string] {
 	present := sets.New[string]()
 	for _, device := range devices {
@@ -226,22 +161,12 @@ func (manager *deviceManager) Cleanup(rc *ReconcileContext, nodes []corev1.Node)
 	dc := &accelerator.DeviceCordonContext{Cluster: rc.Cluster, Client: rc.ctrClient}
 	var errs []error
 
-	for index := range nodes {
-		node := &nodes[index]
-		if err := clearNodeCordons(ctx, dc, node.Name, providers); err != nil {
-			errs = append(errs, err)
-		}
-	}
-
-	return errors.Join(errs...)
-}
-
-func clearNodeCordons(ctx context.Context, dc *accelerator.DeviceCordonContext, nodeName string, providers map[string]accelerator.DeviceCordon) error {
-	var errs []error
-
-	for name, provider := range providers {
-		if _, err := applyDeviceCordons(ctx, dc, provider, nodeName, nil); err != nil {
-			errs = append(errs, fmt.Errorf("clear %s device cordons on node %s: %w", name, nodeName, err))
+	for _, provider := range providers {
+		for index := range nodes {
+			name := nodes[index].Name
+			if _, err := applyDeviceCordons(ctx, dc, provider, name, nil); err != nil {
+				errs = append(errs, fmt.Errorf("clear %s device cordons on node %s: %w", provider.Resource(), name, err))
+			}
 		}
 	}
 

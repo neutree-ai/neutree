@@ -40,6 +40,10 @@ type DeviceCordonContext struct {
 var ErrDeviceCordonUnavailable = errors.New("device scheduling is not enabled on this node")
 
 type DeviceCordon interface {
+	Plugin
+	NodeMatcher
+	CapabilityProvider
+
 	DeviceCordonStatus(ctx context.Context, dc *DeviceCordonContext, nodeName string) ([]string, error)
 	SetDeviceCordons(ctx context.Context, dc *DeviceCordonContext, nodeName string, deviceIDs []string) ([]string, error)
 }

@@ -3,6 +3,7 @@ package proxies
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -13,6 +14,10 @@ import (
 )
 
 func validateClusterCordons(manager accelerator.CapabilityManager, current *v1.Cluster, spec *v1.ClusterSpec) error {
+	if spec == nil || len(spec.Nodes) == 0 {
+		return nil
+	}
+
 	if spec.Type != v1.KubernetesClusterType {
 		return errors.New("scheduling policies are only supported on Kubernetes clusters")
 	}
@@ -49,47 +54,38 @@ func validateClusterCordons(manager accelerator.CapabilityManager, current *v1.C
 		}
 	}
 
-	// Restoring devices must remain possible even if a plugin is no longer available.
+	// Only newly requested cordons need a capability check.
 	if len(added) == 0 {
 		return nil
 	}
 
-	target := &v1.Cluster{Spec: spec, Status: &v1.ClusterStatus{Version: spec.Version}}
-	if current != nil {
-		target.Status = current.Status
+	if current == nil || current.Status == nil || current.Status.ResourceInfo == nil {
+		return errors.New("wait for node discovery before disabling device scheduling")
 	}
+
+	target := &v1.Cluster{Spec: spec, Status: current.Status}
 
 	return validateDeviceCordonSupport(manager, target, added)
 }
 
 func validateDeviceCordonSupport(manager accelerator.CapabilityManager, target *v1.Cluster, added []string) error {
-	supported := sets.New[string]()
-
-	for name, capabilities := range manager.GetCapabilities() {
-		if capabilities[publicaccelerator.FeatureDeviceCordon].Supports(target) {
-			supported.Insert(name)
-		}
-	}
-
-	if len(supported) == 0 {
-		return errors.New("no accelerator supports device scheduling with the current cluster version and virtualization settings")
-	}
-
-	// Before discovery the controller resolves the plugin from the actual node.
-	if target.Status.ResourceInfo == nil {
-		return nil
-	}
+	capabilities := manager.GetCapabilities()
 
 	for _, name := range added {
 		node := target.Status.ResourceInfo.NodeResources[name]
 		if node == nil || node.Allocatable == nil || len(node.Allocatable.AcceleratorGroups) != 1 {
-			continue
+			return fmt.Errorf("cannot identify a single accelerator type on node %s", name)
 		}
 
 		for resource := range node.Allocatable.AcceleratorGroups {
-			if !supported.Has(string(resource)) {
-				return fmt.Errorf("device scheduling is not supported for %s on node %s", resource, name)
+			if !capabilities[string(resource)][publicaccelerator.FeatureDeviceCordon].Supports(target) {
+				return fmt.Errorf("device scheduling is not supported for %s on node %s with the current cluster version and virtualization settings", resource, name)
 			}
+		}
+
+		// Only matched nodes report a scheduling state, including when all devices are disabled.
+		if !slices.ContainsFunc(node.Devices, func(device *v1.DeviceResource) bool { return device.Usable != nil }) {
+			return fmt.Errorf("device scheduling is unavailable on node %s", name)
 		}
 	}
 

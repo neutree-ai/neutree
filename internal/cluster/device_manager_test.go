@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	internalaccelerator "github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/internal/accelerator/plugin"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
@@ -51,19 +52,13 @@ func cordonTestCluster() *v1.Cluster {
 	}
 }
 
-type unsupportedNodePlugin struct{ plugin.AMDGPUAcceleratorPlugin }
-
-func (*unsupportedNodePlugin) MatchNode(labels map[string]string) bool {
-	return labels["amd"] == "true"
-}
-
 func TestDeviceManagerIgnoresRemovedCordonsWhenVirtualizationIsOff(t *testing.T) {
 	cluster := cordonTestCluster()
 	cluster.Spec.AcceleratorVirtualization.Enabled = false
 	cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: "worker", CordonDevices: []string{"removed"}}}
 	node := newNode("worker", true, nil, map[string]string{"gpu": "true"})
 	rc := &ReconcileContext{Ctx: t.Context(), Cluster: cluster}
-	manager := deviceManager{plugins: []accelerator.Plugin{&testCordonProvider{name: "gpu"}}}
+	manager := deviceManager{plugins: []accelerator.DeviceCordon{&testCordonProvider{name: "gpu"}}}
 	resources := map[string]*v1.NodeResourceStatus{"worker": {Devices: []*v1.DeviceResource{{UUID: "present"}}}}
 	status, err := manager.Sync(rc, []corev1.Node{*node}, resources)
 	require.NoError(t, err)
@@ -72,57 +67,39 @@ func TestDeviceManagerIgnoresRemovedCordonsWhenVirtualizationIsOff(t *testing.T)
 
 func TestDeviceManagerSkipsUnrelatedCordonReads(t *testing.T) {
 	for _, test := range []struct {
-		name    string
-		version string
-		gpu     bool
+		name      string
+		version   string
+		discovery bool
+		inventory bool
 	}{
-		{name: "running cluster predates device cordons", version: "v1.3.0", gpu: true},
+		{name: "running cluster predates device cordons", version: "v1.3.0", discovery: true, inventory: true},
 		{name: "CPU node without previous cordons", version: "v1.4.0"},
+		{name: "unmatched device inventory", version: "v1.4.0", inventory: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cluster := cordonTestCluster()
 			cluster.Status.Version = test.version
 			node := newNode("worker", true, nil, nil)
 			resource := &v1.NodeResourceStatus{}
-			if test.gpu {
+			if test.discovery {
 				node.Labels = map[string]string{"gpu": "true"}
+			}
+			if test.inventory {
 				resource.Devices = []*v1.DeviceResource{{UUID: "GPU-a"}}
 			}
 
 			provider := &testCordonProvider{name: "gpu", readErr: errors.New("unexpected device cordon read")}
-			manager := deviceManager{plugins: []accelerator.Plugin{provider}}
+			manager := deviceManager{plugins: []accelerator.DeviceCordon{provider}}
 			rc := &ReconcileContext{Ctx: t.Context(), Cluster: cluster}
 			resources := map[string]*v1.NodeResourceStatus{node.Name: resource}
 			status, err := manager.Sync(rc, []corev1.Node{*node}, resources)
 			require.NoError(t, err)
 			require.Empty(t, status)
-			if test.gpu {
+			if test.discovery {
 				require.NoError(t, manager.Cleanup(rc, []corev1.Node{*node}))
 			}
 		})
 	}
-}
-
-func TestDeviceManagerRestoresPreviouslyCordonedNodeAfterDiscoveryLoss(t *testing.T) {
-	cluster := cordonTestCluster()
-	cluster.Status.ResourceInfo = &v1.ClusterResources{NodeResources: map[string]*v1.NodeResourceStatus{
-		"worker": {Devices: []*v1.DeviceResource{{UUID: "GPU-a", Usable: ptr.To(false)}}},
-	}}
-	provider := &testCordonProvider{
-		name: "gpu", disabled: []string{"GPU-a"},
-		write: func(name string, ids []string) error {
-			require.Equal(t, "worker", name)
-			require.Empty(t, ids)
-			return nil
-		},
-	}
-	manager := deviceManager{plugins: []accelerator.Plugin{provider}}
-	rc := &ReconcileContext{Ctx: t.Context(), Cluster: cluster}
-	node := newNode("worker", true, nil, nil)
-	resources := map[string]*v1.NodeResourceStatus{"worker": {}}
-	_, err := manager.Sync(rc, []corev1.Node{*node}, resources)
-	require.NoError(t, err)
-	require.Empty(t, provider.disabled)
 }
 
 func TestDeviceManagerMatchesEachNode(t *testing.T) {
@@ -136,12 +113,8 @@ func TestDeviceManagerMatchesEachNode(t *testing.T) {
 	}{
 		{name: "first", labels: map[string]string{"first": "true"}, desired: []string{"GPU-a"}, usable: ptr.To(false)},
 		{name: "second", labels: map[string]string{"second": "true"}, usable: ptr.To(true)},
-		{name: "cpu"},
 		{name: "unmanaged NVIDIA node", labels: unmanaged},
 		{name: "unmanaged NVIDIA target", labels: unmanaged, desired: []string{"GPU-a"}, failure: "not enabled"},
-		{name: "unsupported without policy", labels: map[string]string{"amd": "true"}},
-		{name: "unsupported target", labels: map[string]string{"amd": "true"}, desired: []string{"GPU-a"}, failure: "amd_gpu"},
-		{name: "no matching plugin", desired: []string{"GPU-a"}, failure: "no accelerator plugin"},
 		{name: "ambiguous", labels: map[string]string{"first": "true", "second": "true"}, desired: []string{"GPU-a"}, failure: "multiple accelerator plugins"},
 		{name: "missing device", labels: map[string]string{"first": "true"}, desired: []string{"GPU-a", "GPU-b"}, usable: ptr.To(false)},
 	} {
@@ -151,7 +124,9 @@ func TestDeviceManagerMatchesEachNode(t *testing.T) {
 				first.disabled = []string{"GPU-a"}
 			}
 			second := &testCordonProvider{name: "second"}
-			manager := &deviceManager{plugins: []accelerator.Plugin{first, second, &unsupportedNodePlugin{}, &plugin.GPUAcceleratorPlugin{}}}
+			registry, err := internalaccelerator.NewManagerWithPlugins(first, second)
+			require.NoError(t, err)
+			manager := newDeviceManager(registry)
 			node := newNode("worker", true, nil, test.labels)
 			cluster := cordonTestCluster()
 			cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: node.Name, CordonDevices: test.desired}}

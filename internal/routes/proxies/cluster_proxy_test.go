@@ -345,16 +345,19 @@ func TestClusterPatchForwardsSchedulingPolicies(t *testing.T) {
 	for _, test := range []struct {
 		name, nodes string
 		conditional bool
+		disable     bool
 	}{
 		{name: "unrelated edit retains echoed policy", nodes: policy},
 		{name: "conditional restore forwards explicit empty array", nodes: `[]`, conditional: true},
+		{name: "disable cannot introduce a new device cordon", nodes: `[{"name":"worker","cordon_devices":["GPU-b"]}]`, disable: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				if request.Method == http.MethodGet {
 					writer.Header().Set("Content-Type", "application/json")
 					_, _ = fmt.Fprintf(writer, `[{"id":1,"metadata":{"workspace":"default","name":"example","update_timestamp":%q},
-						"status":{"version":"v1.3.1"},"spec":{"version":"v1.3.1","type":"kubernetes","image_registry":"registry","config":%s,"accelerator_virtualization":{"enabled":true},"nodes":%s}}]`, timestamp, config, policy)
+						"status":{"version":"v1.3.1","resource_info":{"node_resources":{"worker":{"allocatable":{"accelerator_groups":{"nvidia_gpu":{}}},"devices":[{"uuid":"GPU-a","usable":false},{"uuid":"GPU-b","usable":true}]}}}},
+						"spec":{"version":"v1.3.1","type":"kubernetes","image_registry":"registry","config":%s,"accelerator_virtualization":{"enabled":true},"nodes":%s}}]`, timestamp, config, policy)
 					return
 				}
 				var body struct {
@@ -372,16 +375,22 @@ func TestClusterPatchForwardsSchedulingPolicies(t *testing.T) {
 			}))
 			defer upstream.Close()
 			router := gin.New()
-			RegisterClusterRoutes(router.Group("/api/v1"), nil, &Dependencies{StorageAccessURL: upstream.URL})
+			RegisterClusterRoutes(router.Group("/api/v1"), nil, &Dependencies{StorageAccessURL: upstream.URL, AcceleratorManager: accelerator.NewManager()})
 			path := "/api/v1/clusters?id=eq.1"
 			if test.conditional {
 				path += "&metadata->>update_timestamp=eq." + url.QueryEscape(timestamp)
 			}
-			body := fmt.Sprintf(`{"spec":{"version":"v1.3.1","type":"kubernetes","image_registry":"registry","config":{"kubernetes_config":{}},"accelerator_virtualization":{"enabled":true},"nodes":%s}}`, test.nodes)
+			body := fmt.Sprintf(`{"spec":{"version":"v1.3.1","type":"kubernetes","image_registry":"registry","config":{"kubernetes_config":{}},"accelerator_virtualization":{"enabled":%t},"nodes":%s}}`, !test.disable, test.nodes)
 			req := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			recorder := newCloseNotifyRecorder()
 			router.ServeHTTP(recorder, req)
+			if test.disable {
+				require.Equal(t, http.StatusBadRequest, recorder.Code)
+				require.Contains(t, recorder.Body.String(), `"code":"10209"`)
+				require.Contains(t, recorder.Body.String(), "virtualization settings")
+				return
+			}
 			assert.Equal(t, http.StatusNoContent, recorder.Code, recorder.Body.String())
 		})
 	}
@@ -1849,12 +1858,6 @@ func TestValidateClusterAcceleratorVirtualizationTransitionDispatch(t *testing.T
 			wantCode:     "10211",
 		},
 		{
-			name:                 "disable cannot introduce a new device cordon",
-			input:                disableWithCordons("new"),
-			wantCode:             "10209",
-			wantNoEndpointLookup: true,
-		},
-		{
 			name:         "mode switch routes to mode-switch guard",
 			input:        validationInput(transitionCluster(true, v1.AcceleratorVirtualizationModeCore), transitionCluster(true, v1.AcceleratorVirtualizationModeTemplate)),
 			endpoints:    []v1.Endpoint{vGPUEndpoint},
@@ -1910,7 +1913,7 @@ func TestValidateClusterAcceleratorVirtualizationTransitionDispatch(t *testing.T
 				}).Return(tt.endpoints, nil).Once()
 			}
 
-			validationErr := validateClusterAcceleratorVirtualizationInput(mockStorage, tt.input, accelerator.NewManager())
+			validationErr := validateClusterAcceleratorVirtualizationInput(mockStorage, tt.input)
 
 			switch {
 			case tt.wantNoGuard:

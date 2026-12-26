@@ -47,10 +47,7 @@ type Manager interface {
 	// the accelerator type is not registered.
 	GetImageSuffix(acceleratorType string) string
 
-	// AddInternalPlugins registers internal accelerator plugins on an existing
-	// manager without re-registering manager-owned routes. All plugins must be
-	// internal type: the health sync loop removes any plugin whose Type() is
-	// not InternalPluginType. The batch is validated atomically.
+	// AddInternalPlugins registers internal plugins during startup.
 	AddInternalPlugins(plugins ...publicaccelerator.Plugin) error
 }
 
@@ -135,20 +132,15 @@ func (a *manager) AddInternalPlugins(plugins ...publicaccelerator.Plugin) error 
 	return nil
 }
 
-func PluginCapabilities(plugin publicaccelerator.Plugin) publicaccelerator.Capabilities {
-	if provider, ok := plugin.(publicaccelerator.CapabilityProvider); ok {
-		return provider.Capabilities()
-	}
-
-	return publicaccelerator.Capabilities{}
-}
-
 func (a *manager) GetCapabilities() map[string]publicaccelerator.Capabilities {
 	result := make(map[string]publicaccelerator.Capabilities)
 
 	for _, name := range a.SupportPlugins() {
-		if registered, ok := a.GetPlugin(name); ok {
-			result[name] = PluginCapabilities(registered)
+		registered, _ := a.GetPlugin(name)
+		if provider, ok := registered.(publicaccelerator.CapabilityProvider); ok {
+			result[name] = provider.Capabilities()
+		} else {
+			result[name] = publicaccelerator.Capabilities{}
 		}
 	}
 
