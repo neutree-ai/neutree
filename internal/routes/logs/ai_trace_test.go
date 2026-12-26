@@ -170,6 +170,8 @@ func TestDecodeVLRecord_FullRecord(t *testing.T) {
 		"prompt_tokens":"10",
 		"completion_tokens":"20",
 		"total_tokens":"30",
+		"cache_read_tokens":"8",
+		"cache_creation_tokens":"0",
 		"finish_reason":"stop",
 		"stream":"true",
 		"user_agent":"openai-python",
@@ -192,6 +194,12 @@ func TestDecodeVLRecord_FullRecord(t *testing.T) {
 	if assert.NotNil(t, tr.TotalTokens) {
 		assert.Equal(t, 30, *tr.TotalTokens)
 	}
+	if assert.NotNil(t, tr.CacheReadTokens) {
+		assert.Equal(t, 8, *tr.CacheReadTokens)
+	}
+	if assert.NotNil(t, tr.CacheCreationTokens) {
+		assert.Equal(t, 0, *tr.CacheCreationTokens) // reported as 0, unlike absent
+	}
 	if assert.NotNil(t, tr.DurationMs) {
 		assert.Equal(t, 1234, *tr.DurationMs) // float string truncated to int ms
 	}
@@ -213,6 +221,8 @@ func TestDecodeVLRecord_OptionalFieldsAbsent(t *testing.T) {
 	assert.Nil(t, tr.PromptTokens)
 	assert.Nil(t, tr.CompletionTokens)
 	assert.Nil(t, tr.TotalTokens)
+	assert.Nil(t, tr.CacheReadTokens)
+	assert.Nil(t, tr.CacheCreationTokens)
 	assert.Nil(t, tr.DurationMs)
 }
 

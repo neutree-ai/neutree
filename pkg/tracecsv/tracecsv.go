@@ -16,6 +16,7 @@ var Header = []string{
 	"response_status", "prompt_tokens", "completion_tokens", "total_tokens",
 	"finish_reason", "stream", "user_agent", "duration_ms",
 	"request_body", "response_body", "body_truncated", "body_incomplete", "upstream", "upstream_model",
+	"cache_read_tokens", "cache_creation_tokens",
 }
 
 // Row renders a trace as a CSV row. Body columns are empty when the trace was
@@ -29,6 +30,7 @@ func Row(t client.AITrace) []string {
 		t.FinishReason, strconv.FormatBool(t.Stream), t.UserAgent, intPtrStr(t.DurationMs),
 		t.RequestBody, t.ResponseBody,
 		strconv.FormatBool(t.BodyTruncated), strconv.FormatBool(t.BodyIncomplete), t.Upstream, t.UpstreamModel,
+		intPtrStr(t.CacheReadTokens), intPtrStr(t.CacheCreationTokens),
 	}
 }
 

@@ -50,7 +50,8 @@ func newTraceStore(deps *Dependencies) *traceStore {
 const listProjection = "_time, request_id, workspace, endpoint_type, " +
 	"endpoint_name, api_key_id, request_uri, request_model, response_model, " +
 	"response_status, prompt_tokens, completion_tokens, total_tokens, " +
-	"finish_reason, stream, user_agent, duration_ms, body_truncated, upstream, upstream_model"
+	"finish_reason, stream, user_agent, duration_ms, body_truncated, upstream, upstream_model, " +
+	"cache_read_tokens, cache_creation_tokens"
 
 // fullProjection extends listProjection with the large request/response body
 // columns plus the chunked-body metadata needed to reassemble oversized
@@ -770,6 +771,9 @@ type vlRecord struct {
 	BodyTruncated    string `json:"body_truncated"`
 	RequestChunks    string `json:"request_chunks"`
 	ResponseChunks   string `json:"response_chunks"`
+
+	CacheReadTokens     string `json:"cache_read_tokens"`
+	CacheCreationTokens string `json:"cache_creation_tokens"`
 }
 
 func decodeVLRecord(line []byte) (AITrace, bool) {
@@ -831,6 +835,14 @@ func decodeVLRecord(line []byte) (AITrace, bool) {
 		if n, err := strconv.Atoi(r.TotalTokens); err == nil {
 			t.TotalTokens = &n
 		}
+	}
+
+	if n, err := strconv.Atoi(r.CacheReadTokens); err == nil {
+		t.CacheReadTokens = &n
+	}
+
+	if n, err := strconv.Atoi(r.CacheCreationTokens); err == nil {
+		t.CacheCreationTokens = &n
 	}
 
 	if r.DurationMs != "" {

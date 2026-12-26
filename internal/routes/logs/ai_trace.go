@@ -43,6 +43,11 @@ type AITrace struct {
 	RequestBody      string `json:"request_body,omitempty"`
 	ResponseBody     string `json:"response_body,omitempty"`
 
+	// Prompt tokens read from and written to the upstream's prompt cache. Nil
+	// when the upstream did not report them, which is not the same as 0.
+	CacheReadTokens     *int `json:"cache_read_tokens,omitempty"`
+	CacheCreationTokens *int `json:"cache_creation_tokens,omitempty"`
+
 	// BodyTruncated marks a record whose bodies exceeded the ingestion cap and
 	// were cut off by Vector; the stored bodies are a prefix of the originals.
 	BodyTruncated bool `json:"body_truncated,omitempty"`
