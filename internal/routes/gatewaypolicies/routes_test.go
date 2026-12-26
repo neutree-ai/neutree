@@ -319,10 +319,12 @@ func TestReconcileSkipsIncompatiblePolicies(t *testing.T) {
 			]`, routeBody)
 		case "/rpc/reconcile_gateway_policy":
 			var params struct {
-				Key string `json:"p_scope_key"`
+				Key      string                     `json:"p_scope_key"`
+				Expected map[string]json.RawMessage `json:"p_expected_chain"`
 			}
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&params))
 			assert.Equal(t, "route:/workspace/prod/external-endpoint/chat", params.Key)
+			assert.Len(t, params.Expected, 1, "omitted stages must stay absent for the SQL equality check")
 			applied.Add(1)
 			fmt.Fprint(w, "true")
 		default:
