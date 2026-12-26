@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator"
@@ -31,6 +32,7 @@ func validateClusterCordons(manager accelerator.CapabilityManager, current *v1.C
 	}
 
 	var added []string
+	var reserved sets.Set[string]
 
 	names := sets.New[string]()
 	for _, policy := range spec.Nodes {
@@ -39,6 +41,20 @@ func validateClusterCordons(manager accelerator.CapabilityManager, current *v1.C
 		}
 
 		names.Insert(policy.Name)
+
+		if len(policy.Labels) > 0 && reserved == nil {
+			reserved = accelerator.ReservedNodeLabels(manager)
+		}
+
+		for key, value := range policy.Labels {
+			if !strings.HasPrefix(key, v1.NodeLabelPrefix) || reserved.Has(key) || len(validation.IsQualifiedName(key)) > 0 {
+				return fmt.Errorf("invalid or reserved node label %q on %s, use a custom %s key", key, policy.Name, v1.NodeLabelPrefix)
+			}
+
+			if len(validation.IsValidLabelValue(value)) > 0 {
+				return fmt.Errorf("invalid value for node label %q on %s", key, policy.Name)
+			}
+		}
 
 		seen := sets.New[string]()
 		for _, id := range policy.CordonDevices {

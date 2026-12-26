@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,6 +35,7 @@ type NativeKubernetesClusterReconciler struct {
 	storage               storage.Storage
 	acceleratorMgr        accelerator.Manager
 	nodeManager           nodeManager
+	reservedNodeLabels    []string
 	deviceManager         deviceManager
 	metricsRemoteWriteURL string
 }
@@ -42,10 +44,14 @@ func NewNativeKubernetesClusterReconciler(
 	storage storage.Storage,
 	acceleratorMgr accelerator.Manager,
 	metricsRemoteWriteURL string) *NativeKubernetesClusterReconciler {
+	reserved := accelerator.ReservedNodeLabels(acceleratorMgr)
+
 	c := &NativeKubernetesClusterReconciler{
 		metricsRemoteWriteURL: metricsRemoteWriteURL,
 		storage:               storage,
 		acceleratorMgr:        acceleratorMgr,
+		nodeManager:           nodeManager{reservedLabels: reserved},
+		reservedNodeLabels:    sets.List(reserved),
 		deviceManager:         newDeviceManager(acceleratorMgr),
 	}
 
@@ -494,6 +500,7 @@ func (c *NativeKubernetesClusterReconciler) cleanupScheduling(rc *ReconcileConte
 	}
 
 	var errs []error
+
 	if restoreNodes {
 		errs = append(errs, c.nodeManager.Cleanup(rc, nodes.Items))
 	}
@@ -522,11 +529,13 @@ func (c *NativeKubernetesClusterReconciler) syncNodeResources(rc *ReconcileConte
 
 	// Keep scheduling writes independent after collection succeeds.
 	devices, deviceErr := c.deviceManager.Sync(rc, nodes.Items, current.NodeResources)
-	unschedulable, nodeErr := c.nodeManager.Sync(rc, nodes.Items)
+	observed, nodeErr := c.nodeManager.Sync(rc, nodes.Items)
+	current.ReservedNodeLabels = c.reservedNodeLabels
 
 	for name, node := range current.NodeResources {
-		if disabled, ok := unschedulable[name]; ok {
-			node.Unschedulable = ptr.To(disabled)
+		if actual, found := observed[name]; found {
+			node.Unschedulable = ptr.To(actual.unschedulable)
+			node.Labels = actual.labels
 		}
 
 		if disabled := devices[name]; deviceErr == nil && disabled != nil {

@@ -179,6 +179,7 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, cluster *v1.Cluster) 
 		node.Status.Ready = ptr.To(nodeInfo.ready)
 		node.Status.ControlPlane = ptr.To(nodeInfo.controlPlane)
 		node.Status.Unschedulable = ptr.To(nodeInfo.unschedulable)
+		node.Status.Labels = nodeInfo.labels
 		node.Status.Devices = devices
 
 		nodes = append(nodes, node)
