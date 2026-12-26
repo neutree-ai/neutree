@@ -61,6 +61,7 @@ func run(args []string) error {
 
 	start(configSource(opts, calloutPlugin.RecordConfigRejected), func(ctx context.Context, e event.Event) error {
 		first := store.Config() == nil
+
 		if err := store.Apply(e); err != nil {
 			return err
 		}
