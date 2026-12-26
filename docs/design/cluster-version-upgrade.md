@@ -126,10 +126,12 @@ GET /clusters/available_versions?workspace=default&image_registry=my-registry&cl
 **Version discovery**:
 
 1. List all image tags from the registry
-2. Read `neutree.ai/cluster-version` label from each image config
-3. Skip tags without the label (dev/nightly builds)
+2. Skip tags whose `x.y.z` is not above `v1.0.1`, because these versions are not selectable; read the `neutree.ai/cluster-version` label of the others. Labels are cached in `neutree-api`; after one hour a HEAD request checks whether the tag moved
+3. Skip tags without the label (dev/nightly builds) and single images that cannot be read
 4. Filter by `accelerator_type` if specified, deduplicate by version label
 5. Return sorted by semver
+
+If the registry limits the requests or does not answer, the call fails (503 for a rate limit, otherwise 502) instead of returning an incomplete list.
 
 ```json
 {
