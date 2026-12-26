@@ -41,7 +41,7 @@ apiserver  = ["cmd/neutree-api/**", "internal/routes/**", "internal/middleware/*
 controller = ["controllers/**", "cmd/neutree-core/**", "internal/cron/**", "pkg/scheme/**", "internal/leader/**", "internal/lease/**"]
 gateway    = ["internal/gateway/**", "internal/icp/**", "cmd/neutree-gateway/**", "gateway/**"]
 cli        = ["cmd/neutree-cli/**", "internal/cli/**", "pkg/client/**"]
-runtime    = ["cluster-image-builder/**", "python/**", "cmd/neutree-node-agent/**", "pkg/nodeagent/**"]
+runtime    = ["cluster-image-builder/**", "python/**", "tools/**", "cmd/neutree-node-agent/**", "pkg/nodeagent/**"]
 adapters   = ["internal/**", "pkg/**"]
 delivery   = ["deploy/**", "observability/**", "scripts/**", "Dockerfile*", ".github/workflows/release*", ".github/workflows/daily-build.yaml", ".github/workflows/cleanup-nightly.yaml"]
 e2e        = ["tests/**"]
@@ -150,6 +150,7 @@ paths = [
   "gateway/kong/plugins/neutree-ai-gateway/spec/Dockerfile",
   "gateway/kong/plugins/neutree-ai-gateway/spec/run.sh",
   "gateway/kong/cluster_events/",
+  "gateway/kong/docker-compose.test.yml",
 ]
 
 [[unit]]
@@ -345,6 +346,7 @@ paths = [
   "api/v1/job_types*.go",
   "cmd/neutree-cli/app/cmd/artifacts/",
   "cmd/neutree-cli/app/cmd/logs/",
+  "controllers/owned_job.go",
   "controllers/job_controller*.go",
   "internal/jobrunner/",
   "internal/routes/jobs/",
@@ -353,6 +355,36 @@ paths = [
   "pkg/client/job*.go",
   "docs/job-artifacts.md",
   "db/dbtest/job_*test.go",
+]
+
+[[unit]]
+id = "benchmark"
+kind = "domain"
+title = "Benchmarks: measuring an endpoint with a dataset and the jobs that do it"
+owners = ["Yuyz0112"]
+paths = [
+  "api/v1/benchmark_types*.go",
+  "controllers/benchmark_*.go",
+  "internal/routes/benchmarks/",
+  "internal/routes/proxies/benchmark_*.go",
+  "db/dbtest/benchmark*_test.go",
+]
+
+[[unit]]
+id = "dataset"
+kind = "domain"
+title = "Datasets: built-in and access log request sets, their build jobs and preview, and the llm-bench tool"
+owners = ["Yuyz0112"]
+paths = [
+  "api/v1/dataset_types*.go",
+  "controllers/dataset_*.go",
+  "controllers/workspace_dataset*.go",
+  "internal/dataset/",
+  "internal/routes/datasets/",
+  "internal/routes/logs/dataset_*.go",
+  "internal/routes/proxies/dataset_*.go",
+  "db/dbtest/dataset_test.go",
+  "tools/llm-bench/",
 ]
 
 [[unit]]

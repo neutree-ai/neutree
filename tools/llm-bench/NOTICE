@@ -1,0 +1,24 @@
+llm-bench contains text and data derived from third-party public sources. The license text is in
+licenses/Apache-2.0.txt.
+
+ShareGPT conversations (corpus of the image, text of all builtin datasets)
+  Source:  https://huggingface.co/datasets/anon8231489123/ShareGPT_Vicuna_unfiltered
+           ShareGPT_V3_unfiltered_cleaned_split.json, revision 192ab2185289094fc556ec8ce5ce1e8e587154ca
+  License: Apache License 2.0, as declared by the publisher of the dataset
+  Changes: conversations removed by a filter, order shuffled, text cut and joined to given token lengths
+
+Mooncake FAST'25 toolagent trace (lengths, prefix blocks and timestamps of the builtin dataset agent-toolcall)
+  Source:  https://github.com/kvcache-ai/Mooncake, FAST25-release/traces/toolagent_trace.jsonl,
+           commit f6efa278f3378df138c344f24754ace021e0f8e4
+  License: Apache License 2.0
+  Citation: Ruoyu Qin et al., "Mooncake: Trading More Storage for Less Computation - A KVCache-centric
+           Architecture for Serving LLM Chatbot", FAST 2025
+  Changes: the first 1,000 requests, filled with ShareGPT text
+
+Qwen2.5 tokenizer (used to measure token lengths)
+  Source:  https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct, revision 7ae557604adf67be50417f59c2c2f167def9a775
+  License: Apache License 2.0, Copyright 2024 Alibaba Cloud
+
+AIPerf 0.15.0 (load generator, installed unchanged in the image)
+  Source:  https://github.com/ai-dynamo/aiperf
+  License: Apache License 2.0, Copyright NVIDIA CORPORATION & AFFILIATES

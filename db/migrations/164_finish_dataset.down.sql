@@ -1,0 +1,1 @@
+DROP FUNCTION IF EXISTS api.finish_dataset(INTEGER, INTEGER);

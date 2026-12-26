@@ -54,6 +54,10 @@ type Gateway interface {
 	DeleteExternalEndpoint(ee *v1.ExternalEndpoint) error
 	// GetExternalEndpointServeUrl returns the external endpoint serving url of the gateway
 	GetExternalEndpointServeUrl(ee *v1.ExternalEndpoint) (string, error)
+	// SyncBenchmarkIdentity makes the gateway identity of a running benchmark exist
+	SyncBenchmarkIdentity(identity *BenchmarkIdentity) error
+	// DeleteBenchmarkIdentity removes the gateway identity of a benchmark
+	DeleteBenchmarkIdentity(benchmarkID int) error
 }
 
 type newGateway func(opts GatewayOptions) (Gateway, error)

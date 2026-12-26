@@ -109,6 +109,7 @@
 /api/v1/job_types*.go @Yuyz0112 @Levi080513
 /cmd/neutree-cli/app/cmd/artifacts/ @Yuyz0112 @Levi080513
 /cmd/neutree-cli/app/cmd/logs/ @Yuyz0112 @Levi080513
+/controllers/owned_job.go @Yuyz0112 @Levi080513
 /controllers/job_controller*.go @Yuyz0112 @Levi080513
 /internal/jobrunner/ @Yuyz0112 @Levi080513
 /internal/routes/jobs/ @Yuyz0112 @Levi080513
@@ -117,6 +118,24 @@
 /pkg/client/job*.go @Yuyz0112 @Levi080513
 /docs/job-artifacts.md @Yuyz0112 @Levi080513
 /db/dbtest/job_*test.go @Yuyz0112 @Levi080513
+
+# benchmark: Benchmarks: measuring an endpoint with a dataset and the jobs that do it
+/api/v1/benchmark_types*.go @Yuyz0112
+/controllers/benchmark_*.go @Yuyz0112
+/internal/routes/benchmarks/ @Yuyz0112
+/internal/routes/proxies/benchmark_*.go @Yuyz0112
+/db/dbtest/benchmark*_test.go @Yuyz0112
+
+# dataset: Datasets: built-in and access log request sets, their build jobs and preview, and the llm-bench tool
+/api/v1/dataset_types*.go @Yuyz0112
+/controllers/dataset_*.go @Yuyz0112
+/controllers/workspace_dataset*.go @Yuyz0112
+/internal/dataset/ @Yuyz0112
+/internal/routes/datasets/ @Yuyz0112
+/internal/routes/logs/dataset_*.go @Yuyz0112
+/internal/routes/proxies/dataset_*.go @Yuyz0112
+/db/dbtest/dataset_test.go @Yuyz0112
+/tools/llm-bench/ @Yuyz0112
 
 # model: Models and artifacts: model registry, catalog, recipe, alias, inbox, downloader
 /api/v1/model_*.go @Yuyz0112
@@ -325,6 +344,7 @@
 /gateway/kong/plugins/neutree-ai-gateway/spec/Dockerfile @ZeroLiu2018 @Yuyz0112
 /gateway/kong/plugins/neutree-ai-gateway/spec/run.sh @ZeroLiu2018 @Yuyz0112
 /gateway/kong/cluster_events/ @ZeroLiu2018 @Yuyz0112
+/gateway/kong/docker-compose.test.yml @ZeroLiu2018 @Yuyz0112
 
 # fw-cli: CLI skeleton: command framework, generic resource commands, Go client
 /cmd/neutree-cli/neutree-cli.go @Levi080513 @Yuyz0112

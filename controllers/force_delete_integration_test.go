@@ -511,6 +511,8 @@ func TestForceDelete_WorkspaceController(t *testing.T) {
 			// longer exists.
 			mockStorage.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{}, nil).Once()
 			mockStorage.On("ListJob", mock.Anything).Return([]v1.Job{}, nil).Once()
+			mockStorage.On("ListDataset", mock.Anything).Return([]v1.Dataset{}, nil).Once()
+			mockStorage.On("ListBenchmark", mock.Anything).Return([]v1.Benchmark{}, nil).Once()
 
 			// Mock UpdateWorkspace for status update
 			mockStorage.On("UpdateWorkspace", "1", mock.MatchedBy(func(w *v1.Workspace) bool {

@@ -12,9 +12,11 @@ import (
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/registry"
 	"github.com/neutree-ai/neutree/internal/routes/auth"
+	"github.com/neutree-ai/neutree/internal/routes/benchmarks"
 	"github.com/neutree-ai/neutree/internal/routes/billing"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
+	"github.com/neutree-ai/neutree/internal/routes/datasets"
 	"github.com/neutree-ai/neutree/internal/routes/grafana"
 	"github.com/neutree-ai/neutree/internal/routes/images"
 	"github.com/neutree-ai/neutree/internal/routes/jobs"
@@ -182,6 +184,7 @@ func LogsRouteFactory(register LogsRegisterFunc) RouteFactory {
 			HTTPClient:      &util.DefaultHTTPClient{},
 			K8sClient:       &util.DefaultK8sClient{},
 			AITraceStoreURL: deps.Config.AITraceStoreURL,
+			JwtSecret:       deps.Config.AuthConfig.JwtSecret,
 		})
 
 		return nil
@@ -206,6 +209,29 @@ type JobsRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFunc
 func JobsRouteFactory(register JobsRegisterFunc) RouteFactory {
 	return func(deps *RouteOptions) error {
 		register(deps.Group, deps.Middlewares, &jobs.Dependencies{
+			Storage:   deps.Config.Storage,
+			JwtSecret: deps.Config.AuthConfig.JwtSecret,
+		})
+
+		return nil
+	}
+}
+
+type DatasetsRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *datasets.Dependencies)
+
+func DatasetsRouteFactory(register DatasetsRegisterFunc) RouteFactory {
+	return func(deps *RouteOptions) error {
+		register(deps.Group, deps.Middlewares, &datasets.Dependencies{Storage: deps.Config.Storage})
+
+		return nil
+	}
+}
+
+type BenchmarksRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *benchmarks.Dependencies)
+
+func BenchmarksRouteFactory(register BenchmarksRegisterFunc) RouteFactory {
+	return func(deps *RouteOptions) error {
+		register(deps.Group, deps.Middlewares, &benchmarks.Dependencies{
 			Storage:   deps.Config.Storage,
 			JwtSecret: deps.Config.AuthConfig.JwtSecret,
 		})

@@ -212,8 +212,9 @@ test: prepare-build-cli mockgen fmt vet lint ## Run unit test
 PYTHON ?= python3.12
 
 .PHONY: python-test
-python-test: ## Run cluster-image-builder and downloader Python unit tests (no GPU required)
+python-test: ## Run cluster-image-builder, downloader and llm-bench Python unit tests (no GPU required)
 	PYTHONPATH="$(CURDIR)/python:$(CURDIR)/cluster-image-builder$${PYTHONPATH:+:$$PYTHONPATH}" $(PYTHON) -m pytest cluster-image-builder python --ignore=cluster-image-builder/downloader --cov=serve._utils.serve_response --cov-branch --cov-report=term-missing -q
+	$(PYTHON) -m pytest tools/llm-bench -q
 
 LABEL_FILTER ?=
 E2E_TIMEOUT ?= 30m
@@ -232,6 +233,19 @@ GATEWAY_LUA_TEST_IMAGE ?= neutree-gateway-lua-test:latest
 gateway-lua-test: ## Run the Kong plugin Lua unit tests (LuaJIT + busted, in Docker)
 	docker build --progress=plain -t $(GATEWAY_LUA_TEST_IMAGE) $(GATEWAY_PLUGIN_DIR)/spec
 	docker run --rm -v "$(CURDIR):/repo:ro" -w /repo/gateway/kong/plugins/neutree-ai-gateway $(GATEWAY_LUA_TEST_IMAGE) sh spec/run.sh
+
+KONG_TEST_COMPOSE := docker compose -f gateway/kong/docker-compose.test.yml
+
+.PHONY: gateway-kong-test
+gateway-kong-test: ## Run the gateway tests that need a real Kong; leaves it running
+	$(KONG_TEST_COMPOSE) up -d --wait kong
+	TEST_KONG_ADMIN_URL=http://$$($(KONG_TEST_COMPOSE) port kong 8001) \
+	TEST_KONG_PROXY_URL=http://$$($(KONG_TEST_COMPOSE) port kong 8000) \
+		go test -count=1 -v ./internal/gateway/ -run OnKong
+
+.PHONY: gateway-kong-test-clean
+gateway-kong-test-clean: ## Remove the Kong of gateway-kong-test
+	$(KONG_TEST_COMPOSE) down -v
 
 ##@ Database Testing
 
