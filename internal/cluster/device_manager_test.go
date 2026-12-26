@@ -105,18 +105,18 @@ func TestDeviceManagerSkipsUnrelatedCordonReads(t *testing.T) {
 func TestDeviceManagerMatchesEachNode(t *testing.T) {
 	unmanaged := map[string]string{plugin.NvidiaGPUDiscoveryLabelKey: plugin.NvidiaGPUDiscoveryLabelValue}
 	for _, test := range []struct {
-		name    string
-		labels  map[string]string
-		desired []string
-		usable  *bool
-		failure string
+		name     string
+		labels   map[string]string
+		desired  []string
+		disabled *bool
+		failure  string
 	}{
-		{name: "first", labels: map[string]string{"first": "true"}, desired: []string{"GPU-a"}, usable: ptr.To(false)},
-		{name: "second", labels: map[string]string{"second": "true"}, usable: ptr.To(true)},
+		{name: "first", labels: map[string]string{"first": "true"}, desired: []string{"GPU-a"}, disabled: ptr.To(true)},
+		{name: "second", labels: map[string]string{"second": "true"}, disabled: ptr.To(false)},
 		{name: "unmanaged NVIDIA node", labels: unmanaged},
 		{name: "unmanaged NVIDIA target", labels: unmanaged, desired: []string{"GPU-a"}, failure: "not enabled"},
 		{name: "ambiguous", labels: map[string]string{"first": "true", "second": "true"}, desired: []string{"GPU-a"}, failure: "multiple accelerator plugins"},
-		{name: "missing device", labels: map[string]string{"first": "true"}, desired: []string{"GPU-a", "GPU-b"}, usable: ptr.To(false)},
+		{name: "missing device", labels: map[string]string{"first": "true"}, desired: []string{"GPU-a", "GPU-b"}, disabled: ptr.To(true)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			first := &testCordonProvider{name: "first"}
@@ -140,13 +140,13 @@ func TestDeviceManagerMatchesEachNode(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			require.Nil(t, card.Usable)
+			require.Nil(t, card.Unschedulable)
 			status := result[node.Name]
-			if test.usable == nil {
+			if test.disabled == nil {
 				require.Nil(t, status)
 			} else {
 				require.NotNil(t, status)
-				require.Equal(t, *test.usable, !status.Has(card.UUID))
+				require.Equal(t, *test.disabled, status.Has(card.UUID))
 			}
 		})
 	}

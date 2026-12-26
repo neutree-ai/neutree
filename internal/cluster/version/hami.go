@@ -6,7 +6,6 @@ import (
 
 	"github.com/neutree-ai/neutree/internal/component"
 	"github.com/neutree-ai/neutree/internal/semver"
-	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 const MinVirtualizationClusterVersion = "v1.1.0"
@@ -18,7 +17,8 @@ const (
 	HAMiP1ImageTag        = "v2.10.0-p1"
 	// P2 retains P1's init-container fix and backports HAMi #3332 to refresh
 	// the scheduler cache when only the device cordon annotation changes.
-	HAMiP2ImageTag = "v2.10.0-p2"
+	HAMiP2ImageTag    = "v2.10.0-p2"
+	HAMiP2UpgradeGate = "v1.3.1-0"
 )
 
 type HAMiImageProfile struct {
@@ -50,9 +50,11 @@ var hamiImageProfiles = map[string]HAMiImageProfile{
 
 func HAMiImageProfileForVersion(hamiVersion, clusterVersion string) HAMiImageProfile {
 	if profile, ok := hamiImageProfiles[hamiVersion]; ok {
-		cordon := accelerator.FeatureCompatibility{MinClusterVersion: accelerator.MinDeviceCordonClusterVersion}
-		if hamiVersion == component.V130HAMI && cordon.SupportsVersion(clusterVersion) {
-			profile.ExtenderTag = HAMiP2ImageTag
+		if hamiVersion == component.V130HAMI {
+			legacy, err := semver.LessThan(strings.TrimSpace(clusterVersion), HAMiP2UpgradeGate)
+			if err == nil && !legacy {
+				profile.ExtenderTag = HAMiP2ImageTag
+			}
 		}
 
 		return profile
