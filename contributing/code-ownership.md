@@ -37,13 +37,13 @@ Patterns are root-anchored, a subset of CODEOWNERS syntax: `*` stays inside one 
 
 | Command | Use |
 |---------|-----|
-| `make check-ownership` | Fails on unowned files, conflicts, patterns that match no file, or a stale `CODEOWNERS`. CI and the pre-commit hook run it. |
+| `make check-ownership` | Fails on unowned files, conflicts, patterns that match no file, unknown keys, or a stale `CODEOWNERS`. CI and the pre-commit hook run it. |
 | `make codeowners` | Regenerates `.github/CODEOWNERS` after you edit the rules. |
 | `python3 scripts/codeowner/ownership.py explain <path>...` | Shows the unit and owners of a file, and every rule that matches it. |
 | `python3 scripts/codeowner/ownership.py report --matrix` | Files and lines per unit, and lines per unit and layer. |
 | `python3 scripts/codeowner/ownership.py html` | Writes `tmp/ownership.html` with owner candidates from recent git history. |
 
-On every PR from a branch of this repository, the `Code owners comment` workflow posts one comment that lists the units, owners and files the PR touches, computed with the base branch's rules. It updates the same comment on each push. This shows which rule caused each review request.
+On every PR from a branch of this repository, the `Code owners comment` workflow posts one comment that lists the units, owners and files the PR touches, computed with the base branch's rules. It updates the same comment on each push. This shows which rule caused each review request. Files that only the PR's own rules cover are listed separately: GitHub does not request their owners, so request them by hand. The comment also says when GitHub requests nobody except the author.
 
 The tool needs Python 3.11 or later and no packages.
 

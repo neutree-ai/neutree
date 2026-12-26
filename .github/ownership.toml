@@ -181,7 +181,7 @@ paths = [
 id = "fw-test"
 kind = "framework"
 title = "E2E skeleton: suite, config, shared helpers, test case reporting"
-owners = ["Levi080513", "Yuyz0112", "ZeroLiu2018"]
+owners = ["Levi080513", "Yuyz0112"]
 paths = [
   "tests/e2e/e2e_suite_test.go",
   "tests/e2e/helpers*.go",
@@ -226,7 +226,9 @@ paths = [
   "internal/util/http_client*.go",
   "internal/util/json*.go",
   "internal/util/time*.go",
-  "internal/util/url*.go",
+  "internal/util/url.go",
+  "internal/util/url_test.go",
+  "internal/util/url_check*.go",
   "internal/util/render*.go",
   "internal/util/namespace*.go",
   "internal/semver/",
@@ -396,6 +398,7 @@ paths = [
   "cmd/neutree-gateway/",
   "gateway/kong/plugins/",
   "internal/utils/model_discovery*.go",
+  "internal/util/url_parse*.go",
   "internal/routes/proxies/external_endpoint_*.go",
   "tests/e2e/external_endpoint_test.go",
   "db/dbtest/gateway_acl_permission_test.go",
@@ -511,7 +514,6 @@ id = "alert"
 kind = "domain"
 title = "Alerting: built-in rules, alert records, receivers and webhook delivery"
 owners = ["Yuyz0112"]
-migrations = [160, 161]
 paths = [
   "api/v1/alert_*.go",
   "controllers/alert_*.go",
