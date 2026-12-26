@@ -32,6 +32,7 @@ func TestDefaultReadinessProbes(t *testing.T) {
 		port                        intstr.IntOrString
 	}{
 		{"neutree-api", "neutree-api", "/health", intstr.FromString("http")},
+		{"neutree-callout", "neutree-callout", "/healthz", intstr.FromString("http")},
 		{"neutree-core", "neutree-core", "/healthz", intstr.FromString("server")},
 		{"neutree-postgrest", "postgrest", "/ready", intstr.FromString("admin")},
 	} {
@@ -102,6 +103,7 @@ func requireNamedPort(t *testing.T, c corev1.Container, name string) int32 {
 func TestPreStopDelaysShutdown(t *testing.T) {
 	for _, tc := range []struct{ deployment, container string }{
 		{"neutree-api", "neutree-api"},
+		{"neutree-callout", "neutree-callout"},
 		{"neutree-auth", "auth"},
 		{"neutree-vector", "vector"},
 	} {

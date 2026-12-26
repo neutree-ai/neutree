@@ -148,6 +148,8 @@
 /internal/routes/gatewaypolicies/ @Yuyz0112 @ZeroLiu2018
 /internal/icp/ @Yuyz0112 @ZeroLiu2018
 /cmd/neutree-gateway/ @Yuyz0112 @ZeroLiu2018
+/cmd/neutree-callout/ @Yuyz0112 @ZeroLiu2018
+/internal/calloutbuiltin/ @Yuyz0112 @ZeroLiu2018
 /gateway/kong/plugins/ @Yuyz0112 @ZeroLiu2018
 /internal/utils/model_discovery*.go @Yuyz0112 @ZeroLiu2018
 /internal/routes/proxies/external_endpoint_*.go @Yuyz0112 @ZeroLiu2018

@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "neutree.fullname" . }}-callout
+  labels:
+    {{- include "neutree.labels" . | nindent 4 }}
+spec:
+  replicas: {{ include "neutree.replicaCount" (dict "root" $ "values" .Values.callout) }}
+  {{- if include "neutree.ha.enabled" . }}
+  {{- include "neutree.ha.strategy" . | nindent 2 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: neutree-callout
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: neutree-callout
+    spec:
+      serviceAccountName: {{ include "neutree.fullname" . }}-sa
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: neutree-callout
+          args:
+            - --address=:8090
+          image: {{ include "neutree.image" (dict "global" .Values.global "componentRegistry" .Values.callout.image.registry "repository" .Values.callout.image.repository "tag" .Values.callout.image.tag "defaultTag" .Chart.AppVersion) }}
+          imagePullPolicy: {{ .Values.callout.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8090
+              protocol: TCP
+          {{- with .Values.callout.lifecycle }}
+          lifecycle:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.callout.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.callout.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.callout.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with (include "neutree.ha.podScheduling" (dict "root" $ "values" .Values.callout "component" "neutree-callout")) }}
+      {{- . | trim | nindent 6 }}
+      {{- end }}

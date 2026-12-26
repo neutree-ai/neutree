@@ -10,7 +10,7 @@ import (
 
 // Components whose values block carries nodeSelector / affinity / tolerations.
 var schedulingComponents = []string{
-	"db", "auth", "postgrest", "api", "core",
+	"db", "auth", "postgrest", "api", "callout", "core",
 	"kong", "vector", "victorialogs", "vmagent", "migration",
 }
 
@@ -105,7 +105,7 @@ func TestAllWorkloadsHonorSchedulingValues(t *testing.T) {
 
 	// Guard against a workload silently dropping out of the check.
 	for _, want := range []string{
-		"Deployment/neutree-kong", "Deployment/neutree-vector", "Deployment/neutree-vmagent",
+		"Deployment/neutree-callout", "Deployment/neutree-kong", "Deployment/neutree-vector", "Deployment/neutree-vmagent",
 		"Job/neutree-migration-job-1", "Job/neutree-post-migration-hook-job-1",
 		"Job/neutree-kong-init-migrations-1",
 	} {
