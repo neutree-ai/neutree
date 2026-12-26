@@ -36,7 +36,7 @@ func ComputeClusterSpecHash(spec *v1.ClusterSpec) string {
 
 	for index := range specCopy.Nodes {
 		node := &specCopy.Nodes[index]
-		node.UID, node.Labels = "", nil
+		node.Labels = nil
 		slices.Sort(node.CordonDevices)
 	}
 

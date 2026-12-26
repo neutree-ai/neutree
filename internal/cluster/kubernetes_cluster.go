@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -46,6 +47,7 @@ func NewNativeKubernetesClusterReconciler(
 		metricsRemoteWriteURL: metricsRemoteWriteURL,
 		storage:               storage,
 		acceleratorMgr:        acceleratorMgr,
+		nodeManager:           nodeManager{reservedLabels: accelerator.ReservedNodeLabels(acceleratorMgr)},
 		deviceManager:         newDeviceManager(acceleratorMgr),
 	}
 
@@ -496,8 +498,7 @@ func (c *NativeKubernetesClusterReconciler) cleanupScheduling(rc *ReconcileConte
 	var errs []error
 
 	if restoreNodes {
-		_, labelErr := syncNodeLabels(ctx, rc, nodes.Items, nil)
-		errs = append(errs, labelErr, c.nodeManager.Cleanup(rc, nodes.Items))
+		errs = append(errs, c.nodeManager.Cleanup(rc, nodes.Items))
 	}
 
 	if restoreDevices {
@@ -522,27 +523,19 @@ func (c *NativeKubernetesClusterReconciler) syncNodeResources(rc *ReconcileConte
 		return errors.Wrap(err, "list nodes for scheduling")
 	}
 
-	labelErrors, labelErr := syncNodeLabels(ctx, rc, nodes.Items, rc.Cluster.Spec.Nodes)
-	current.NodeLabelErrors = labelErrors
-
-	for index := range nodes.Items {
-		node := &nodes.Items[index]
-		if observed := current.NodeResources[node.Name]; observed != nil {
-			observed.UID = string(node.UID)
-			observed.Labels = node.Labels
-		}
-	}
-
 	devices, deviceErr := c.deviceManager.Sync(rc, nodes.Items, current.NodeResources)
 	if devices == nil {
-		return utilerrors.NewAggregate([]error{labelErr, deviceErr})
+		return deviceErr
 	}
 
 	// Keep scheduling writes independent after collection succeeds.
-	unschedulable, nodeErr := c.nodeManager.Sync(rc, nodes.Items)
+	observed, nodeErr := c.nodeManager.Sync(rc, nodes.Items)
+	current.ReservedNodeLabels = sets.List(c.nodeManager.reservedLabels)
+
 	for name, node := range current.NodeResources {
-		if disabled, ok := unschedulable[name]; ok {
-			node.Unschedulable = ptr.To(disabled)
+		if actual := observed[name]; actual != nil {
+			node.Unschedulable = ptr.To(actual.Spec.Unschedulable)
+			node.Labels = actual.Labels
 		}
 
 		if disabled := devices[name]; disabled != nil {
@@ -554,7 +547,7 @@ func (c *NativeKubernetesClusterReconciler) syncNodeResources(rc *ReconcileConte
 
 	rc.Cluster.Status.ResourceInfo = current
 
-	return utilerrors.NewAggregate([]error{nodeErr, deviceErr, labelErr})
+	return utilerrors.NewAggregate([]error{nodeErr, deviceErr})
 }
 
 // calculateResources calculates the allocatable and available resources of the cluster.

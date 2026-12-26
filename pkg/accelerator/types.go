@@ -31,6 +31,10 @@ type NodeMatcher interface {
 	MatchNode(labels map[string]string) bool
 }
 
+type NodeLabelProvider interface {
+	ReservedNodeLabels() []string
+}
+
 type DeviceCordonContext struct {
 	Cluster *v1.Cluster
 	// Client is available for Kubernetes clusters. Other backends may leave it nil.

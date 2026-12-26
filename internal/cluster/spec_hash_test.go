@@ -18,9 +18,8 @@ func TestComputeClusterSpecHashIncludesSchedulingPolicies(t *testing.T) {
 	assert.Equal(t, "b", spec.Nodes[1].CordonDevices[0])
 	spec.Nodes = []v1.ClusterNodeSpec{{Name: "second", CordonDevices: []string{"a", "b"}}, {Name: "worker", Disable: true}}
 	assert.Equal(t, changed, ComputeClusterSpecHash(spec))
-	spec.Nodes[0].UID = "uid"
 	spec.Nodes[0].Labels = map[string]string{"neutree.ai/team": "blue"}
-	spec.Nodes = append(spec.Nodes, v1.ClusterNodeSpec{Name: "third", UID: "other", Labels: spec.Nodes[0].Labels})
+	spec.Nodes = append(spec.Nodes, v1.ClusterNodeSpec{Name: "third", Labels: spec.Nodes[0].Labels})
 	assert.Equal(t, changed, ComputeClusterSpecHash(spec))
 	spec.Nodes[1].Disable = false
 	assert.NotEqual(t, changed, ComputeClusterSpecHash(spec))

@@ -8,6 +8,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator"
+	"github.com/neutree-ai/neutree/internal/accelerator/plugin"
 	publicaccelerator "github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
@@ -103,4 +104,18 @@ func TestValidateClusterCordons(t *testing.T) {
 	require.ErrorContains(t, validateClusterCordons(manager, nil, spec), "unique")
 	spec.Type = v1.SSHClusterType
 	require.ErrorContains(t, validateClusterCordons(manager, nil, spec), "only supported on Kubernetes clusters")
+}
+
+func TestNodePolicyLabels(t *testing.T) {
+	manager := accelerator.NewManager()
+	spec := &v1.ClusterSpec{Type: v1.KubernetesClusterType, Nodes: []v1.ClusterNodeSpec{{Name: "worker", Disable: true}}}
+	spec.Nodes[0].Labels = map[string]string{"neutree.ai/team": "blue", "neutree.ai/empty": ""}
+	require.NoError(t, validateClusterCordons(manager, nil, spec))
+	for key, value := range map[string]string{
+		"kubernetes.io/hostname": "host", "neutree.ai.example/team": "blue",
+		"neutree.ai/": "empty", "neutree.ai/team": "bad value", plugin.NvidiaGPUVirtualizationLabelKey: "true",
+	} {
+		spec.Nodes[0].Labels = map[string]string{key: value}
+		require.ErrorContains(t, validateClusterCordons(manager, nil, spec), key)
+	}
 }

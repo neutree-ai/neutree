@@ -107,9 +107,12 @@ func TestNodeCordonReconcileAndCleanup(t *testing.T) {
 	cpu := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}
 	manual := newNode("manual", false, cpu, map[string]string{corev1.LabelHostname: "manual"})
 	worker := newNode("worker", true, cpu, map[string]string{corev1.LabelHostname: "worker"})
+	worker.Labels["neutree.ai/team"] = "old"
+	worker.Labels["neutree.ai/removed"] = "old"
+	worker.Labels[plugin.NvidiaGPUVirtualizationLabelKey] = "false"
 	worker.Annotations = map[string]string{"hami.io/device-cordon": "GPU-a"}
 	cluster.Spec.Nodes = []v1.ClusterNodeSpec{
-		{Name: "worker", Disable: true},
+		{Name: "worker", Disable: true, Labels: map[string]string{"neutree.ai/team": "blue", "neutree.ai/empty": ""}},
 		{Name: "missing", Disable: true},
 	}
 	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(manual, worker).Build()
@@ -122,9 +125,20 @@ func TestNodeCordonReconcileAndCleanup(t *testing.T) {
 	}
 	require.False(t, manual.Spec.Unschedulable)
 	require.True(t, worker.Spec.Unschedulable)
+	require.Equal(t, map[string]string{
+		corev1.LabelHostname: "worker", plugin.NvidiaGPUVirtualizationLabelKey: "false",
+		"neutree.ai/team": "blue", "neutree.ai/empty": "",
+	}, worker.Labels)
+	require.Equal(t, worker.Labels, cluster.Status.ResourceInfo.NodeResources[worker.Name].Labels)
+	require.Contains(t, cluster.Status.ResourceInfo.ReservedNodeLabels, plugin.NvidiaGPUVirtualizationLabelKey)
+	version := worker.ResourceVersion
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.Equal(t, version, worker.ResourceVersion)
 	require.NoError(t, reconciler.cleanupScheduling(state, true))
 	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
 	require.False(t, worker.Spec.Unschedulable)
+	require.Equal(t, map[string]string{corev1.LabelHostname: "worker", plugin.NvidiaGPUVirtualizationLabelKey: "false"}, worker.Labels)
 	require.Equal(t, "GPU-a", worker.Annotations["hami.io/device-cordon"])
 }
 
@@ -132,15 +146,17 @@ func TestNodeCordonSupportsOldVersions(t *testing.T) {
 	cluster := cordonTestCluster()
 	cluster.Status.Version = "v1.3.0"
 	worker := newNode("worker", true, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}, map[string]string{plugin.NvidiaGPUDiscoveryLabelKey: "true"})
-	cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: worker.Name, Disable: true}}
+	cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: worker.Name, Disable: true, Labels: map[string]string{"neutree.ai/team": "blue"}}}
 	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker).Build()
 	state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
 	reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
 	require.NoError(t, reconciler.syncNodeResources(state))
 	require.True(t, *cluster.Status.ResourceInfo.NodeResources[worker.Name].Unschedulable)
+	require.Equal(t, "blue", cluster.Status.ResourceInfo.NodeResources[worker.Name].Labels["neutree.ai/team"])
 	cluster.Spec.Nodes = nil
 	require.NoError(t, reconciler.syncNodeResources(state))
 	require.False(t, *cluster.Status.ResourceInfo.NodeResources[worker.Name].Unschedulable)
+	require.NotContains(t, cluster.Status.ResourceInfo.NodeResources[worker.Name].Labels, "neutree.ai/team")
 }
 
 func TestNodeAndDeviceSchedulingAreIndependent(t *testing.T) {
@@ -166,7 +182,7 @@ func TestNodeAndDeviceSchedulingAreIndependent(t *testing.T) {
 			}, map[string]string{
 				resourceparser.NeutreeAcceleratorDevicesAnnotation: `[{"uuid":"GPU-a","memory_mib":15360,"healthy":true}]`,
 			})
-			policy := v1.ClusterNodeSpec{Name: worker.Name, Disable: test.disableNode}
+			policy := v1.ClusterNodeSpec{Name: worker.Name, Disable: test.disableNode, Labels: map[string]string{"neutree.ai/team": "blue"}}
 			provider := &testCordonProvider{name: "test-gpu"}
 			if test.disableNode {
 				provider.disabled = []string{"GPU-a"}
@@ -200,6 +216,12 @@ func TestNodeAndDeviceSchedulingAreIndependent(t *testing.T) {
 			require.NoError(t, state.ctrClient.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
 			require.Equal(t, test.disableNode && test.nodeErr == nil, worker.Spec.Unschedulable)
 			status := cluster.Status.ResourceInfo.NodeResources[worker.Name]
+			require.Equal(t, worker.Labels, status.Labels)
+			if test.nodeErr != nil {
+				require.NotContains(t, status.Labels, "neutree.ai/team")
+			} else {
+				require.Equal(t, "blue", status.Labels["neutree.ai/team"])
+			}
 			require.Equal(t, ptr.To(worker.Spec.Unschedulable), status.Unschedulable)
 			require.Equal(t, ptr.To(test.wantUsable), status.Devices[0].Usable)
 			if test.nodeErr == nil && test.deviceErr == nil {
@@ -329,6 +351,7 @@ func TestDeviceInventoryUsesNodeMatcher(t *testing.T) {
 			cluster.Spec.Version = test.version
 			cluster.Status.Version = test.version
 			worker := newNode("worker", true, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}, test.labels)
+			cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: worker.Name, Labels: map[string]string{"neutree.ai/team": "blue"}}}
 			writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker).Build()
 			state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
 			reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
@@ -336,6 +359,8 @@ func TestDeviceInventoryUsesNodeMatcher(t *testing.T) {
 			if test.wait {
 				require.ErrorContains(t, err, "waiting for Node Agent to report accelerator devices on node worker")
 				require.Nil(t, cluster.Status.ResourceInfo)
+				require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+				require.NotContains(t, worker.Labels, "neutree.ai/team")
 				return
 			}
 			require.NoError(t, err)

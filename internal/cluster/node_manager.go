@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -15,10 +18,11 @@ import (
 
 const schedulingTimeout = 30 * time.Second
 
-type nodeManager struct{}
+type nodeManager struct {
+	reservedLabels sets.Set[string]
+}
 
-// Sync returns the observed scheduling flags without changing the input nodes or cluster status.
-func (manager *nodeManager) Sync(rc *ReconcileContext, nodes []corev1.Node) (map[string]bool, error) {
+func (manager *nodeManager) Sync(rc *ReconcileContext, nodes []corev1.Node) (map[string]*corev1.Node, error) {
 	return manager.apply(rc, nodes, rc.Cluster.Spec.Nodes)
 }
 
@@ -29,41 +33,51 @@ func (manager *nodeManager) Cleanup(rc *ReconcileContext, nodes []corev1.Node) e
 	return err
 }
 
-func (*nodeManager) apply(
+func (manager *nodeManager) apply(
 	rc *ReconcileContext, nodes []corev1.Node, policies []v1.ClusterNodeSpec,
-) (map[string]bool, error) {
+) (map[string]*corev1.Node, error) {
 	ctx, cancel := context.WithTimeout(rc.Ctx, schedulingTimeout)
 	defer cancel()
 
-	targets := make(map[string]bool, len(policies))
+	targets := make(map[string]v1.ClusterNodeSpec, len(policies))
 	for _, policy := range policies {
-		targets[policy.Name] = policy.Disable
+		targets[policy.Name] = policy
 	}
 
-	observed := make(map[string]bool, len(nodes))
+	observed := make(map[string]*corev1.Node, len(nodes))
 	var errs []error
 
-	// A policy removed from the spec restores the default schedulable state.
 	for index := range nodes {
 		node := &nodes[index]
-		disable := targets[node.Name]
+		policy := targets[node.Name]
 		delete(targets, node.Name)
 
-		observed[node.Name] = node.Spec.Unschedulable
-		if observed[node.Name] == disable {
+		observed[node.Name] = node
+		labels := maps.Clone(node.Labels)
+		maps.DeleteFunc(labels, func(key, _ string) bool {
+			return strings.HasPrefix(key, v1.NodeLabelPrefix) && !manager.reservedLabels.Has(key)
+		})
+
+		if labels == nil && len(policy.Labels) > 0 {
+			labels = make(map[string]string)
+		}
+
+		maps.Copy(labels, policy.Labels)
+
+		if node.Spec.Unschedulable == policy.Disable && maps.Equal(node.Labels, labels) {
 			continue
 		}
 
-		// Device annotations may have changed in this pass. Patch only the field we own.
 		updated := node.DeepCopy()
-		updated.Spec.Unschedulable = disable
+		updated.Spec.Unschedulable = policy.Disable
+		updated.Labels = labels
 
 		if err := rc.ctrClient.Patch(ctx, updated, client.MergeFrom(node)); err != nil {
-			errs = append(errs, fmt.Errorf("set node %s unschedulable=%t: %w", node.Name, disable, err))
+			errs = append(errs, fmt.Errorf("apply policy to node %s: %w", node.Name, err))
 			continue
 		}
 
-		observed[node.Name] = updated.Spec.Unschedulable
+		observed[node.Name] = updated
 	}
 
 	for name := range targets {

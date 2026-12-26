@@ -27,6 +27,10 @@ func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
 	}
 }
 
+func (*GPUAcceleratorPlugin) ReservedNodeLabels() []string {
+	return []string{NvidiaGPUVirtualizationLabelKey}
+}
+
 func (*GPUAcceleratorPlugin) MatchNode(labels map[string]string) bool {
 	return labels[NvidiaGPUDiscoveryLabelKey] == NvidiaGPUDiscoveryLabelValue
 }
