@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 	resourceutil "k8s.io/kubectl/pkg/util/resource"
 	"k8s.io/utils/ptr"
@@ -70,9 +71,10 @@ type kubernetesNeutreeAcceleratorResources struct {
 }
 
 type K8sResourceClient struct {
-	client       client.Client
-	parsers      map[string]resourceparser.ResourceParser
-	podLogClient util.K8sClient
+	client                 client.Client
+	parsers                map[string]resourceparser.ResourceParser
+	podLogClient           util.K8sClient
+	RequireDeviceInventory func(*v1.Cluster, map[string]string) bool
 }
 
 func NewK8sResourceClient(ctrClient client.Client, parsers map[string]resourceparser.ResourceParser) *K8sResourceClient {
@@ -83,7 +85,7 @@ func NewK8sResourceClient(ctrClient client.Client, parsers map[string]resourcepa
 	}
 }
 
-func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]ResourceNode, error) {
+func (c *K8sResourceClient) ListNodes(ctx context.Context, cluster *v1.Cluster) ([]ResourceNode, error) {
 	nodeList := &corev1.NodeList{}
 	if err := c.client.List(ctx, nodeList); err != nil {
 		return nil, fmt.Errorf("failed to list k8s nodes: %w", err)
@@ -105,15 +107,13 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		annotations         map[string]string
 		ready               bool
 		controlPlane        bool
+		unschedulable       bool
 		pods                []resourceparser.KubernetesPodResourceContext
 	}
 	nodesByID := make(map[string]*nodeResourceInfo)
 
+	// Cordoned nodes still contribute capacity and allocations from running pods.
 	for _, node := range nodeList.Items {
-		if node.Spec.Unschedulable {
-			continue
-		}
-
 		nodesByID[node.Name] = &nodeResourceInfo{
 			allocatableResource: node.Status.Allocatable.DeepCopy(),
 			availableResource:   node.Status.Allocatable.DeepCopy(),
@@ -121,6 +121,7 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 			annotations:         node.Annotations,
 			ready:               nodeReady(node),
 			controlPlane:        nodeControlPlane(node),
+			unschedulable:       node.Spec.Unschedulable,
 		}
 	}
 
@@ -168,6 +169,7 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 				Pods:                 nodeInfo.pods,
 			},
 			c.parsers,
+			c.RequireDeviceInventory != nil && c.RequireDeviceInventory(cluster, nodeInfo.labels),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to transform resources for node %s: %w", nodeID, err)
@@ -176,10 +178,8 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		node := resourceNodeFromStatus(nodeID, resourceStatus)
 		node.Status.Ready = ptr.To(nodeInfo.ready)
 		node.Status.ControlPlane = ptr.To(nodeInfo.controlPlane)
-
-		if node.Status != nil && len(devices) > 0 {
-			node.Status.Devices = devices
-		}
+		node.Status.Unschedulable = ptr.To(nodeInfo.unschedulable)
+		node.Status.Devices = devices
 
 		nodes = append(nodes, node)
 	}
@@ -434,6 +434,7 @@ func kubernetesPodResourceContext(pod corev1.Pod) resourceparser.KubernetesPodRe
 func transformKubernetesNodeResources(
 	input resourceparser.KubernetesNodeResourceContext,
 	parsers map[string]resourceparser.ResourceParser,
+	requireInventory bool,
 ) (*v1.ResourceStatus, []*v1.DeviceResource, error) {
 	status := newKubernetesResourceStatus(input.AvailableResources, input.AllocatableResources)
 
@@ -447,7 +448,12 @@ func transformKubernetesNodeResources(
 		input.Pods,
 	)
 	if err != nil {
+		if requireInventory {
+			return nil, nil, err
+		}
+
 		klog.Warningf("Skipping Neutree accelerator annotation enhancement for node %s: %v", input.NodeName, err)
+
 		return status, nil, nil
 	}
 
@@ -456,6 +462,14 @@ func transformKubernetesNodeResources(
 		enrichKubernetesResourceMetadata(status, result.AcceleratorMetadata)
 
 		return status, result.Devices, nil
+	}
+
+	if requireInventory {
+		if matched {
+			return nil, nil, fmt.Errorf("cannot identify a single accelerator product for the reported devices")
+		}
+
+		return nil, nil, fmt.Errorf("waiting for Node Agent to report accelerator devices")
 	}
 
 	return status, nil, nil
@@ -598,15 +612,26 @@ func parseKubernetesNeutreeDeviceResources(
 	}
 
 	devicesWithMinor := make([]kubernetesNeutreeDeviceAnnotation, 0, len(devices))
+	seen := sets.New[string]()
 
-	for _, device := range devices {
-		uuid := kubernetesNeutreeDeviceUUID(device)
-		if uuid == "" || device.MinorNumber == nil {
-			continue
+	// A partial inventory could make an existing cordon look like a removed device.
+	for index := range devices {
+		device := &devices[index]
+
+		device.UUID = kubernetesNeutreeDeviceUUID(*device)
+		if device.UUID == "" {
+			return nil, fmt.Errorf("%s: missing device identity at index %d", resourceparser.NeutreeAcceleratorDevicesAnnotation, index)
 		}
 
-		device.UUID = uuid
-		devicesWithMinor = append(devicesWithMinor, device)
+		if seen.Has(device.UUID) {
+			return nil, fmt.Errorf("%s: duplicate device identity %s", resourceparser.NeutreeAcceleratorDevicesAnnotation, device.UUID)
+		}
+
+		seen.Insert(device.UUID)
+
+		if device.MinorNumber != nil {
+			devicesWithMinor = append(devicesWithMinor, *device)
+		}
 	}
 
 	sort.SliceStable(devicesWithMinor, func(i, j int) bool {
@@ -627,14 +652,9 @@ func parseKubernetesNeutreeDeviceResources(
 	result := make([]kubernetesNeutreeDeviceResource, 0, len(devices))
 
 	for _, device := range devices {
-		uuid := kubernetesNeutreeDeviceUUID(device)
-		if uuid == "" {
-			continue
-		}
-
-		order := orders[uuid]
+		order := orders[device.UUID]
 		result = append(result, kubernetesNeutreeDeviceResource{
-			uuid:        uuid,
+			uuid:        device.UUID,
 			memoryMiB:   device.MemoryMiB,
 			coreUnits:   kubernetesDefaultDeviceCoreUnits,
 			healthy:     device.Healthy,

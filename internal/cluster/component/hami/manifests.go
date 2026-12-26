@@ -166,7 +166,8 @@ func chartValuesFromYAML(valuesYAML string) map[string]interface{} {
 }
 
 func (h *HAMiComponent) protectedChartValues(hamiVersion string) map[string]interface{} {
-	profile := clusterversion.HAMiImageProfileForVersion(hamiVersion)
+	profile := clusterversion.HAMiImageProfileForVersion(hamiVersion, h.cluster.GetVersion())
+
 	extenderRegistry, extenderRepository := h.imageRegistryAndRepository(profile.ExtenderRepository)
 	deviceRegistry, deviceRepository := h.imageRegistryAndRepository(profile.DevicePluginRepository)
 	values := mergeChartValues(chartValuesFromYAML(protectedChartValuesYAML), map[string]interface{}{

@@ -34,6 +34,38 @@ definition; `component.V130HAMI` is the HAMi version for Neutree 1.3+ clusters.
 Both archives are loaded in-process with `loader.LoadArchive` in
 `internal/cluster/component/hami/chart.go`.
 
+## GPU scheduling controls
+
+For cluster versions starting at `1.3.1-0`, the 2.10.0 profile selects
+`neutree/hami:v2.10.0-p2` for the extender. Older profiles retain their pins.
+P2 adds only the live cordon cache refresh from Project-HAMi/HAMi#3332
+to P1. The device plugin and monitor stay on upstream 2.10.0.
+The 1.4 offline package ships P2. Keep P1 in offline registries serving 1.3.0 clusters.
+
+`GET /api/v1/accelerators/capabilities` lists compatibility rules for all
+registered accelerator types. A signed-in client can check `device_cordon`
+against the cluster type, running version and virtualization setting.
+`min_cluster_version` is an inclusive SemVer lower bound.
+An absent feature does not permit new restrictions.
+
+The cluster's optional `spec.nodes` list pairs each Kubernetes node `name`
+with `disable` for node scheduling and `cordon_devices` for NVIDIA GPU UUIDs.
+Node scheduling works on all Kubernetes cluster versions and is independent of HAMi.
+Add device cordons by PATCH after the cluster reports a supported accelerator
+type and device scheduling state for the target node. Cluster creation and
+updates before discovery can still set node scheduling policies.
+PATCH replaces the complete `spec` when supplied. Omitting `nodes` from a new
+spec or sending `null` or `[]` clears all policies. A metadata-only PATCH
+preserves them. A timestamp filter can guard a read-modify-write operation.
+Neutree is the sole writer of `hami.io/device-cordon` on nodes with
+`neutree.ai/nvidia-vgpu-enabled=true`. It reconciles the entire UUID list
+and removes the annotation when the list is empty. Manual edits on these
+nodes can be overwritten. Restoring a device only affects future allocations.
+The NVIDIA plugin reports `unschedulable` from the node annotation. Only
+`true` blocks new scheduling. HAMi processes
+annotation changes asynchronously, so configuration and scheduling may briefly
+differ. Running replicas keep their allocations.
+
 ## Legacy 2.9.0 Chart
 
 The patched 2.9.0 archive is restored unchanged from the repository baseline,

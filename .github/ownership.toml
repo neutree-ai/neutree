@@ -303,6 +303,7 @@ paths = [
   "docs/ssh-cluster-multi-engine-version.md",
   "docs/design/cluster-version-upgrade.md",
   "db/dbtest/cache_test.go",
+  "db/dbtest/cluster_cordon_test.go",
   "db/dbtest/static_node_rbac_test.go",
 ]
 

@@ -200,10 +200,7 @@ func (h *HAMiComponent) resolveVirtualizationConfigs(
 	configs := make([]*accelerator.VirtualizationConfig, 0)
 
 	for _, acceleratorType := range h.pluginProvider.SupportPlugins() {
-		acceleratorPlugin, ok := h.pluginProvider.GetPlugin(acceleratorType)
-		if !ok || acceleratorPlugin == nil {
-			continue
-		}
+		acceleratorPlugin, _ := h.pluginProvider.GetPlugin(acceleratorType)
 
 		configProvider, ok := acceleratorPlugin.(accelerator.ClusterVirtualizationConfigProvider)
 		if !ok {

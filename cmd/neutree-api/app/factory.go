@@ -7,6 +7,7 @@ import (
 	"github.com/supabase-community/gotrue-go"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
+	"github.com/neutree-ai/neutree/internal/accelerator"
 	internalauth "github.com/neutree-ai/neutree/internal/auth"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/model_registry"
@@ -31,9 +32,10 @@ type Middleware gin.HandlerFunc
 type RouteFactory func(deps *RouteOptions) error
 
 type RouteOptions struct {
-	Config      *config.APIConfig
-	Group       *gin.RouterGroup
-	Middlewares []gin.HandlerFunc
+	AcceleratorManager accelerator.CapabilityManager
+	Config             *config.APIConfig
+	Group              *gin.RouterGroup
+	Middlewares        []gin.HandlerFunc
 }
 
 type ModelRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *models.Dependencies)
@@ -62,6 +64,7 @@ type ProxyRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFun
 func ProxiesRouteFactory(register ProxyRegisterFunc) RouteFactory {
 	return func(deps *RouteOptions) error {
 		register(deps.Group, deps.Middlewares, &proxies.Dependencies{
+			AcceleratorManager:    deps.AcceleratorManager,
 			ClusterCacheProviders: deps.Config.ClusterCacheProviders,
 			KVCacheProviders:      deps.Config.KVCacheProviders,
 			Storage:               deps.Config.Storage,

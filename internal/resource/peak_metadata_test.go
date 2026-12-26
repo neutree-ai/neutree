@@ -27,7 +27,7 @@ func TestControlPlanePeakWithoutNewNodeAgentFields(t *testing.T) {
 				AllocatableResources: quantities, AvailableResources: quantities,
 				Labels:      map[string]string{plugin.NvidiaGPUKubernetesNodeSelectorKey: product, plugin.NvidiaGPUMemoryNodeLabelKey: tc.memory},
 				Annotations: map[string]string{resourceparser.NeutreeAcceleratorDevicesAnnotation: tc.annotation},
-			}, map[string]resourceparser.ResourceParser{"nvidia_gpu": &plugin.GPUResourceParser{}})
+			}, map[string]resourceparser.ResourceParser{"nvidia_gpu": &plugin.GPUResourceParser{}}, false)
 			require.NoError(t, err)
 			result := buildClusterResourcesFromResourceNodes([]ResourceNode{{ID: "node", Status: &v1.NodeResourceStatus{ResourceStatus: *status, Devices: devices}}})
 			spec := result.AcceleratorMetadata[v1.AcceleratorTypeNVIDIAGPU].Products[product]

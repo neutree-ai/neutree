@@ -4,14 +4,15 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
-// ComputeClusterSpecHash computes a SHA256 hash of the ClusterSpec, excluding connection
-// credentials (Kubeconfig, SSHPrivateKey) so that credential rotation does not trigger Updating.
+// ComputeClusterSpecHash excludes credentials and normalizes unordered scheduling policies.
 func ComputeClusterSpecHash(spec *v1.ClusterSpec) string {
 	specJSON, err := json.Marshal(spec)
 	if err != nil {
@@ -24,6 +25,14 @@ func ComputeClusterSpecHash(spec *v1.ClusterSpec) string {
 	if err = json.Unmarshal(specJSON, specCopy); err != nil {
 		klog.Warningf("ComputeClusterSpecHash: failed to unmarshal spec copy: %v", err)
 		return ""
+	}
+
+	slices.SortFunc(specCopy.Nodes, func(left, right v1.ClusterNodeSpec) int {
+		return strings.Compare(left.Name, right.Name)
+	})
+
+	for _, node := range specCopy.Nodes {
+		slices.Sort(node.CordonDevices)
 	}
 
 	// Exclude connection credentials - rotation should not trigger Updating
