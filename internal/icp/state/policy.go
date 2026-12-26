@@ -30,7 +30,7 @@ const (
 var policyStages = []string{StageIngress, StageRequest, StageResponse, StageResponseStream}
 
 // PolicyChain is the complete ordered policy list for one scope. Keeping the
-// list in one delta makes replacement atomic and keeps ordering explicit.
+// list in one entry makes replacement atomic and keeps ordering explicit.
 type PolicyChain struct {
 	Ingress        []PolicyItem `json:"ingress,omitempty"`
 	Request        []PolicyItem `json:"request,omitempty"`
