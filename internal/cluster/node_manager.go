@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -18,7 +21,9 @@ const (
 	nodeSchedulerManagedAnnotationValue = "true"
 )
 
-type nodeManager struct{}
+type nodeManager struct {
+	reservedLabels sets.Set[string]
+}
 
 func (manager *nodeManager) Sync(reconcileCtx *ReconcileContext, nodes []corev1.Node) error {
 	return manager.apply(reconcileCtx, nodes, reconcileCtx.Cluster.Spec.Nodes)
@@ -29,39 +34,35 @@ func (manager *nodeManager) Cleanup(reconcileCtx *ReconcileContext, nodes []core
 	return manager.apply(reconcileCtx, nodes, nil)
 }
 
-func (*nodeManager) apply(
+func (manager *nodeManager) apply(
 	reconcileCtx *ReconcileContext, nodes []corev1.Node, nodeSpecs []v1.ClusterNodeSpec,
 ) error {
-	desiredUnschedulable := make(map[string]bool, len(nodeSpecs))
+	nodeSpecsByName := make(map[string]v1.ClusterNodeSpec, len(nodeSpecs))
 	for _, nodeSpec := range nodeSpecs {
-		desiredUnschedulable[nodeSpec.Name] = nodeSpec.Disable
+		nodeSpecsByName[nodeSpec.Name] = nodeSpec
 	}
 
 	var errs []error
 
 	for index := range nodes {
 		node := &nodes[index]
-		disable := desiredUnschedulable[node.Name]
-		delete(desiredUnschedulable, node.Name)
-
-		// Removing a policy or cordoning just a GPU must not undo an administrator's node drain.
-		managed := node.Annotations[nodeSchedulerManagedAnnotation] == nodeSchedulerManagedAnnotationValue
-		if !disable && !managed {
-			continue
-		}
-
-		// An explicit node cordon transfers ownership to Neutree even if the node was already cordoned.
-		if disable && managed && node.Spec.Unschedulable {
-			continue
-		}
+		nodeSpec := nodeSpecsByName[node.Name]
+		delete(nodeSpecsByName, node.Name)
 
 		updated := node.DeepCopy()
-		updated.Spec.Unschedulable = disable
+		manager.syncNodeLabels(updated, nodeSpec.Labels)
 
-		if disable {
+		// An explicit node cordon transfers ownership to Neutree even if the node was already cordoned.
+		if nodeSpec.Disable {
+			updated.Spec.Unschedulable = true
 			metav1.SetMetaDataAnnotation(&updated.ObjectMeta, nodeSchedulerManagedAnnotation, nodeSchedulerManagedAnnotationValue)
-		} else {
+		} else if node.Annotations[nodeSchedulerManagedAnnotation] == nodeSchedulerManagedAnnotationValue {
+			updated.Spec.Unschedulable = false
 			delete(updated.Annotations, nodeSchedulerManagedAnnotation)
+		}
+
+		if node.Spec.Unschedulable == updated.Spec.Unschedulable && maps.Equal(node.Annotations, updated.Annotations) && maps.Equal(node.Labels, updated.Labels) {
+			continue
 		}
 
 		ctx, cancel := context.WithTimeout(reconcileCtx.Ctx, managerOperationTimeout)
@@ -70,13 +71,25 @@ func (*nodeManager) apply(
 		cancel()
 
 		if err != nil {
-			errs = append(errs, fmt.Errorf("set node %s unschedulable=%t: %w", node.Name, disable, err))
+			errs = append(errs, fmt.Errorf("apply configuration to node %s: %w", node.Name, err))
 		}
 	}
 
-	for nodeName := range desiredUnschedulable {
+	for nodeName := range nodeSpecsByName {
 		klog.Warningf("Skipping scheduling policy for missing node %s in cluster %s", nodeName, reconcileCtx.Cluster.Key())
 	}
 
 	return errors.Join(errs...)
+}
+
+func (manager *nodeManager) syncNodeLabels(node *corev1.Node, configuredLabels map[string]string) {
+	maps.DeleteFunc(node.Labels, func(key, _ string) bool {
+		return strings.HasPrefix(key, v1.NodeLabelPrefix) && !manager.reservedLabels.Has(key)
+	})
+
+	if node.Labels == nil && len(configuredLabels) > 0 {
+		node.Labels = make(map[string]string)
+	}
+
+	maps.Copy(node.Labels, configuredLabels)
 }

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/pkg/errors"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -57,7 +58,21 @@ type registerPlugin struct {
 }
 
 type CapabilityManager interface {
+	publicaccelerator.PluginProvider
 	GetCapabilities() map[string]publicaccelerator.Capabilities
+}
+
+func ReservedNodeLabels(registry publicaccelerator.PluginProvider) sets.Set[string] {
+	keys := sets.New[string]()
+
+	for _, name := range registry.SupportPlugins() {
+		registered, _ := registry.GetPlugin(name)
+		if provider, ok := registered.(publicaccelerator.NodeLabelProvider); ok {
+			keys.Insert(provider.ReservedNodeLabels()...)
+		}
+	}
+
+	return keys
 }
 
 type manager struct {

@@ -48,6 +48,7 @@ func NewNativeKubernetesClusterReconciler(
 		metricsRemoteWriteURL: metricsRemoteWriteURL,
 		storage:               storage,
 		acceleratorMgr:        acceleratorMgr,
+		nodeManager:           nodeManager{reservedLabels: accelerator.ReservedNodeLabels(acceleratorMgr)},
 		deviceManager:         newDeviceManager(acceleratorMgr),
 	}
 

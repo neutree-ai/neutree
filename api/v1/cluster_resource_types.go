@@ -55,9 +55,10 @@ type ResourceStatus struct {
 type NodeResourceStatus struct {
 	ResourceStatus `json:",inline"`
 
-	Ready         *bool `json:"ready,omitempty"`
-	ControlPlane  *bool `json:"control_plane,omitempty"`
-	Unschedulable *bool `json:"unschedulable,omitempty"`
+	Labels        map[string]string `json:"labels,omitempty"`
+	Ready         *bool             `json:"ready,omitempty"`
+	ControlPlane  *bool             `json:"control_plane,omitempty"`
+	Unschedulable *bool             `json:"unschedulable,omitempty"`
 
 	// Devices contains per-device resource details when the accelerator
 	// plugin can expose a card-level view.

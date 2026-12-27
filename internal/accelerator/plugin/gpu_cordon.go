@@ -31,6 +31,10 @@ func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
 	}
 }
 
+func (*GPUAcceleratorPlugin) ReservedNodeLabels() []string {
+	return []string{NvidiaGPUVirtualizationLabelKey}
+}
+
 // Match GPU discovery rather than the HAMi label so cordons can be cleared after HAMi is removed.
 // TODO: Virtualization defaults to enabled on discovered nodes. A node that opts out
 // still matches cordon policies, but HAMi cannot place vGPU workloads on it.
