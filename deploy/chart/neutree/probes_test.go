@@ -51,6 +51,13 @@ func TestDefaultReadinessProbes(t *testing.T) {
 	requireNamedPort(t, vector, "aggregator-log")
 }
 
+func TestGatewayLivenessUsesTCP(t *testing.T) {
+	c := renderedContainer(t, nil, "neutree-gateway", "neutree-gateway")
+	require.NotNil(t, c.LivenessProbe)
+	require.NotNil(t, c.LivenessProbe.TCPSocket)
+	require.Equal(t, intstr.FromString("http"), c.LivenessProbe.TCPSocket.Port)
+}
+
 func TestPostgrestAdminServer(t *testing.T) {
 	c := renderedContainer(t, nil, "neutree-postgrest", "postgrest")
 
