@@ -33,6 +33,22 @@ spec:
             - --port=8000
             - --kong-url=http://{{ include "neutree.fullname" . }}-kong-internal:8000
             - --vector-url=http://{{ include "neutree.fullname" . }}-vector:30122
+            {{- with .Values.gateway.callout.allowCIDRs }}
+            {{- if gt (len .) 0 }}
+            - --callout-allow-cidrs={{ join "," . }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.gateway.callout.denyCIDRs }}
+            {{- if gt (len .) 0 }}
+            - --callout-deny-cidrs={{ join "," . }}
+            {{- end }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.gateway.callout.maxInflightTotal) }}
+            - --callout-max-inflight-total={{ .Values.gateway.callout.maxInflightTotal }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.gateway.callout.maxInspectedStreams) }}
+            - --callout-max-inspected-streams={{ .Values.gateway.callout.maxInspectedStreams }}
+            {{- end }}
           env:
             - name: NEUTREE_GATEWAY_PG_DSN
               value: {{ include "neutree.db.url" (dict "root" $ "user" "kong_admin" "password" "kong_admin_password" "params" "sslmode=disable" "keepalive" true) | quote }}
