@@ -2,6 +2,7 @@ package v1
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 
 	"github.com/neutree-ai/neutree/pkg/scheme"
@@ -60,6 +61,28 @@ type EndpointSpec struct {
 	DeploymentOptions map[string]any       `json:"deployment_options,omitempty"`
 	Variables         map[string]any       `json:"variables,omitempty"`
 	Env               map[string]string    `json:"env,omitempty"`
+}
+
+// StartupTimeoutSecondsKey is the deployment_options key carrying the
+// per-endpoint Kubernetes startup window.
+const StartupTimeoutSecondsKey = "startup_timeout_seconds"
+
+// StartupTimeoutSeconds reads deployment_options.startup_timeout_seconds. Only a
+// positive integer, or a string that parses to one, is accepted. configured is
+// false when the key is absent. The API and the orchestrator share this rule, so
+// a value the API stores is a value the deployment accepts.
+func (s *EndpointSpec) StartupTimeoutSeconds() (seconds int, configured bool, err error) {
+	raw, ok := s.DeploymentOptions[StartupTimeoutSecondsKey]
+	if !ok {
+		return 0, false, nil
+	}
+
+	seconds, err = strconv.Atoi(fmt.Sprintf("%v", raw))
+	if err != nil || seconds <= 0 {
+		return 0, true, fmt.Errorf("deployment_options.%s must be a positive integer, got %v", StartupTimeoutSecondsKey, raw)
+	}
+
+	return seconds, true, nil
 }
 
 type EndpointPhase string
