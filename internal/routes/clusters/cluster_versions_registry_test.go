@@ -209,18 +209,22 @@ func TestAvailableClusterVersions_OtherFailures(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		status int
+		tags   []string
 		broken bool
 	}{
-		{name: "missing manifest is one broken image", status: http.StatusNotFound},
-		{name: "forbidden is one broken image", status: http.StatusForbidden},
-		{name: "server error is the registry", status: http.StatusInternalServerError, broken: true},
+		{name: "missing manifest is one broken image", status: http.StatusNotFound, tags: []string{"v1.2.0"}},
+		{name: "forbidden is one broken image", status: http.StatusForbidden, tags: []string{"v1.2.0"}},
+		{name: "server error on one tag is one broken image", status: http.StatusInternalServerError, tags: []string{"v1.2.0"}},
+		{name: "server error on every tag is the registry", status: http.StatusInternalServerError, tags: []string{"v1.1.0", "v1.2.0"}, broken: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			reg := newVersionRegistry(t, map[string]map[string]string{
 				"v1.1.0": image("v1.1.0", "nvidia_gpu"),
 				"v1.2.0": image("v1.2.0", "nvidia_gpu"),
 			})
-			reg.setStatus("v1.2.0", tt.status)
+			for _, tag := range tt.tags {
+				reg.setStatus(tag, tt.status)
+			}
 
 			w := requestVersions(reg.dependencies(t), "")
 			if tt.broken {
@@ -240,4 +244,19 @@ func TestAvailableClusterVersions_RateLimitOnTheTagList(t *testing.T) {
 
 	reg := &versionRegistry{Server: server}
 	requireCode(t, requestVersions(reg.dependencies(t), ""), http.StatusServiceUnavailable, codeRegistryRateLimited)
+}
+
+func TestAvailableClusterVersions_StopsWhenTheRegistryIsDown(t *testing.T) {
+	images := map[string]map[string]string{}
+	for minor := range 60 {
+		images[fmt.Sprintf("v2.%d.0", minor)] = nil
+	}
+
+	reg := newVersionRegistry(t, images)
+	for tag := range images {
+		reg.setStatus(tag, http.StatusInternalServerError)
+	}
+
+	requireCode(t, requestVersions(reg.dependencies(t), ""), http.StatusBadGateway, codeRegistryUnavailable)
+	require.Less(t, len(reg.takeReads()), len(images))
 }

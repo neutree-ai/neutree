@@ -3,6 +3,7 @@ package controllers
 import (
 	"fmt"
 	"strconv"
+	"sync"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/pkg/errors"
@@ -18,6 +19,10 @@ type ImageRegistryController struct {
 	storage           storage.Storage
 	imageService      registry.ImageService
 	repositoryService registry.RepositoryService
+
+	// checkedSpecs maps a registry ID to the v1.ImageRegistrySpec its phase was
+	// established with. It is empty after a restart.
+	checkedSpecs sync.Map
 
 	syncHandler func(imageRegistry *v1.ImageRegistry) error
 }
@@ -65,6 +70,8 @@ func (c *ImageRegistryController) sync(obj *v1.ImageRegistry) error {
 					obj.Metadata.Workspace, obj.Metadata.Name)
 			}
 
+			c.checkedSpecs.Delete(obj.ID)
+
 			return nil
 		}
 
@@ -99,14 +106,18 @@ func (c *ImageRegistryController) sync(obj *v1.ImageRegistry) error {
 		message := FormatErrorForStatus(err)
 
 		// A rate limit says nothing about the registry's settings, so what was
-		// known stays. A registry that was never checked stays Pending: the
-		// limit can hit before the credentials and the pull access are proven.
+		// known stays. A registry that was never checked, or was edited since,
+		// is Pending: the limit can hit before the credentials and the pull
+		// access are proven.
 		if registry.IsRateLimited(err) {
 			phase = v1.ImageRegistryPhasePENDING
 
-			if obj.Status != nil && obj.Status.Phase != "" {
+			checked, _ := c.checkedSpecs.LoadOrStore(obj.ID, *obj.Spec)
+			if obj.Status != nil && obj.Status.Phase != "" && checked == *obj.Spec {
 				phase, message = obj.Status.Phase, obj.Status.ErrorMessage
 			}
+		} else {
+			c.checkedSpecs.Store(obj.ID, *obj.Spec)
 		}
 
 		// Skip update if already in correct phase and no error change

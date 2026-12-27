@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/gin-gonic/gin"
@@ -25,6 +26,9 @@ const (
 	codeRegistryUnavailable = "10388"
 
 	labelReadConcurrency = 10
+
+	// maxUnavailableInARow bounds the wait for a registry that is down.
+	maxUnavailableInARow = 10
 )
 
 type availableClusterVersionsResponse struct {
@@ -165,12 +169,19 @@ func getAvailableClusterVersions(deps *Dependencies) gin.HandlerFunc {
 	}
 }
 
-// readImageLabels returns the labels of the images behind tags. One image that
-// cannot be read is skipped; a failure of the registry fails the call, because
-// the list would be incomplete.
+// readImageLabels returns the labels of the images behind tags. An image that
+// cannot be read is skipped. The call fails when the registry limits requests,
+// or when it looks down: no image can be read, or many in a row cannot.
 func readImageLabels(ctx context.Context, imageSvc registry.ImageService, imageRepo string, tags []string,
 	auth authn.Authenticator, useHTTP bool) ([]map[string]string, error) {
 	images := make([]map[string]string, len(tags))
+
+	var (
+		mu       sync.Mutex
+		read     int
+		failures int // since the last image that was read
+		lastErr  error
+	)
 
 	group, ctx := errgroup.WithContext(ctx)
 	group.SetLimit(labelReadConcurrency)
@@ -186,22 +197,45 @@ func readImageLabels(ctx context.Context, imageSvc registry.ImageService, imageR
 			}
 
 			labels, err := imageSvc.GetImageLabels(imageRepo+":"+tag, auth, useHTTP)
-			if registry.IsUnavailable(err) {
+			if registry.IsRateLimited(err) {
 				return err
 			}
 
-			if err != nil {
-				klog.V(4).Infof("skipping tag %s: failed to get labels: %v", tag, err)
+			mu.Lock()
+			defer mu.Unlock()
+
+			if err == nil {
+				images[i] = labels
+				read++
+				failures = 0
+
 				return nil
 			}
 
-			images[i] = labels
+			klog.Warningf("skipping %s:%s: failed to get labels: %v", imageRepo, tag, err)
+
+			if registry.IsUnavailable(err) {
+				failures++
+				lastErr = err
+
+				if failures >= maxUnavailableInARow {
+					return err
+				}
+			}
 
 			return nil
 		})
 	}
 
-	return images, group.Wait()
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+
+	if read == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+
+	return images, nil
 }
 
 // mayHoldSelectableVersion reports whether the image has to be read. A release
