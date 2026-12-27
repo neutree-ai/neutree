@@ -59,24 +59,6 @@ func TestCreateUserSuccess(t *testing.T) {
 	mockClient.AssertExpectations(t)
 }
 
-func TestCreateUserMissingUsername(t *testing.T) {
-	mockClient := authmocks.NewMockClient(t)
-
-	req := CreateUserRequest{
-		Email:    "test@example.com",
-		Password: "securePassword123",
-		Username: "",
-	}
-
-	resp, err := createUser(mockClient, req)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "username is required")
-
-	mockClient.AssertNotCalled(t, "AdminCreateUser")
-}
-
 func TestHandleCreateUserMissingUsername(t *testing.T) {
 	mockClient := authmocks.NewMockClient(t)
 	router := gin.New()

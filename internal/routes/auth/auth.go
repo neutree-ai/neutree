@@ -107,11 +107,6 @@ type CreateUserResponse struct {
 }
 
 func createUser(client auth.Client, req CreateUserRequest) (*CreateUserResponse, error) {
-	// Validate input
-	if req.Username == "" {
-		return nil, fmt.Errorf("username is required")
-	}
-
 	// Prepare user creation parameters
 	userParams := types.AdminCreateUserRequest{
 		Email:        req.Email,
