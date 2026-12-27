@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
 	"github.com/neutree-ai/neutree/pkg/client"
@@ -79,9 +80,9 @@ func TestRunUsageExportDefaultWindowAndCSV(t *testing.T) {
 
 	require.Equal(t, 1, total)
 
-	// Default window: today and today-30d, both inclusive.
+	// Default window: 30 days including today.
 	require.Equal(t, "2026-07-16", lister.lastArg.EndDate)
-	require.Equal(t, "2026-06-16", lister.lastArg.StartDate)
+	require.Equal(t, "2026-06-17", lister.lastArg.StartDate)
 	require.Equal(t, "default", lister.lastArg.Workspace)
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -176,7 +177,7 @@ func TestResolveWindow(t *testing.T) {
 	// Both defaulted.
 	start, end, err := resolveWindow("", "", fixedNow)
 	require.NoError(t, err)
-	require.Equal(t, "2026-06-16", start)
+	require.Equal(t, "2026-06-17", start)
 	require.Equal(t, "2026-07-16", end)
 
 	// Explicit values pass through.
@@ -189,7 +190,7 @@ func TestResolveWindow(t *testing.T) {
 	// defaults relative to the resolved end, not to "now".
 	start, end, err = resolveWindow("", "2026-01-31", fixedNow)
 	require.NoError(t, err)
-	require.Equal(t, "2026-01-01", start)
+	require.Equal(t, "2026-01-02", start)
 	require.Equal(t, "2026-01-31", end)
 
 	// A start after the end is rejected rather than sent to the server.
@@ -202,6 +203,12 @@ func TestResolveWindow(t *testing.T) {
 
 	_, _, err = resolveWindow("", "nope", fixedNow)
 	require.ErrorContains(t, err, "invalid --until")
+}
+
+func TestSinceHelpStatesDefaultWindow(t *testing.T) {
+	for _, cmd := range []*cobra.Command{newCostCmd(), newModelUsageCmd()} {
+		require.Contains(t, cmd.Flags().Lookup("since").Usage, "30-day window ending at --until", cmd.Name())
+	}
 }
 
 func TestResolveUsageWorkspace(t *testing.T) {
