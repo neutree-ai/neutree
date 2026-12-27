@@ -23,13 +23,17 @@ func TestPostgresConfigSync(t *testing.T) {
 
 	writer := NewTestStorage(t)
 	const key = "/workspace/ws/endpoint/config-sync"
-	set := func(payload any) {
-		t.Helper()
-		require.NoError(t, writer.CallDatabaseFunction("set_gateway_config_entry", map[string]any{
+	upsert := func(payload any) error {
+		return writer.CallDatabaseFunction("upsert_gateway_config_entry", map[string]any{
 			"p_resource": "route", "p_key": key, "p_payload": payload,
-		}, nil))
+		}, nil)
 	}
-	t.Cleanup(func() { set(nil) })
+	remove := func(id string) error {
+		return writer.CallDatabaseFunction("delete_gateway_config_entry", map[string]any{
+			"p_resource": "route", "p_key": id,
+		}, nil)
+	}
+	t.Cleanup(func() { require.NoError(t, remove(key)) })
 
 	src := source.PGConfigSource{
 		DSN: fmt.Sprintf("host=%s port=%s dbname=%s user=kong_admin password=kong_admin_password sslmode=disable",
@@ -61,11 +65,19 @@ func TestPostgresConfigSync(t *testing.T) {
 	waitFor(nil)
 	for _, id := range []string{"openai.chat", "anthropic.messages"} {
 		route := state.Route{SupportedProtocols: []string{id}}
-		set(route)
+		require.NoError(t, upsert(route))
 		waitFor(&route)
 	}
+	require.Error(t, upsert(nil))
+	require.Error(t, upsert([]string{"invalid"}))
+	require.ErrorContains(t, remove(""), "22023")
+	var protocol string
+	require.NoError(t, db.QueryRow(`SELECT payload #>> '{supported_protocols,0}'
+ FROM neutree_gateway.config_entries WHERE resource='route' AND key=$1`, key).Scan(&protocol))
+	require.Equal(t, "anthropic.messages", protocol)
+
 	before := store.Config()
 	require.Never(t, func() bool { return store.Config() != before }, 5*src.PollInterval, 10*time.Millisecond)
-	set(nil)
+	require.NoError(t, remove(key))
 	waitFor(nil)
 }
