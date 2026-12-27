@@ -297,6 +297,15 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 		return errors.Wrap(err, "create jwt token failed")
 	}
 
+	readerToken, err := storage.CreateGatewayReaderToken(options.jwtSecret)
+	if err != nil {
+		return errors.Wrap(err, "create gateway reader token")
+	}
+
+	if err := os.WriteFile(filepath.Join(renderedCoreWorkDir, "gateway-reader.jwt"), []byte(*readerToken), 0600); err != nil {
+		return errors.Wrap(err, "write gateway reader token")
+	}
+
 	// Fall back to the default when unset (e.g. options constructed directly
 	// rather than via the CLI flag) so the compose never renders an empty
 	// -retentionPeriod= argument.

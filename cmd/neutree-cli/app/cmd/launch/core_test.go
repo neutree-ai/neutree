@@ -10,6 +10,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/compose-spec/compose-go/cli"
+	"github.com/golang-jwt/jwt/v4"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -440,6 +441,21 @@ func TestPrepareNeutreeCoreDeployConfigRendersGatewayExternalURL(t *testing.T) {
 			gateway, err := project.GetService("neutree-gateway")
 			require.NoError(t, err)
 			assert.NotEmpty(t, gateway.Ports)
+			require.Len(t, gateway.Volumes, 1)
+			mount := gateway.Volumes[0]
+			require.True(t, mount.ReadOnly)
+			require.Contains(t, []string(gateway.Command), "--postgrest-token-file="+mount.Target)
+			info, err := os.Stat(mount.Source)
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+			raw, err := os.ReadFile(mount.Source)
+			require.NoError(t, err)
+			claims := jwt.MapClaims{}
+			_, err = jwt.ParseWithClaims(string(raw), claims, func(*jwt.Token) (any, error) {
+				return []byte(options.jwtSecret), nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, "neutree_gateway_reader", claims["role"])
 		})
 	}
 }

@@ -367,6 +367,11 @@ gateway:
     requests:
       cpu: 100m
       memory: 128Mi
+  startupProbe:
+    tcpSocket:
+      port: http
+    periodSeconds: 5
+    failureThreshold: 60
   readinessProbe:
     httpGet:
       path: /health

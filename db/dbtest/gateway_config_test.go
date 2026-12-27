@@ -2,7 +2,8 @@ package dbtest
 
 import (
 	"context"
-	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -12,14 +13,22 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/event"
 	"github.com/neutree-ai/neutree/internal/icp/source"
 	"github.com/neutree-ai/neutree/internal/icp/state"
+	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
 func TestPostgresConfigSync(t *testing.T) {
 	db := GetTestDB(t)
-	var writable bool
-	require.NoError(t, db.QueryRow(`SELECT has_table_privilege('kong_admin',
- 'neutree_gateway.config_entries', 'INSERT,UPDATE,DELETE')`).Scan(&writable))
-	require.False(t, writable)
+	var allowed bool
+	require.NoError(t, db.QueryRow(`SELECT
+		has_table_privilege('neutree_gateway_reader','neutree_gateway.config_entries','INSERT,UPDATE,DELETE')
+		OR has_schema_privilege('neutree_gateway_reader','api','USAGE')
+		OR has_function_privilege('neutree_gateway_reader','api.upsert_gateway_config_entry(text,text,jsonb)','EXECUTE')
+		OR has_function_privilege('neutree_gateway_reader','api.delete_gateway_config_entry(text,text)','EXECUTE')
+		OR has_table_privilege('neutree_gateway_reader','neutree_gateway.rate_limit_counters','SELECT')
+		OR has_table_privilege('kong_admin','neutree_gateway.config_entries','SELECT,INSERT,UPDATE,DELETE')
+		OR has_table_privilege('anonymous','neutree_gateway.config_entries','SELECT')
+		OR has_table_privilege('api_user','neutree_gateway.config_entries','SELECT')`).Scan(&allowed))
+	require.False(t, allowed)
 
 	writer := NewTestStorage(t)
 	const key = "/workspace/ws/endpoint/config-sync"
@@ -35,9 +44,12 @@ func TestPostgresConfigSync(t *testing.T) {
 	}
 	t.Cleanup(func() { require.NoError(t, remove(key)) })
 
-	src := source.PGConfigSource{
-		DSN: fmt.Sprintf("host=%s port=%s dbname=%s user=kong_admin password=kong_admin_password sslmode=disable",
-			getEnvOrDefault("POSTGRES_HOST", "localhost"), getEnvOrDefault("POSTGRES_PORT", "5432"), getEnvOrDefault("POSTGRES_DB", "neutree_test")),
+	token, err := storage.CreateGatewayReaderToken(TestJWTSecret)
+	require.NoError(t, err)
+	tokenFile := filepath.Join(t.TempDir(), "reader.jwt")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(*token), 0600))
+	src := source.PostgRESTConfigSource{
+		URL: GetPostgRESTURL(), TokenFile: tokenFile,
 		PollInterval: 20 * time.Millisecond,
 	}
 	var store state.Store
