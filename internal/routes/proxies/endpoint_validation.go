@@ -121,7 +121,7 @@ var endpointValidationConfigs = map[endpointValidationOperation]endpointValidati
 			validateEndpointCreateModelSource,
 			validateEndpointCreateResourceShape,
 			validateEndpointCreateDeployTarget,
-			validateEndpointCreateStartupTimeout,
+			validateEndpointStartupTimeout,
 		},
 	},
 	endpointValidationPatch: {
@@ -130,7 +130,7 @@ var endpointValidationConfigs = map[endpointValidationOperation]endpointValidati
 			validateEndpointPatchModelSource,
 			validateEndpointPatchResourceShape,
 			validateEndpointPatchEngine,
-			validateEndpointPatchStartupTimeout,
+			validateEndpointStartupTimeout,
 		},
 	},
 	endpointValidationSoftDelete: {},
@@ -331,20 +331,11 @@ func validateEndpointPatchEngine(store endpointTargetReader, input *endpointVali
 	return validateEndpointEngineRef(store, input.New)
 }
 
-func validateEndpointCreateStartupTimeout(_ endpointTargetReader, input *endpointValidationInput) *validationError {
-	if input == nil || input.Patch.GetDeletionTimestamp() != "" {
-		return nil
-	}
-
-	return validateEndpointStartupTimeout(input.New)
-}
-
-// validateEndpointPatchStartupTimeout refuses an invalid value only when the
-// patch introduces it. Older rows may already hold one, and the UI resends the
-// whole spec without a control for this field, so refusing an unchanged value
-// would leave such an endpoint impossible to pause or edit there.
-func validateEndpointPatchStartupTimeout(_ endpointTargetReader, input *endpointValidationInput) *validationError {
-	if input == nil || input.New == nil || input.New.Spec == nil {
+// validateEndpointStartupTimeout refuses an invalid value only when the request
+// introduces it. The UI resends the whole spec without a control for this field,
+// so refusing a stored one would make the endpoint impossible to pause or edit.
+func validateEndpointStartupTimeout(_ endpointTargetReader, input *endpointValidationInput) *validationError {
+	if input == nil || input.New == nil || input.New.Spec == nil || input.Patch.GetDeletionTimestamp() != "" {
 		return nil
 	}
 
@@ -355,17 +346,7 @@ func validateEndpointPatchStartupTimeout(_ endpointTargetReader, input *endpoint
 		}
 	}
 
-	return validateEndpointStartupTimeout(input.New)
-}
-
-// validateEndpointStartupTimeout applies to every cluster type, although only
-// Kubernetes reads the value: it is never valid anywhere.
-func validateEndpointStartupTimeout(endpoint *v1.Endpoint) *validationError {
-	if endpoint == nil || endpoint.Spec == nil {
-		return nil
-	}
-
-	if _, _, err := endpoint.Spec.StartupTimeoutSeconds(); err != nil {
+	if _, err := input.New.Spec.StartupTimeoutSeconds(); err != nil {
 		return endpointDeploymentOptionsError(err.Error())
 	}
 

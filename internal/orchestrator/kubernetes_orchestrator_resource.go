@@ -705,18 +705,15 @@ func newDeploymentManifestVariables() DeploymentManifestVariables {
 }
 
 // resolveStartupTimeoutSeconds returns the K8s startup window in seconds. An
-// invalid value is an error so the user learns it did not take effect instead of
-// silently falling back; the API refuses new ones, but older rows may hold them.
-// Unset uses defaultStartupTimeoutSeconds (1200) so the rendered manifest
-// stays byte-identical to the historical hard-coded template. Kubernetes
-// clusters only; the SSH/Ray path never reads this key.
+// invalid value is an error rather than a silent fallback: the API refuses new
+// ones, but older rows may hold them.
 func resolveStartupTimeoutSeconds(endpoint *v1.Endpoint) (int, error) {
-	timeout, configured, err := endpoint.Spec.StartupTimeoutSeconds()
+	timeout, err := endpoint.Spec.StartupTimeoutSeconds()
 	if err != nil {
 		return 0, errors.Wrapf(err, "endpoint %s", endpoint.Metadata.WorkspaceName())
 	}
 
-	if !configured {
+	if timeout == 0 {
 		return defaultStartupTimeoutSeconds, nil
 	}
 

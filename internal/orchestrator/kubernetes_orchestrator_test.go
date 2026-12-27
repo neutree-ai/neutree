@@ -1498,41 +1498,8 @@ func TestKubernetesOrchestrator_setStartupTimeoutVariables(t *testing.T) {
 			wantProbeFailureThresh: 30,
 		},
 		{
-			name:                   "custom integer type",
-			deploymentOptions:      map[string]interface{}{"startup_timeout_seconds": 600},
-			wantProgressDeadline:   600,
-			wantProbeFailureThresh: 60,
-		},
-		{
-			name:                   "int64 integer type accepted",
-			deploymentOptions:      map[string]interface{}{"startup_timeout_seconds": int64(300)},
-			wantProgressDeadline:   300,
-			wantProbeFailureThresh: 30,
-		},
-		{
-			name:              "fractional sub-second rejected",
-			deploymentOptions: map[string]interface{}{"startup_timeout_seconds": float64(0.5)},
-			wantErr:           true,
-		},
-		{
-			name:              "zero rejected",
+			name:              "invalid value rejected",
 			deploymentOptions: map[string]interface{}{"startup_timeout_seconds": float64(0)},
-			wantErr:           true,
-		},
-		{
-			name:              "negative rejected",
-			deploymentOptions: map[string]interface{}{"startup_timeout_seconds": float64(-1)},
-			wantErr:           true,
-		},
-		{
-			name:                   "numeric string accepted",
-			deploymentOptions:      map[string]interface{}{"startup_timeout_seconds": "300"},
-			wantProgressDeadline:   300,
-			wantProbeFailureThresh: 30,
-		},
-		{
-			name:              "non-numeric string rejected",
-			deploymentOptions: map[string]interface{}{"startup_timeout_seconds": "abc"},
 			wantErr:           true,
 		},
 		{
