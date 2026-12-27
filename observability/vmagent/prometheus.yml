@@ -48,3 +48,12 @@ scrape_configs:
     - source_labels: [__name__]
       regex: 'kong_neutree_.*'
       action: keep
+
+- job_name: 'neutree-gateway-runtime'
+  scrape_interval: 5s
+  scrape_timeout: 5s
+  metrics_path: /metrics
+  dns_sd_configs:
+    - names: ['%{NEUTREE_GATEWAY_METRICS_HOST}']
+      type: A
+      port: 8080
