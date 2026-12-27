@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -63,4 +64,7 @@ func TestGatewayServiceWiring(t *testing.T) {
 	require.Equal(t, map[string]string{"app.kubernetes.io/component": "neutree-kong"}, internal.Spec.Selector)
 	require.Equal(t, int32(8000), internal.Spec.Ports[0].Port)
 	require.Equal(t, map[string]string{"app.kubernetes.io/component": "neutree-gateway"}, metrics.Spec.Selector)
+	var deployment appsv1.Deployment
+	renderedObject(t, resources, "Deployment", "neutree-gateway", &deployment)
+	require.Equal(t, int32(8080), deployment.Spec.Template.Spec.Containers[0].Ports[0].ContainerPort)
 }
