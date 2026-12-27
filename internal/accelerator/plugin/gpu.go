@@ -87,6 +87,7 @@ DCGM_FI_DRIVER_VERSION, label, Driver Version.
 `
 	NvidiaGPUMemoryNodeLabelKey      string = "nvidia.com/gpu.memory"
 	NvidiaGPUVirtualizationLabelKey  string = "neutree.ai/nvidia-vgpu-enabled"
+	nvidiaVirtualizationEnabled      string = "true"
 	NvidiaGPUDiscoveryLabelKey       string = accelerator.NvidiaGPUDiscoveryLabelKey
 	NvidiaGPUDiscoveryLabelValue     string = accelerator.NvidiaGPUDiscoveryLabelValue
 	NvidiaGPUTopologyAwarePolicy     string = "topology-aware"

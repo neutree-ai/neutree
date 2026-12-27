@@ -17,6 +17,11 @@ const deviceCordonAnnotation = "hami.io/device-cordon"
 
 func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
 	return accelerator.Capabilities{
+		accelerator.CapabilityDevicePlacement: {
+			ClusterTypes:      []string{v1.KubernetesClusterType},
+			MinClusterVersion: "v1.3.0",
+			Requires:          []accelerator.Capability{accelerator.CapabilityVirtualization},
+		},
 		accelerator.CapabilityDeviceCordon: {
 			ClusterTypes:      []string{v1.KubernetesClusterType},
 			MinClusterVersion: "1.3.1-0",

@@ -84,7 +84,7 @@ func (p *GPUAcceleratorPlugin) ResolveVirtualizationConfig(
 		"deviceSplitCount": NvidiaGPUDefaultDeviceSplitCount,
 		"nvidiaNodeSelector": map[string]interface{}{
 			"gpu":                           nil,
-			NvidiaGPUVirtualizationLabelKey: "true",
+			NvidiaGPUVirtualizationLabelKey: nvidiaVirtualizationEnabled,
 		},
 	}
 	configPatch := map[string]interface{}{"devicePlugin": devicePlugin}
@@ -158,7 +158,7 @@ func (p *GPUAcceleratorPlugin) ResolveVirtualizationConfig(
 		CandidateNodes:  candidateNodes,
 		NodeScopeLabel: accelerator.VirtualizationNodeScopeLabel{
 			Key:           NvidiaGPUVirtualizationLabelKey,
-			EnabledValue:  "true",
+			EnabledValue:  nvidiaVirtualizationEnabled,
 			DisabledValue: "false",
 		},
 		ConfigPatch:    configPatch,

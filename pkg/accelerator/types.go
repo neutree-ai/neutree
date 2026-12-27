@@ -121,9 +121,10 @@ type StaticNodeRuntimeConfigResolver interface {
 // accelerator virtualization context (for example the cluster's effective
 // virtualization mode) that a converter may branch on.
 type ConvertInput struct {
-	Cluster  *v1.Cluster
-	Endpoint *v1.Endpoint
-	Spec     *v1.ResourceSpec
+	Cluster   *v1.Cluster
+	Endpoint  *v1.Endpoint
+	Spec      *v1.ResourceSpec
+	Placement *v1.Placement
 }
 
 type ResourceConverter interface {

@@ -306,9 +306,10 @@ func escapeForYAMLDoubleQuote(s string) string {
 // setResourceVariables sets resource specifications and node selector
 func (k *kubernetesOrchestrator) setResourceVariables(data *DeploymentManifestVariables, endpoint *v1.Endpoint, deployedCluster *v1.Cluster) error {
 	resourceSpec, err := accelerator.ConvertToKubernetes(k.acceleratorMgr, accpkg.ConvertInput{
-		Cluster:  deployedCluster,
-		Endpoint: endpoint,
-		Spec:     endpoint.Spec.Resources,
+		Cluster:   deployedCluster,
+		Endpoint:  endpoint,
+		Spec:      endpoint.Spec.Resources,
+		Placement: endpoint.Spec.Placement,
 	})
 	if err != nil {
 		return errors.Wrapf(err, "failed to convert resources for endpoint %s", endpoint.Metadata.Name)

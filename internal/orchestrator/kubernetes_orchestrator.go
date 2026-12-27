@@ -143,10 +143,14 @@ func (k *kubernetesOrchestrator) validateDependencies(ctx *OrchestratorContext) 
 }
 
 func validateAcceleratorVirtualizationDependencies(ctx *OrchestratorContext) error {
-	if ctx.Endpoint == nil ||
-		ctx.Endpoint.Spec == nil ||
-		ctx.Endpoint.Spec.Resources == nil ||
-		!ctx.Endpoint.Spec.Resources.HasAcceleratorVirtualization() {
+	if ctx.Endpoint == nil || ctx.Endpoint.Spec == nil {
+		return nil
+	}
+
+	spec := ctx.Endpoint.Spec
+
+	selectDevices := spec.Placement != nil && len(spec.Placement.DeviceSelector) > 0
+	if !selectDevices && (spec.Resources == nil || !spec.Resources.HasAcceleratorVirtualization()) {
 		return nil
 	}
 
@@ -159,7 +163,8 @@ func validateAcceleratorVirtualizationDependencies(ctx *OrchestratorContext) err
 	}
 
 	acceleratorVirtualizationStatus := acceleratorVirtualizationComponentStatus(ctx.Cluster)
-	if acceleratorVirtualizationStatus == nil || acceleratorVirtualizationStatus.Phase != v1.ComponentPhaseReady {
+	if acceleratorVirtualizationStatus == nil || acceleratorVirtualizationStatus.Phase != v1.ComponentPhaseReady ||
+		(selectDevices && !acceleratorVirtualizationStatus.Managed) {
 		statusDetails := ""
 		if acceleratorVirtualizationStatus != nil {
 			statusDetails = fmt.Sprintf(": %s %s", acceleratorVirtualizationStatus.Reason, acceleratorVirtualizationStatus.Message)
@@ -317,6 +322,12 @@ func (k *kubernetesOrchestrator) createEndpoint(ctx *OrchestratorContext) error 
 		return err
 	}
 
+	if ctx.Endpoint.Spec.Placement != nil {
+		if err := applyEndpointPlacement(ctx, deploymentObjects); err != nil {
+			return errors.Wrap(err, "configure endpoint placement")
+		}
+	}
+
 	applier := deploy.NewKubernetesDeployer(
 		ctx.ctrClient,
 		namespace,
@@ -357,36 +368,30 @@ func (k *kubernetesOrchestrator) createEndpoint(ctx *OrchestratorContext) error 
 	if changedCount > 0 {
 		ctx.logger.Info("Applied endpoint manifests",
 			"changedObjects", changedCount)
+		return nil
 	}
 
-	// Bootstrap: patch annotations on Deployments that don't have them yet.
-	// WithMutate only runs on changed objects (spec diff > 0). For no-op reconciles
-	// (e.g., existing endpoints deployed before this code, or stable endpoints after
-	// a cluster upgrade where NeutreeVersion was preserved), this patch is the only
-	// path that writes/refreshes annotations. Annotation-only changes do not trigger
-	// a rollout.
-	dep := &appsv1.Deployment{}
-	if err := ctx.ctrClient.Get(context.Background(), client.ObjectKey{
-		Namespace: namespace,
-		Name:      ctx.Endpoint.Metadata.Name,
-	}, dep); err == nil {
-		if dep.Annotations == nil || dep.Annotations[annNeutreeVersion] == "" || dep.Annotations[annEndpointSpecHash] == "" {
-			patch := client.MergeFrom(dep.DeepCopy())
-
-			if dep.Annotations == nil {
-				dep.Annotations = make(map[string]string)
-			}
-
-			dep.Annotations[annEndpointSpecHash] = currentSpecHash
-			dep.Annotations[annNeutreeVersion] = renderVars.NeutreeVersion
-
-			if patchErr := ctx.ctrClient.Patch(context.Background(), dep, patch); patchErr != nil {
-				ctx.logger.Error(patchErr, "Failed to bootstrap deployment annotations")
-			}
-		}
+	// Adding or clearing a selector already supplied by the template can leave the Pod spec unchanged.
+	// In that case Apply skips the mutation that normally advances the endpoint hash.
+	if existingDep.Name == "" || (existingDep.Annotations[annEndpointSpecHash] == currentSpecHash &&
+		existingDep.Annotations[annNeutreeVersion] == renderVars.NeutreeVersion) {
+		return nil
 	}
 
-	return nil
+	if _, err := findEndpointDeployment(deploymentObjects, namespace, ctx.Endpoint.Metadata.Name); err != nil {
+		return err
+	}
+
+	patch := client.MergeFromWithOptions(existingDep.DeepCopy(), client.MergeFromWithOptimisticLock{})
+
+	if existingDep.Annotations == nil {
+		existingDep.Annotations = make(map[string]string)
+	}
+
+	existingDep.Annotations[annEndpointSpecHash] = currentSpecHash
+	existingDep.Annotations[annNeutreeVersion] = renderVars.NeutreeVersion
+
+	return ctx.ctrClient.Patch(context.Background(), existingDep, patch)
 }
 
 // PauseEndpoint scales the endpoint's K8s deployment to zero replicas.

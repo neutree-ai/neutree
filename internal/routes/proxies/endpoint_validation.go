@@ -134,7 +134,9 @@ var endpointValidationConfigs = map[endpointValidationOperation]endpointValidati
 	endpointValidationSoftDelete: {},
 }
 
-func validateEndpoint(storageURL string, providers ...kvcache.Providers) gin.HandlerFunc {
+func validateEndpoint(deps *Dependencies) gin.HandlerFunc {
+	storageURL := deps.StorageAccessURL
+
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost && c.Request.Method != http.MethodPatch {
 			c.Next()
@@ -168,12 +170,14 @@ func validateEndpoint(storageURL string, providers ...kvcache.Providers) gin.Han
 			}
 		}
 
-		if input.Operation != endpointValidationSoftDelete && input.New.Spec.KVCache != nil {
-			var provider kvcache.Providers
-			if len(providers) > 0 {
-				provider = providers[0]
+		if input.Operation != endpointValidationSoftDelete && input.Patch.Spec != nil && input.New.Spec.Placement != nil {
+			if validationErr := validateEndpointPlacement(store, input, deps.AcceleratorManager); validationErr != nil {
+				c.AbortWithStatusJSON(validationErrStatus(validationErr), validationErr)
+				return
 			}
+		}
 
+		if input.Operation != endpointValidationSoftDelete && input.New.Spec != nil && input.New.Spec.KVCache != nil {
 			cluster, resolveErr := resolveEndpointCluster(store, input.New)
 			if resolveErr != nil {
 				c.JSON(validationErrStatus(resolveErr), resolveErr)
@@ -182,7 +186,7 @@ func validateEndpoint(storageURL string, providers ...kvcache.Providers) gin.Han
 				return
 			}
 
-			if err := kvcache.Validate(input.New, cluster, provider); err != nil {
+			if err := kvcache.Validate(input.New, cluster, deps.KVCacheProviders); err != nil {
 				c.JSON(http.StatusBadRequest, providerValidationError(err, "INVALID_CACHE_CONFIGURATION"))
 				c.Abort()
 
@@ -254,6 +258,18 @@ func readEndpointValidationInput(c *gin.Context) (*endpointValidationInput, *val
 	}
 
 	input.Patch = *patch
+
+	if patch.Spec != nil {
+		if _, misplaced := patch.Spec.DeploymentOptions["placement"]; misplaced {
+			return nil, invalidEndpointPayloadError(errors.New("use spec.placement instead of spec.deployment_options.placement"))
+		}
+
+		if patch.Spec.Placement != nil {
+			if err := normalizePlacementRequest(c.Request, input); err != nil {
+				return nil, invalidEndpointPayloadError(err)
+			}
+		}
+	}
 
 	return input, nil
 }
@@ -611,7 +627,8 @@ func endpointPatchMayAffectResourceValidation(endpoint *v1.Endpoint) bool {
 		return false
 	}
 
-	return endpoint.Spec.Resources != nil ||
+	return endpoint.Spec.Placement != nil ||
+		endpoint.Spec.Resources != nil ||
 		endpoint.Spec.Cluster != "" ||
 		endpoint.Spec.Replicas.Num != nil
 }
@@ -646,6 +663,12 @@ func validateEndpointResourceShape(store endpointTargetReader, endpoint *v1.Endp
 	if endpointReplicaCount(endpoint.Spec) == 0 {
 		return nil
 	}
+
+	return validateAcceleratorResources(store, endpoint)
+}
+
+func validateAcceleratorResources(store endpointTargetReader, endpoint *v1.Endpoint) *validationError {
+	resources := endpoint.Spec.Resources
 
 	// Shared accelerator declaration checks, common to every resource shape.
 	if validationErr := validateAcceleratorDeclaration(resources); validationErr != nil {

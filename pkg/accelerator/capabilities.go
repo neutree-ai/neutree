@@ -12,8 +12,9 @@ import (
 type Capability string
 
 const (
-	CapabilityDeviceCordon   Capability = "device_cordon"
-	CapabilityVirtualization Capability = "accelerator_virtualization"
+	CapabilityDeviceCordon    Capability = "device_cordon"
+	CapabilityDevicePlacement Capability = "device_placement"
+	CapabilityVirtualization  Capability = "accelerator_virtualization"
 )
 
 // Capabilities without a cluster switch need no opt-in. Plugin support is separate.
@@ -31,6 +32,11 @@ type Capabilities map[Capability]CapabilityRequirements
 
 type CapabilityProvider interface {
 	Capabilities() Capabilities
+}
+
+// Plugins with product or device-specific restrictions can narrow the advertised cluster support.
+type DevicePlacementValidator interface {
+	ValidateDevicePlacement(cluster *v1.Cluster, resources *v1.ResourceSpec, deviceIDs []string) error
 }
 
 // Cleanup still needs to reach the running scheduler after a prerequisite is disabled.

@@ -50,6 +50,16 @@ type EndpointKVCacheStatus struct {
 	Details  json.RawMessage `json:"details,omitempty"`
 }
 
+type Placement struct {
+	NodeSelector   map[string]string `json:"node_selector,omitempty"`
+	DeviceSelector []DeviceSelector  `json:"device_selector,omitempty"`
+}
+
+type DeviceSelector struct {
+	Node string   `json:"node"`
+	IDs  []string `json:"ids"`
+}
+
 type EndpointSpec struct {
 	KVCache           *EndpointKVCacheSpec `json:"kv_cache,omitempty"`
 	Cluster           string               `json:"cluster,omitempty"`
@@ -60,6 +70,7 @@ type EndpointSpec struct {
 	DeploymentOptions map[string]any       `json:"deployment_options,omitempty"`
 	Variables         map[string]any       `json:"variables,omitempty"`
 	Env               map[string]string    `json:"env,omitempty"`
+	Placement         *Placement           `json:"placement,omitempty"`
 }
 
 type EndpointPhase string
