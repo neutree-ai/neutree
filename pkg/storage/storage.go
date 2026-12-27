@@ -476,9 +476,17 @@ type Options struct {
 }
 
 func CreateServiceToken(jwtSecret string) (*string, error) {
+	return createRoleToken(jwtSecret, "service_role")
+}
+
+func CreateGatewayReaderToken(jwtSecret string) (*string, error) {
+	return createRoleToken(jwtSecret, "neutree_gateway_reader")
+}
+
+func createRoleToken(jwtSecret, role string) (*string, error) {
 	token := jwt.New(jwt.SigningMethodHS256)
 	claims := token.Claims.(jwt.MapClaims) //nolint:errcheck
-	claims["role"] = "service_role"
+	claims["role"] = role
 
 	jwtAutoToken, err := token.SignedString([]byte(jwtSecret))
 	if err != nil {

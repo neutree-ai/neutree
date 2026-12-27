@@ -31,8 +31,8 @@ spec:
           env:
             - name: PGRST_DB_URI
               value: {{ include "neutree.db.url" (dict "root" $ "user" .Values.db.user "password" .Values.db.password "keepalive" true) | quote }}
-            - name: PGRST_DB_SCHEMA
-              value: api
+            - name: PGRST_DB_SCHEMAS
+              value: api,neutree_gateway
             - name: PGRST_SERVER_HOST
               value: "0.0.0.0"
             - name: PGRST_SERVER_PORT

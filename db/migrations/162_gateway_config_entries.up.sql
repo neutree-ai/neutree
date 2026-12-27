@@ -7,9 +7,18 @@ CREATE TABLE neutree_gateway.config_entries (
     PRIMARY KEY (resource, key)
 );
 
-GRANT USAGE ON SCHEMA neutree_gateway TO service_role, kong_admin;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'neutree_gateway_reader') THEN
+        CREATE ROLE neutree_gateway_reader NOLOGIN NOINHERIT;
+    END IF;
+END
+$$;
+
+GRANT neutree_gateway_reader TO CURRENT_USER WITH SET TRUE, INHERIT FALSE;
+GRANT USAGE ON SCHEMA neutree_gateway TO service_role, neutree_gateway_reader;
 GRANT SELECT, INSERT, UPDATE, DELETE ON neutree_gateway.config_entries TO service_role;
-GRANT SELECT ON neutree_gateway.config_entries TO kong_admin;
+GRANT SELECT ON neutree_gateway.config_entries TO neutree_gateway_reader;
 
 CREATE FUNCTION api.upsert_gateway_config_entry(p_resource TEXT, p_key TEXT, p_payload JSONB)
 RETURNS VOID LANGUAGE SQL AS $$

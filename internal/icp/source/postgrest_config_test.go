@@ -1,10 +1,13 @@
 package source
 
 import (
-	"errors"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
-	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/neutree-ai/neutree/internal/icp/state"
@@ -18,7 +21,7 @@ func TestConfigSnapshot(t *testing.T) {
 	live := configKey{"route", "live"}
 	guard := configKey{"policy", "global"}
 	rejected := 0
-	src := PGConfigSource{OnReject: func() { rejected++ }}
+	src := PostgRESTConfigSource{OnReject: func() { rejected++ }}
 	raw := map[configKey]string{live: good, guard: bad, {"route", "removed"}: good}
 	first := src.snapshot("", raw, nil, state.ConfigSnapshot{})
 	require.Empty(t, first.Policies)
@@ -42,22 +45,47 @@ func TestConfigSnapshot(t *testing.T) {
 }
 
 func TestIncompleteRouteRead(t *testing.T) {
-	db, mock, err := sqlmock.New()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Range", "0-0/2")
+		io.WriteString(w, `[{"key":"only","payload":{}}]`)
+	}))
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
 	require.NoError(t, err)
-	defer db.Close()
-	interrupted := errors.New("interrupted")
-	rows := sqlmock.NewRows([]string{"resource", "key", "payload"}).AddRow("route", "a", "{}").AddRow("route", "b", "{}").RowError(1, interrupted)
-	mock.ExpectQuery("SELECT").WillReturnRows(rows)
-	_, err = readEntries(t.Context(), db)
-	require.ErrorIs(t, err, interrupted)
+	_, err = readEntries(server.Client(), req)
+	require.ErrorContains(t, err, "incomplete")
 }
 
-func TestPGConfigRejectsStaticEntries(t *testing.T) {
+func TestConfigBodyTimeoutAndRecovery(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Range", "*/0")
+		if r.URL.Path == "/stall" {
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		io.WriteString(w, "[]")
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/stall", nil)
+	require.NoError(t, err)
+	_, err = readEntries(server.Client(), req)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	req, err = http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	rows, err := readEntries(server.Client(), req)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+}
+
+func TestPostgRESTConfigRejectsStaticEntries(t *testing.T) {
 	for _, cfg := range []state.ConfigSnapshot{
 		{Routes: map[string]state.Route{"static": {}}},
 		{Policies: map[string]state.PolicyChain{"global": {}}},
 	} {
-		src := PGConfigSource{Base: StaticConfigSource{Config: cfg}}
+		src := PostgRESTConfigSource{Base: StaticConfigSource{Config: cfg}}
 		require.ErrorContains(t, src.Run(t.Context(), nil), "cannot be combined")
 	}
 }
