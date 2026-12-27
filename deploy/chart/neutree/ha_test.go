@@ -20,6 +20,7 @@ var haDeployments = map[string]struct{ deployment, component string }{
 	"auth":      {"neutree-auth", "neutree-auth"},
 	"postgrest": {"neutree-postgrest", "neutree-postgrest"},
 	"core":      {"neutree-core", "neutree-core"},
+	"gateway":   {"neutree-gateway", "neutree-gateway"},
 	"kong":      {"neutree-kong", "neutree-kong"},
 }
 

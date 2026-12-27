@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "neutree.fullname" . }}-gateway
+  labels:
+    {{- include "neutree.labels" . | nindent 4 }}
+spec:
+  replicas: {{ include "neutree.replicaCount" (dict "root" $ "values" .Values.gateway) }}
+  {{- if include "neutree.ha.enabled" . }}
+  {{- include "neutree.ha.strategy" . | nindent 2 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: {{ include "neutree.fullname" . }}-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: {{ include "neutree.fullname" . }}-gateway
+    spec:
+      serviceAccountName: {{ include "neutree.fullname" . }}-sa
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        {{- include "neutree.db.waitReadyContainer" . | nindent 8 }}
+      containers:
+        - name: neutree-gateway
+          image: {{ include "neutree.image" (dict "global" .Values.global "componentRegistry" .Values.gateway.image.registry "repository" .Values.gateway.image.repository "tag" .Values.gateway.image.tag "defaultTag" .Chart.AppVersion) }}
+          imagePullPolicy: {{ .Values.gateway.image.pullPolicy }}
+          args:
+            - --host=0.0.0.0
+            - --port=8000
+            - --kong-url=http://{{ include "neutree.fullname" . }}-kong-internal:8000
+            - --vector-url=http://{{ include "neutree.fullname" . }}-vector:30122
+          env:
+            - name: NEUTREE_GATEWAY_PG_DSN
+              value: {{ include "neutree.db.url" (dict "root" $ "user" "kong_admin" "password" "kong_admin_password" "params" "sslmode=disable" "keepalive" true) | quote }}
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          lifecycle:
+            {{- toYaml .Values.gateway.lifecycle | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.gateway.readinessProbe | nindent 12 }}
+          livenessProbe:
+            {{- toYaml .Values.gateway.livenessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .Values.gateway.resources | nindent 12 }}
+      terminationGracePeriodSeconds: {{ .Values.gateway.terminationGracePeriodSeconds }}
+      {{- with (include "neutree.ha.podScheduling" (dict "root" $ "values" .Values.gateway "component" (printf "%s-gateway" (include "neutree.fullname" .)))) }}
+      {{- . | trim | nindent 6 }}
+      {{- end }}
