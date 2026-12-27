@@ -91,8 +91,10 @@ func run(args []string) error {
 
 func configSource(opts proxy.Options) event.Source {
 	base := source.StaticConfigSource{File: opts.ConfigFile, Config: state.ConfigSnapshot{Kong: opts.Kong}}
-	if opts.PGDSN != "" {
-		return source.PGConfigSource{DSN: opts.PGDSN, Base: base}
+	if opts.PostgRESTURL != "" {
+		return source.PostgRESTConfigSource{
+			URL: opts.PostgRESTURL, TokenFile: opts.PostgRESTTokenFile, Base: base,
+		}
 	}
 
 	return base
