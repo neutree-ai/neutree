@@ -306,7 +306,7 @@ func (o *RayOrchestrator) createOrUpdate(ctx *OrchestratorContext) error {
 			if appStatus.DeployedAppConfig.Name == newApp.Name {
 				needAppend = false
 
-				equal, diff, err := util.JsonEqual(appStatus.DeployedAppConfig, newApp)
+				equal, _, err := util.JsonEqual(appStatus.DeployedAppConfig, newApp)
 				if err != nil {
 					return errors.Wrapf(err, "failed to compare serve application for endpoint %s", ctx.Endpoint.Metadata.WorkspaceName())
 				}
@@ -321,7 +321,8 @@ func (o *RayOrchestrator) createOrUpdate(ctx *OrchestratorContext) error {
 				if equal {
 					needUpdate = false
 				} else {
-					ctx.logger.Info("Serve application need to update", "diff", diff)
+					// The values hold secrets, such as tokens in env_vars.
+					ctx.logger.Info("Serve application need to update", "changed", util.ChangedJSONPaths(appStatus.DeployedAppConfig, newApp))
 
 					updatedAppsList[len(updatedAppsList)-1] = newApp
 				}
