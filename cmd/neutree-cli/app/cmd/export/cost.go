@@ -84,7 +84,7 @@ Examples:
 	f.BoolVarP(&opts.allWorkspaces, "all-workspaces", "A", false, "Export every workspace you may read (mutually exclusive with --workspace)")
 	f.StringVar(&opts.format, "format", "csv", "Output format: csv, json, jsonl")
 	f.StringVarP(&opts.file, "file", "f", "", "Output file path (default: stdout)")
-	f.StringVar(&opts.since, "since", "", "Start date, inclusive (YYYY-MM-DD; default: 29 days before --until, a 30-day window)")
+	f.StringVar(&opts.since, "since", "", sinceHelp)
 	f.StringVar(&opts.until, "until", "", "End date, inclusive (YYYY-MM-DD; default: today)")
 	f.StringVar(&opts.endpoint, "endpoint", "", "Filter by endpoint name")
 	f.StringVar(&opts.endpointType, "endpoint-type", "", "Filter by endpoint type (endpoint or external-endpoint)")
