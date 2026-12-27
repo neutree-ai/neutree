@@ -26,7 +26,11 @@ class TestBuildBackendRuntimeEnv:
         assert result["container"] == container
 
     def test_propagates_app_env_vars(self):
-        env_vars = {"HF_TOKEN": "tok-123", "ENGINE_ID": "e1"}
+        env_vars = {
+            "HF_TOKEN": "tok-123",
+            "ENGINE_ID": "e1",
+            "RAY_SERVE_RUN_USER_CODE_IN_SEPARATE_THREAD": "0",
+        }
         mock_ray.get_runtime_context.return_value.runtime_env.get.return_value = env_vars
 
         container = {"image": "my-image:latest"}

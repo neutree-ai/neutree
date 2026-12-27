@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"path/filepath"
@@ -1127,7 +1128,7 @@ func TestEndpointToApplication_setModelArgs(t *testing.T) {
 				"path":          filepath.Join(v1.DefaultSSHClusterModelCacheMountPath, v1.DefaultModelCacheRelativePath, "llama-2-7b", "v1.0"),
 				"registry_path": filepath.Join("/mnt", "default", "llama-endpoint", "models", "llama-2-7b", "v1.0"),
 			},
-			expectedEnvs: map[string]string{},
+			expectedEnvs: map[string]string{userCodeThreadEnv: "0"},
 			wantErr:      false,
 		},
 		{
@@ -1328,7 +1329,7 @@ func TestEndpointToApplication_setModelArgs(t *testing.T) {
 				"path":          filepath.Join(v1.DefaultSSHClusterModelCacheMountPath, v1.DefaultModelCacheRelativePath, "qwen", "v1.0"),
 				"registry_path": filepath.Join("/mnt", "default", "sglang-endpoint", "models", "qwen", "v1.0"),
 			},
-			expectedEnvs: map[string]string{},
+			expectedEnvs: map[string]string{userCodeThreadEnv: "0"},
 			wantErr:      false,
 		},
 		{
@@ -2587,6 +2588,7 @@ func TestEndpointToApplication_setEngineSpecialEnv(t *testing.T) {
 			deployedCluster: &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.0.0"}},
 			expectedEnvs: map[string]string{
 				"VLLM_SKIP_P2P_CHECK": "1",
+				userCodeThreadEnv:     "0",
 			},
 		},
 		{
@@ -2603,7 +2605,7 @@ func TestEndpointToApplication_setEngineSpecialEnv(t *testing.T) {
 				},
 			},
 			deployedCluster: &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.0.1"}},
-			expectedEnvs:    map[string]string{},
+			expectedEnvs:    map[string]string{userCodeThreadEnv: "0"},
 		},
 	}
 
@@ -2614,6 +2616,199 @@ func TestEndpointToApplication_setEngineSpecialEnv(t *testing.T) {
 			assert.Equal(t, tt.expectedEnvs, applicationEnvs)
 		})
 	}
+}
+
+func TestSetEngineSpecialEnv_UserCodeThread(t *testing.T) {
+	tests := []struct {
+		name   string
+		engine string
+		env    map[string]string
+		want   map[string]string
+	}{
+		{name: "vllm", engine: v1.EngineNameVLLM, want: map[string]string{userCodeThreadEnv: "0"}},
+		{name: "sglang", engine: v1.EngineNameSGLang, want: map[string]string{userCodeThreadEnv: "0"}},
+		{name: "llama-cpp", engine: v1.EngineNameLlamaCpp, want: map[string]string{}},
+		{name: "unknown engine", engine: "flex", want: map[string]string{}},
+		{
+			name:   "user value wins",
+			engine: v1.EngineNameVLLM,
+			env:    map[string]string{userCodeThreadEnv: "1"},
+			want:   map[string]string{userCodeThreadEnv: "1"},
+		},
+		{
+			name:   "empty user value wins",
+			engine: v1.EngineNameVLLM,
+			env:    map[string]string{userCodeThreadEnv: ""},
+			want:   map[string]string{userCodeThreadEnv: ""},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := map[string]string{}
+			maps.Copy(env, tt.env)
+
+			setEngineSpecialEnv(&v1.Endpoint{Spec: &v1.EndpointSpec{
+				Engine: &v1.EndpointEngineSpec{Engine: tt.engine},
+			}}, &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.3.0"}}, env)
+
+			assert.Equal(t, tt.want, env)
+		})
+	}
+}
+
+func TestRayOrchestrator_createOrUpdate_UserCodeThreadDefault(t *testing.T) {
+	const removed = "<removed>"
+
+	makeEndpoint := func(name, value string) *v1.Endpoint {
+		env := map[string]string{"KEEP": "me"}
+		if value != removed {
+			env[userCodeThreadEnv] = value
+		}
+
+		return &v1.Endpoint{
+			Metadata: &v1.Metadata{Workspace: "default", Name: name},
+			Spec: &v1.EndpointSpec{
+				Engine:    &v1.EndpointEngineSpec{Engine: v1.EngineNameVLLM, Version: "0.5.0"},
+				Model:     &v1.ModelSpec{Registry: "test-registry", Name: "test-model"},
+				Resources: &v1.ResourceSpec{CPU: pointy.String("1"), GPU: pointy.String("1")},
+				Replicas:  v1.ReplicaSpec{Num: pointy.Int(1)},
+				Env:       env,
+			},
+		}
+	}
+
+	newManager := func(t *testing.T) *acceleratormocks.MockManager {
+		mgr := acceleratormocks.NewMockManager(t)
+		mgr.EXPECT().GetEngineContainerRunOptions(mock.Anything).Return([]string{"--gpus all"}, nil).Maybe()
+		mgr.EXPECT().GetAllConverters().Return(map[string]plugin.ResourceConverter{}).Maybe()
+		mgr.EXPECT().GetAllParsers().Return(map[string]resourceparser.ResourceParser{}).Maybe()
+
+		return mgr
+	}
+
+	// deploy returns the app as Ray echoes it: JSON-decoded, with the thread
+	// variable forced to value or absent.
+	deploy := func(t *testing.T, endpoint *v1.Endpoint, value string) *dashboard.RayServeApplication {
+		o, ctx := newTestRayOrchestratorCtx(storagemocks.NewMockStorage(t), nil, endpoint, newManager(t))
+
+		app, err := EndpointToApplication(endpoint, ctx.Cluster, ctx.ModelRegistry, ctx.Engine, nil, o.acceleratorMgr)
+		require.NoError(t, err)
+
+		data, err := json.Marshal(app)
+		require.NoError(t, err)
+
+		deployed := &dashboard.RayServeApplication{}
+		require.NoError(t, json.Unmarshal(data, deployed))
+
+		env := deployed.RuntimeEnv["env_vars"].(map[string]interface{})
+		delete(env, userCodeThreadEnv)
+
+		if value != removed {
+			env[userCodeThreadEnv] = value
+		}
+
+		return deployed
+	}
+
+	// apply reconciles endpoint against the deployed apps and returns the PUT
+	// apps by name, or nil when nothing was sent.
+	apply := func(t *testing.T, endpoint *v1.Endpoint, deployed ...*dashboard.RayServeApplication) map[string]dashboard.RayServeApplication {
+		apps := map[string]dashboard.RayServeApplicationStatus{}
+		for _, app := range deployed {
+			apps[app.Name] = dashboard.RayServeApplicationStatus{DeployedAppConfig: app}
+		}
+
+		var sent map[string]dashboard.RayServeApplication
+
+		svc := dashboardmocks.NewMockDashboardService(t)
+		svc.On("GetServeApplications").Return(&dashboard.RayServeApplicationsResponse{Applications: apps}, nil)
+		svc.On("UpdateServeApplications", mock.Anything).Run(func(args mock.Arguments) {
+			sent = map[string]dashboard.RayServeApplication{}
+			for _, app := range args.Get(0).(dashboard.RayServeApplicationsRequest).Applications {
+				sent[app.Name] = app
+			}
+		}).Return(nil).Maybe()
+
+		o, ctx := newTestRayOrchestratorCtx(storagemocks.NewMockStorage(t), svc, endpoint, newManager(t))
+		require.NoError(t, o.createOrUpdate(ctx))
+
+		return sent
+	}
+
+	threadValue := func(app dashboard.RayServeApplication) string {
+		value, ok := app.RuntimeEnv["env_vars"].(map[string]string)[userCodeThreadEnv]
+		if !ok {
+			return removed
+		}
+
+		return value
+	}
+
+	tests := []struct {
+		name     string
+		deployed string
+		spec     string
+		change   func(*v1.Endpoint)
+		// want is the value sent to Ray; empty means no update.
+		want string
+	}{
+		{name: "app from before the default is left alone", deployed: removed, spec: removed},
+		{name: "default already deployed does not flap", deployed: "0", spec: removed},
+		{name: "explicit 1 on an app without the variable", deployed: removed, spec: "1", want: "1"},
+		{name: "explicit 0 on an app without the variable", deployed: removed, spec: "0", want: "0"},
+		{name: "explicit 1 over the default", deployed: "0", spec: "1", want: "1"},
+		{name: "explicit value already deployed", deployed: "1", spec: "1"},
+		{name: "explicit 1 removed returns to the default", deployed: "1", spec: removed, want: "0"},
+		{name: "explicit 0 removed equals the default", deployed: "0", spec: removed},
+		{
+			name: "replica change picks up the default", deployed: removed, spec: removed, want: "0",
+			change: func(e *v1.Endpoint) { e.Spec.Replicas.Num = pointy.Int(2) },
+		},
+		{
+			name: "other env change picks up the default", deployed: removed, spec: removed, want: "0",
+			change: func(e *v1.Endpoint) { e.Spec.Env["KEEP"] = "changed" },
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			endpoint := makeEndpoint("chat", tt.spec)
+			deployed := deploy(t, endpoint, tt.deployed)
+
+			if tt.change != nil {
+				tt.change(endpoint)
+			}
+
+			sent := apply(t, endpoint, deployed)
+			if tt.want == "" {
+				assert.Nil(t, sent)
+				return
+			}
+
+			require.Contains(t, sent, deployed.Name)
+			assert.Equal(t, tt.want, threadValue(sent[deployed.Name]))
+		})
+	}
+
+	t.Run("resume after pause gets the default", func(t *testing.T) {
+		sent := apply(t, makeEndpoint("chat", removed))
+		assert.Equal(t, "0", threadValue(sent["default_chat"]))
+	})
+
+	t.Run("another endpoint's update sends the old app as deployed", func(t *testing.T) {
+		old := deploy(t, makeEndpoint("old", removed), removed)
+		want, err := json.Marshal(old)
+		require.NoError(t, err)
+
+		sent := apply(t, makeEndpoint("new", removed), old)
+		require.Len(t, sent, 2)
+		assert.Equal(t, "0", threadValue(sent["default_new"]))
+
+		got, err := json.Marshal(sent["default_old"])
+		require.NoError(t, err)
+		assert.Equal(t, string(want), string(got))
+	})
 }
 
 func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
