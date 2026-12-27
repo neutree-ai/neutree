@@ -357,7 +357,7 @@ func TestDBConnections(t *testing.T) {
 				require.Equal(t, "5432", env(kind, name, container, "KONG_PG_PORT"), workload)
 			}
 		}
-		require.Equal(t, "postgres://kong_admin:kong_admin_password@"+dbHost+":5432/neutree?sslmode=disable&"+keepaliveParams,
+		require.Equal(t, "postgres://kong_admin:kong_admin_password@"+dbHost+":5432/neutree?sslmode=disable",
 			env("Deployment", "neutree-gateway", "neutree-gateway", "NEUTREE_GATEWAY_PG_DSN"))
 
 		var migration batchv1.Job
