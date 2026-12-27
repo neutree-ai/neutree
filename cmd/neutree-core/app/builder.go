@@ -55,6 +55,7 @@ func NewBuilder() *Builder {
 		"log-sink":            NewLogSinkControllerFactory(),
 		"alert-receiver":      NewAlertReceiverControllerFactory(),
 		"job":                 NewJobControllerFactory(),
+		"dataset":             NewDatasetControllerFactory(),
 	}
 
 	for name, factory := range defaultControllers {

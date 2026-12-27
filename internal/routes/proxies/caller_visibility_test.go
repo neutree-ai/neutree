@@ -414,6 +414,7 @@ func TestSoftDeleteChecksOnlyTargetsVisibleToCaller(t *testing.T) {
 				m.On("Count", mock.Anything, namesOnly("x")).Return(1, nil)
 				m.On("ListModelRegistry", mock.Anything).Return(nil, nil)
 				m.On("ListJob", mock.Anything).Return([]v1.Job{}, nil)
+				m.On("ListDataset", mock.Anything).Return([]v1.Dataset{}, nil)
 
 				return "10125"
 			},

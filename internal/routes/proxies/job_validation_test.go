@@ -472,6 +472,7 @@ func TestValidateWorkspaceDeletionCountsActiveJobs(t *testing.T) {
 			store.On("ListJob", storage.ListOption{
 				Filters: []storage.Filter{{Column: "metadata->>workspace", Operator: "eq", Value: "default"}},
 			}).Return(tt.jobs, nil)
+			store.On("ListDataset", mock.Anything).Return([]v1.Dataset{}, nil)
 
 			err := validateWorkspaceDeletion(store)("default", "default")
 

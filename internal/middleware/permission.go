@@ -39,7 +39,9 @@ func RequireWorkspacePermission(permission string, deps PermissionDependencies) 
 		if err != nil {
 			klog.Errorf("Failed to check permission %s for user %s: %v", permission, userID, err)
 			c.JSON(http.StatusInternalServerError, gin.H{
-				"error": "failed to check permissions",
+				"code":    "500",
+				"message": "failed to check permissions",
+				"error":   "failed to check permissions",
 			})
 			c.Abort()
 
@@ -48,6 +50,8 @@ func RequireWorkspacePermission(permission string, deps PermissionDependencies) 
 
 		if !hasPermission {
 			c.JSON(http.StatusForbidden, gin.H{
+				"code":     "403",
+				"message":  "insufficient permissions",
 				"error":    "insufficient permissions",
 				"required": permission,
 			})

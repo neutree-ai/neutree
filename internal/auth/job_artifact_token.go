@@ -9,7 +9,9 @@ import (
 	"github.com/pkg/errors"
 )
 
-// jobArtifactTokenType is the typ claim of a job artifact upload token.
+// jobArtifactTokenType is the typ claim of a job artifact token. The token
+// proves which job the caller is: a job uploads its artifacts with it, and a
+// job that builds a dataset also reads the source records with it.
 const jobArtifactTokenType = "job-artifact"
 
 // JobArtifactClaims are the claims of a job artifact upload token.
@@ -22,7 +24,7 @@ type JobArtifactClaims struct {
 
 // jobArtifactKey derives the signing key from the JWT secret. PostgREST and
 // the API accept any token signed with the secret itself, so a token signed
-// with the derived key can only be used for artifact uploads.
+// with the derived key works only on the routes that verify it with this key.
 func jobArtifactKey(jwtSecret string) []byte {
 	mac := hmac.New(sha256.New, []byte(jwtSecret))
 	mac.Write([]byte("job-artifact"))
