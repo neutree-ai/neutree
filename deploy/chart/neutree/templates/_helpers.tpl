@@ -401,6 +401,7 @@ api: neutree-api
 auth: neutree-auth
 postgrest: neutree-postgrest
 core: neutree-core
+gateway: neutree-gateway
 kong: {{ include "neutree.fullname" . }}-kong
 vector: neutree-vector
 {{- if or .Values.metrics.remoteWriteUrl (index .Values "victoria-metrics-cluster" "enabled") }}
