@@ -399,9 +399,7 @@ func (s *Server) evaluateAdapterHardwareHealth(
 		evidence.ExporterUp = exporter.Up
 	}
 
-	// Static clusters currently support only the fallback filtering policy by GPU product.
-	// Filtering policies configured through annotations, as on Kubernetes, are planned
-	// for static clusters during the v1.4 release cycle.
+	// Static clusters have no Node annotations and always use the adapter's default health policy.
 	if s.config.ClusterType == v1.KubernetesClusterType && evidence.ExporterUp {
 		evidence.NodeAnnotationsUnavailable = true
 

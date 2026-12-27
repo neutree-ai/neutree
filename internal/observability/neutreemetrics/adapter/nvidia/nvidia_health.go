@@ -26,11 +26,7 @@ func (*accelerator) EvaluateHardwareHealth(hardware adapter.HardwareSnapshot, ev
 	var HealthStatusByUUID map[string]bool
 
 	if evidence.ExporterUp {
-		var skipNVLinkHealthCheck SkipMetricsHealthCheck
-		if !evidence.NodeAnnotationsUnavailable {
-			skipNVLinkHealthCheck = newNVLinkSkipMetricsHealthCheck(evidence.NodeAnnotations)
-		}
-
+		skipNVLinkHealthCheck := newNVLinkSkipMetricsHealthCheck(evidence.NodeAnnotations)
 		HealthStatusByUUID = nvidiaHealthByUUID(evidence.ExporterText, skipNVLinkHealthCheck)
 	}
 
@@ -45,21 +41,13 @@ func (*accelerator) EvaluateHardwareHealth(hardware adapter.HardwareSnapshot, ev
 }
 
 func newNVLinkSkipMetricsHealthCheck(annotations map[string]string) SkipMetricsHealthCheck {
-	var (
-		ignoreNVLinkHealthCheck string
-		configured              bool
-	)
+	// Virtualized GPUs may not expose NVLink. Only an explicit "false" on the Kubernetes
+	// Node enables checks, and optional-bridge GPUs remain exempt even then.
+	ignore := annotations[nvidiaIgnoreNVLinkHealthCheckAnnotation]
+	enabled := ignore == "false"
 
-	if annotations != nil {
-		ignoreNVLinkHealthCheck, configured = annotations[nvidiaIgnoreNVLinkHealthCheckAnnotation]
-	}
-
-	if configured && ignoreNVLinkHealthCheck != "true" {
-		if ignoreNVLinkHealthCheck != "false" {
-			klog.Warningf("Invalid %s annotation %q; retaining strict DCGM health checks", nvidiaIgnoreNVLinkHealthCheckAnnotation, ignoreNVLinkHealthCheck)
-		}
-
-		return nil
+	if !enabled && ignore != "" && ignore != "true" {
+		klog.Warningf("Invalid %s annotation %q, skipping NVLink health checks", nvidiaIgnoreNVLinkHealthCheckAnnotation, ignore)
 	}
 
 	return func(sample *prommodel.Sample) bool {
@@ -67,7 +55,7 @@ func newNVLinkSkipMetricsHealthCheck(annotations map[string]string) SkipMetricsH
 			return false
 		}
 
-		return ignoreNVLinkHealthCheck == "true" || nvidiaOptionalNVLinkBridgeProduct(promtext.LabelValue(sample, "modelName", "model"))
+		return !enabled || nvidiaOptionalNVLinkBridgeProduct(promtext.LabelValue(sample, "modelName", "model"))
 	}
 }
 
@@ -122,7 +110,7 @@ func nvidiaHealthByUUID(raw string, skipChecks ...SkipMetricsHealthCheck) map[st
 	return HealthStatusByUUID
 }
 
-// PCIe names use the default policy; other optional-bridge boards are matched explicitly.
+// PCIe names are exempt alongside the explicitly listed optional-bridge boards.
 func nvidiaOptionalNVLinkBridgeProduct(product string) bool {
 	product = strings.TrimPrefix(strings.TrimSpace(product), "NVIDIA ")
 	if strings.Contains(strings.ToUpper(product), "PCIE") {
