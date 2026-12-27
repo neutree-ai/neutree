@@ -364,3 +364,99 @@ func TestBenchmarkIdentityOnKong(t *testing.T) {
 		assert.NotContains(t, err.Error(), identity.Key)
 	})
 }
+
+// fakeKongForBenchmark answers the admin calls of one identity and records the
+// writes. existing is the consumer Kong has; empty means none.
+func fakeKongForBenchmark(t *testing.T, existing, acls, keys string, keyStatus int) (*Kong, *[]string) {
+	t.Helper()
+
+	var writes []string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		path := strings.TrimSuffix(r.URL.Path, "/")
+
+		if r.Method != http.MethodGet {
+			writes = append(writes, r.Method+" "+path)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(path, "/acls"):
+			_, _ = w.Write([]byte(`{"data":[` + acls + `]}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(path, "/key-auth"):
+			_, _ = w.Write([]byte(`{"data":[` + keys + `]}`))
+		case r.Method == http.MethodGet && existing != "":
+			_, _ = w.Write([]byte(existing))
+		case r.Method == http.MethodGet || r.Method == http.MethodDelete && existing == "":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not found"}`))
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(path, "/key-auth") && keyStatus != http.StatusCreated:
+			w.WriteHeader(keyStatus)
+			fmt.Fprintf(w, `{"message":"UNIQUE violation: %s"}`, strings.ReplaceAll(string(body), `"`, `'`))
+		case path == "/consumers":
+			assert.Contains(t, string(body), UnmeteredConsumerTag)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"c1"}`))
+		default:
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"c1"}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := kong.NewClient(&server.URL, nil)
+	require.NoError(t, err)
+
+	return &Kong{kongClient: client}, &writes
+}
+
+func TestSyncBenchmarkIdentityCreatesWhatIsMissing(t *testing.T) {
+	const (
+		tagged   = `{"id":"c1","tags":["` + UnmeteredConsumerTag + `"]}`
+		untagged = `{"id":"c1"}`
+	)
+
+	identity := &BenchmarkIdentity{BenchmarkID: 7, Workspace: "ws", Endpoint: "qwen", Key: "bench_secret", TTL: time.Hour}
+	group := fmt.Sprintf(`{"id":"g","group":%q}`, BuildNeutreeACLGroup("ws", ACLResourceEndpoint, "qwen"))
+	key := `{"id":"k","key":"bench_secret"}`
+
+	tests := []struct {
+		name, consumer, acls, keys string
+		want                       []string
+	}{
+		// The key comes last: it must not work before the consumer is limited.
+		{"nothing exists", "", "", "", []string{"POST /consumers", "POST /consumers/c1/acls", "POST /consumers/c1/key-auth"}},
+		{"the tag is missing", untagged, group, key, []string{"PATCH /consumers/c1"}},
+		{"stopped before the key", tagged, group, "", []string{"POST /consumers/c1/key-auth"}},
+		{"complete", tagged, group, key, nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			k, writes := fakeKongForBenchmark(t, tt.consumer, tt.acls, tt.keys, http.StatusCreated)
+			require.NoError(t, k.SyncBenchmarkIdentity(identity))
+			assert.Equal(t, tt.want, *writes)
+		})
+	}
+
+	t.Run("an error does not show the key", func(t *testing.T) {
+		k, _ := fakeKongForBenchmark(t, tagged, group, "", http.StatusConflict)
+		err := k.SyncBenchmarkIdentity(identity)
+		require.ErrorContains(t, err, "[redacted]")
+		assert.NotContains(t, err.Error(), "bench_secret")
+	})
+}
+
+func TestDeleteBenchmarkIdentity(t *testing.T) {
+	for name, consumer := range map[string]string{"exists": `{"id":"c1"}`, "is already gone": ""} {
+		t.Run(name, func(t *testing.T) {
+			k, writes := fakeKongForBenchmark(t, consumer, "", "", http.StatusCreated)
+			require.NoError(t, k.DeleteBenchmarkIdentity(7))
+			assert.Equal(t, []string{"DELETE /consumers/neutree-benchmark-7"}, *writes)
+		})
+	}
+}
