@@ -28,7 +28,7 @@ else
 GOBIN=$(shell go env GOBIN)
 endif
 
-GO_VERSION ?= 1.23.0
+GO_VERSION ?= $(shell awk '/^go / {print $$2}' go.mod)
 
 # Host information.
 HOST_OS ?= $(shell sh -c "PATH=$(PATH) go env GOOS")
@@ -37,7 +37,7 @@ HOST_ARCH ?= $(shell sh -c "PATH=$(PATH) go env GOARCH")
 # go-get-tool will 'go get' any package $2 and install it to $1.
 PROJECT_DIR := $(shell dirname $(abspath $(lastword $(MAKEFILE_LIST))))
 define go-get-tool
-@[ -f $(1) ] || { \
+@[ "$$(go version -m "$(1)" 2>/dev/null | awk '$$1 == "mod" {print $$3}')" = "$(lastword $(subst @, ,$(2)))" ] || { \
 set -e ;\
 TMP_DIR=$$(mktemp -d) ;\
 cd $$TMP_DIR ;\
@@ -231,7 +231,7 @@ GATEWAY_LUA_TEST_IMAGE ?= neutree-gateway-lua-test:latest
 .PHONY: gateway-lua-test
 gateway-lua-test: ## Run the Kong plugin Lua unit tests (LuaJIT + busted, in Docker)
 	docker build --progress=plain -t $(GATEWAY_LUA_TEST_IMAGE) $(GATEWAY_PLUGIN_DIR)/spec
-	docker run --rm -v $(CURDIR)/gateway:/gateway -w /gateway/kong/plugins/neutree-ai-gateway $(GATEWAY_LUA_TEST_IMAGE) sh spec/run.sh
+	docker run --rm -v "$(CURDIR):/repo:ro" -w /repo/gateway/kong/plugins/neutree-ai-gateway $(GATEWAY_LUA_TEST_IMAGE) sh spec/run.sh
 
 ##@ Database Testing
 
@@ -265,11 +265,11 @@ clean: ## Clean up
 
 GOLANGCI_LINT := $(shell pwd)/bin/golangci-lint
 golangci-lint: ## Download golangci-lint if not yet.
-	$(call go-get-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.6)
+	$(call go-get-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.9.0)
 
 .PHONY: lint
 lint: prepare-build-cli golangci-lint ## Lint codebase
-	$(GOLANGCI_LINT) run -v --fast=false --fix
+	$(GOLANGCI_LINT) run -v --fix
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.
@@ -329,7 +329,7 @@ release-chart: sync-deploy-manifests ## Build the chart to publish with a releas
 
 MOCKERY := $(shell pwd)/bin/mockery
 mockery: ## Download mockery if not yet.
-	$(call go-get-tool,$(MOCKERY),github.com/vektra/mockery/v2@v2.53.3)
+	$(call go-get-tool,$(MOCKERY),github.com/vektra/mockery/v2@v2.53.8)
 
 .PHONY: mockgen
 mockgen: mockery
@@ -504,3 +504,11 @@ sync-images-list: ## Sync images list for building package
 .PHONY: check-images-list
 check-images-list: ## Check controlplane images list is up to date
 	bash scripts/builder/sync-controlplane-images.sh --check
+
+.PHONY: codeowners
+codeowners: ## Regenerate .github/CODEOWNERS from .github/ownership.toml
+	python3 scripts/codeowner/ownership.py codeowners --write
+
+.PHONY: check-ownership
+check-ownership: ## Check every file has one owner and CODEOWNERS is up to date
+	python3 scripts/codeowner/ownership.py check

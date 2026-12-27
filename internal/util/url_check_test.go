@@ -27,3 +27,17 @@ func TestIsHTTPOrHTTPSURL(t *testing.T) {
 		}
 	}
 }
+
+func TestParseHTTPURL(t *testing.T) {
+	for _, s := range []string{"http://example.com", "https://example.com:8443/a?b=c"} {
+		if _, err := ParseHTTPURL(s); err != nil {
+			t.Errorf("ParseHTTPURL(%q) = %v", s, err)
+		}
+	}
+
+	for _, s := range []string{"", "ftp://example.com", "http://", "http://:80", "example.com", "http://a b/%zz"} {
+		if _, err := ParseHTTPURL(s); err == nil {
+			t.Errorf("ParseHTTPURL(%q) succeeded", s)
+		}
+	}
+}

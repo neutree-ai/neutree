@@ -249,7 +249,7 @@ var _ = Describe("SSH Endpoint Config", Ordered, Label("endpoint", "ssh", "confi
 		})
 
 		It("should deploy with all schema data types in engine_args", Label("C2642245", "C2644062", "C2724893"), func() {
-			yamlPath := applyEndpoint(schemaEpName, clusterName, withEngineArgs(allSchemaTypesEngineArgs()))
+			yamlPath := applyEndpoint(schemaEpName, clusterName, withEngineArgs(allSchemaTypesEngineArgs(v1.SSHClusterType)))
 			defer os.Remove(yamlPath)
 
 			waitEndpointRunning(schemaEpName)
@@ -275,6 +275,17 @@ var _ = Describe("SSH Endpoint Config", Ordered, Label("endpoint", "ssh", "confi
 			Expect(isMap).To(BeTrue(), "engine_args should be a map")
 
 			Expect(eaMap).To(HaveKeyWithValue("dtype", "half"))
+			if usesIsolatedEngine() {
+				Expect(eaMap).To(HaveKeyWithValue("enable_force_include_usage", false))
+				if expectsVLLMUsageDefaults(profileEngineVersion()) {
+					Expect(eaMap).To(HaveKeyWithValue("enable_prompt_tokens_details", true))
+					Expect(eaMap).To(HaveKeyWithValue("kv_cache_metrics", true))
+				} else {
+					Expect(eaMap).NotTo(HaveKey("enable_prompt_tokens_details"))
+					Expect(eaMap).NotTo(HaveKey("kv_cache_metrics"))
+				}
+				Expect(eaMap).To(HaveKeyWithValue("kv_cache_metrics_sample", 0.02))
+			}
 			Expect(eaMap).To(HaveKey("seed"))
 			Expect(eaMap["seed"]).To(BeNumerically("==", 42))
 			Expect(eaMap).To(HaveKey("served_model_name"))
@@ -360,6 +371,15 @@ var _ = Describe("SSH Endpoint Config", Ordered, Label("endpoint", "ssh", "confi
 			Expect(eaMap["mem_fraction_static"]).To(BeNumerically("~", 0.85, 1e-9), "number/float")
 
 			Expect(eaMap).To(HaveKeyWithValue("disable_cuda_graph", true), "boolean")
+			if usesIsolatedEngine() && profileEngineVersionFor(v1.EngineNameSGLang) == maintainedSGLangVersion {
+				Expect(eaMap).To(HaveKeyWithValue("enable_metrics", true))
+				Expect(eaMap).To(HaveKeyWithValue("enable_cache_report", true))
+				Expect(eaMap).To(HaveKeyWithValue("stream_response_default_include_usage", true))
+			} else if profileEngineVersionFor(v1.EngineNameSGLang) == "v0.5.10-p2" {
+				Expect(eaMap).To(HaveKeyWithValue("enable_metrics", true))
+				Expect(eaMap).NotTo(HaveKey("enable_cache_report"))
+				Expect(eaMap).NotTo(HaveKey("stream_response_default_include_usage"))
+			}
 			Expect(eaMap).To(HaveKeyWithValue("dtype", "auto"), "string enum")
 
 			Expect(eaMap).To(HaveKey("chunked_prefill_size"))

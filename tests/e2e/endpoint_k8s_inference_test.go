@@ -7,6 +7,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
 var _ = Describe("K8s Endpoint", Ordered, Label("endpoint", "k8s"), func() {
@@ -67,6 +69,7 @@ var _ = Describe("K8s Endpoint", Ordered, Label("endpoint", "k8s"), func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(code).To(Equal(http.StatusOK), "inference failed: %s", body)
 			Expect(body).To(ContainSubstring("choices"))
+			assertChatUsage(ep, v1.KubernetesClusterType, body)
 		})
 
 		It("should return error for wrong model name", Label("inference-error"), func() {
@@ -296,6 +299,7 @@ var _ = Describe("K8s Endpoint", Ordered, Label("endpoint", "k8s"), func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(code).To(Equal(http.StatusOK), "chat completion failed: %s", body)
 			Expect(body).To(ContainSubstring("choices"))
+			assertChatUsage(ep, v1.KubernetesClusterType, body)
 		})
 	})
 

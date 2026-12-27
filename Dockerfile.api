@@ -35,7 +35,7 @@ COPY . .
 RUN yarn build
 
 # Build the api binary
-FROM golang:1.23 as go-builder
+FROM golang:1.26.12 as go-builder
 WORKDIR /workspace
 
 # Copy the Go Modules manifests
@@ -55,7 +55,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${ARCH} \
     go build "${GO_BUILD_ARGS}" \
     -o neutree-api cmd/neutree-api/neutree-api.go
 
-FROM --platform=linux/${ARCH} ubuntu:22.04
+FROM --platform=linux/${ARCH} ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
 ENV NODE_ENV production
 
 ARG DEFAULT_CLUSTER_VERSION

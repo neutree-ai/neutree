@@ -132,6 +132,8 @@ func buildEndpointResourcesFromEndpointInstances(
 
 	for _, instance := range instances {
 		replica := v1.ReplicaDeviceAllocation{
+			CPUCores:           instance.CPUCores,
+			MemoryGiB:          instance.MemoryGiB,
 			InstanceID:         instance.InstanceID,
 			ReplicaID:          instance.ReplicaID,
 			NodeID:             instance.NodeID,

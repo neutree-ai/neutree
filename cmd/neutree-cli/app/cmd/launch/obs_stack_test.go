@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/compose-spec/compose-go/cli"
 	"github.com/neutree-ai/neutree/cmd/neutree-cli/app/constants"
 	"github.com/neutree-ai/neutree/pkg/command/mocks"
 	"github.com/pkg/errors"
@@ -136,7 +137,13 @@ func TestPrepareObsStackDeployConfig(t *testing.T) {
 				assert.NoError(t, err)
 
 				// Verify files were created/modified
-				assert.FileExists(t, filepath.Join(tempDir, "obs-stack", "docker-compose.yml"))
+				project, err := cli.ProjectFromOptions(&cli.ProjectOptions{
+					ConfigPaths: []string{filepath.Join(tempDir, "obs-stack", "docker-compose.yml")},
+				})
+				require.NoError(t, err)
+				vminsert, err := project.GetService("vminsert")
+				require.NoError(t, err)
+				assert.Contains(t, vminsert.Command, "--maxLabelsPerTimeseries=64")
 				assert.FileExists(t, filepath.Join(tempDir, "obs-stack", "grafana", "provisioning", "datasources", "cluster.yml"))
 			}
 		})

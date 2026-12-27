@@ -1,7 +1,6 @@
 package dbtest
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -443,26 +442,23 @@ func TestOrgUnit_SubtreeUsesPathIndex(t *testing.T) {
 	a := f.createOrgUnit("")
 	f.createOrgUnit(a.Metadata.Name)
 
-	db := GetTestDB(t)
-	ctx := context.Background()
+	tx, err := GetTestDB(t).Begin()
+	if err != nil {
+		t.Fatalf("begin failed: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// The tables are tiny; take sequential scans off the table so the
+	// plan shows whether the index can serve the query at all.
+	mustTxExec(t, tx, `ANALYZE api.org_units, api.org_unit_members`)
+	mustTxExec(t, tx, `SET LOCAL enable_seqscan = off`)
 
 	for _, query := range []string{
 		fmt.Sprintf(`SELECT * FROM api.org_unit_subtree(%d)`, a.ID),
 		fmt.Sprintf(`SELECT * FROM api.org_unit_subtree_members(%d)`, a.ID),
 		fmt.Sprintf(`SELECT * FROM api.org_units WHERE path LIKE '%s%%'`, a.Path),
 	} {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatalf("begin failed: %v", err)
-		}
-
-		// The tables are tiny; take sequential scans off the table so the
-		// plan shows whether the index can serve the query at all.
-		if _, err := tx.ExecContext(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
-			t.Fatalf("SET failed: %v", err)
-		}
-
-		rows, err := tx.QueryContext(ctx, "EXPLAIN "+query)
+		rows, err := tx.Query("EXPLAIN " + query)
 		if err != nil {
 			t.Fatalf("EXPLAIN %s failed: %v", query, err)
 		}
@@ -479,7 +475,9 @@ func TestOrgUnit_SubtreeUsesPathIndex(t *testing.T) {
 		}
 
 		rows.Close()
-		_ = tx.Rollback()
+		if err := rows.Err(); err != nil {
+			t.Fatalf("reading plan of %s failed: %v", query, err)
+		}
 
 		if !strings.Contains(strings.Join(plan, "\n"), "org_units_path_idx") {
 			t.Errorf("plan of %s does not use org_units_path_idx:\n%s", query, strings.Join(plan, "\n"))

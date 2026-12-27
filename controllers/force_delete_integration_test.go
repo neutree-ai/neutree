@@ -510,6 +510,7 @@ func TestForceDelete_WorkspaceController(t *testing.T) {
 			// provisioned, so that they are not left pointing at a workspace that no
 			// longer exists.
 			mockStorage.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{}, nil).Once()
+			mockStorage.On("ListJob", mock.Anything).Return([]v1.Job{}, nil).Once()
 
 			// Mock UpdateWorkspace for status update
 			mockStorage.On("UpdateWorkspace", "1", mock.MatchedBy(func(w *v1.Workspace) bool {

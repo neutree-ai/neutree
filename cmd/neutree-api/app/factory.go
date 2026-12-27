@@ -12,9 +12,12 @@ import (
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/registry"
 	"github.com/neutree-ai/neutree/internal/routes/auth"
+	"github.com/neutree-ai/neutree/internal/routes/billing"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
+	"github.com/neutree-ai/neutree/internal/routes/grafana"
 	"github.com/neutree-ai/neutree/internal/routes/images"
+	"github.com/neutree-ai/neutree/internal/routes/jobs"
 	"github.com/neutree-ai/neutree/internal/routes/logs"
 	"github.com/neutree-ai/neutree/internal/routes/models"
 	"github.com/neutree-ai/neutree/internal/routes/proxies"
@@ -44,6 +47,10 @@ func ModelsRouteFactory(register ModelRegisterFunc) RouteFactory {
 			// it: the handler that invalidates it has to be looking at the same
 			// entries as the handler that filled it.
 			QueryCache: model_registry.NewQueryCache(deps.Config.PublicRegistryQueryCacheTTL),
+			Leases:     deps.Config.Leases,
+			Stopper:    deps.Config.Stopper,
+
+			UploadStreams: deps.Config.UploadStreams,
 		})
 
 		return nil
@@ -72,12 +79,23 @@ type SystemRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFu
 
 func SystemRouteFactory(register SystemRegisterFunc) RouteFactory {
 	return func(deps *RouteOptions) error {
-		register(deps.Group, deps.Middlewares, &system.Dependencies{
+		proxy, err := grafana.NewProxy(deps.Config.GrafanaURL)
+		if err != nil {
+			return err
+		}
+
+		systemDeps := &system.Dependencies{
 			ClusterCacheProviders: deps.Config.ClusterCacheProviders,
-			GrafanaURL:            deps.Config.GrafanaURL,
 			Version:               deps.Config.Version,
 			AuthConfig:            deps.Config.AuthConfig,
-		})
+		}
+
+		if proxy != nil {
+			grafana.RegisterRoutes(deps.Group, proxy)
+			systemDeps.GrafanaURL = grafana.ProxyPath
+		}
+
+		register(deps.Group, deps.Middlewares, systemDeps)
 
 		return nil
 	}
@@ -164,6 +182,32 @@ func LogsRouteFactory(register LogsRegisterFunc) RouteFactory {
 			HTTPClient:      &util.DefaultHTTPClient{},
 			K8sClient:       &util.DefaultK8sClient{},
 			AITraceStoreURL: deps.Config.AITraceStoreURL,
+		})
+
+		return nil
+	}
+}
+
+type BillingRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *billing.Dependencies)
+
+func BillingRouteFactory(register BillingRegisterFunc) RouteFactory {
+	return func(deps *RouteOptions) error {
+		register(deps.Group, deps.Middlewares, &billing.Dependencies{
+			Storage:          deps.Config.Storage,
+			StorageAccessURL: deps.Config.StorageAccessURL,
+		})
+
+		return nil
+	}
+}
+
+type JobsRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *jobs.Dependencies)
+
+func JobsRouteFactory(register JobsRegisterFunc) RouteFactory {
+	return func(deps *RouteOptions) error {
+		register(deps.Group, deps.Middlewares, &jobs.Dependencies{
+			Storage:   deps.Config.Storage,
+			JwtSecret: deps.Config.AuthConfig.JwtSecret,
 		})
 
 		return nil

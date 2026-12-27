@@ -61,9 +61,9 @@ func GetSGLangV0_5_10EngineSchema() (map[string]interface{}, error) {
 // EngineSchemas contains all available engine schemas
 var EngineSchemas = map[string]func() (map[string]interface{}, error){
 	"llama-cpp-v0.3.7-p2": GetLlamaCppDefaultEngineSchema,
-	"vllm-v0.24.0-p2":     GetVLLMV0_24_0EngineSchema,
-	"vllm-v0.32.0":        GetVLLMV0_32_0EngineSchema,
-	"sglang-v0.5.10-p2":   GetSGLangV0_5_10EngineSchema,
+	"vllm-v0.24.0-p3":     GetVLLMV0_24_0EngineSchema,
+	"vllm-v0.32.0-p1":     GetVLLMV0_32_0EngineSchema,
+	"sglang-v0.5.10-p3":   GetSGLangV0_5_10EngineSchema,
 }
 
 // GetEngineSchema returns the schema for a specific engine

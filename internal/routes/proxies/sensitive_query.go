@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/neutree-ai/neutree/pkg/callerlookup"
 )
 
 const sensitiveQueryRejectedCode = "10330"
@@ -213,7 +215,7 @@ func (g *sensitiveQueryGuard) checkParam(key, value string) *validationError {
 		return g.checkLogicParam(key, value)
 	}
 
-	if _, reserved := postgrestReservedParams[key]; reserved {
+	if callerlookup.IsReservedParam(key) {
 		return nil
 	}
 

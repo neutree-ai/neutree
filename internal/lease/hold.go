@@ -85,11 +85,23 @@ func (c *Client) Hold(ctx context.Context, key, owner string, opts HoldOptions) 
 		return nil, err
 	}
 
-	return c.hold(ctx, key, owner, opts)
+	return c.hold(ctx, ctx, key, owner, opts)
 }
 
-// hold is Hold with opts already validated and defaulted.
-func (c *Client) hold(ctx context.Context, key, owner string, opts HoldOptions) (*Lease, error) {
+// HoldDetached is Hold where ctx bounds only the acquire: the lease keeps
+// ctx's values but not its cancellation, and lives until released or lost.
+func (c *Client) HoldDetached(ctx context.Context, key, owner string, opts HoldOptions) (*Lease, error) {
+	opts, err := opts.withDefaults()
+	if err != nil {
+		return nil, err
+	}
+
+	return c.hold(ctx, context.WithoutCancel(ctx), key, owner, opts)
+}
+
+// hold is Hold with opts already validated and defaulted. ctx bounds the
+// acquire and life bounds the lease.
+func (c *Client) hold(ctx, life context.Context, key, owner string, opts HoldOptions) (*Lease, error) {
 	start := time.Now()
 
 	state, err := c.backend.Acquire(ctx, key, owner, opts.TTL)
@@ -102,7 +114,7 @@ func (c *Client) hold(ctx context.Context, key, owner string, opts HoldOptions) 
 			ErrHeld, key, state.Holder, state.ExpiresAt.Format(time.RFC3339))
 	}
 
-	leaseCtx, cancel := context.WithCancelCause(ctx)
+	leaseCtx, cancel := context.WithCancelCause(life)
 	l := &Lease{
 		client:           c,
 		key:              key,
@@ -135,7 +147,7 @@ func (c *Client) WaitHold(ctx context.Context, key, owner string, opts HoldOptio
 	defer ticker.Stop()
 
 	for {
-		l, err := c.hold(ctx, key, owner, opts)
+		l, err := c.hold(ctx, ctx, key, owner, opts)
 		if err == nil || !errors.Is(err, ErrHeld) {
 			return l, err
 		}

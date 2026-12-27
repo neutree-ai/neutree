@@ -13,8 +13,7 @@ import (
 func nvidiaDriverPods(ctx context.Context, reader client.Reader) ([]corev1.Pod, error) {
 	pods := &corev1.PodList{}
 	if err := reader.List(ctx, pods, client.MatchingLabels{
-		accelerator.NvidiaDriverAppLabel:       accelerator.NvidiaDriverAppValue,
-		accelerator.NvidiaDriverComponentLabel: accelerator.NvidiaDriverComponentValue,
+		accelerator.NvidiaDriverAppLabel: accelerator.NvidiaDriverAppValue,
 	}); err != nil {
 		return nil, fmt.Errorf("list NVIDIA driver Pods: %w", err)
 	}

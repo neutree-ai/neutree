@@ -143,3 +143,46 @@ func TestAlwaysLeaderLeadsImmediately(t *testing.T) {
 	cancel()
 	require.NoError(t, <-done)
 }
+
+// leadUntilStopped is leader work that ends a little after ctx, as work that
+// records what the shutdown cut short does; returned reports that it ended.
+func leadUntilStopped(returned *atomic.Bool) func(context.Context) {
+	return func(ctx context.Context) {
+		<-ctx.Done()
+		time.Sleep(200 * time.Millisecond)
+		returned.Store(true)
+	}
+}
+
+// On shutdown Run returns only once the leader work has, so the process does
+// not exit under it.
+func TestElectorsWaitForTheLeaderWorkOnShutdown(t *testing.T) {
+	electors := map[string]Elector{
+		"always": AlwaysLeader{},
+		"lease":  newTestElector(fake.NewSimpleClientset(), "core-a", func() {}),
+	}
+
+	for name, e := range electors {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			leading := make(chan struct{})
+			done := make(chan error, 1)
+
+			var returned atomic.Bool
+
+			work := leadUntilStopped(&returned)
+
+			go func() {
+				done <- e.Run(ctx, func(ctx context.Context) {
+					close(leading)
+					work(ctx)
+				})
+			}()
+
+			require.Eventually(t, func() bool { return isClosed(leading) }, 5*time.Second, 10*time.Millisecond)
+			cancel()
+			require.NoError(t, <-done)
+			require.True(t, returned.Load(), "Run returned before the leader work")
+		})
+	}
+}

@@ -2,12 +2,22 @@ package util
 
 import (
 	"context"
-	"strings"
+	"errors"
+	"net/http"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	restfake "k8s.io/client-go/rest/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 func TestResolveExternalAccessUrl(t *testing.T) {
@@ -70,6 +80,7 @@ func TestResolveExternalAccessUrl(t *testing.T) {
 		accessURL    string
 		want         string
 		wantErrSub   string
+		firstGetErr  error
 	}{
 		{
 			name:         "nodeport single port rewrites to external host and nodePort",
@@ -177,11 +188,25 @@ func TestResolveExternalAccessUrl(t *testing.T) {
 			want:         "http://[2001:db8::1]:30981",
 		},
 		{
-			name:         "unknown service returns the original URL",
-			services:     []*corev1.Service{},
-			externalHost: externalHost,
-			accessURL:    "http://missing-svc:80",
-			want:         "http://missing-svc:80",
+			name:      "external URL without a matching service is preserved",
+			accessURL: "https://metrics.example.com:8480/insert/0/prometheus/?extra=1",
+			want:      "https://metrics.example.com:8480/insert/0/prometheus/?extra=1",
+		},
+		{
+			name: "empty optional URL skips service lookup",
+		},
+		{
+			name:        "retry resolves the load balancer after the API recovers",
+			services:    []*corev1.Service{newLoadBalancerService("vminsert", "", "203.0.113.10")},
+			accessURL:   "http://vminsert:80/insert/0/prometheus/",
+			firstGetErr: apierrors.NewServiceUnavailable("API is starting"),
+			want:        "http://203.0.113.10:80/insert/0/prometheus/",
+		},
+		{
+			name:        "forbidden service lookup fails without retry",
+			accessURL:   "http://vminsert:8480/insert/0/prometheus/",
+			firstGetErr: apierrors.NewForbidden(schema.GroupResource{Resource: "services"}, "vminsert", errors.New("access denied")),
+			wantErrSub:  "failed to get service neutree/vminsert",
 		},
 	}
 
@@ -190,28 +215,53 @@ func TestResolveExternalAccessUrl(t *testing.T) {
 			client := fake.NewSimpleClientset()
 			for _, svc := range tt.services {
 				_, err := client.CoreV1().Services(namespace).Create(context.Background(), svc, metav1.CreateOptions{})
-				if err != nil {
-					t.Fatalf("failed to seed service: %v", err)
-				}
+				require.NoError(t, err)
 			}
 
-			got, err := resolveExternalAccessUrl(client, namespace, tt.externalHost, tt.accessURL)
+			if tt.firstGetErr != nil {
+				first := true
+				client.PrependReactor("get", "services", func(clienttesting.Action) (bool, runtime.Object, error) {
+					if !first {
+						return false, nil, nil
+					}
+					first = false
+					return true, nil, tt.firstGetErr
+				})
+			}
+
+			got, err := resolveExternalAccessUrl(context.Background(), client, namespace, tt.externalHost, tt.accessURL)
+			if tt.accessURL == "" {
+				require.Empty(t, client.Actions())
+			}
 			if tt.wantErrSub != "" {
-				if err == nil {
-					t.Fatalf("resolveExternalAccessUrl(%q) = %q; want error containing %q", tt.accessURL, got, tt.wantErrSub)
+				require.ErrorContains(t, err, tt.wantErrSub)
+				if tt.firstGetErr != nil {
+					require.ErrorIs(t, err, tt.firstGetErr)
 				}
-				if !strings.Contains(err.Error(), tt.wantErrSub) {
-					t.Fatalf("resolveExternalAccessUrl(%q) error = %v; want error containing %q", tt.accessURL, err, tt.wantErrSub)
-				}
-				return
+			} else {
+				require.NoError(t, err)
 			}
-
-			if err != nil {
-				t.Fatalf("resolveExternalAccessUrl(%q) unexpected error: %v", tt.accessURL, err)
-			}
-			if got != tt.want {
-				t.Errorf("resolveExternalAccessUrl(%q) = %q; want %q", tt.accessURL, got, tt.want)
-			}
+			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestResolveExternalAccessUrlLookupDeadline(t *testing.T) {
+	refused := errors.New("connect: connection refused")
+	deadline := time.Now().Add(100 * time.Millisecond)
+	httpClient := restfake.CreateHTTPClient(func(req *http.Request) (*http.Response, error) {
+		requestDeadline, _ := req.Context().Deadline()
+		require.Equal(t, deadline, requestDeadline)
+		return nil, refused
+	})
+	client, err := kubernetes.NewForConfigAndClient(&rest.Config{Host: "https://kubernetes"}, httpClient)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+
+	got, err := resolveExternalAccessUrl(ctx, client, "neutree", "", "http://vminsert:8480/insert/0/prometheus/")
+	require.Empty(t, got)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, refused)
 }

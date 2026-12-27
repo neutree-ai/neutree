@@ -6,6 +6,7 @@ package lease
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -26,6 +27,24 @@ type RenewResult struct {
 	ReleaseRequested bool
 }
 
+// Held is a live lease as ListHeld reports it.
+type Held struct {
+	Key       string
+	Holder    string
+	ExpiresAt time.Time
+}
+
+// Group returns the group of key, the part before its last "/", or "" if key
+// has no "/". ListHeld finds the leases of a group in one read.
+func Group(key string) string {
+	i := strings.LastIndex(key, "/")
+	if i < 0 {
+		return ""
+	}
+
+	return key[:i]
+}
+
 // Backend stores leases.
 //
 // A backend must not let another owner take a lease earlier than TTL after the
@@ -42,6 +61,10 @@ type Backend interface {
 	// RequestRelease marks a live lease so that its holder sees the request on
 	// its next renew. It reports whether there was a live holder to ask.
 	RequestRelease(ctx context.Context, key string) (bool, error)
+	// ListHeld returns the live leases in group, judged expired as Acquire
+	// judges them. The read is consistent: a lease acquired before the call
+	// and still live is in the result.
+	ListHeld(ctx context.Context, group string) ([]Held, error)
 }
 
 // Client holds leases in a Backend.
@@ -75,6 +98,14 @@ func (c *Client) Release(ctx context.Context, key, owner string) (bool, error) {
 
 func (c *Client) RequestRelease(ctx context.Context, key string) (bool, error) {
 	return c.backend.RequestRelease(ctx, key)
+}
+
+func (c *Client) ListHeld(ctx context.Context, group string) ([]Held, error) {
+	if group == "" {
+		return nil, fmt.Errorf("lease group must not be empty")
+	}
+
+	return c.backend.ListHeld(ctx, group)
 }
 
 func checkTTL(ttl time.Duration) error {

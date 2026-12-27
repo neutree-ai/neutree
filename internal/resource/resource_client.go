@@ -26,6 +26,8 @@ type ResourceNode struct {
 }
 
 type EndpointInstanceResource struct {
+	CPUCores           *float64
+	MemoryGiB          *float64
 	InstanceID         string
 	ReplicaID          string
 	NodeID             string

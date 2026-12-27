@@ -40,13 +40,13 @@ func TestGetVLLMV0_24_0EngineSchema(t *testing.T) {
 		}
 	}
 
-	if _, err := GetEngineSchema("vllm-v0.24.0-p2"); err != nil {
+	if _, err := GetEngineSchema("vllm-v0.24.0-p3"); err != nil {
 		t.Fatalf("EngineSchemas lookup for vLLM v0.24.0 failed: %v", err)
 	}
 }
 
 func TestGetVLLMKubernetesEngineSchema(t *testing.T) {
-	for _, version := range []string{"vllm-v0.32.0"} {
+	for _, version := range []string{"vllm-v0.32.0-p1"} {
 		t.Run(version, func(t *testing.T) {
 			schema, err := GetEngineSchema(version)
 			if err != nil {

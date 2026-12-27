@@ -687,19 +687,24 @@ func checksumRelPath(relPath string) string {
 	return filepath.Join(".neutree", "checksums", relPath+".json")
 }
 
+// checksumRecordOf encodes the record of a file whose sha256 is hexSum.
+func checksumRecordOf(hexSum string) []byte {
+	out, _ := json.Marshal(checksumRecord{Algorithm: "sha256", Hash: hexSum})
+
+	return out
+}
+
 // checksumRecordJSON encodes the sha256 record for data.
 func checksumRecordJSON(data []byte) []byte {
 	sum := sha256.Sum256(data)
-	out, _ := json.Marshal(checksumRecord{Algorithm: "sha256", Hash: hex.EncodeToString(sum[:])})
 
-	return out
+	return checksumRecordOf(hex.EncodeToString(sum[:]))
 }
 
 // writeChecksumsToTar appends .neutree/checksums/<relpath>.json entries to a tar writer.
 func writeChecksumsToTar(tw *tar.Writer, checksums map[string]string) error {
 	for relPath, hash := range checksums {
-		record := checksumRecord{Algorithm: "sha256", Hash: hash}
-		data, _ := json.Marshal(record)
+		data := checksumRecordOf(hash)
 
 		entryName := checksumRelPath(relPath)
 		hdr := &tar.Header{

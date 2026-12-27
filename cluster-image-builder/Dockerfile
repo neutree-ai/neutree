@@ -27,7 +27,7 @@ COPY --from=ray_fetch ${COMMON_WORKDIR}/ray /ray
 RUN /ray/python/build-wheel-manylinux2014.sh
 
 # --- Final image ---
-FROM ubuntu:22.04
+FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
 
 # Disable OTEL metrics backend due to metrics loss issue, fall back to OpenCensus
 ENV RAY_enable_open_telemetry=false

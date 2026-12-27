@@ -20,6 +20,7 @@ import (
 	clusterversion "github.com/neutree-ai/neutree/internal/cluster/version"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/util"
+	"github.com/neutree-ai/neutree/pkg/callerlookup"
 	"github.com/neutree-ai/neutree/pkg/clustercache"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
@@ -36,6 +37,19 @@ func validateClusterDeletion(s storage.Storage) middleware.DeletionValidatorFunc
 				Code:    "10126",
 				Message: fmt.Sprintf("cannot delete cluster '%s/%s'", workspace, name),
 				Hint:    fmt.Sprintf("%d endpoint(s) still reference this cluster", count),
+			}
+		}
+
+		jobs, err := countActiveJobs(s, clusterEndpointReferenceFilters(workspace, name))
+		if err != nil {
+			return fmt.Errorf("failed to count jobs: %w", err)
+		}
+
+		if jobs > 0 {
+			return &middleware.DeletionError{
+				Code:    "10133",
+				Message: fmt.Sprintf("cannot delete cluster '%s/%s'", workspace, name),
+				Hint:    fmt.Sprintf("%d unfinished job(s) still run on this cluster", jobs),
 			}
 		}
 
@@ -233,7 +247,7 @@ func prepareClusterValidationInput(c *gin.Context, storageURL string, input *Val
 
 	current, err := resolveClusterForPatchUpdate(c, storageURL, filters)
 	if err != nil {
-		var lookupErr *targetLookupError
+		var lookupErr *callerlookup.Error
 		if errors.As(err, &lookupErr) {
 			return callerLookupValidationError(err)
 		}
@@ -651,7 +665,7 @@ func validateClusterKubeconfig(cluster *v1.Cluster) *validationError {
 }
 
 func clusterPatchUpdateFilters(patch v1.Cluster, queryParams url.Values) url.Values {
-	filters := rowFilters(queryParams)
+	filters := callerlookup.RowFilters(queryParams)
 	if len(filters) == 0 && patch.Metadata != nil && patch.Metadata.Workspace != "" && patch.Metadata.Name != "" {
 		filters = url.Values{
 			"metadata->>workspace": {"eq." + patch.Metadata.Workspace},

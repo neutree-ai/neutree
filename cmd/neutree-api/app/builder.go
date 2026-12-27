@@ -9,10 +9,14 @@ import (
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
 	"github.com/neutree-ai/neutree/internal/middleware"
+	"github.com/neutree-ai/neutree/internal/routes/alerts"
 	"github.com/neutree-ai/neutree/internal/routes/auth"
+	"github.com/neutree-ai/neutree/internal/routes/billing"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
 	"github.com/neutree-ai/neutree/internal/routes/images"
+	"github.com/neutree-ai/neutree/internal/routes/jobs"
+	"github.com/neutree-ai/neutree/internal/routes/locales"
 	"github.com/neutree-ai/neutree/internal/routes/logs"
 	"github.com/neutree-ai/neutree/internal/routes/models"
 	"github.com/neutree-ai/neutree/internal/routes/observations"
@@ -45,8 +49,15 @@ func NewBuilder() *Builder {
 		"dashboard-proxy": ProxiesRouteFactory(proxies.RegisterRayDashboardProxyRoutes),
 		"k8s-proxy":       ProxiesRouteFactory(proxies.RegisterKubernetesProxyRoutes),
 		"endpoint-logs":   LogsRouteFactory(logs.RegisterEndpointLogsRoutes),
+		"job-logs":        LogsRouteFactory(logs.RegisterJobLogsRoutes),
+		"job-artifacts":   JobsRouteFactory(jobs.RegisterJobArtifactRoutes),
 		"ai-traces":       LogsRouteFactory(logs.RegisterAITraceRoutes),
+		"billing":         BillingRouteFactory(billing.RegisterBillingRoutes),
 		"system":          SystemRouteFactory(system.RegisterSystemRoutes),
+		"locales": func(deps *RouteOptions) error {
+			locales.RegisterLocaleRoutes(deps.Group, deps.Middlewares)
+			return nil
+		},
 		"accelerator-observations": func(deps *RouteOptions) error {
 			observations.RegisterRoutes(deps.Group, deps.Middlewares, &observations.Dependencies{
 				ClusterCacheProviders:   deps.Config.ClusterCacheProviders,
@@ -86,6 +97,7 @@ func NewBuilder() *Builder {
 		"rest/external-endpoints":           ProxiesRouteFactory(proxies.RegisterExternalEndpointRoutes),
 		"rest/identity-sources":             ProxiesRouteFactory(proxies.RegisterIdentitySourceRoutes),
 		"rest/log-sinks":                    ProxiesRouteFactory(proxies.RegisterLogSinkRoutes),
+		"rest/jobs":                         ProxiesRouteFactory(proxies.RegisterJobRoutes),
 		"rest/org-units":                    ProxiesRouteFactory(proxies.RegisterOrgUnitRoutes),
 		"rest/org-unit-members":             ProxiesRouteFactory(proxies.RegisterOrgUnitMemberRoutes),
 		"rest/teams":                        ProxiesRouteFactory(proxies.RegisterTeamRoutes),
@@ -93,6 +105,9 @@ func NewBuilder() *Builder {
 		"rest/group-policies":               ProxiesRouteFactory(proxies.RegisterGroupPolicyRoutes),
 		"rest/service-accounts":             ProxiesRouteFactory(proxies.RegisterServiceAccountRoutes),
 		"rest/team-application-permissions": ProxiesRouteFactory(proxies.RegisterTeamApplicationPermissionRoutes),
+		"rest/alert-receivers":              ProxiesRouteFactory(proxies.RegisterAlertReceiverRoutes),
+		"rest/alerts":                       ProxiesRouteFactory(proxies.RegisterAlertRoutes),
+		"alert-rules":                       ProxiesRouteFactory(alerts.RegisterRuleRoutes),
 	}
 
 	for name, routeInit := range defaultRouteInits {
@@ -113,9 +128,13 @@ func NewBuilder() *Builder {
 		"serve-proxy":              {"auth"},
 		"k8s-proxy":                {"auth"},
 		"system":                   {"auth"},
+		"locales":                  {"auth"},
 		"endpoint-logs":            {"auth"},
+		"job-logs":                 {"auth"},
+		"job-artifacts":            {"auth"},
 		"accelerator-observations": {"auth"},
 		"ai-traces":                {"auth"},
+		"billing":                  {"auth"},
 		// PostgREST proxy routes now require auth middleware to:
 		// 1. Validate JWT tokens (pass-through to PostgREST)
 		// 2. Convert API keys to PostgREST-compatible JWT tokens
@@ -139,6 +158,7 @@ func NewBuilder() *Builder {
 		"rest/external-endpoints":           {"auth"},
 		"rest/identity-sources":             {"auth"},
 		"rest/log-sinks":                    {"auth"},
+		"rest/jobs":                         {"auth"},
 		"rest/org-units":                    {"auth"},
 		"rest/org-unit-members":             {"auth"},
 		"rest/teams":                        {"auth"},
@@ -146,6 +166,9 @@ func NewBuilder() *Builder {
 		"rest/group-policies":               {"auth"},
 		"rest/service-accounts":             {"auth"},
 		"rest/team-application-permissions": {"auth"},
+		"rest/alert-receivers":              {"auth"},
+		"rest/alerts":                       {"auth"},
+		"alert-rules":                       {"auth"},
 		"credentials":                       {"auth"},
 	}
 

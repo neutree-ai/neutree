@@ -4,7 +4,10 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -114,6 +117,10 @@ func handleTestConnectivity(deps *Dependencies) gin.HandlerFunc {
 			httpReq.Header.Set("Authorization", req.Auth.AuthHeaderValue())
 		}
 
+		if req.Upstream != nil && slices.Contains(req.Upstream.ResolveSupportedProtocols(), v1.ProtocolAnthropicMessages) {
+			httpReq.Header.Set("Anthropic-Version", "2023-06-01")
+		}
+
 		start := time.Now()
 		ids, err := utils.FetchModelIDs(client, httpReq)
 		latencyMs := time.Since(start).Milliseconds()
@@ -155,7 +162,7 @@ func handleTestConnectivity(deps *Dependencies) gin.HandlerFunc {
 }
 
 // resolveModelsURL builds the /models URL to probe.
-// For external upstreams: {url}/models  (user URL already includes /v1)
+// Root upstream URLs use /v1/models. A configured base path supplies the version.
 // For endpoint refs: {scheme}://{host}:{port}/{workspace}/{name}/v1/models
 func resolveModelsURL(deps *Dependencies, req *testConnectivityRequest) (string, error) {
 	hasUpstream := req.Upstream != nil && req.Upstream.URL != ""
@@ -170,7 +177,20 @@ func resolveModelsURL(deps *Dependencies, req *testConnectivityRequest) (string,
 	}
 
 	if hasUpstream {
-		return req.Upstream.URL + "/models", nil
+		if err := v1.ValidateSupportedProtocols(req.Upstream.SupportedProtocols); err != nil {
+			return "", fmt.Errorf("upstream.supported_protocols: %w", err)
+		}
+
+		base, err := url.Parse(req.Upstream.URL)
+		if err != nil {
+			return "", fmt.Errorf("invalid upstream URL")
+		}
+
+		if strings.TrimRight(base.Path, "/") == "" {
+			return base.JoinPath("v1", "models").String(), nil
+		}
+
+		return base.JoinPath("models").String(), nil
 	}
 
 	// Resolve endpoint ref
@@ -273,14 +293,23 @@ func backfillAuthCredential(c *gin.Context, deps *Dependencies, req *testConnect
 		matchURL = req.Upstream.URL
 	}
 
+	// An exact match wins, since stored entries may differ only by a trailing slash.
+	fallback := ""
+
 	for _, entry := range ee.Spec.Upstreams {
-		if entry.Auth == nil || entry.Auth.Credential == "" {
+		if entry.Upstream == nil || entry.Auth == nil || entry.Auth.Credential == "" {
 			continue
 		}
 
-		if entry.Upstream != nil && matchURL == entry.Upstream.URL {
+		if matchURL == entry.Upstream.URL {
 			req.Auth.Credential = entry.Auth.Credential
 			return
 		}
+
+		if fallback == "" && strings.TrimRight(matchURL, "/") == strings.TrimRight(entry.Upstream.URL, "/") {
+			fallback = entry.Auth.Credential
+		}
 	}
+
+	req.Auth.Credential = fallback
 }

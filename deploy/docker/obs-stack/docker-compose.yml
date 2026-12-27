@@ -27,6 +27,7 @@ services:
     depends_on:
       - "vmstorage"
     command:
+      - "--maxLabelsPerTimeseries=64"
 	  {{range $ip := .DeployIps}}
       - "--storageNode={{ $ip}}:8400"
       {{end}}

@@ -72,6 +72,7 @@ var _ = Describe("SSH Endpoint", Ordered, Label("endpoint", "ssh"), func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(code).To(Equal(http.StatusOK), "inference failed: %s", body)
 			Expect(body).To(ContainSubstring("choices"))
+			assertChatUsage(ep, v1.SSHClusterType, body)
 		})
 
 		It("should return error for wrong model name", Label("inference-error"), func() {
@@ -624,6 +625,7 @@ var _ = Describe("SSH Endpoint", Ordered, Label("endpoint", "ssh"), func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(code).To(Equal(http.StatusOK), "chat completion failed: %s", body)
 			Expect(body).To(ContainSubstring("choices"))
+			assertChatUsage(ep, v1.SSHClusterType, body)
 		})
 	})
 

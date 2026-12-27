@@ -56,17 +56,35 @@ class ConsistentHashReplicaScheduler(RequestRouter):
             f"max_user_messages_for_cache={max_user_messages_for_cache}"
         )
 
-    def _create_load_snapshot(self) -> Dict[ReplicaID, int]:
-        """Create a snapshot of current replica loads.
+    async def _create_load_snapshot(
+        self, candidate_replicas: List[RunningReplica]
+    ) -> Dict[ReplicaID, int]:
+        """Probe unknown loads once and skip failed replicas for this round."""
+        cache = self.replica_queue_len_cache
+        missing = [
+            replica
+            for replica in candidate_replicas
+            if replica.replica_id in self._replicas
+            and (
+                not self._use_replica_queue_len_cache
+                or cache.get(replica.replica_id) is None
+            )
+        ]
+        # Ray handles RPC deadlines and replica failures, returning None for
+        # each failed probe. It also maintains the cache on request completion.
+        results = await self._probe_queue_lens(missing, backoff_index=0) if missing else []
+        probed = {replica.replica_id: load for replica, load in results}
 
-        Returns:
-            A dictionary mapping replica_id to its current load.
-        """
+        # A concurrent cache refresh cannot undo a failed probe in this round.
+        ring_ids = set(self._hash_to_replica_id.values())
         snapshot = {}
-        for replica_id in self._replicas:
-            load = self._replica_queue_len_cache.get(replica_id)
-            snapshot[replica_id] = load if load is not None else 0
-
+        for replica in candidate_replicas:
+            replica_id = replica.replica_id
+            if replica_id not in self._replicas or replica_id not in ring_ids:
+                continue
+            load = probed[replica_id] if replica_id in probed else cache.get(replica_id)
+            if load is not None:
+                snapshot[replica_id] = load
         return snapshot
 
     async def choose_replicas(
@@ -79,11 +97,15 @@ class ConsistentHashReplicaScheduler(RequestRouter):
             logger.warning("No candidate replicas available for consistent hash scheduling")
             return [[]]
 
-        # Build a map of candidate replicas for quick lookup
-        candidate_map = {r.replica_id: r for r in candidate_replicas}
-
-        if pending_request is None or len(self._sorted_hashes) == 0:
+        if pending_request is None:
             return [candidate_replicas]
+
+        # CHWBL has no further locality ranks. Ray handles retries and
+        # cancellation when the chosen replica is full or the round is empty.
+        pending_request.routing_context.should_backoff = True
+        load_snapshot = await self._create_load_snapshot(candidate_replicas)
+        if not load_snapshot:
+            return [[]]
 
         # Extract the payload from the PendingRequest
         payload = pending_request.args
@@ -104,19 +126,19 @@ class ConsistentHashReplicaScheduler(RequestRouter):
             f"replica {initial_replica_id}"
         )
 
-        # Create load snapshot at the beginning to ensure consistency
-        load_snapshot = self._create_load_snapshot()
-
         # Start from the initial replica and check load constraints
         checked_replica_ids: Set[ReplicaID] = set()
         default_replica_id = None
         current_idx = replica_idx
-        while len(checked_replica_ids) < len(candidate_map):
+        while len(checked_replica_ids) < len(load_snapshot):
             current_hash = self._sorted_hashes[current_idx]
             current_replica_id = self._hash_to_replica_id[current_hash]
 
             # Skip duplicate replica IDs (from virtual nodes) and non-candidates
-            if current_replica_id in checked_replica_ids or current_replica_id not in candidate_map:
+            if (
+                current_replica_id in checked_replica_ids
+                or current_replica_id not in load_snapshot
+            ):
                 current_idx = (current_idx + 1) % len(self._sorted_hashes)
                 continue
 
@@ -130,9 +152,9 @@ class ConsistentHashReplicaScheduler(RequestRouter):
                 logger.info(
                     f"CHWBL: Selected replica {current_replica_id} after checking "
                     f"{len(checked_replica_ids)} replicas for payload hash {payload_hash}, "
-                    f"snapshot_load={load_snapshot.get(current_replica_id, 0)}"
+                    f"snapshot_load={load_snapshot[current_replica_id]}"
                 )
-                return [[candidate_map[current_replica_id]]]
+                return [[self._replicas[current_replica_id]]]
 
             # Move to next replica
             current_idx = (current_idx + 1) % len(self._sorted_hashes)
@@ -142,9 +164,9 @@ class ConsistentHashReplicaScheduler(RequestRouter):
         logger.warning(
             f"CHWBL: Using fallback replica {fallback_id} "
             f"as no replica met load factor for payload hash {payload_hash}, "
-            f"snapshot_load={load_snapshot.get(fallback_id, 0)}"
+            f"snapshot_load={load_snapshot[fallback_id]}"
         )
-        return [[candidate_map[fallback_id]]]
+        return [[self._replicas[fallback_id]]]
 
     def _check_load_with_snapshot(
         self, replica_id: ReplicaID, load_snapshot: Dict[ReplicaID, int]
@@ -158,11 +180,11 @@ class ConsistentHashReplicaScheduler(RequestRouter):
         Returns:
             True if the replica can accept the request, False otherwise
         """
-        load = load_snapshot.get(replica_id, 0)
+        load = load_snapshot[replica_id]
 
         # Calculate average load across all replicas using snapshot
         total_load = sum(load_snapshot.values())
-        avg_load = (total_load + 1) / len(self._replicas)  # +1 for the current request
+        avg_load = (total_load + 1) / len(load_snapshot)  # +1 for the current request
 
         # Apply load factor threshold
         threshold = avg_load * self._load_factor
@@ -242,26 +264,6 @@ class ConsistentHashReplicaScheduler(RequestRouter):
         logger.warning(
             f"ConsistentHashScheduler: Replica {replica_id} died. "
             f"Remaining: {len(self._replicas)}"
-        )
-
-    def on_request_completed(self, replica_id: ReplicaID, internal_request_id: str):
-        """Handle request completion for a replica.
-
-        Called by the router when a request finishes processing.
-        """
-        current_load = self._replica_queue_len_cache.get(replica_id)
-        if current_load is None:
-            logger.warning(
-                f"CHWBL: Attempted to decrement load for {replica_id} but no load info exists"
-            )
-            return
-
-        new_load = max(0, current_load - 1)  # Ensure non-negative
-        self._replica_queue_len_cache.update(replica_id, new_load)
-
-        logger.debug(
-            f"CHWBL: Decremented load for {replica_id}: "
-            f"{current_load} -> {new_load}"
         )
 
     def _extract_cache_key(self, payload, request_id: str) -> str:

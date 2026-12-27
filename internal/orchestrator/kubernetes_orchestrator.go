@@ -313,6 +313,10 @@ func (k *kubernetesOrchestrator) createEndpoint(ctx *OrchestratorContext) error 
 		return err
 	}
 
+	if err := configureEndpointPodLabels(deploymentObjects, ctx.Endpoint, ctx.Cluster); err != nil {
+		return err
+	}
+
 	applier := deploy.NewKubernetesDeployer(
 		ctx.ctrClient,
 		namespace,

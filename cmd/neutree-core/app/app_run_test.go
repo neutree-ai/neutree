@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/mock"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-core/app/config"
 	"github.com/neutree-ai/neutree/internal/observability/manager"
@@ -34,10 +35,14 @@ func (obsCollectConfigManagerStub) Start(context.Context) {}
 func newTestCoreConfig(t *testing.T, port int) *config.CoreConfig {
 	t.Helper()
 
+	storage := mockstorage.NewMockStorage(t)
+	// The leader's alert outbox polls from its first tick.
+	storage.On("CallDatabaseFunction", "claim_alert_notifications", mock.Anything, mock.Anything).Return(nil).Maybe()
+
 	return &config.CoreConfig{
 		GinEngine:               gin.New(),
 		ObsCollectConfigManager: obsCollectConfigManagerStub{},
-		Storage:                 mockstorage.NewMockStorage(t),
+		Storage:                 storage,
 		ServerConfig:            &config.ServerConfig{Host: testHost, Port: port},
 	}
 }

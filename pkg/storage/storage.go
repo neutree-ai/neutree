@@ -36,6 +36,8 @@ const (
 	EXTERNAL_IDENTITY_TABLE   = "external_identities"
 	IDENTITY_SOURCE_TABLE     = "identity_sources"
 	LOG_SINK_TABLE            = "log_sinks"
+	JOB_TABLE                 = "jobs"
+	JOB_ARTIFACT_TABLE        = "job_artifacts"
 	ORG_UNIT_TABLE            = "org_units"
 	ORG_UNIT_MEMBER_TABLE     = "org_unit_members"
 	TEAM_TABLE                = "teams"
@@ -43,6 +45,8 @@ const (
 	GROUP_POLICY_TABLE        = "group_policies"
 	SERVICE_ACCOUNT_TABLE     = "service_accounts"
 	TEAM_APP_PERMISSION_TABLE = "team_application_permissions"
+	ALERT_RECEIVER_TABLE      = "alert_receivers"
+	ALERT_TABLE               = "alerts"
 )
 
 type ImageRegistryStorage interface {
@@ -58,6 +62,19 @@ type ImageRegistryStorage interface {
 	ListImageRegistry(option ListOption) ([]v1.ImageRegistry, error)
 }
 
+type JobStorage interface {
+	// CreateJob creates a new job in the database.
+	CreateJob(data *v1.Job) error
+	// DeleteJob deletes a job by its ID.
+	DeleteJob(id string) error
+	// UpdateJob updates an existing job in the database.
+	UpdateJob(id string, data *v1.Job) error
+	// GetJob retrieves a job by its ID.
+	GetJob(id string) (*v1.Job, error)
+	// ListJob retrieves a list of jobs with optional filters.
+	ListJob(option ListOption) ([]v1.Job, error)
+}
+
 type LogSinkStorage interface {
 	// CreateLogSink creates a new log sink in the database.
 	CreateLogSink(data *v1.LogSink) error
@@ -69,6 +86,15 @@ type LogSinkStorage interface {
 	GetLogSink(id string) (*v1.LogSink, error)
 	// ListLogSink retrieves a list of log sinks with optional filters.
 	ListLogSink(option ListOption) ([]v1.LogSink, error)
+}
+
+// AlertReceiverStorage is what the AlertReceiver controller writes; the
+// generic controller lists receivers through ObjectStorage.
+type AlertReceiverStorage interface {
+	// DeleteAlertReceiver deletes an alert receiver by its ID.
+	DeleteAlertReceiver(id string) error
+	// UpdateAlertReceiver updates an existing alert receiver in the database.
+	UpdateAlertReceiver(id string, data *v1.AlertReceiver) error
 }
 
 type ModelRegistryStorage interface {
@@ -424,6 +450,8 @@ type Storage interface {
 	IdentitySourceStorage
 	SessionStorage
 	LogSinkStorage
+	AlertReceiverStorage
+	JobStorage
 	OrgUnitStorage
 	TeamStorage
 

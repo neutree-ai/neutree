@@ -1477,6 +1477,49 @@ func TestReconcilerReconcileComponentsReportsHealthCheckFailureWithoutRestart(t 
 	assert.Equal(t, len(runner.responses), runner.calls)
 }
 
+func TestCheckHTTPHealth(t *testing.T) {
+	tests := []struct {
+		name          string
+		body          string
+		contentLength string
+		wantReuse     bool
+	}{
+		{
+			name:      "drains the response for connection reuse",
+			body:      strings.Repeat("node_load1 0.25\n", 4096),
+			wantReuse: true,
+		},
+		{
+			name:          "accepts a successful status with a truncated body",
+			body:          "partial",
+			contentLength: "100",
+			wantReuse:     false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			addresses := make(chan string, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				addresses <- request.RemoteAddr
+				if tt.contentLength != "" {
+					writer.Header().Set("Content-Length", tt.contentLength)
+				}
+				_, _ = writer.Write([]byte(tt.body))
+			}))
+			t.Cleanup(server.Close)
+
+			for range 2 {
+				require.NoError(t, checkHTTPHealth(context.Background(), server.URL, 5))
+			}
+
+			require.Len(t, addresses, 2)
+			first, second := <-addresses, <-addresses
+			assert.Equal(t, tt.wantReuse, first == second, "client addresses: %s, %s", first, second)
+		})
+	}
+}
+
 func staticNodeWithWarmImages(images []v1.WarmImageSpec) *v1.StaticNode {
 	return &v1.StaticNode{
 		Spec: &v1.StaticNodeSpec{

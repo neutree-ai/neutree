@@ -175,3 +175,12 @@ func TestExternalEndpointUpstreamEntryIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestUpstreamResolveSupportedProtocols(t *testing.T) {
+	for _, upstream := range []*ExternalEndpointUpstreamSpec{nil, {}, {SupportedProtocols: []string{}}} {
+		assert.Equal(t, []string{ProtocolOpenAIChat}, upstream.ResolveSupportedProtocols())
+	}
+
+	upstream := &ExternalEndpointUpstreamSpec{SupportedProtocols: []string{ProtocolAnthropicMessages, ProtocolOpenAIChat}}
+	assert.Equal(t, []string{ProtocolAnthropicMessages, ProtocolOpenAIChat}, upstream.ResolveSupportedProtocols())
+}

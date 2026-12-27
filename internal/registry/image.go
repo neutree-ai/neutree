@@ -1,8 +1,12 @@
 package registry
 
 import (
+	"context"
 	"crypto/tls"
+	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -10,6 +14,9 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/pkg/errors"
 )
+
+var errAuthenticationFailed = errors.New("registry authentication failed: check the credentials or temporary account lock")
+var errCredentialCheck = errors.New("could not verify registry credentials")
 
 type ImageService interface {
 	CheckImageExists(image string, auth authn.Authenticator) (bool, error)
@@ -58,7 +65,16 @@ func (svc *imageService) CheckPullPermission(image string, auth authn.Authentica
 		return false, errors.Wrap(err, "failed to parse image "+image)
 	}
 
-	_, err = remote.Head(ref, remote.WithAuth(auth), remote.WithTransport(svc.registryTransport(ref.Context().Registry.RegistryStr(), useHTTP)))
+	reg := ref.Context().Registry
+	rt := svc.registryTransport(reg.RegistryStr(), useHTTP)
+
+	if auth != authn.Anonymous {
+		if err := verifyRegistryCredentials(reg, auth, rt); err != nil {
+			return false, err
+		}
+	}
+
+	_, err = remote.Head(ref, remote.WithAuth(auth), remote.WithTransport(rt))
 	if err != nil {
 		if transportErr, ok := err.(*transport.Error); ok {
 			if transportErr.StatusCode == http.StatusUnauthorized || transportErr.StatusCode == http.StatusForbidden {
@@ -75,6 +91,45 @@ func (svc *imageService) CheckPullPermission(image string, auth authn.Authentica
 	}
 
 	return true, nil
+}
+
+func verifyRegistryCredentials(reg name.Registry, auth authn.Authenticator, rt http.RoundTripper) error {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+
+	challenge, err := transport.Ping(ctx, reg, rt)
+	if err != nil {
+		return errors.Wrap(err, "failed to reach registry")
+	}
+
+	if !strings.EqualFold(challenge.Scheme, "bearer") {
+		return nil
+	}
+
+	// A scoped token can grant anonymous pull on public Harbor projects even
+	// when login fails. Request a login token without a repository scope first.
+	_, err = transport.Exchange(ctx, reg, auth, rt, nil, challenge)
+	if err == nil {
+		return nil
+	}
+
+	var responseErr *transport.Error
+	if errors.As(err, &responseErr) {
+		if responseErr.StatusCode == http.StatusUnauthorized {
+			return errAuthenticationFailed
+		}
+
+		return fmt.Errorf("%w: token service returned HTTP %d %s",
+			errCredentialCheck, responseErr.StatusCode, http.StatusText(responseErr.StatusCode))
+	}
+
+	var requestErr *url.Error
+	if errors.As(err, &requestErr) {
+		return fmt.Errorf("%w: %w", errCredentialCheck, err)
+	}
+
+	// The exchange error can contain the entire token response.
+	return errors.Wrap(errCredentialCheck, "invalid registry authentication response")
 }
 
 func (svc *imageService) GetImageLabels(image string, auth authn.Authenticator, useHTTP bool) (map[string]string, error) {

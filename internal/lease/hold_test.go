@@ -274,3 +274,18 @@ func TestHoldOptionsValidation(t *testing.T) {
 	_, err = c.Hold(context.Background(), "k", "a", HoldOptions{TTL: time.Second, RenewInterval: time.Second / 2})
 	assert.Error(t, err, "a renew interval of TTL/2 or more is rejected")
 }
+
+func TestHoldDetachedOutlivesParentContext(t *testing.T) {
+	c := NewClient(NewInMemory())
+	ctx, cancel := context.WithCancel(context.Background())
+
+	l, err := c.HoldDetached(ctx, "k", "a", HoldOptions{TTL: testTTL})
+	require.NoError(t, err)
+
+	cancel()
+	time.Sleep(testTTL)
+	assert.NoError(t, l.Context().Err(), "the lease keeps renewing after its parent ends")
+
+	require.NoError(t, l.Release())
+	assert.ErrorIs(t, context.Cause(l.Context()), ErrReleased)
+}

@@ -22,6 +22,8 @@ type Client struct {
 	Generic         *GenericService
 	Traces          *TracesService
 	Usage           *UsageService
+	Cost            *CostService
+	Jobs            *JobsService
 }
 
 // ClientOption is a function that configures a Client
@@ -106,6 +108,8 @@ func NewClient(baseURL string, options ...ClientOption) *Client {
 	client.ModelRegistries = NewModelRegistriesService(client)
 	client.Traces = NewTracesService(client)
 	client.Usage = NewUsageService(client)
+	client.Cost = NewCostService(client)
+	client.Jobs = NewJobsService(client)
 
 	s, err := BuildScheme()
 	if err == nil {

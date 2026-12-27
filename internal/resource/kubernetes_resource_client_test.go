@@ -44,6 +44,30 @@ func k8sClusterForTest() *v1.Cluster {
 	}
 }
 
+func TestEndpointInstanceFromPodUsesEffectiveRequestsWithoutDevices(t *testing.T) {
+	pod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "replica-a"},
+		Spec: corev1.PodSpec{
+			NodeName: "worker-a",
+			Containers: []corev1.Container{
+				{Name: "backend", Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: k8sresource.MustParse("1"), corev1.ResourceMemory: k8sresource.MustParse("2Gi")},
+				}},
+				{Name: "sidecar", Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: k8sresource.MustParse("125m"), corev1.ResourceMemory: k8sresource.MustParse("128Mi")},
+					Limits:   corev1.ResourceList{corev1.ResourceCPU: k8sresource.MustParse("1"), corev1.ResourceMemory: k8sresource.MustParse("1Gi")},
+				}},
+			},
+		},
+	}
+	instance := endpointInstanceFromPod(pod, "")
+	require.Equal(t, "replica-a", instance.ReplicaID)
+	require.Equal(t, "worker-a", instance.NodeID)
+	require.Equal(t, 1.125, *instance.CPUCores)
+	require.Equal(t, 2.125, *instance.MemoryGiB)
+	require.Empty(t, instance.Devices)
+}
+
 func TestK8sResourceClientListEndpointInstancesReportsEndpointProduct(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -182,57 +206,25 @@ func TestK8sResourceClientListEndpointInstancesWithNeutreeAllocation(t *testing.
 	require.Equal(t, "Tesla-T4", resources.Replicas[0].Devices[0].Product)
 }
 
-func TestK8sResourceClientListEndpointInstancesSkipsMalformedNeutreeAllocation(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-
-	goodPod := &corev1.Pod{
+func TestEndpointInstanceFromPodKeepsRequestsWithMalformedDeviceAllocation(t *testing.T) {
+	pod := corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "chat-good",
-			Namespace: k8sClusterNamespaceForTest(),
-			UID:       types.UID("uid-good"),
-			Labels: map[string]string{
-				"app":      "inference",
-				"endpoint": "chat",
-			},
-			Annotations: map[string]string{
-				resourceparser.NeutreeAcceleratorAllocationsAnnotation: `[
-					{"uuid":"GPU-1","product":"Tesla-T4","memory_mib":15360,"core_units":100}
-				]`,
-			},
+			Name: "chat-pod", Namespace: k8sClusterNamespaceForTest(),
+			Annotations: map[string]string{resourceparser.NeutreeAcceleratorAllocationsAnnotation: `{bad-json`},
 		},
-		Spec:   corev1.PodSpec{NodeName: "gpu-node"},
-		Status: corev1.PodStatus{Phase: corev1.PodRunning},
-	}
-	badPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "chat-bad",
-			Namespace: k8sClusterNamespaceForTest(),
-			UID:       types.UID("uid-bad"),
-			Labels: map[string]string{
-				"app":      "inference",
-				"endpoint": "chat",
-			},
-			Annotations: map[string]string{
-				resourceparser.NeutreeAcceleratorAllocationsAnnotation: `{bad-json`,
-			},
-		},
-		Spec:   corev1.PodSpec{NodeName: "gpu-node"},
-		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		Spec: corev1.PodSpec{NodeName: "gpu-node", Containers: []corev1.Container{{
+			Name: "backend",
+			Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+				corev1.ResourceCPU:                 k8sresource.MustParse("2"),
+				plugin.NvidiaGPUKubernetesResource: k8sresource.MustParse("1"),
+			}},
+		}}},
 	}
 
-	ctrClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(goodPod, badPod).
-		Build()
-	client := NewK8sResourceClient(ctrClient, nil)
-
-	instances, err := client.ListEndpointInstances(context.Background(), k8sClusterForTest(), endpointForTest("chat"))
-
-	require.NoError(t, err)
-	require.Len(t, instances, 1)
-	require.Equal(t, "chat-good", instances[0].InstanceID)
-	require.Equal(t, "GPU-1", instances[0].Devices[0].UUID)
+	instance := endpointInstanceFromPod(pod, "Tesla-T4")
+	require.Empty(t, instance.Devices)
+	require.Equal(t, 2.0, *instance.CPUCores)
+	require.Zero(t, *instance.MemoryGiB)
 }
 
 func TestK8sResourceClientListEndpointInstancesWithNeutreeAllocationWhenVirtualizationDisabled(t *testing.T) {

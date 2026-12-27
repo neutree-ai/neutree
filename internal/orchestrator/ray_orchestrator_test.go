@@ -2,7 +2,9 @@ package orchestrator
 
 import (
 	"errors"
+	"maps"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -271,6 +273,17 @@ func TestRayOrchestrator_ApplicationNamingConsistency(t *testing.T) {
 	}
 }
 
+func TestServeActorStatesIncludesAllocatedTransitions(t *testing.T) {
+	app := dashboard.RayServeApplicationStatus{Deployments: map[string]dashboard.Deployment{
+		"Backend": {Replicas: []dashboard.Replica{
+			{State: "STARTING"},
+			{ActorID: "new", State: "STARTING"},
+			{ActorID: "old", State: "STOPPING"},
+		}},
+	}}
+	require.Equal(t, map[string]string{"new": "STARTING", "old": "STOPPING"}, serveActorStates(app))
+}
+
 func TestRayOrchestratorGetEndpointStatusBuildsEndpointResources(t *testing.T) {
 	deviceOrder := 2
 	endpoint := &v1.Endpoint{
@@ -325,6 +338,14 @@ func TestRayOrchestratorGetEndpointStatusBuildsEndpointResources(t *testing.T) {
 		Return("Model loading took 10.5 GiB\n", nil).Once()
 	mockDashboard.On("GetActorLogHead", mock.Anything, "actor-1", "err", mock.Anything).
 		Return("Available KV cache memory: 4.25 GiB\n", nil).Once()
+
+	mockDashboard.On("ListActors", []dashboard.ActorFilter{{Key: "actor_id", Predicate: "=", Value: "actor-1"}}, true, 1).
+		Return(&dashboard.ActorsResponse{Result: true, Data: dashboard.ActorsResponseData{Result: dashboard.ActorsListResult{
+			Total: 1, NumAfterTruncation: 1, NumFiltered: 1,
+			Result: []dashboard.Actor{{ActorID: "actor-1", State: "ALIVE", Name: "SERVE_REPLICA::production_chat-model#BACKEND#replica-a", ClassName: "ServeReplica:production_chat-model:BACKEND", NodeID: "ray-node", RequiredResources: map[string]float64{"CPU": 2, "memory": 4 * 1024 * 1024 * 1024, "GPU": 1}}},
+		}}}, nil).Once()
+
+	mockDashboard.On("ListNodes").Return([]v1.NodeSummary{{IP: "10.0.0.1", Raylet: v1.Raylet{NodeID: "ray-node", State: v1.AliveNodeState}}}, nil).Once()
 
 	mockStorage := storagemocks.NewMockStorage(t)
 	mockStorage.On("ListStaticNode", mock.Anything).Return([]v1.StaticNode{
@@ -2378,7 +2399,7 @@ func TestEndpointToApplication_TensorParallelSizeUsesRequestedGPUCount(t *testin
 	}
 }
 
-func TestEndpointToApplication_SGLangEnableMetricsDefault(t *testing.T) {
+func TestEndpointToApplication_EngineObservability(t *testing.T) {
 	nvidiaGPU := string(v1.AcceleratorTypeNVIDIAGPU)
 
 	modelRegistry := &v1.ModelRegistry{
@@ -2386,9 +2407,7 @@ func TestEndpointToApplication_SGLangEnableMetricsDefault(t *testing.T) {
 			Type: v1.HuggingFaceModelRegistryType,
 		},
 	}
-	deployedCluster := &v1.Cluster{}
-
-	makeEndpoint := func(engineName string, variables map[string]interface{}) *v1.Endpoint {
+	makeEndpoint := func(engineName, version string, args map[string]interface{}) *v1.Endpoint {
 		ep := &v1.Endpoint{
 			Metadata: &v1.Metadata{
 				Workspace: "test",
@@ -2397,7 +2416,7 @@ func TestEndpointToApplication_SGLangEnableMetricsDefault(t *testing.T) {
 			Spec: &v1.EndpointSpec{
 				Engine: &v1.EndpointEngineSpec{
 					Engine:  engineName,
-					Version: "v0.5.10",
+					Version: version,
 				},
 				Resources: &v1.ResourceSpec{
 					GPU: pointy.String("1"),
@@ -2405,11 +2424,13 @@ func TestEndpointToApplication_SGLangEnableMetricsDefault(t *testing.T) {
 				Replicas: v1.ReplicaSpec{
 					Num: pointy.Int(1),
 				},
-				Variables: variables,
 				Model: &v1.ModelSpec{
 					Name: "test-model",
 				},
 			},
+		}
+		if args != nil {
+			ep.Spec.Variables = map[string]interface{}{"engine_args": args}
 		}
 		ep.Spec.Resources.SetAcceleratorType(nvidiaGPU)
 
@@ -2419,32 +2440,74 @@ func TestEndpointToApplication_SGLangEnableMetricsDefault(t *testing.T) {
 	tests := []struct {
 		name         string
 		engineName   string
-		variables    map[string]interface{}
+		version      string
+		legacy       bool
+		args         map[string]interface{}
 		expectedArgs map[string]interface{}
 	}{
 		{
-			name:       "sglang defaults enable_metrics",
+			name:       "sglang defaults",
 			engineName: v1.EngineNameSGLang,
+			version:    "v0.5.10-p3",
 			expectedArgs: map[string]interface{}{
-				"enable_metrics": true,
+				"enable_metrics":                        true,
+				"stream_response_default_include_usage": true,
+				"enable_cache_report":                   true,
 			},
 		},
 		{
-			name:       "sglang user-provided enable_metrics prevents default",
+			name:       "sglang explicit flags reach ServerArgs as booleans",
 			engineName: v1.EngineNameSGLang,
-			variables: map[string]interface{}{
-				"engine_args": map[string]interface{}{
-					"enable_metrics": false,
-				},
+			version:    "v0.5.10-p3",
+			args: map[string]interface{}{
+				"enable-metrics":                        false,
+				"stream-response-default-include-usage": "false",
 			},
 			expectedArgs: map[string]interface{}{
-				"enable_metrics": false,
+				"enable_metrics":                        false,
+				"stream_response_default_include_usage": false,
+				"enable_cache_report":                   true,
 			},
 		},
 		{
-			name:         "vllm does not default enable_metrics",
-			engineName:   v1.EngineNameVLLM,
-			expectedArgs: nil,
+			name:       "vllm defaults without engine args",
+			engineName: v1.EngineNameVLLM,
+			version:    "v0.24.0-p3",
+			expectedArgs: map[string]interface{}{
+				"enable_force_include_usage":   true,
+				"enable_prompt_tokens_details": true,
+				"kv_cache_metrics":             true,
+				"kv_cache_metrics_sample":      0.01,
+			},
+		},
+		{
+			name:       "vllm preserves custom sampling and explicit opt-out",
+			engineName: v1.EngineNameVLLM,
+			version:    "v0.32.0-p1",
+			args: map[string]interface{}{
+				"enable_force_include_usage": "false",
+				"kv-cache-metrics-sample":    0.25,
+			},
+			expectedArgs: map[string]interface{}{
+				"enable_force_include_usage":   false,
+				"enable_prompt_tokens_details": true,
+				"kv_cache_metrics":             true,
+				"kv_cache_metrics_sample":      0.25,
+			},
+		},
+		{
+			name:         "legacy sglang preserves hyphenated metrics",
+			engineName:   v1.EngineNameSGLang,
+			version:      "v0.5.10-p3",
+			legacy:       true,
+			args:         map[string]interface{}{"enable-metrics": false},
+			expectedArgs: map[string]interface{}{"enable-metrics": false},
+		},
+		{
+			name:       "legacy vllm keeps engine args absent",
+			engineName: v1.EngineNameVLLM,
+			version:    "v0.24.0-p3",
+			legacy:     true,
 		},
 	}
 
@@ -2454,12 +2517,21 @@ func TestEndpointToApplication_SGLangEnableMetricsDefault(t *testing.T) {
 			mgr.EXPECT().GetConverter(nvidiaGPU).
 				Return(plugin.NewGPUConverter(), true)
 
-			app, err := EndpointToApplication(makeEndpoint(tt.engineName, tt.variables),
-				deployedCluster, modelRegistry, nil, nil, mgr)
-			assert.NoError(t, err)
+			deployedCluster := &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.3.0"}}
+			if tt.legacy {
+				deployedCluster.Spec.Version = "v1.0.0"
+			} else {
+				mgr.EXPECT().GetEngineContainerRunOptions(nvidiaGPU).Return(nil, nil)
+			}
+
+			endpoint := makeEndpoint(tt.engineName, tt.version, maps.Clone(tt.args))
+			app, err := EndpointToApplication(endpoint, deployedCluster, modelRegistry, builtinEngineForTest(t, tt.engineName), nil, mgr)
+			require.NoError(t, err)
 
 			engineArgs, _ := app.Args["engine_args"].(map[string]interface{})
 			assert.Equal(t, tt.expectedArgs, engineArgs)
+			originalArgs, _ := endpoint.Spec.Variables["engine_args"].(map[string]interface{})
+			assert.Equal(t, tt.args, originalArgs)
 		})
 	}
 }
@@ -2545,6 +2617,10 @@ func TestEndpointToApplication_setEngineSpecialEnv(t *testing.T) {
 }
 
 func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
+	expectLogHead := func(client *dashboardmocks.MockDashboardService, actorID, suffix string) *mock.Call {
+		return client.On("GetActorLogHead", mock.Anything, actorID, suffix, int64(2*1024*1024))
+	}
+
 	newEndpoint := func() *v1.Endpoint {
 		return &v1.Endpoint{
 			Metadata: &v1.Metadata{
@@ -2723,7 +2799,7 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				// No GetActorLog expectation: any log inspection is an unexpected mock call.
+				// Any log inspection is an unexpected mock call.
 			},
 			expectedPhase:              v1.EndpointPhaseDEPLOYING,
 			expectModelDownloadHashNil: true,
@@ -3108,8 +3184,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-1", "out", 200).Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
-				mockDashboard.On("GetActorLog", "actor-1", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "out").Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3117,7 +3193,7 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 			expectError:                  false,
 		},
 		{
-			name: "return Deploying and mark model download completed when backend actor log contains done marker",
+			name: "return Deploying and mark model download completed when the done marker appears after 200 lines",
 			inputEndpoint: func() *v1.Endpoint {
 				return newEndpoint()
 			},
@@ -3149,9 +3225,9 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-1", "out", 200).
-					Return("NEUTREE_MODEL_DOWNLOAD_START\nNEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
-				mockDashboard.On("GetActorLog", "actor-1", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "out").
+					Return("NEUTREE_MODEL_DOWNLOAD_START\n"+strings.Repeat("loading\n", 199)+"NEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
 			},
 			expectedPhase:          v1.EndpointPhaseDEPLOYING,
 			expectCurrentModelHash: true,
@@ -3190,9 +3266,9 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-1", "out", 200).
+				expectLogHead(mockDashboard, "actor-1", "out").
 					Return("[Backend] Model download completed.\n", nil)
-				mockDashboard.On("GetActorLog", "actor-1", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
 			},
 			expectedPhase:          v1.EndpointPhaseDEPLOYING,
 			expectCurrentModelHash: true,
@@ -3231,9 +3307,9 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-1", "out", 200).
+				expectLogHead(mockDashboard, "actor-1", "out").
 					Return("NEUTREE_MODEL_DOWNLOAD_FAILED\n[Backend] Model download completed.\n", nil)
-				mockDashboard.On("GetActorLog", "actor-1", "err", 200).Maybe().Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Maybe().Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseFAILED,
 			expectModelDownloadHashEmpty: true,
@@ -3283,11 +3359,11 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-backend", "out", 200).
+				expectLogHead(mockDashboard, "actor-backend", "out").
 					Return("NEUTREE_MODEL_DOWNLOAD_START\nNEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
-				mockDashboard.On("GetActorLog", "actor-backend", "err", 200).Return("", nil)
-				mockDashboard.On("GetActorLog", "actor-controller", "out", 200).Maybe().Return("", nil)
-				mockDashboard.On("GetActorLog", "actor-controller", "err", 200).Maybe().Return("", nil)
+				expectLogHead(mockDashboard, "actor-backend", "err").Return("", nil)
+				expectLogHead(mockDashboard, "actor-controller", "out").Maybe().Return("", nil)
+				expectLogHead(mockDashboard, "actor-controller", "err").Maybe().Return("", nil)
 			},
 			expectedPhase:          v1.EndpointPhaseDEPLOYING,
 			expectCurrentModelHash: true,
@@ -3330,12 +3406,12 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-1", "out", 200).
+				expectLogHead(mockDashboard, "actor-1", "out").
 					Return("NEUTREE_MODEL_DOWNLOAD_START\nNEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
-				mockDashboard.On("GetActorLog", "actor-1", "err", 200).Return("", nil)
-				mockDashboard.On("GetActorLog", "actor-2", "out", 200).
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
+				expectLogHead(mockDashboard, "actor-2", "out").
 					Return("NEUTREE_MODEL_DOWNLOAD_START\nNEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
-				mockDashboard.On("GetActorLog", "actor-2", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-2", "err").Return("", nil)
 			},
 			expectedPhase:          v1.EndpointPhaseDEPLOYING,
 			expectCurrentModelHash: true,
@@ -3378,11 +3454,11 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-1", "out", 200).
+				expectLogHead(mockDashboard, "actor-1", "out").
 					Return("NEUTREE_MODEL_DOWNLOAD_START\nNEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
-				mockDashboard.On("GetActorLog", "actor-1", "err", 200).Return("", nil)
-				mockDashboard.On("GetActorLog", "actor-2", "out", 200).Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
-				mockDashboard.On("GetActorLog", "actor-2", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
+				expectLogHead(mockDashboard, "actor-2", "out").Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
+				expectLogHead(mockDashboard, "actor-2", "err").Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3432,11 +3508,11 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-1", "out", 200).
+				expectLogHead(mockDashboard, "actor-1", "out").
 					Return("NEUTREE_MODEL_DOWNLOAD_START\nNEUTREE_MODEL_DOWNLOAD_DONE\n", nil)
-				mockDashboard.On("GetActorLog", "actor-1", "err", 200).Return("", nil)
-				mockDashboard.On("GetActorLog", "actor-2", "out", 200).Return("", nil)
-				mockDashboard.On("GetActorLog", "actor-2", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
+				expectLogHead(mockDashboard, "actor-2", "out").Return("", nil)
+				expectLogHead(mockDashboard, "actor-2", "err").Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3482,8 +3558,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-1", "out", 200).Return("", nil)
-				mockDashboard.On("GetActorLog", "actor-1", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "out").Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3529,8 +3605,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-1", "out", 200).Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
-				mockDashboard.On("GetActorLog", "actor-1", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "out").Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3575,8 +3651,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-1", "out", 200).Return("", nil)
-				mockDashboard.On("GetActorLog", "actor-1", "err", 200).Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "out").Return("", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3619,8 +3695,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-log-error", "out", 200).Return("", assert.AnError)
-				mockDashboard.On("GetActorLog", "actor-log-error", "err", 200).Return("", assert.AnError)
+				expectLogHead(mockDashboard, "actor-log-error", "out").Return("", assert.AnError)
+				expectLogHead(mockDashboard, "actor-log-error", "err").Return("", assert.AnError)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,
@@ -3660,8 +3736,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-1", "out", 200).Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
-				mockDashboard.On("GetActorLog", "actor-1", "err", 200).Return("NEUTREE_MODEL_DOWNLOAD_FAILED\n", nil)
+				expectLogHead(mockDashboard, "actor-1", "out").Return("NEUTREE_MODEL_DOWNLOAD_START\n", nil)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("NEUTREE_MODEL_DOWNLOAD_FAILED\n", nil)
 			},
 			expectedPhase:                v1.EndpointPhaseFAILED,
 			expectModelDownloadHashEmpty: true,
@@ -3701,8 +3777,8 @@ func TestRayOrchestrator_GetEndpointStatus(t *testing.T) {
 						},
 					},
 				}, nil)
-				mockDashboard.On("GetActorLog", "actor-1", "out", 200).Return("", assert.AnError)
-				mockDashboard.On("GetActorLog", "actor-1", "err", 200).Return("", assert.AnError)
+				expectLogHead(mockDashboard, "actor-1", "out").Return("", assert.AnError)
+				expectLogHead(mockDashboard, "actor-1", "err").Return("", assert.AnError)
 			},
 			expectedPhase:                v1.EndpointPhaseMODELDOWNLOADING,
 			expectModelDownloadHashEmpty: true,

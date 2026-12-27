@@ -1,0 +1,16 @@
+{
+  "nativeName": "English",
+  "alert": {
+    "reason": {
+      "probe_failed": {
+        "summary": "Endpoint {{workspace}}/{{endpoint}} is unavailable",
+        "description": "{{failures}} consecutive inference requests through the gateway failed. Last error: {{last_error}}"
+      },
+      "gateway_unreachable": {
+        "summary": "The inference gateway is unreachable",
+        "description": "{{failures}} consecutive gateway checks failed. Endpoint probes are paused until the gateway answers again. Last error: {{last_error}}"
+      }
+    },
+    "stale": "No update was received before {{ends_at}}. The source may have stopped reporting, so the current state is unknown."
+  }
+}

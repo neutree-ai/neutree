@@ -231,7 +231,7 @@ func TestBackendSemantics(t *testing.T) {
 	}
 
 	for kind, newReplicas := range backendKinds() {
-		for _, tc := range cases {
+		for _, tc := range append(cases, listHeldCases...) {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				clk := clocktesting.NewFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 				r := newReplicas(clk, 2)
@@ -293,6 +293,63 @@ func TestBackendConcurrentAcquire(t *testing.T) {
 			assert.EqualValues(t, 1, race("expired"))
 		})
 	}
+}
+
+var listHeldCases = []struct {
+	name string
+	run  func(t *testing.T, clk *clocktesting.FakeClock, a, b Backend)
+}{
+	{
+		name: "list held returns the live leases of one group",
+		run: func(t *testing.T, _ *clocktesting.FakeClock, a, b Backend) {
+			mustAcquire(t, a, "up/s1/0", "a")
+			mustAcquire(t, a, "up/s1/1", "b")
+			mustAcquire(t, a, "up/s1", "a")
+			mustAcquire(t, a, "up/s2/0", "a")
+			mustAcquire(t, a, "up/s1/0/x", "a")
+
+			assert.ElementsMatch(t, []string{"up/s1/0", "up/s1/1"}, heldKeys(t, b, "up/s1"))
+			assert.Equal(t, []string{"up/s1"}, heldKeys(t, b, "up"))
+			assert.Empty(t, heldKeys(t, b, "other"))
+		},
+	},
+	{
+		name: "list held leaves out released and expired leases",
+		run: func(t *testing.T, clk *clocktesting.FakeClock, a, b Backend) {
+			mustAcquire(t, a, "g/released", "a")
+			mustAcquire(t, a, "g/expires", "a")
+			mustAcquire(t, a, "g/renewed", "a")
+			assert.Len(t, heldKeys(t, b, "g"), 3, "also starts the observer's expiry clock")
+
+			released, err := a.Release(context.Background(), "g/released", "a")
+			require.NoError(t, err)
+			require.True(t, released)
+
+			clk.Step(semTTL / 2)
+
+			r, err := a.Renew(context.Background(), "g/renewed", "a", semTTL)
+			require.NoError(t, err)
+			require.True(t, r.Renewed)
+			assert.ElementsMatch(t, []string{"g/expires", "g/renewed"}, heldKeys(t, b, "g"))
+
+			clk.Step(semTTL / 2)
+			assert.Equal(t, []string{"g/renewed"}, heldKeys(t, b, "g"))
+		},
+	},
+}
+
+func heldKeys(t *testing.T, b Backend, group string) []string {
+	t.Helper()
+
+	held, err := b.ListHeld(context.Background(), group)
+	require.NoError(t, err)
+
+	keys := []string{}
+	for _, h := range held {
+		keys = append(keys, h.Key)
+	}
+
+	return keys
 }
 
 func mustAcquire(t *testing.T, b Backend, key, owner string) State {

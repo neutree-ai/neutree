@@ -40,10 +40,10 @@ func GetSGLangV0_5_10DeployTemplate() string {
 
 // DeployTemplates contains all available deployment templates
 var DeployTemplates = map[string]func() string{
-	"vllm-v0.24.0-p2":     GetVLLMV0_24_0DeployTemplate,
-	"vllm-v0.32.0":        GetVLLMV0_32_0DeployTemplate,
+	"vllm-v0.24.0-p3":     GetVLLMV0_24_0DeployTemplate,
+	"vllm-v0.32.0-p1":     GetVLLMV0_32_0DeployTemplate,
 	"llama-cpp-v0.3.7-p2": GetLlamaCppDefaultDeployTemplate,
-	"sglang-v0.5.10-p2":   GetSGLangV0_5_10DeployTemplate,
+	"sglang-v0.5.10-p3":   GetSGLangV0_5_10DeployTemplate,
 }
 
 // GetDeployTemplate returns the deployment template for a specific engine

@@ -296,6 +296,14 @@ func (f *localFile) HealthyCheck() error {
 	return nil
 }
 
+func (f *localFile) UploadRoot() (string, error) {
+	return f.path, nil
+}
+
+func (f *localFile) CleanupUploads(now time.Time) error {
+	return bentoml.CleanupStore(f.path, now, 0)
+}
+
 func (f *localFile) GetNFSVersion() (string, error) {
 	return "", nil
 }
@@ -456,10 +464,6 @@ func (n *nfsFile) EnsureInbox() error {
 	return bentoml.EnsureInbox(n.path)
 }
 
-func (n *nfsFile) CleanupInbox(now time.Time) error {
-	return bentoml.CleanupResidue(n.path, now)
-}
-
 func (n *nfsFile) ListInbox(ctx context.Context) ([]bentoml.InboxEntry, error) {
 	if err := n.checkMount(); err != nil {
 		return nil, err
@@ -487,6 +491,26 @@ func (n *nfsFile) ImportFromInbox(ctx context.Context, dir, name, version string
 	}
 
 	return modelVersionFromYAML(result.Model), result.Warnings, nil
+}
+
+// UploadRoot refuses a vanished mount: writing under it would land on the
+// mount point's own directory and be lost from the registry.
+func (n *nfsFile) UploadRoot() (string, error) {
+	if err := n.checkMount(); err != nil {
+		return "", err
+	}
+
+	return n.path, nil
+}
+
+// CleanupUploads refuses a vanished mount: cleaning the bare mount point
+// would find nothing and report success.
+func (n *nfsFile) CleanupUploads(now time.Time) error {
+	if err := n.checkMount(); err != nil {
+		return err
+	}
+
+	return bentoml.CleanupStore(n.path, now, 0)
 }
 
 func (n *nfsFile) GetNFSVersion() (string, error) {

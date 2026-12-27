@@ -37,7 +37,7 @@ Technical design documents for contributors are available in the [`docs/`](docs/
 
 **Prerequisites**
 
-- Go 1.23+
+- Go 1.26.12+
 - Docker
 - Make
 

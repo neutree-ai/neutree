@@ -14,6 +14,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/internal/utils/request"
+	"github.com/neutree-ai/neutree/pkg/callerlookup"
 )
 
 // FieldSelector defines which fields to include or exclude in responses
@@ -598,7 +599,7 @@ type maskedResource struct {
 // row the caller cannot see and copy its masked values into the caller's row.
 func fetchCurrentResource(c *gin.Context, storageURL string, r *maskedResource) (map[string]interface{}, error) {
 	// Without filters the PATCH may touch every row the caller can see.
-	filters := rowFilters(c.Request.URL.Query())
+	filters := callerlookup.RowFilters(c.Request.URL.Query())
 	if len(filters) == 0 {
 		return nil, errAmbiguousBackfill
 	}

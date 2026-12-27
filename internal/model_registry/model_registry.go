@@ -130,14 +130,24 @@ type ModelRegistry interface {
 }
 
 // InboxRegistry is implemented by registries whose store has an inbox/ that
-// directories can be imported from in place: BentoML over NFS.
+// directories can be imported from in place: BentoML over NFS. Imports leave
+// the same residue as uploads, so CleanupUploads covers both.
 type InboxRegistry interface {
+	UploadRegistry
 	EnsureInbox() error
-	// CleanupInbox returns stale claims to inbox/ and deletes stale staging
-	// entries that a crashed import left behind.
-	CleanupInbox(now time.Time) error
 	ListInbox(ctx context.Context) ([]bentoml.InboxEntry, error)
 	ImportFromInbox(ctx context.Context, dir, name, version string, force bool) (*v1.ModelVersion, []bentoml.Problem, error)
+}
+
+// UploadRegistry is implemented by registries whose store is a BentoML tree on
+// a filesystem this process writes, file:// and nfs://, so a model can be
+// uploaded into it file by file and published with a rename.
+type UploadRegistry interface {
+	// UploadRoot returns the store's root once it is known to be reachable.
+	UploadRoot() (string, error)
+	// CleanupUploads is the store's maintenance pass: it removes idle upload
+	// sessions and settles what a crashed publish or import left behind.
+	CleanupUploads(now time.Time) error
 }
 
 type NewModelRegistryFunc func(registry *v1.ModelRegistry) (ModelRegistry, error)

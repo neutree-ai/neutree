@@ -30,8 +30,9 @@ func IsNotFound(err error) bool {
 
 // globalKinds do not belong to a workspace, so workspace filters never apply to them.
 var globalKinds = map[string]struct{}{
-	"Workspace": {},
-	"LogSink":   {},
+	"Workspace":     {},
+	"LogSink":       {},
+	"AlertReceiver": {},
 }
 
 // IsGlobalKind reports whether resources of the given kind are workspace-less.

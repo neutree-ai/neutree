@@ -30,14 +30,30 @@ func buildNodeComponents(
 		role = node.Spec.Role
 	}
 
-	components := []v1.NodeComponentSpec{buildRayComponent(cluster, node, role, profile)}
-	metricsComponents, err := buildMetricsComponents(cluster, node, role, profile, metricsRemoteWriteURL)
+	rotateLogs, err := clusterversion.SupportsStaticLogRotation(cluster.Spec.Version)
+	if err != nil {
+		return nil, fmt.Errorf("invalid cluster version %q: %w", cluster.Spec.Version, err)
+	}
 
+	components := []v1.NodeComponentSpec{buildRayComponent(cluster, node, role, profile, rotateLogs)}
+
+	metricsComponents, err := buildMetricsComponents(cluster, node, role, profile, metricsRemoteWriteURL)
 	if err != nil {
 		return nil, err
 	}
 
-	return append(components, metricsComponents...), nil
+	components = append(components, metricsComponents...)
+
+	if rotateLogs {
+		options := []string{"--log-driver=json-file", "--log-opt=max-size=10m", "--log-opt=max-file=3"}
+
+		for index := range components {
+			component := &components[index]
+			component.DockerRunOptions = append(component.DockerRunOptions, options...)
+		}
+	}
+
+	return components, nil
 }
 
 func withComponentConfigHashes(components []v1.NodeComponentSpec) []v1.NodeComponentSpec {
@@ -49,9 +65,10 @@ func buildRayComponent(
 	node *v1.StaticNode,
 	role v1.StaticNodeRole,
 	profile *v1.AcceleratorProfile,
+	rotateLogs bool,
 ) v1.NodeComponentSpec {
 	image := buildRayRuntimeImage(cluster, clusterRuntimeImageSuffix(profile))
-	env := rayRuntimeEnv(profile)
+	env := rayRuntimeEnv(profile, rotateLogs)
 	dockerRunOptions := rayRuntimeDockerRunOptions(profile)
 	command := []string{"/bin/bash", "-lc"}
 
@@ -82,13 +99,18 @@ func buildRayComponent(
 	}
 }
 
-func rayRuntimeEnv(profile *v1.AcceleratorProfile) map[string]string {
+func rayRuntimeEnv(profile *v1.AcceleratorProfile, rotateLogs bool) map[string]string {
 	env := map[string]string{
 		"RAY_DEFAULT_OBJECT_STORE_MEMORY_PROPORTION": "0.1",
 		"DOCKER_CONFIG":                                  rayDockerConfigMountDir,
 		"RAY_enable_open_telemetry":                      "false",
 		"RAY_EXPERIMENTAL_RUNTIME_ENV_CONTAINER_RUNTIME": "docker",
 		"RAY_process_group_cleanup_enabled":              "true",
+	}
+
+	if rotateLogs {
+		env["RAY_ROTATION_MAX_BYTES"] = "104857600"
+		env["RAY_ROTATION_BACKUP_COUNT"] = "2"
 	}
 
 	if profile == nil || profile.ClusterRuntime == nil {

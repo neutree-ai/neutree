@@ -17,9 +17,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/internal/cluster"
 	"github.com/neutree-ai/neutree/internal/util"
-	"github.com/neutree-ai/neutree/pkg/accelerator"
+	accpkg "github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 const (
@@ -131,22 +132,6 @@ func (k *kubernetesOrchestrator) setEngineDefaultArgs(data *DeploymentManifestVa
 	}
 }
 
-func setDefaultSGLangEnableMetrics(engineName string, engineArgs map[string]interface{}) {
-	if engineName != v1.EngineNameSGLang {
-		return
-	}
-
-	if _, ok := engineArgs["enable_metrics"]; ok {
-		return
-	}
-
-	if _, ok := engineArgs["enable-metrics"]; ok {
-		return
-	}
-
-	engineArgs["enable_metrics"] = true
-}
-
 // setEngineTensorParallelDefault auto-sets the engine's tensor-parallel-size
 // arg = GPU count when GPU > 1 and is a whole number. Must be called after
 // user engine_args are merged, because users may provide the key in either
@@ -188,7 +173,10 @@ func (k *kubernetesOrchestrator) setEngineArgs(data *DeploymentManifestVariables
 		}
 	}
 
-	setDefaultSGLangEnableMetrics(engine.Metadata.Name, data.EngineArgs)
+	version := findEngineVersion(engine, data.EngineVersion)
+	if err := setEngineObservabilityArgs(data.EngineArgs, engine.Metadata.Name, v1.KubernetesClusterType, version); err != nil {
+		return err
+	}
 
 	// Auto-set tensor-parallel-size after user args are merged, so we can
 	// detect user-provided values in either key format. Applies to engines
@@ -317,7 +305,7 @@ func escapeForYAMLDoubleQuote(s string) string {
 
 // setResourceVariables sets resource specifications and node selector
 func (k *kubernetesOrchestrator) setResourceVariables(data *DeploymentManifestVariables, endpoint *v1.Endpoint, deployedCluster *v1.Cluster) error {
-	resourceSpec, err := convertToKubernetes(k.acceleratorMgr, accelerator.ConvertInput{
+	resourceSpec, err := accelerator.ConvertToKubernetes(k.acceleratorMgr, accpkg.ConvertInput{
 		Cluster:  deployedCluster,
 		Endpoint: endpoint,
 		Spec:     endpoint.Spec.Resources,
@@ -596,16 +584,7 @@ func (k *kubernetesOrchestrator) getDeployTemplate(endpoint *v1.Endpoint, engine
 //   - imageTag: The image tag (e.g., "v0.5.0")
 //   - error: Any error encountered during image selection
 func (k *kubernetesOrchestrator) getImageForAccelerator(engine *v1.Engine, version string, acceleratorType string) (string, string, error) {
-	// Find the matching engine version
-	var targetVersion *v1.EngineVersion
-
-	for _, ev := range engine.Spec.Versions {
-		if ev.Version == version {
-			targetVersion = ev
-			break
-		}
-	}
-
+	targetVersion := findEngineVersion(engine, version)
 	if targetVersion == nil {
 		return "", "", errors.Errorf("engine version %s not found in engine %s", version, engine.Metadata.Name)
 	}

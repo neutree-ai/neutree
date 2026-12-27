@@ -106,11 +106,26 @@ Validate the Kong Nginx worker process value shared by every Kong workload.
 {{- $value -}}
 {{- end -}}
 
+{{- define "neutree.vm.serviceAddress" -}}
+{{- $vm := index .root.Subcharts "victoria-metrics-cluster" -}}
+{{- $service := (index $vm.Values .appKey).service -}}
+{{- $name := include "vm.plain.fullname" (dict "helm" $vm "appKey" .appKey "extraLabels" $service.labels) -}}
+{{- printf "%s:%v" $name $service.servicePort -}}
+{{- end -}}
+
+{{- define "neutree.vmselect.queryUrl" -}}
+{{- if index .Values "victoria-metrics-cluster" "enabled" -}}
+{{- printf "http://%s/select/0/prometheus" (include "neutree.vm.serviceAddress" (dict "root" . "appKey" "vmselect")) -}}
+{{- else -}}
+{{- printf "http://%s-victoria-metrics-cluster-vmselect:8481/select/0/prometheus" (include "neutree.fullname" .) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "neutree.metricsQueryUrl" -}}
 {{- if .Values.metrics.queryUrl -}}
 {{- .Values.metrics.queryUrl | trimSuffix "/" -}}
 {{- else if index .Values "victoria-metrics-cluster" "enabled" -}}
-{{- printf "http://%s-victoria-metrics-cluster-vmselect:8481/select/0/prometheus" (include "neutree.fullname" .) -}}
+{{- include "neutree.vmselect.queryUrl" . -}}
 {{- end -}}
 {{- end -}}
 
@@ -157,36 +172,22 @@ through Kubernetes Service discovery for LoadBalancer installs.
 {{- end -}}
 
 {{/*
-VictoriaMetrics is provided by a dependency chart. Its vminsert Service name is
-derived from the subchart's release context, not this parent chart's fullname.
+URL jobs on clusters upload artifacts to. api.externalUrl wins; otherwise the
+API Ingress, or the Service, which neutree-core resolves to its NodePort or
+LoadBalancer address.
 */}}
-{{- define "neutree.vminsert.serviceName" -}}
-{{- $vm := index .Values "victoria-metrics-cluster" -}}
-{{- $vminsert := index .Values "victoria-metrics-cluster" "vminsert" -}}
-{{- $name := "" -}}
-{{- if $vminsert.fullnameOverride -}}
-{{- $name = tpl $vminsert.fullnameOverride . -}}
-{{- else -}}
-{{- $base := "" -}}
-{{- if $vm.fullnameOverride -}}
-{{- $base = tpl $vm.fullnameOverride . -}}
-{{- else if .Values.global.fullnameOverride -}}
-{{- $base = tpl .Values.global.fullnameOverride . -}}
-{{- else -}}
-{{- $chartName := default "victoria-metrics-cluster" $vm.nameOverride -}}
-{{- if contains $chartName .Release.Name -}}
-{{- $base = .Release.Name -}}
-{{- else -}}
-{{- $base = printf "%s-%s" .Release.Name $chartName -}}
+{{- define "neutree.api.externalUrl" -}}
+{{- $url := printf "http://%s-api-service:3000" (include "neutree.fullname" .) -}}
+{{- if .Values.api.externalUrl -}}
+{{- $url = tpl (toString .Values.api.externalUrl) . | trimSuffix "/" -}}
+{{- else if and .Values.api.ingress.enabled .Values.api.ingress.host -}}
+{{- $scheme := "http" -}}
+{{- if gt (len .Values.api.ingress.tls) 0 -}}
+{{- $scheme = "https" -}}
 {{- end -}}
+{{- $url = printf "%s://%s" $scheme (tpl (toString .Values.api.ingress.host) .) -}}
 {{- end -}}
-{{- $name = printf "%s-vminsert" $base -}}
-{{- end -}}
-{{- if or .Values.global.disableNameTruncation $vm.disableNameTruncation -}}
-{{- $name -}}
-{{- else -}}
-{{- $name | trunc 63 | trimSuffix "-" -}}
-{{- end -}}
+{{- $url -}}
 {{- end -}}
 
 {{/*
@@ -214,7 +215,7 @@ Priority:
 {{- if not $rawHost -}}
 {{- fail "victoria-metrics-cluster.vminsert.ingress.enabled is true but victoria-metrics-cluster.vminsert.ingress.hosts[0].name is empty" -}}
 {{- end -}}
-{{- $host := tpl (toString $rawHost) . -}}
+{{- $host := tpl (toString $rawHost) (index .Subcharts "victoria-metrics-cluster") -}}
 {{- if not $host -}}
 {{- fail "victoria-metrics-cluster.vminsert.ingress.enabled is true but victoria-metrics-cluster.vminsert.ingress.hosts[0].name renders empty" -}}
 {{- end -}}
@@ -237,28 +238,10 @@ Priority:
 {{- $url = printf "%s://%s/%s/0/prometheus/" $scheme $host ($path | trimSuffix "/") -}}
 {{- end -}}
 {{- else if $vmEnabled -}}
-{{- $url = printf "http://%s:8480/insert/0/prometheus/" (include "neutree.vminsert.serviceName" .) -}}
+{{- $url = printf "http://%s/insert/0/prometheus/" (include "neutree.vm.serviceAddress" (dict "root" . "appKey" "vminsert")) -}}
 {{- end -}}
 {{- end -}}
 {{- $url -}}
-{{- end -}}
-
-{{/*
-Grafana is provided by a dependency chart. Its Service name is derived from
-the subchart's release context, not this parent chart's fullname.
-*/}}
-{{- define "neutree.grafana.serviceName" -}}
-{{- $grafana := .Values.grafana -}}
-{{- if $grafana.fullnameOverride -}}
-{{- tpl $grafana.fullnameOverride . | trunc 63 | trimSuffix "-" -}}
-{{- else -}}
-{{- $name := default "grafana" $grafana.nameOverride -}}
-{{- if contains $name .Release.Name -}}
-{{- .Release.Name | trunc 63 | trimSuffix "-" -}}
-{{- else -}}
-{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
-{{- end -}}
-{{- end -}}
 {{- end -}}
 
 {{/*
@@ -316,23 +299,12 @@ When Helm reuses old values, all native replacement volumes must be supplied.
 {{- end -}}
 {{- end -}}
 
-{{/*
-Choose the Grafana URL exposed by the API system-info endpoint.
-Priority:
-1. system.grafana.url explicit override
-2. grafana.grafana.ini.server.root_url
-3. in-cluster Grafana Service URL when the dependency is enabled
-*/}}
+{{/* Grafana's root_url is a public browser path, not an upstream address. */}}
 {{- define "neutree.grafana.url" -}}
 {{- $url := .Values.system.grafana.url -}}
-{{- if and (not $url) .Values.grafana.enabled -}}
-{{- $grafanaRootURL := dig "grafana.ini" "server" "root_url" "" .Values.grafana -}}
-{{- if $grafanaRootURL -}}
-{{- $url = tpl (toString $grafanaRootURL) . -}}
-{{- else if .Values.grafana.service.enabled -}}
+{{- if and (not $url) .Values.grafana.enabled .Values.grafana.service.enabled -}}
 {{- $port := .Values.grafana.service.port | default 80 -}}
-{{- $url = printf "http://%s:%v" (include "neutree.grafana.serviceName" .) $port -}}
-{{- end -}}
+{{- $url = printf "http://%s:%v" (include "grafana.fullname" .Subcharts.grafana) $port -}}
 {{- end -}}
 {{- $url -}}
 {{- end -}}

@@ -62,7 +62,7 @@ func TestGetBuiltinEngines(t *testing.T) {
 		}
 
 		sort.Strings(gotVersions)
-		if want := []string{"v0.24.0-p2", "v0.32.0"}; !reflect.DeepEqual(gotVersions, want) {
+		if want := []string{"v0.24.0-p3", "v0.32.0-p1"}; !reflect.DeepEqual(gotVersions, want) {
 			t.Errorf("vllm builtin versions: got %v, want %v", gotVersions, want)
 		}
 	}
@@ -94,12 +94,12 @@ func TestGetBuiltinEngines(t *testing.T) {
 		}
 
 		if got, want := len(e.Spec.Versions), 1; got != want {
-			t.Errorf("sglang versions: got %d, want %d", got, want)
+			t.Fatalf("sglang versions: got %d, want %d", got, want)
 		}
 
 		v := e.Spec.Versions[0]
-		if v.Version != "v0.5.10-p2" {
-			t.Errorf("sglang version: got %q, want %q", v.Version, "v0.5.10-p2")
+		if v.Version != "v0.5.10-p3" {
+			t.Errorf("sglang version: got %q, want %q", v.Version, "v0.5.10-p3")
 		}
 		nvidiaImg, ok := v.Images["nvidia_gpu"]
 		if !ok {

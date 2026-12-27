@@ -23,6 +23,11 @@ var (
 		"timeo=600",
 		"retrans=2",
 		"noresvport",
+		// API and Core mount the same export as separate clients; a cached "does not
+		// exist" or directory attribute would hide the other client's new files for 30-60s.
+		"lookupcache=positive",
+		"acdirmin=1",
+		"acdirmax=3",
 	}
 )
 

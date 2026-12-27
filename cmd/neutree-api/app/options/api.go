@@ -1,11 +1,13 @@
 package options
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/spf13/pflag"
 
 	"github.com/neutree-ai/neutree/internal/model_registry"
+	"github.com/neutree-ai/neutree/internal/routes/models"
 )
 
 // APIOptions holds API application configuration options
@@ -17,6 +19,9 @@ type APIOptions struct {
 	// a search or a page is reused before the hub is asked again. Zero or less
 	// falls back to the package default.
 	PublicRegistryQueryCacheTTL time.Duration
+	// UploadStreams caps the model upload PATCHes this process serves at once;
+	// each hashes its stream on up to one core.
+	UploadStreams int
 }
 
 // NewAPIOptions creates new API options with default values
@@ -25,6 +30,7 @@ func NewAPIOptions() *APIOptions {
 		GinMode:                     "release",
 		StaticDir:                   "./public",
 		PublicRegistryQueryCacheTTL: model_registry.DefaultQueryCacheTTL,
+		UploadStreams:               models.DefaultUploadStreams,
 	}
 }
 
@@ -34,9 +40,15 @@ func (o *APIOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.StaticDir, "static-dir", o.StaticDir, "directory for static files")
 	fs.DurationVar(&o.PublicRegistryQueryCacheTTL, "public-registry-query-cache-ttl", o.PublicRegistryQueryCacheTTL,
 		"how long a public model registry's query results are reused before the hub is asked again")
+	fs.IntVar(&o.UploadStreams, "model-upload-streams", o.UploadStreams,
+		"model upload file transfers this process serves at once; more are refused with 503 and retried by the client")
 }
 
 // Validate validates API options
 func (o *APIOptions) Validate() error {
+	if o.UploadStreams < 1 {
+		return fmt.Errorf("--model-upload-streams must be at least 1, got %d", o.UploadStreams)
+	}
+
 	return nil
 }

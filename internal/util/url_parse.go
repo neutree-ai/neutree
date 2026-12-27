@@ -3,6 +3,7 @@ package util
 import (
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/pkg/errors"
 )
@@ -17,6 +18,7 @@ type URLComponents struct {
 
 // ParseURLComponents parses a URL string into its scheme, host, port, and path.
 // Defaults port to 443 for HTTPS and 80 for HTTP when not specified.
+// Trailing slashes are dropped from the path; an empty path becomes "/".
 func ParseURLComponents(rawURL string) (*URLComponents, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -51,7 +53,7 @@ func ParseURLComponents(rawURL string) (*URLComponents, error) {
 		port = 80
 	}
 
-	path := u.Path
+	path := strings.TrimRight(u.Path, "/")
 	if path == "" {
 		path = "/"
 	}

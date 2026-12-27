@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -285,6 +286,78 @@ func TestPlannerPlanBuildsDesiredNodes(t *testing.T) {
 
 	cluster.Spec.Version = "mutated"
 	assert.Equal(t, "registry.example.com/neutree/neutree/neutree-serve:v1.2.0", warmImageRef(head.Spec.Warm.Images, "ray-runtime"))
+}
+
+func TestPlannerContainerLogRotation(t *testing.T) {
+	planner := &Planner{MetricsRemoteWriteURL: "http://vm:8480/insert/0/prometheus/"}
+	logOptions := []string{"--log-driver=json-file", "--log-opt=max-size=10m", "--log-opt=max-file=3"}
+	for _, test := range []struct {
+		version string
+		rotate  bool
+	}{
+		{version: "v1.3.0-rc.1"},
+		{version: "v1.3.0"},
+		{version: "v1.3.0+build.1"},
+		{version: "v1.3.1", rotate: true},
+		{version: "v1.4.0-rc.1", rotate: true},
+	} {
+		t.Run(test.version, func(t *testing.T) {
+			cluster := testStaticNodeCluster()
+			cluster.Spec.Version = test.version
+			current := staticNodeUpgradeCurrentNodes()
+			nodes := plannedStaticNodes(t, planner, cluster, current)
+			require.Len(t, nodes, 2)
+			for _, node := range nodes {
+				require.NotEmpty(t, node.Spec.Components)
+				for _, component := range node.Spec.Components {
+					if test.rotate && (component.Name == rayHeadComponentName || component.Name == rayWorkerComponentName) {
+						assert.Equal(t, "104857600", component.Env["RAY_ROTATION_MAX_BYTES"], component.Name)
+						assert.Equal(t, "2", component.Env["RAY_ROTATION_BACKUP_COUNT"], component.Name)
+					} else {
+						assert.NotContains(t, component.Env, "RAY_ROTATION_MAX_BYTES", component.Name)
+						assert.NotContains(t, component.Env, "RAY_ROTATION_BACKUP_COUNT", component.Name)
+					}
+
+					var actual []string
+					for _, option := range component.DockerRunOptions {
+						if strings.HasPrefix(option, "--log-") {
+							actual = append(actual, option)
+						}
+					}
+					if test.rotate {
+						assert.Equal(t, logOptions, actual, component.Name)
+					} else {
+						assert.Empty(t, actual, component.Name)
+					}
+				}
+				exporter := findComponent(node.Spec.Components, nodeExporterComponentName)
+				require.NotNil(t, exporter)
+				original := withComponentConfigHashes([]v1.NodeComponentSpec{buildNodeExporterComponent(cluster)})[0]
+				if test.rotate {
+					assert.NotEqual(t, original.ConfigHash, exporter.ConfigHash)
+				} else {
+					assert.Equal(t, original, *exporter)
+				}
+			}
+			assert.Equal(t, nodes, plannedStaticNodes(t, planner, cluster, current))
+		})
+	}
+}
+
+func TestPlannerDefersLogRotationOnRetainedHead(t *testing.T) {
+	cluster := testStaticNodeCluster()
+	cluster.Spec.Version = "v1.3.1"
+	cluster.Status = &v1.StaticNodeClusterStatus{Version: "v1.2.0"}
+	current := staticNodeUpgradeCurrentNodes()
+	plans, err := (&Planner{}).Plan(context.Background(), cluster, current)
+	require.NoError(t, err)
+	require.Len(t, plans, 2)
+	head := plans[0]
+	assert.Equal(t, withComponentConfigHashes(current[0].Spec.Components), head.Node.Spec.Components)
+	target := findComponent(head.TargetComponents, rayHeadComponentName)
+	require.NotNil(t, target)
+	assert.Contains(t, target.DockerRunOptions, "--log-driver=json-file")
+	assert.Equal(t, "104857600", target.Env["RAY_ROTATION_MAX_BYTES"])
 }
 
 func TestRayStartCommandGatesNodeIPAddressByClusterVersion(t *testing.T) {

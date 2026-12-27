@@ -3,6 +3,7 @@ package leader
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -13,7 +14,7 @@ import (
 )
 
 // Elector runs lead once this process becomes the leader and blocks until ctx
-// is done.
+// is done and, on that shutdown, until lead has returned.
 type Elector interface {
 	Run(ctx context.Context, lead func(ctx context.Context)) error
 }
@@ -22,7 +23,7 @@ type Elector interface {
 type AlwaysLeader struct{}
 
 func (AlwaysLeader) Run(ctx context.Context, lead func(ctx context.Context)) error {
-	go lead(ctx)
+	lead(ctx)
 	<-ctx.Done()
 
 	return nil
@@ -49,6 +50,9 @@ func (e *LeaseElector) Run(ctx context.Context, lead func(ctx context.Context)) 
 		onLost = exitOnLost
 	}
 
+	// Closed when lead returns; nil until this process leads.
+	var led atomic.Pointer[chan struct{}]
+
 	elector, err := leaderelection.NewLeaderElector(leaderelection.LeaderElectionConfig{
 		Lock: &resourcelock.LeaseLock{
 			LeaseMeta: metav1.ObjectMeta{
@@ -66,15 +70,26 @@ func (e *LeaseElector) Run(ctx context.Context, lead func(ctx context.Context)) 
 		Callbacks: leaderelection.LeaderCallbacks{
 			OnStartedLeading: func(ctx context.Context) {
 				klog.Infof("Acquired leader lease %s/%s as %s", e.Namespace, e.LeaseName, e.Identity)
+
+				done := make(chan struct{})
+				led.Store(&done)
+
+				defer close(done)
+
 				lead(ctx)
 			},
 			OnStoppedLeading: func() {
 				// Also called on shutdown and when never elected; only a lease
 				// lost while still running is fatal.
 				if ctx.Err() != nil {
+					if done := led.Load(); done != nil {
+						<-*done
+					}
+
 					return
 				}
 
+				// No wait here: past RenewDeadline another replica may lead soon.
 				onLost()
 			},
 			OnNewLeader: func(identity string) {

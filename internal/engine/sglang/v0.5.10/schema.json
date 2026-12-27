@@ -395,7 +395,7 @@
     "enable_cache_report": {
       "description": "Return number of cached tokens in usage.prompt_tokens_details for each openai request.",
       "type": "boolean",
-      "default": false
+      "default": true
     },
     "enable_cudagraph_gc": {
       "description": "Enable garbage collection during CUDA graph capture. If disabled (default), GC is frozen during capture to speed up the process.",
@@ -513,7 +513,7 @@
     "enable_metrics": {
       "description": "Enable log prometheus metrics.",
       "type": "boolean",
-      "default": false
+      "default": true
     },
     "enable_metrics_for_all_schedulers": {
       "description": "Enable --enable-metrics-for-all-schedulers when you want schedulers on all TP ranks (not just TP 0) to record request metrics separately. This is especially useful when dp_attention is enabled, as otherwise all metrics appear to come from TP 0.",
@@ -1848,7 +1848,7 @@
     "stream_response_default_include_usage": {
       "description": "Include usage in every streaming response (even when stream_options is not specified).",
       "type": "boolean",
-      "default": false
+      "default": true
     },
     "swa_full_tokens_ratio": {
       "description": "The ratio of SWA layer KV tokens / full layer KV tokens, regardless of the number of swa:full layers. It should be between 0 and 1. E.g. 0.5 means if each swa layer has 50 tokens, then each full layer has 100 tokens.",

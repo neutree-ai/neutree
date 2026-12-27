@@ -6,12 +6,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/pkg/callerlookup"
 	"github.com/neutree-ai/neutree/pkg/storage"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 	"github.com/stretchr/testify/assert"
@@ -1595,7 +1597,7 @@ func TestValidateEndpointSoftDelete(t *testing.T) {
 			router := gin.New()
 			router.PATCH(
 				"/endpoints",
-				validateEndpoint("http://lookup.invalid", clusterStorage),
+				validateEndpoint("http://lookup.invalid"),
 				func(c *gin.Context) {
 					handlerCalled = true
 
@@ -1702,7 +1704,7 @@ func runEndpointVGPUValidationWithHandlerAndPath(
 	router.Handle(
 		method,
 		"/endpoints",
-		validateEndpoint(upstream.URL, clusterStorage),
+		validateEndpoint(upstream.URL),
 		func(c *gin.Context) {
 			handlerCalled = true
 			c.Status(http.StatusNoContent)
@@ -1718,9 +1720,10 @@ func runEndpointVGPUValidationWithHandlerAndPath(
 	return recorder, handlerCalled
 }
 
-// serveEndpointLookups stands in for PostgREST when the validator reads a
-// PATCH target as the caller: it requires the caller's token and answers with
-// the fake's endpoints.
+// serveEndpointLookups stands in for PostgREST when the validator reads rows
+// as the caller: it requires the caller's token, answers endpoint reads with
+// the fake's endpoints and passes deploy-target reads, filters included, to
+// store.
 func serveEndpointLookups(store storage.Storage) *httptest.Server {
 	fake, _ := store.(*fakeClusterStorage)
 
@@ -1732,25 +1735,73 @@ func serveEndpointLookups(store storage.Storage) *httptest.Server {
 			return
 		}
 
-		if r.Method != http.MethodGet || r.URL.Path != "/"+storage.ENDPOINT_TABLE || fake == nil {
+		if r.Method != http.MethodGet || store == nil {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 
-		fake.endpointLookups++
+		var (
+			rows interface{}
+			err  error
+		)
 
-		if fake.endpointLookupFails {
-			w.WriteHeader(http.StatusServiceUnavailable)
+		switch strings.TrimPrefix(r.URL.Path, "/") {
+		case storage.ENDPOINT_TABLE:
+			if fake == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+
+			fake.endpointLookups++
+
+			if fake.endpointLookupFails {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+
+			endpoints := fake.endpoints
+			if endpoints == nil {
+				endpoints = []v1.Endpoint{}
+			}
+
+			rows = endpoints
+		case storage.CLUSTERS_TABLE:
+			rows, err = store.ListCluster(storageListOption(r.URL.Query()))
+		case storage.ENGINE_TABLE:
+			rows, err = store.ListEngine(storageListOption(r.URL.Query()))
+		case storage.MODEL_REGISTRY_TABLE:
+			rows, err = store.ListModelRegistry(storageListOption(r.URL.Query()))
+		default:
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 
-		endpoints := fake.endpoints
-		if endpoints == nil {
-			endpoints = []v1.Endpoint{}
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
 		}
 
-		_ = json.NewEncoder(w).Encode(endpoints)
+		_ = json.NewEncoder(w).Encode(rows)
 	}))
+}
+
+// storageListOption turns PostgREST row filters back into the storage filters
+// they were built from.
+func storageListOption(query url.Values) storage.ListOption {
+	option := storage.ListOption{}
+
+	for column, values := range query {
+		if callerlookup.IsReservedParam(column) {
+			continue
+		}
+
+		for _, value := range values {
+			operator, operand, _ := strings.Cut(value, ".")
+			option.Filters = append(option.Filters, storage.Filter{Column: column, Operator: operator, Value: operand})
+		}
+	}
+
+	return option
 }
 
 func vgpuResources(gpu string, product string, virtualization map[string]string) *v1.ResourceSpec {
@@ -2401,8 +2452,7 @@ func TestValidateEndpointModelSource(t *testing.T) {
 	})
 
 	t.Run("rejects a registry that lives in another workspace", func(t *testing.T) {
-		// The registry exists, just not in ws-a: the lookup is workspace-scoped,
-		// which is the whole point — deps.Storage bypasses RLS.
+		// The registry exists, just not in ws-a: the lookup is workspace-scoped.
 		store := &fakeModelRegistryStorage{}
 
 		err := validateEndpointModelSource(store, modelSourceEndpoint("ws-a",

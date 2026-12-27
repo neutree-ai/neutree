@@ -232,7 +232,7 @@ describe("neutree-ai-quota", function()
     it("schedules at most one refresh per entry at a time", function()
         answer.body = "5"
         run("m")
-        clock = clock + 10
+        clock = clock + 6
         run("m")
         run("m")
         run("m")
@@ -358,5 +358,88 @@ describe("neutree-ai-quota", function()
         timer_fails = false
         run("m")
         assert.are.equal(1, #timers)
+    end)
+
+    it("re-fetches on the request path when an idle entry that allows is too old", function()
+        answer.body = "1"
+        run("m")
+
+        clock = clock + 24
+        answer.body = "-63"
+        assert.are.equal(429, run("m").status)
+        assert.are.equal(2, #calls)
+        assert.are.equal(0, #timers)
+        assert.are.equal(conf.timeout, timeouts[2])
+    end)
+
+    it("also re-fetches an old unlimited entry", function()
+        run("m")
+        clock = clock + 10
+        answer.body = "0"
+        assert.are.equal(429, run("m").status)
+        assert.are.equal(2, #calls)
+    end)
+
+    it("still serves an entry within the age bound stale and refreshes it in the background", function()
+        answer.body = "1"
+        run("m")
+        clock = clock + 9
+        answer.body = "-63"
+        assert.is_nil(run("m"))
+        assert.are.equal(1, #calls)
+        assert.are.equal(1, #timers)
+    end)
+
+    it("serves an old rejecting entry without a request-path fetch", function()
+        answer.body = "0"
+        run("m")
+        clock = clock + 60
+        answer.body = "100"
+        assert.are.equal(429, run("m").status)
+        assert.are.equal(1, #calls)
+        assert.are.equal(1, #timers)
+    end)
+
+    it("keeps the last gate when the request-path re-fetch of an old entry fails", function()
+        answer.body = "3"
+        run("m")
+        clock = clock + 24
+        answer = { err = "timeout" }
+        assert.is_nil(run("m"))
+        assert.are.equal(2, #calls)
+
+        -- The failed attempt counts as a check: no second blocking fetch.
+        run("m")
+        assert.are.equal(2, #calls)
+    end)
+
+    it("lets concurrent requests on an old entry share one re-fetch", function()
+        answer.body = "1"
+        run("m")
+        clock = clock + 24
+        answer.body = "-63"
+        hold = true
+        local results = {}
+        local cos = {}
+        for i = 1, 3 do
+            cos[i] = coroutine.create(function() results[i] = run("m") end)
+            assert(coroutine.resume(cos[i]))
+        end
+        hold = false
+        local alive = true
+        while alive do
+            alive = false
+            for _, co in ipairs(cos) do
+                if coroutine.status(co) ~= "dead" then
+                    assert(coroutine.resume(co))
+                    alive = true
+                end
+            end
+        end
+
+        assert.are.equal(2, #calls)
+        for i = 1, 3 do
+            assert.are.equal(429, results[i].status)
+        end
     end)
 end)

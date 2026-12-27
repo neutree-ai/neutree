@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +36,7 @@ type Kong struct {
 
 	quotaAPIURL  string
 	serviceToken string
+	probeKey     string
 }
 
 func newKong(opts GatewayOptions) (Gateway, error) {
@@ -49,6 +52,7 @@ func newKong(opts GatewayOptions) (Gateway, error) {
 		proxyUrl:          opts.ProxyUrl,
 		quotaAPIURL:       opts.QuotaAPIURL,
 		serviceToken:      opts.ServiceToken,
+		probeKey:          opts.ProbeKey,
 	}, nil
 }
 
@@ -75,6 +79,12 @@ func (k *Kong) Init() error {
 
 		if err != nil {
 			return errors.Wrapf(err, "failed to sync plugin %s", *plugin.Name)
+		}
+	}
+
+	if k.probeKey != "" {
+		if err := k.syncProbeConsumer(); err != nil {
+			return err
 		}
 	}
 
@@ -123,43 +133,42 @@ func (k *Kong) SyncAPIKey(apiKey *v1.ApiKey) error {
 		}
 	}
 
-	keyAuthList, _, err := k.kongClient.KeyAuths.ListForConsumer(context.Background(), consumer.ID, nil)
-	if err != nil {
-		return errors.Wrapf(err, "failed to list key auths for consumer %s", *consumer.CustomID)
-	}
-
-	// Any other credential is a value the key has been rotated away from.
-	hasCurrent := false
-
-	for _, keyAuth := range keyAuthList {
-		if keyAuth.Key != nil && *keyAuth.Key == apiKey.Status.SkValue {
-			hasCurrent = true
-			continue
-		}
-
-		if keyAuth.ID == nil {
-			continue
-		}
-
-		if err := k.kongClient.KeyAuths.Delete(context.Background(), consumer.ID, keyAuth.ID); err != nil {
-			return errors.Wrapf(err, "failed to delete stale key auth of api key %s", apiKey.ID)
-		}
-	}
-
-	if hasCurrent {
-		return k.syncAPIKeyGatewayConfig(consumer.ID, apiKey, rules)
-	}
-
-	keyAuth := &kong.KeyAuth{
-		Key: &apiKey.Status.SkValue,
-	}
-
-	_, err = k.kongClient.KeyAuths.Create(context.Background(), consumer.ID, keyAuth)
-	if err != nil {
-		return errors.Wrapf(err, "failed to create key auth for consumer %s", *consumer.CustomID)
+	if err := k.ensureOnlyKeyAuth(context.Background(), consumer.ID, apiKey.Status.SkValue); err != nil {
+		return errors.Wrapf(err, "failed to sync the credential of api key %s", apiKey.ID)
 	}
 
 	return k.syncAPIKeyGatewayConfig(consumer.ID, apiKey, rules)
+}
+
+// ensureOnlyKeyAuth makes key the consumer's only key-auth credential; any
+// other is a value the consumer has been rotated away from.
+func (k *Kong) ensureOnlyKeyAuth(ctx context.Context, consumerID *string, key string) error {
+	keyAuths, _, err := k.kongClient.KeyAuths.ListForConsumer(ctx, consumerID, nil)
+	if err != nil {
+		return errors.Wrap(err, "failed to list key auths")
+	}
+
+	isCurrent := func(a *kong.KeyAuth) bool { return a.Key != nil && *a.Key == key }
+
+	for _, keyAuth := range keyAuths {
+		if isCurrent(keyAuth) || keyAuth.ID == nil {
+			continue
+		}
+
+		if err := k.kongClient.KeyAuths.Delete(ctx, consumerID, keyAuth.ID); err != nil {
+			return errors.Wrap(err, "failed to delete a stale key auth")
+		}
+	}
+
+	if slices.ContainsFunc(keyAuths, isCurrent) {
+		return nil
+	}
+
+	if _, err := k.kongClient.KeyAuths.Create(ctx, consumerID, &kong.KeyAuth{Key: &key}); err != nil {
+		return errors.Wrap(err, "failed to create the key auth")
+	}
+
+	return nil
 }
 
 // suspendAPIKey removes the credential and the ACL groups of a key whose owner
@@ -556,7 +565,12 @@ func (k *Kong) DeleteCluster(cluster *v1.Cluster) error {
 }
 
 func (k *Kong) SyncEndpoint(ep *v1.Endpoint) error {
-	gwService, err := k.syncEndpointService(ep)
+	target, err := k.resolveEndpointTarget(ep)
+	if err != nil {
+		return err
+	}
+
+	gwService, err := k.syncEndpointService(ep, target.address)
 	if err != nil {
 		return errors.Wrapf(err, "failed to get gateway service by endpoint %s", ep.Metadata.Name)
 	}
@@ -610,7 +624,7 @@ func (k *Kong) SyncEndpoint(ep *v1.Endpoint) error {
 }
 
 func (k *Kong) GetEndpointServeUrl(ep *v1.Endpoint) (string, error) {
-	return k.proxyUrl + getEndpointRoutePath(ep), nil
+	return k.proxyUrl + EndpointRoutePath(ep), nil
 }
 
 func (k *Kong) DeleteEndpoint(ep *v1.Endpoint) error {
@@ -641,12 +655,20 @@ func (k *Kong) generateKeyAuthenticationPlugin() *kong.Plugin {
 	}
 }
 
+//go:embed internal_access.lua
+var internalAccess string
+
+//go:embed internal_response.lua
+var internalResponse string
+
 func (k *Kong) generateRewriteApiKeyHeaderPlugin() *kong.Plugin {
 	return &kong.Plugin{
 		Name:         pointy.String("pre-function"),
 		InstanceName: pointy.String("neutree-rewrite-api-key-header"),
 		Config: map[string]interface{}{
+			"header_filter": []string{internalResponse},
 			"access": []string{
+				internalAccess,
 				`local auth_header = kong.request.get_header("Authorization")
 if auth_header then
   local _, _, token = string.find(auth_header, "Bearer%s+(.+)")
@@ -692,7 +714,7 @@ func (k *Kong) generateAIGatewayPlugin(ep *v1.Endpoint, curRoute *kong.Route) *k
 			// (/anthropic/v1/messages) on internal endpoints, matching the external
 			// endpoint behavior. Without it the suffix never matches and the raw
 			// Anthropic request is forwarded to the engine, which 404s.
-			"route_prefix": getEndpointRoutePath(ep),
+			"route_prefix": EndpointRoutePath(ep),
 			// endpoint_type/endpoint_name identify the IE/EE this route serves so
 			// the consumer-scoped neutree-ai-access plugin can enforce endpoint-level
 			// model allowlists. The gateway plugin stashes these into kong.ctx.shared
@@ -703,9 +725,14 @@ func (k *Kong) generateAIGatewayPlugin(ep *v1.Endpoint, curRoute *kong.Route) *k
 	}
 }
 
+// Endpoints on our clusters also admit the alert probe consumer.
 func (k *Kong) generateEndpointACLPlugin(ep *v1.Endpoint, curRoute *kong.Route) *kong.Plugin {
-	group := BuildNeutreeACLGroup(ep.Metadata.Workspace, ACLResourceEndpoint, ep.Metadata.Name)
-	return k.generateACLPlugin("neutree-acl-"+util.HashString(ep.Key()), curRoute, group)
+	groups := []string{BuildNeutreeACLGroup(ep.Metadata.Workspace, ACLResourceEndpoint, ep.Metadata.Name)}
+	if k.probeKey != "" {
+		groups = append(groups, ProbeACLGroup)
+	}
+
+	return k.generateACLPlugin("neutree-acl-"+util.HashString(ep.Key()), curRoute, groups...)
 }
 
 func (k *Kong) generateExternalEndpointACLPlugin(ee *v1.ExternalEndpoint, curRoute *kong.Route) *kong.Plugin {
@@ -713,14 +740,14 @@ func (k *Kong) generateExternalEndpointACLPlugin(ee *v1.ExternalEndpoint, curRou
 	return k.generateACLPlugin("neutree-acl-"+util.HashString(ee.Key()), curRoute, group)
 }
 
-func (k *Kong) generateACLPlugin(instanceName string, curRoute *kong.Route, group string) *kong.Plugin {
+func (k *Kong) generateACLPlugin(instanceName string, curRoute *kong.Route, groups ...string) *kong.Plugin {
 	return &kong.Plugin{
 		Name:         pointy.String("acl"),
 		InstanceName: pointy.String(instanceName),
 		Route:        curRoute,
 		Protocols:    []*string{pointy.String("http"), pointy.String("https")},
 		Config: map[string]interface{}{
-			"allow":              []string{group},
+			"allow":              groups,
 			"hide_groups_header": true,
 		},
 	}
@@ -790,13 +817,13 @@ func (k *Kong) syncPlugin(plugin *kong.Plugin) error {
 		return errors.Wrapf(err, "failed to normalize merged plugin config")
 	}
 
-	result, diff, err := util.JsonEqual(normalizedCur, normalizedMerged)
+	result, _, err := util.JsonEqual(normalizedCur, normalizedMerged)
 	if err != nil {
 		return errors.Wrapf(err, "failed to compare plugin config")
 	}
 
 	if !result {
-		klog.Infof("plugin config changed, updating plugin: %s, diff: %s", *plugin.InstanceName, diff)
+		klog.Infof("plugin config changed, updating plugin: %s", *plugin.InstanceName)
 
 		curPlugin.Config = plugin.Config
 
@@ -825,11 +852,17 @@ func isManagedAIRoutePlugin(plugin *kong.Plugin) bool {
 }
 
 func (k *Kong) syncEndpointRoute(ep *v1.Endpoint, gwService *kong.Service) (*kong.Route, error) {
+	return k.syncInferenceRoute("neutree-endpoint-"+util.HashString(ep.Key()), EndpointRoutePath(ep), gwService)
+}
+
+func (k *Kong) syncInferenceRoute(name, path string, gwService *kong.Service) (*kong.Route, error) {
 	route := &kong.Route{
-		Name:      pointy.String("neutree-endpoint-" + util.HashString(ep.Key())),
-		Paths:     []*string{pointy.String(getEndpointRoutePath(ep))},
-		Service:   gwService,
-		Protocols: []*string{pointy.String("http"), pointy.String("https")},
+		Name:              pointy.String(name),
+		Paths:             []*string{pointy.String(path)},
+		Service:           gwService,
+		RequestBuffering:  pointy.Bool(false),
+		ResponseBuffering: pointy.Bool(false),
+		Protocols:         []*string{pointy.String("http"), pointy.String("https")},
 	}
 
 	curRoute, err := k.kongClient.Routes.Get(context.Background(), route.Name)
@@ -844,7 +877,10 @@ func (k *Kong) syncEndpointRoute(ep *v1.Endpoint, gwService *kong.Service) (*kon
 		}
 	}
 
-	if *curRoute.Paths[0] != *route.Paths[0] || *curRoute.Service.ID != *route.Service.ID {
+	if *curRoute.Paths[0] != *route.Paths[0] || *curRoute.Service.ID != *route.Service.ID ||
+		curRoute.RequestBuffering == nil || *curRoute.RequestBuffering || curRoute.ResponseBuffering == nil || *curRoute.ResponseBuffering {
+		curRoute.RequestBuffering = route.RequestBuffering
+		curRoute.ResponseBuffering = route.ResponseBuffering
 		curRoute.Paths = route.Paths
 		curRoute.Service = route.Service
 
@@ -877,7 +913,7 @@ func (k *Kong) deleteEndpointRoute(ep *v1.Endpoint) error {
 	return nil
 }
 
-func (k *Kong) syncEndpointService(ep *v1.Endpoint) (*kong.Service, error) {
+func (k *Kong) resolveEndpointTarget(ep *v1.Endpoint) (*endpointTarget, error) {
 	clusters, err := k.storage.ListCluster(storage.ListOption{
 		Filters: []storage.Filter{
 			{
@@ -904,11 +940,10 @@ func (k *Kong) syncEndpointService(ep *v1.Endpoint) (*kong.Service, error) {
 		return nil, errors.New("cluster is never initialized")
 	}
 
-	address, err := utils.GetEndpointServeAddress(&clusters[0], ep)
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to get endpoint serve address")
-	}
+	return newEndpointTarget(ep, &clusters[0])
+}
 
+func (k *Kong) syncEndpointService(ep *v1.Endpoint, address *util.URLComponents) (*kong.Service, error) {
 	gwServiceName := "neutree-endpoint-" + util.HashString(ep.Key())
 	gwService := &kong.Service{
 		Name:        &gwServiceName,
@@ -1001,7 +1036,8 @@ func getEndpointRouteType(ep *v1.Endpoint) string {
 	return v1.RouteTypeChatCompletions
 }
 
-func getEndpointRoutePath(ep *v1.Endpoint) string {
+// EndpointRoutePath is the gateway path prefix of an endpoint.
+func EndpointRoutePath(ep *v1.Endpoint) string {
 	return "/workspace/" + ep.Metadata.Workspace + "/endpoint/" + ep.Metadata.Name
 }
 
@@ -1030,7 +1066,7 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 		}
 	}
 
-	modelRoutes, err := compileExternalEndpointModelRoutes(ee, resolved)
+	compiled, err := compileExternalEndpointModelRoutes(ee, resolved)
 	if err != nil {
 		return statuses, errors.Wrap(err, "invalid model routes")
 	}
@@ -1055,7 +1091,7 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 	// sync route plugins
 	needPluginMap := make(map[string]*kong.Plugin)
 
-	aiGatewayPlugin := k.generateExternalEndpointAIGatewayPlugin(ee, route, ready, modelRoutes)
+	aiGatewayPlugin := k.generateExternalEndpointAIGatewayPlugin(ee, route, ready, compiled.kongRoutes)
 	needPluginMap[*aiGatewayPlugin.InstanceName] = aiGatewayPlugin
 
 	aclPlugin := k.generateExternalEndpointACLPlugin(ee, route)
@@ -1116,8 +1152,7 @@ func (k *Kong) GetExternalEndpointServeUrl(ee *v1.ExternalEndpoint) (string, err
 }
 
 // resolveEndpointRef resolves an endpoint ref (internal endpoint name) to its cluster serve address.
-// Returns scheme, host, port, path for the resolved endpoint.
-func (k *Kong) resolveEndpointRef(workspace, endpointName string) (scheme, host string, port int, path string, err error) {
+func (k *Kong) resolveEndpointRef(workspace, endpointName string) (*endpointTarget, error) {
 	endpoints, err := k.storage.ListEndpoint(storage.ListOption{
 		Filters: []storage.Filter{
 			{
@@ -1133,27 +1168,27 @@ func (k *Kong) resolveEndpointRef(workspace, endpointName string) (scheme, host 
 		},
 	})
 	if err != nil {
-		return "", "", 0, "", errors.Wrapf(err, "failed to list endpoint by name %s", endpointName)
+		return nil, errors.Wrapf(err, "failed to list endpoint by name %s", endpointName)
 	}
 
 	if len(endpoints) == 0 {
-		return "", "", 0, "", fmt.Errorf("internal endpoint %s not found in workspace %s", endpointName, workspace)
+		return nil, fmt.Errorf("internal endpoint %s not found in workspace %s", endpointName, workspace)
 	}
 
 	ep := &endpoints[0]
 	if !isEndpointRoutable(ep) {
 		switch {
 		case ep.GetDeletionTimestamp() != "":
-			return "", "", 0, "", fmt.Errorf("internal endpoint %s is deleting", endpointName)
+			return nil, fmt.Errorf("internal endpoint %s is deleting", endpointName)
 		case ep.Spec != nil && ep.Spec.Replicas.Num != nil && *ep.Spec.Replicas.Num <= 0:
-			return "", "", 0, "", fmt.Errorf("internal endpoint %s is paused", endpointName)
+			return nil, fmt.Errorf("internal endpoint %s is paused", endpointName)
 		case ep.Status == nil:
-			return "", "", 0, "", fmt.Errorf("internal endpoint %s has no observed status", endpointName)
+			return nil, fmt.Errorf("internal endpoint %s has no observed status", endpointName)
 		case ep.Status.Phase == v1.EndpointPhaseDEPLOYING,
 			ep.Status.Phase == v1.EndpointPhaseMODELDOWNLOADING:
-			return "", "", 0, "", fmt.Errorf("internal endpoint %s has no ready replicas (phase: %s)", endpointName, ep.Status.Phase)
+			return nil, fmt.Errorf("internal endpoint %s has no ready replicas (phase: %s)", endpointName, ep.Status.Phase)
 		default:
-			return "", "", 0, "", fmt.Errorf("internal endpoint %s is not Running (phase: %s)", endpointName, ep.Status.Phase)
+			return nil, fmt.Errorf("internal endpoint %s is not Running (phase: %s)", endpointName, ep.Status.Phase)
 		}
 	}
 
@@ -1172,37 +1207,52 @@ func (k *Kong) resolveEndpointRef(workspace, endpointName string) (scheme, host 
 		},
 	})
 	if err != nil {
-		return "", "", 0, "", errors.Wrapf(err, "failed to list cluster by name %s", ep.Spec.Cluster)
+		return nil, errors.Wrapf(err, "failed to list cluster by name %s", ep.Spec.Cluster)
 	}
 
 	if len(clusters) == 0 {
-		return "", "", 0, "", fmt.Errorf("cluster %s not found for endpoint %s", ep.Spec.Cluster, endpointName)
+		return nil, fmt.Errorf("cluster %s not found for endpoint %s", ep.Spec.Cluster, endpointName)
 	}
 
 	cluster := &clusters[0]
 	if cluster.GetDeletionTimestamp() != "" {
-		return "", "", 0, "", fmt.Errorf("cluster %s is deleting", ep.Spec.Cluster)
+		return nil, fmt.Errorf("cluster %s is deleting", ep.Spec.Cluster)
 	}
 
 	if cluster.Status != nil {
 		switch cluster.Status.Phase {
 		case v1.ClusterPhaseDeleting:
-			return "", "", 0, "", fmt.Errorf("cluster %s is deleting", ep.Spec.Cluster)
+			return nil, fmt.Errorf("cluster %s is deleting", ep.Spec.Cluster)
 		case v1.ClusterPhaseDeleted:
-			return "", "", 0, "", fmt.Errorf("cluster %s is deleted", ep.Spec.Cluster)
+			return nil, fmt.Errorf("cluster %s is deleted", ep.Spec.Cluster)
 		}
 	}
 
 	if cluster.Status == nil {
-		return "", "", 0, "", fmt.Errorf("cluster %s is never initialized", ep.Spec.Cluster)
+		return nil, fmt.Errorf("cluster %s is never initialized", ep.Spec.Cluster)
 	}
 
+	return newEndpointTarget(ep, cluster)
+}
+
+type endpointTarget struct {
+	endpoint  *v1.Endpoint
+	address   *util.URLComponents
+	protocols []string
+}
+
+func newEndpointTarget(ep *v1.Endpoint, cluster *v1.Cluster) (*endpointTarget, error) {
 	address, err := utils.GetEndpointServeAddress(cluster, ep)
 	if err != nil {
-		return "", "", 0, "", errors.Wrapf(err, "failed to get endpoint serve address")
+		return nil, errors.Wrap(err, "failed to get endpoint serve address")
 	}
 
-	return address.Scheme, address.Host, address.Port, address.Path, nil
+	target := &endpointTarget{endpoint: ep, address: address}
+	if model := ep.Spec.Model; model == nil || model.Task == "" || model.Task == v1.TextGenerationModelTask {
+		target.protocols = []string{v1.ProtocolOpenAIChat}
+	}
+
+	return target, nil
 }
 
 // isEndpointRoutable evaluates the endpoint availability state machine:
@@ -1241,10 +1291,11 @@ func endpointReadyReplicas(ep *v1.Endpoint) int {
 type resolvedUpstream struct {
 	entry v1.ExternalEndpointUpstreamEntry
 
-	scheme string
-	host   string
-	port   int
-	path   string
+	protocols []string
+	scheme    string
+	host      string
+	port      int
+	path      string
 	// internal marks a target inside a neutree cluster, which the ai-gateway
 	// plugin treats differently from a third-party API.
 	internal bool
@@ -1269,13 +1320,15 @@ func (k *Kong) resolveExternalEndpointUpstreams(ee *v1.ExternalEndpoint) []resol
 
 		switch {
 		case entry.EndpointRef != nil:
-			scheme, host, port, path, err := k.resolveEndpointRef(ee.Metadata.Workspace, *entry.EndpointRef)
+			target, err := k.resolveEndpointRef(ee.Metadata.Workspace, *entry.EndpointRef)
 			if err != nil {
 				r.err = errors.Wrapf(err, "failed to resolve endpoint ref %s", *entry.EndpointRef)
 				break
 			}
 
-			r.scheme, r.host, r.port, r.path = scheme, host, port, path
+			a := target.address
+			r.scheme, r.host, r.port, r.path = a.Scheme, a.Host, a.Port, a.Path
+			r.protocols = target.protocols
 			r.internal = true
 		case entry.Upstream != nil:
 			uc, err := util.ParseURLComponents(entry.Upstream.URL)
@@ -1285,6 +1338,7 @@ func (k *Kong) resolveExternalEndpointUpstreams(ee *v1.ExternalEndpoint) []resol
 			}
 
 			r.scheme, r.host, r.port, r.path = uc.Scheme, uc.Host, uc.Port, uc.Path
+			r.protocols = entry.Upstream.ResolveSupportedProtocols()
 		default:
 			r.err = errors.Errorf("upstream entry for model_mapping %v has neither endpoint_ref nor upstream configured", entry.ModelMapping)
 		}
@@ -1430,36 +1484,7 @@ func (k *Kong) deleteExternalEndpointService(ee *v1.ExternalEndpoint) error {
 }
 
 func (k *Kong) syncExternalEndpointRoute(ee *v1.ExternalEndpoint, gwService *kong.Service) (*kong.Route, error) {
-	route := &kong.Route{
-		Name:      pointy.String("neutree-external-endpoint-" + util.HashString(ee.Key())),
-		Paths:     []*string{pointy.String(getExternalEndpointRoutePath(ee))},
-		Service:   gwService,
-		Protocols: []*string{pointy.String("http"), pointy.String("https")},
-	}
-
-	curRoute, err := k.kongClient.Routes.Get(context.Background(), route.Name)
-	if err != nil && !isResourceNotFoundError(err) {
-		return nil, errors.Wrapf(err, "failed to get route by name %s", *route.Name)
-	}
-
-	if isResourceNotFoundError(err) {
-		curRoute, err = k.kongClient.Routes.Create(context.Background(), route)
-		if err != nil {
-			return nil, errors.Wrapf(err, "failed to create route by name %s", *route.Name)
-		}
-	}
-
-	if *curRoute.Paths[0] != *route.Paths[0] || *curRoute.Service.ID != *route.Service.ID {
-		curRoute.Paths = route.Paths
-		curRoute.Service = route.Service
-
-		_, err = k.kongClient.Routes.Update(context.Background(), curRoute)
-		if err != nil {
-			return nil, errors.Wrapf(err, "failed to update route by name %s", *route.Name)
-		}
-	}
-
-	return curRoute, nil
+	return k.syncInferenceRoute("neutree-external-endpoint-"+util.HashString(ee.Key()), getExternalEndpointRoutePath(ee), gwService)
 }
 
 func (k *Kong) deleteExternalEndpointRoute(ee *v1.ExternalEndpoint) error {
