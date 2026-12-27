@@ -356,6 +356,48 @@ api:
                          #   - hosts: ["api.neutree.example.com"]
                          #     secretName: neutree-api-tls
 
+gateway:
+  # replicaCount: unset means 1, or 3 when ha.enabled.
+  image:
+    registry: ""
+    repository: neutree/neutree-gateway
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  readinessProbe:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  # /health intentionally returns 503 while draining. TCP liveness avoids
+  # restarting a gateway with an in-flight SSE response.
+  livenessProbe:
+    tcpSocket:
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 6
+  lifecycle:
+    preStop:
+      exec:
+        command: ["sleep", "5"]
+  terminationGracePeriodSeconds: 140
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  metricsService:
+    type: ClusterIP
+  callout:
+    allowCIDRs: []
+    denyCIDRs: []
+    maxInflightTotal: null
+    maxInspectedStreams: null
+
 vmagent:
   # replicaCount: unset means 1, or 2 when ha.enabled. In HA mode every
   # replica scrapes every target and VictoriaMetrics deduplicates the samples
@@ -422,7 +464,7 @@ kong:
     # enabled: unset means off, or on when ha.enabled.
     timeoutMs: 150
     cooldownSeconds: 10
-  # Optional Ingress for the inference gateway (Kong proxy at
+  # Optional Ingress for the inference gateway (front proxy Service at
   # `<fullname>-kong-proxy:80`). When enabled, neutree-core uses this public
   # URL as --gateway-proxy-url; tls: [] -> http://host, tls configured ->
   # https://host. Use a higher `proxy-body-size` here if your users upload

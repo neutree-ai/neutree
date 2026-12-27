@@ -357,6 +357,8 @@ func TestDBConnections(t *testing.T) {
 				require.Equal(t, "5432", env(kind, name, container, "KONG_PG_PORT"), workload)
 			}
 		}
+		require.Equal(t, "postgres://kong_admin:kong_admin_password@"+dbHost+":5432/neutree?sslmode=disable&"+keepaliveParams,
+			env("Deployment", "neutree-gateway", "neutree-gateway", "NEUTREE_GATEWAY_PG_DSN"))
 
 		var migration batchv1.Job
 		renderedObject(t, resources, "Job", "neutree-migration-job-1", &migration)
@@ -405,6 +407,7 @@ func TestDBClientsWaitForMigration(t *testing.T) {
 	// Deployments ask the database for the completion record.
 	for _, deployment := range []string{
 		"Deployment/neutree-auth", "Deployment/neutree-postgrest", "Deployment/neutree-kong",
+		"Deployment/neutree-gateway",
 	} {
 		check(deployment, "wait-pg-ready", nil)
 
@@ -427,7 +430,7 @@ func TestDBDeploymentsStableAcrossRevisions(t *testing.T) {
 
 	first, second := render(1), render(2)
 
-	for _, name := range []string{"neutree-auth", "neutree-postgrest", "neutree-kong"} {
+	for _, name := range []string{"neutree-auth", "neutree-postgrest", "neutree-kong", "neutree-gateway"} {
 		var a, b appsv1.Deployment
 		renderedObject(t, first, "Deployment", name, &a)
 		renderedObject(t, second, "Deployment", name, &b)
