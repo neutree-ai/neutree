@@ -296,7 +296,7 @@ spec:
     targetPort: http
     protocol: TCP
   selector:
-    app.kubernetes.io/component: {{ include "neutree.fullname" . }}-gateway
+    app.kubernetes.io/component: neutree-gateway
 ---
 apiVersion: v1
 kind: Service
