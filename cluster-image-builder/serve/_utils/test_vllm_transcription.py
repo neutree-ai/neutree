@@ -2,9 +2,8 @@
 
 import asyncio
 import io
+import json
 import pickle
-from pathlib import Path
-import sys
 from typing import Annotated, Literal
 import unittest
 from unittest.mock import AsyncMock, Mock
@@ -13,7 +12,6 @@ from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict, Field
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from serve._utils.vllm_transcription import transcription_response, transcription_results
 
 
@@ -143,8 +141,49 @@ class TranscriptionTransportTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json(), error)
 
+    def test_first_sse_error_is_an_http_error_and_cancels_ray(self):
+        error = {"error": {"message": "bad audio", "type": "BadRequestError", "code": 400}}
+
+        async def generate():
+            yield f"data: {json.dumps(error)}\n\n"
+            yield "data: [DONE]\n\n"
+
+        self.handler.create_transcription.return_value = generate()
+        response = self.post({"stream": "true"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), error)
+        self.streams[-1].cancel.assert_called_once()
+
+    def test_rpc_construction_failure_returns_sanitized_json(self):
+        self.handle.create_transcription.remote.side_effect = RuntimeError("private details")
+        response = self.post()
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json()["error"]["code"], 500)
+        self.assertNotIn("private details", response.text)
+
+    def test_verbose_response_sanitizes_non_finite_segment_values(self):
+        body = {"text": "hello", "segments": [{"avg_logprob": float("-inf"), "start": 0.5}]}
+        self.handler.create_transcription.return_value = Mock(model_dump=lambda: body)
+        response = self.post({"response_format": "verbose_json"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["segments"], [{"avg_logprob": None, "start": 0.5}])
+
+    def test_error_status_is_validated_even_for_text_requests(self):
+        for code, status in (("404", 404), (None, 500), (200, 500)):
+            with self.subTest(code=code):
+                body = {"error": {"code": code, "message": "failed"}}
+                self.handler.create_transcription.return_value = Mock(model_dump=lambda: body)
+                response = self.post({"response_format": "text"})
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json(), body)
+
     def test_validation_unsupported_model_and_internal_failure(self):
-        for exc, status in ((ValueError("unsupported model"), 400), (HTTPException(422, "bad audio"), 422), (RuntimeError("private details"), 500)):
+        for exc, status in (
+            (ValueError("unsupported model"), 400),
+            (HTTPException(422, "bad audio"), 422),
+            (HTTPException(503, "private details"), 503),
+            (RuntimeError("private details"), 500),
+        ):
             with self.subTest(exc=exc):
                 self.backend._ensure_transcription.side_effect = exc
                 response = self.post()
@@ -214,6 +253,20 @@ class UploadLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 response = await transcription_response(Mock(), request, 1 / (1024 * 1024))
                 self.assertEqual(response.status_code, 400)
                 self.assertTrue(request.file.file.closed)
+
+    async def test_closing_stream_early_cancels_ray_generation(self):
+        async def generate():
+            yield "data: first\n\n"
+            yield "data: second\n\n"
+
+        stream = RayStream(generate())
+        handle = Mock()
+        handle.options.return_value.create_transcription.remote.return_value = stream
+        request = RequestModel(file=UploadFile(io.BytesIO(b"audio")), stream=True)
+        response = await transcription_response(handle, request, 1)
+        self.assertEqual(await anext(response.body_iterator), "data: first\n\n")
+        await response.body_iterator.aclose()
+        stream.cancel.assert_called_once()
 
     async def test_request_cancellation_cancels_ray_generation(self):
         async def generate():

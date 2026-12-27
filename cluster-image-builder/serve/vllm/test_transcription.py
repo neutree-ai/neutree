@@ -1,7 +1,6 @@
 """Run the actual versioned methods with Ray/vLLM replaced by strict mocks."""
 
 import ast
-import copy
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -13,7 +12,6 @@ from fastapi import FastAPI, Form, UploadFile
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from serve._utils.vllm_transcription import transcription_response, transcription_results
 
 
@@ -29,22 +27,31 @@ VERSIONS = ("v0_24_0", "v0_32_0")
 def load_methods(version):
     path = Path(__file__).parent / version / "app.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    # Bind the real route to a stand-in for the Ray Serve replica.
+    app = FastAPI()
+    controller = SimpleNamespace()
+
+    def post(path):
+        return lambda method: app.post(path)(method.__get__(controller))
+
     namespace = dict(
-        Annotated=Annotated, Any=Any, Form=Form, TranscriptionRequest=RequestModel,
+        Annotated=Annotated, Any=Any, Form=Form, app=SimpleNamespace(post=post),
         transcription_response=transcription_response, transcription_results=transcription_results,
         envs=SimpleNamespace(VLLM_MAX_AUDIO_CLIP_FILESIZE_MB=1),
     )
+    protocol = "vllm.entrypoints.speech_to_text.transcription.protocol"
+    body = [node for node in tree.body if isinstance(node, ast.ImportFrom) and node.module == protocol]
     for class_name, method_names in (
         ("Backend", ("_ensure_transcription", "create_transcription")),
         ("Controller", ("transcriptions",)),
     ):
-        cls = copy.deepcopy(next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name))
+        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name)
         cls.decorator_list = []
         cls.body = [node for node in cls.body if isinstance(node, ast.AsyncFunctionDef) and node.name in method_names]
-        for node in cls.body:
-            node.decorator_list = []
-        exec(compile(ast.Module(body=[cls], type_ignores=[]), str(path), "exec"), namespace)
-    return tree, namespace["Backend"](), namespace["Controller"]()
+        body.append(cls)
+    with patch.dict(sys.modules, {protocol: SimpleNamespace(TranscriptionRequest=RequestModel)}):
+        exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), namespace)
+    return app, namespace["Backend"](), controller
 
 
 class VersionedTranscriptionTests(unittest.IsolatedAsyncioTestCase):
@@ -94,12 +101,7 @@ class VersionedTranscriptionTests(unittest.IsolatedAsyncioTestCase):
     async def test_each_controller_route_accepts_multipart_and_forwards(self):
         for version in VERSIONS:
             with self.subTest(version=version):
-                tree, _, controller = load_methods(version)
-                route = next(node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef) and node.name == "transcriptions")
-                self.assertEqual(route.decorator_list[0].args[0].value, "/v1/audio/transcriptions")
-                self.assertIn("Form()", ast.unparse(route.args.args[1].annotation))
-                expected = "vllm.entrypoints.speech_to_text.transcription.protocol"
-                self.assertTrue(any(isinstance(node, ast.ImportFrom) and node.module == expected and any(name.name == "TranscriptionRequest" for name in node.names) for node in tree.body))
+                app, _, controller = load_methods(version)
 
                 async def generate(*args):
                     yield {"text": "hello"}
@@ -107,8 +109,6 @@ class VersionedTranscriptionTests(unittest.IsolatedAsyncioTestCase):
                 handle = Mock()
                 handle.options.return_value.create_transcription.remote.side_effect = generate
                 controller.backend = handle
-                app = FastAPI()
-                app.post("/v1/audio/transcriptions")(controller.transcriptions)
                 with TestClient(app) as client:
                     response = client.post("/v1/audio/transcriptions", data={"model": "asr"}, files={"file": ("clip.wav", b"audio")})
                 self.assertEqual(response.status_code, 200)
