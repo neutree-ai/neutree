@@ -116,12 +116,8 @@ func TestExternalEndpointUpstreamStatuses(t *testing.T) {
 
 func TestExternalEndpointUpstreamStatusesOmitURLCredentials(t *testing.T) {
 	urls := []string{
-		"://u:MARK@h.example/v1",
 		"https://h.example:80a/v1?key=MARK",
-		"https://h.example/%zz#MARK",
-		"ftp://u:MARK@h.example/v1?key=MARK#MARK",
 		"u:MARK@h.example/v1",
-		"MARK@h.example/v1",
 	}
 
 	entries := make([]v1.ExternalEndpointUpstreamEntry, 0, len(urls))

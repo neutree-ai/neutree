@@ -42,12 +42,8 @@ func ParseURLComponents(rawURL string) (*URLComponents, error) {
 
 	if u.Port() != "" {
 		p, err := strconv.Atoi(u.Port())
-		if err != nil {
-			return nil, errors.New("invalid port")
-		}
-
 		// Kong's port type stops at 65535.
-		if p < 1 || p > 65535 {
+		if err != nil || p < 1 || p > 65535 {
 			return nil, errors.New("port out of range, expected 1 to 65535")
 		}
 
