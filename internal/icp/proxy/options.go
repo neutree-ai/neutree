@@ -15,22 +15,22 @@ type OptionBinder interface {
 }
 
 type Options struct {
-	MaxJSONRequestBytes             int64
-	MaxJSONResponseBytes            int64
-	MultipartPrefixLimit            int64
-	MultipartSpillThreshold         int
-	MultipartSpillSlots             int
-	MultipartModelTimeout           time.Duration
-	PGDSN                           string
-	TraceBodyLimit                  int
-	Host, ConfigFile, Kong, Vector  string
-	Port                            int
-	VectorQueueSize, VectorWorkers  int
-	VectorQueueMaxBytes             int64
-	Connect, Dial, Total, KeepAlive time.Duration
-	ShutdownDrainTimeout            time.Duration
-	VectorTimeout                   time.Duration
-	VectorDrainTimeout              time.Duration
+	MaxJSONRequestBytes              int64
+	MaxJSONResponseBytes             int64
+	MultipartPrefixLimit             int64
+	MultipartSpillThreshold          int
+	MultipartSpillSlots              int
+	MultipartModelTimeout            time.Duration
+	PostgRESTURL, PostgRESTTokenFile string
+	TraceBodyLimit                   int
+	Host, ConfigFile, Kong, Vector   string
+	Port                             int
+	VectorQueueSize, VectorWorkers   int
+	VectorQueueMaxBytes              int64
+	Connect, Dial, Total, KeepAlive  time.Duration
+	ShutdownDrainTimeout             time.Duration
+	VectorTimeout                    time.Duration
+	VectorDrainTimeout               time.Duration
 }
 
 func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
@@ -54,7 +54,8 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	f.IntVar(&o.TraceBodyLimit, "trace-body-limit-bytes", defaultTraceBodyLimit, "maximum bytes captured per request/response trace body (0 disables)")
 	f.StringVar(&o.Kong, "kong-url", "http://kong:8000", "Kong URL")
 	f.StringVar(&o.Vector, "vector-url", "http://vector:30122", "usage and trace destination")
-	f.StringVar(&o.PGDSN, "pg-dsn", "", "optional PostgreSQL DSN for live configuration (set connect_timeout=10 to bound the handshake)")
+	f.StringVar(&o.PostgRESTURL, "postgrest-url", os.Getenv("NEUTREE_GATEWAY_POSTGREST_URL"), "PostgREST base URL for live configuration")
+	f.StringVar(&o.PostgRESTTokenFile, "postgrest-token-file", os.Getenv("NEUTREE_GATEWAY_POSTGREST_TOKEN_FILE"), "file containing the gateway reader JWT")
 	f.IntVar(&o.VectorQueueSize, "vector-queue-size", 2048, "maximum queued audit records")
 	f.Int64Var(&o.VectorQueueMaxBytes, "vector-queue-max-bytes", defaultVectorQueueMaxBytes, "maximum queued trace body bytes before stripping bodies")
 	f.IntVar(&o.VectorWorkers, "vector-workers", defaultVectorWorkers, "concurrent Vector delivery workers")
@@ -72,18 +73,8 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 		return o, err
 	}
 
-	if _, ok := os.LookupEnv("NEUTREE_GATEWAY_PG_DSN"); ok {
-		flagSet := false
-
-		f.Visit(func(flag *flag.Flag) {
-			if flag.Name == "pg-dsn" {
-				flagSet = true
-			}
-		})
-
-		if !flagSet {
-			o.PGDSN = os.Getenv("NEUTREE_GATEWAY_PG_DSN")
-		}
+	if (o.PostgRESTURL == "") != (o.PostgRESTTokenFile == "") {
+		return o, fmt.Errorf("postgrest-url and postgrest-token-file must be supplied together")
 	}
 
 	if f.NArg() > 0 {
