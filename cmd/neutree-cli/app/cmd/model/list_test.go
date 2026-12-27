@@ -2,6 +2,7 @@ package model
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 
@@ -125,7 +126,7 @@ func TestRunListRejectsInvalidPaginationBeforeClientWork(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.EqualError(t, runList(&tt.opts), tt.wantError)
+			require.EqualError(t, runList(&tt.opts, io.Discard, io.Discard), tt.wantError)
 		})
 	}
 }

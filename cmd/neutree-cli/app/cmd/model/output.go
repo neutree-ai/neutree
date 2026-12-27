@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -28,10 +30,30 @@ const (
 	unsetValue = "-"
 )
 
+var outputFormats = []string{outputTable, outputJSON, outputYAML}
+
+// outputFormat is a flag value that only accepts a supported format, so a
+// mistyped one fails while flags are parsed, before any request is sent.
+type outputFormat string
+
+func (f *outputFormat) Set(value string) error {
+	if !slices.Contains(outputFormats, value) {
+		return fmt.Errorf("unsupported output format, must be one of: %s", strings.Join(outputFormats, ", "))
+	}
+
+	*f = outputFormat(value)
+
+	return nil
+}
+
+func (f *outputFormat) String() string { return string(*f) }
+
+func (f *outputFormat) Type() string { return "string" }
+
 // addOutputFlag registers the -o/--output flag shared by the model subcommands.
-func addOutputFlag(cmd *cobra.Command, target *string) {
-	cmd.Flags().StringVarP(target, "output", "o", outputTable,
-		fmt.Sprintf("Output format: %s, %s, %s", outputTable, outputJSON, outputYAML))
+func addOutputFlag(cmd *cobra.Command, target *outputFormat) {
+	*target = outputTable
+	cmd.Flags().VarP(target, "output", "o", "Output format: "+strings.Join(outputFormats, ", "))
 }
 
 // printPayload renders the server's response in the requested machine-readable
@@ -43,7 +65,7 @@ func addOutputFlag(cmd *cobra.Command, target *string) {
 // it sent them, whether or not this build has a Go field for it. That is what
 // makes `-o json` usable as the check that the CLI, the API and the UI name the
 // same things the same way.
-func printPayload(w io.Writer, format string, raw json.RawMessage) (bool, error) {
+func printPayload(w io.Writer, format outputFormat, raw json.RawMessage) (bool, error) {
 	switch format {
 	case outputTable:
 		return false, nil
