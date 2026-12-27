@@ -283,7 +283,7 @@ func upstreamStatusesChanged(old, newSt []v1.ExternalEndpointUpstreamStatus) boo
 		return false
 	}
 
-	equal, diff, err := util.JsonEqual(old, newSt)
+	equal, _, err := util.JsonEqual(old, newSt)
 	if err != nil {
 		// Comparison is only an optimization; on failure fall back to writing.
 		klog.Warningf("failed to compare external_endpoint upstream statuses: %v", err)
@@ -292,7 +292,9 @@ func upstreamStatusesChanged(old, newSt []v1.ExternalEndpointUpstreamStatus) boo
 	}
 
 	if !equal {
-		klog.V(4).Infof("external_endpoint upstream statuses changed, diff: %s", diff)
+		// A status written by an earlier version may quote an upstream URL with
+		// its credential, so the diff must not be logged.
+		klog.V(4).Info("external_endpoint upstream statuses changed")
 	}
 
 	return !equal

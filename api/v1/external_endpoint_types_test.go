@@ -184,3 +184,26 @@ func TestUpstreamResolveSupportedProtocols(t *testing.T) {
 	upstream := &ExternalEndpointUpstreamSpec{SupportedProtocols: []string{ProtocolAnthropicMessages, ProtocolOpenAIChat}}
 	assert.Equal(t, []string{ProtocolAnthropicMessages, ProtocolOpenAIChat}, upstream.ResolveSupportedProtocols())
 }
+
+func TestSanitizeUpstreamURL(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"credentials are stripped", "https://u:MARK@h.example/v1?key=MARK#MARK", "https://h.example/v1"},
+		{"no scheme and no userinfo", "h.example/v1?key=MARK", "h.example/v1"},
+		{"no host after userinfo", "https://u:MARK@/v1", "https:///v1"},
+		{"at sign in the path of a valid URL", "https://h.example/@team/v1", "https://h.example/@team/v1"},
+		{"no scheme, user and password", "u:MARK@h.example/v1", unparsableUpstreamURL},
+		{"no scheme, key only", "MARK@h.example/v1", unparsableUpstreamURL},
+		{"single slash after scheme", "https:/u:MARK@h.example/v1", unparsableUpstreamURL},
+		{"unparsable", "://u:MARK@h.example/v1", unparsableUpstreamURL},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, SanitizeUpstreamURL(tt.raw))
+		})
+	}
+}

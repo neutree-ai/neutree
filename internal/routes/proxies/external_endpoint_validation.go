@@ -211,7 +211,6 @@ func validateExternalEndpointSpec(
 			continue
 		}
 
-		// The parse error echoes the URL, which may embed a credential (NEU-653).
 		if _, err := util.ParseURLComponents(entry.Upstream.URL); err != nil {
 			return invalidExternalEndpointURLError(i)
 		}

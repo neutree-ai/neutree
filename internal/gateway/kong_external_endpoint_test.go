@@ -114,6 +114,33 @@ func TestExternalEndpointUpstreamStatuses(t *testing.T) {
 	assert.NotContains(t, statuses[1].ErrorMessage, "sk-test")
 }
 
+func TestExternalEndpointUpstreamStatusesOmitURLCredentials(t *testing.T) {
+	urls := []string{
+		"://u:MARK@h.example/v1",
+		"https://h.example:80a/v1?key=MARK",
+		"https://h.example/%zz#MARK",
+		"ftp://u:MARK@h.example/v1?key=MARK#MARK",
+		"u:MARK@h.example/v1",
+		"MARK@h.example/v1",
+	}
+
+	entries := make([]v1.ExternalEndpointUpstreamEntry, 0, len(urls))
+	for _, u := range urls {
+		entries = append(entries, externalUpstream(u, map[string]string{"m": "m"}))
+	}
+
+	ee := testExternalEndpoint(entries...)
+	statuses := externalEndpointUpstreamStatuses(ee, (&Kong{}).resolveExternalEndpointUpstreams(ee))
+	require.Len(t, statuses, len(urls))
+
+	for i, s := range statuses {
+		assert.Equal(t, v1.ExternalEndpointUpstreamPhaseFailed, s.Phase, urls[i])
+		assert.Contains(t, s.ErrorMessage, "invalid upstream URL: ", urls[i])
+		assert.NotContains(t, s.ErrorMessage, "MARK", urls[i])
+		assert.NotContains(t, s.Ref, "MARK", urls[i])
+	}
+}
+
 func TestGenerateExternalEndpointAIGatewayPluginSkipsUnresolved(t *testing.T) {
 	k := &Kong{}
 	ee := testExternalEndpoint(
