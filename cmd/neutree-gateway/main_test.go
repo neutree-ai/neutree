@@ -7,10 +7,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/neutree-ai/neutree/internal/icp/event"
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
@@ -153,4 +158,28 @@ func TestShutdownCancelsAfterDrainTimeout(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("upstream stream was not canceled after drain timeout")
 	}
+}
+
+func TestStaticConfigWithoutPostgREST(t *testing.T) {
+	t.Setenv("NEUTREE_GATEWAY_POSTGREST_URL", "")
+	t.Setenv("NEUTREE_GATEWAY_POSTGREST_TOKEN_FILE", "")
+	opts, err := proxy.ParseOptions([]string{"--kong-url", "http://static:8000"})
+	require.NoError(t, err)
+	var store state.Store
+	err = configSource(opts).Run(context.Background(), func(_ context.Context, e event.Event) error { return store.Apply(e) })
+	require.NoError(t, err)
+	require.Equal(t, "http://static:8000", store.Config().Kong)
+}
+
+func TestPostgRESTRequiresReaderToken(t *testing.T) {
+	t.Setenv("NEUTREE_GATEWAY_POSTGREST_URL", "http://localhost:6432")
+	t.Setenv("NEUTREE_GATEWAY_POSTGREST_TOKEN_FILE", "")
+	_, err := proxy.ParseOptions(nil)
+	require.ErrorContains(t, err, "postgrest-token-file")
+	file := filepath.Join(t.TempDir(), "token")
+	opts, err := proxy.ParseOptions([]string{"--postgrest-token-file", file})
+	require.NoError(t, err)
+	require.ErrorIs(t, configSource(opts).Run(t.Context(), nil), os.ErrNotExist)
+	require.NoError(t, os.WriteFile(file, []byte(" "), 0600))
+	require.ErrorContains(t, configSource(opts).Run(t.Context(), nil), "empty")
 }

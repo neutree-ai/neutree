@@ -9,9 +9,8 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
-// Both the Kong plugin and the ICP translator consume this compilation.
+// Both the Kong plugin and the gateway configuration consume this compilation.
 type compiledExternalEndpoint struct {
-	endpoint       *v1.ExternalEndpoint
 	kongRoutes     []map[string]interface{}
 	modelProtocols map[string][]string
 }
@@ -151,7 +150,7 @@ func compileExternalEndpointModelRoutes(ee *v1.ExternalEndpoint, resolved []reso
 		})
 	}
 
-	return &compiledExternalEndpoint{endpoint: ee, kongRoutes: routes, modelProtocols: modelProtocols}, nil
+	return &compiledExternalEndpoint{kongRoutes: routes, modelProtocols: modelProtocols}, nil
 }
 
 // Kong may pick any ready, positive-weight target, including a lower-priority

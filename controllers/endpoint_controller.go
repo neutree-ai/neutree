@@ -167,12 +167,19 @@ func (c *EndpointController) updateStatusOnError(obj *v1.Endpoint, err error) {
 		return
 	}
 
-	// If there's an error from sync, mark as failed
 	if err != nil {
-		status := c.formatStatus(v1.EndpointPhaseFAILED, err)
-		// If it's during deletion, mark as deleting
-		if isDelete {
+		var status *v1.EndpointStatus
+
+		switch {
+		case isDelete:
 			status = c.formatStatus(v1.EndpointPhaseDELETING, err)
+		case errors.Is(err, gateway.ErrConfigPersist) && gateway.IsEndpointRoutable(obj):
+			// Gateway config persistence failed before we could observe the workload again.
+			previous := *obj.Status
+			previous.ErrorMessage = FormatErrorForStatus(err)
+			status = &previous
+		default:
+			status = c.formatStatus(v1.EndpointPhaseFAILED, err)
 		}
 
 		updateErr := c.updateStatus(obj, status)

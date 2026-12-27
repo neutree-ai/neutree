@@ -34,7 +34,7 @@ func RouteDeleteEvent(key string) event.Event {
 type Route struct {
 	SupportedProtocols []string                              `json:"supported_protocols,omitempty"`
 	ModelProtocols     map[string][]string                   `json:"model_protocols,omitempty"`
-	ModelDefaults      map[string]map[string]json.RawMessage `json:"model_defaults"`
+	ModelDefaults      map[string]map[string]json.RawMessage `json:"model_defaults,omitempty"`
 }
 
 func (r Route) ProtocolsFor(model string) []string {
@@ -117,15 +117,49 @@ func normalizeRoute(r Route) (Route, error) {
 	return r, nil
 }
 
+// Clone copies the configuration maps so a source can fold entries into a private snapshot.
+func (c ConfigSnapshot) Clone() ConfigSnapshot {
+	c.Routes = maps.Clone(c.Routes)
+
+	return c
+}
+
+// Fold applies a durable change to an owned snapshot. Derived indexes are built at publication.
+func (c *ConfigSnapshot) Fold(e event.Event) error {
+	switch e.Kind {
+	case RouteUpsert, RouteDelete:
+		if c.Routes == nil {
+			c.Routes = make(map[string]Route)
+		}
+
+		if e.Kind == RouteDelete {
+			delete(c.Routes, e.Key)
+			return nil
+		}
+
+		route, ok := e.Value.(Route)
+		if !ok {
+			return errors.New("expected route")
+		}
+
+		route, err := normalizeRoute(route)
+		if err != nil {
+			return err
+		}
+
+		c.Routes[e.Key] = route
+	default:
+		return fmt.Errorf("unknown config event %q", e.Kind)
+	}
+
+	return nil
+}
+
 // Apply takes ownership of config payloads. A rejected event never replaces the live snapshot.
 func (s *Store) Apply(e event.Event) error {
 	var next ConfigSnapshot
-	if cur := s.Config(); cur != nil {
-		next = *cur
-	}
 
-	switch e.Kind {
-	case ConfigReplace:
+	if e.Kind == ConfigReplace {
 		cfg, ok := e.Value.(ConfigSnapshot)
 		if !ok {
 			return errors.New("expected config snapshot")
@@ -141,7 +175,7 @@ func (s *Store) Apply(e event.Event) error {
 		}
 
 		cfg.Kong = strings.TrimRight(cfg.Kong, "/")
-		cfg.Routes = maps.Clone(cfg.Routes)
+		cfg = cfg.Clone()
 
 		for k, r := range cfg.Routes {
 			r, err = normalizeRoute(r)
@@ -153,33 +187,17 @@ func (s *Store) Apply(e event.Event) error {
 		}
 
 		next = cfg
-	case RouteUpsert, RouteDelete:
-		if s.Config() == nil {
+	} else {
+		cur := s.Config()
+		if cur == nil {
 			return errors.New("missing initial config")
 		}
 
-		next.Routes = maps.Clone(next.Routes)
-		if e.Kind == RouteDelete {
-			delete(next.Routes, e.Key)
-		} else {
-			r, ok := e.Value.(Route)
-			if !ok {
-				return errors.New("expected route")
-			}
+		next = cur.Clone()
 
-			r, err := normalizeRoute(r)
-			if err != nil {
-				return err
-			}
-
-			if next.Routes == nil {
-				next.Routes = make(map[string]Route)
-			}
-
-			next.Routes[e.Key] = r
+		if err := next.Fold(e); err != nil {
+			return err
 		}
-	default:
-		return fmt.Errorf("unknown config event %q", e.Kind)
 	}
 
 	s.snapshot.Store(&next)

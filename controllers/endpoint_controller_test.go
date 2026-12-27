@@ -9,6 +9,7 @@ import (
 	"time"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/gateway"
 	gatewaymocks "github.com/neutree-ai/neutree/internal/gateway/mocks"
 	"github.com/neutree-ai/neutree/internal/orchestrator"
 	orchestratormocks "github.com/neutree-ai/neutree/internal/orchestrator/mocks"
@@ -364,6 +365,42 @@ func Test_UpdateStatusOnError(t *testing.T) {
 		})
 	}
 
+}
+
+func TestUpdateStatusOnConfigPersistErrorPreservesRoutableState(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		phase v1.EndpointPhase
+		ready int
+		want  v1.EndpointPhase
+	}{
+		{name: "running stays running", phase: v1.EndpointPhaseRUNNING, ready: 2, want: v1.EndpointPhaseRUNNING},
+		{name: "deploying with ready replicas", phase: v1.EndpointPhaseDEPLOYING, ready: 1, want: v1.EndpointPhaseDEPLOYING},
+		{name: "downloading with ready replicas", phase: v1.EndpointPhaseMODELDOWNLOADING, ready: 1, want: v1.EndpointPhaseMODELDOWNLOADING},
+		{name: "deploying without ready replicas", phase: v1.EndpointPhaseDEPLOYING, want: v1.EndpointPhaseFAILED},
+		{name: "pending becomes failed", phase: v1.EndpointPhasePENDING, want: v1.EndpointPhaseFAILED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &storagemocks.MockStorage{}
+			obj := &v1.Endpoint{ID: 1, Metadata: &v1.Metadata{Name: "endpoint", Workspace: "default"}, Status: &v1.EndpointStatus{Phase: tc.phase}}
+			if tc.ready > 0 {
+				obj.Status.Resources = &v1.EndpointResourceStatus{ReadyReplicas: tc.ready, Summary: &v1.EndpointResourceSummary{}}
+				obj.Status.KVCache = &v1.EndpointKVCacheStatus{Provider: "test"}
+			}
+
+			store.On("UpdateEndpoint", "1", mock.MatchedBy(func(ep *v1.Endpoint) bool {
+				s := ep.Status
+				if s == nil || s.Phase != tc.want || s.ErrorMessage == "" {
+					return false
+				}
+
+				return tc.want == v1.EndpointPhaseFAILED ||
+					(s.Resources != nil && s.Resources.ReadyReplicas == tc.ready && s.KVCache != nil && s.KVCache.Provider == "test")
+			})).Return(nil)
+			(&EndpointController{storage: store}).updateStatusOnError(obj, gateway.ErrConfigPersist)
+			store.AssertExpectations(t)
+		})
+	}
 }
 
 func Test_ShouldUpdateStatus(t *testing.T) {

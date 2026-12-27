@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"context"
+
 	"github.com/golang-jwt/jwt/v4"
 	"github.com/pkg/errors"
 	"github.com/supabase-community/postgrest-go"
@@ -457,6 +459,7 @@ type Storage interface {
 
 	// CallDatabaseFunction calls a database function with the given name and parameters.
 	CallDatabaseFunction(name string, params map[string]interface{}, result interface{}) error
+	CallDatabaseFunctionWithContext(ctx context.Context, name string, params map[string]interface{}, result interface{}) error
 
 	// GenericQuery performs a generic query on any table with custom select fields
 	// Use this for internal operations that need service_role permissions
@@ -473,9 +476,17 @@ type Options struct {
 }
 
 func CreateServiceToken(jwtSecret string) (*string, error) {
+	return createRoleToken(jwtSecret, "service_role")
+}
+
+func CreateGatewayReaderToken(jwtSecret string) (*string, error) {
+	return createRoleToken(jwtSecret, "neutree_gateway_reader")
+}
+
+func createRoleToken(jwtSecret, role string) (*string, error) {
 	token := jwt.New(jwt.SigningMethodHS256)
 	claims := token.Claims.(jwt.MapClaims) //nolint:errcheck
-	claims["role"] = "service_role"
+	claims["role"] = role
 
 	jwtAutoToken, err := token.SignedString([]byte(jwtSecret))
 	if err != nil {

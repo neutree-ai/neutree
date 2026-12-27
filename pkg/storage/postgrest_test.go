@@ -1,10 +1,13 @@
 package storage
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -21,10 +24,10 @@ import (
 //     last RPC failure without issuing a request. Fixed by the v0.0.12 bump
 //     (executeHelper now reads the per-call error).
 //   - CallDatabaseFunction read s.postgrestClient.ClientError after Rpc(), so a
-//     later successful RPC was still reported as failed. Fixed by switching to
-//     RpcWithError (idiomatic error return, no sticky field).
+//     later successful RPC was still reported as failed. Use the per-request
+//     error returned by ExecuteWithContext instead.
 //
-// Both tests drive the real storage/client stack (New -> postgrest.NewClient)
+// These tests drive the real storage/client stack (New -> postgrest.NewClient)
 // against an httptest server, so they fail on the pre-fix code and pass now.
 
 func newTestStorage(t *testing.T, accessURL string) Storage {
@@ -40,8 +43,7 @@ func newTestStorage(t *testing.T, accessURL string) Storage {
 
 // dropConn aborts the request at the transport layer (no HTTP response), which
 // is what the ticket's repro produces (dial/i-o timeout, disconnect) and what
-// actually sets postgrest-go's sticky Client.ClientError — a 5xx would not,
-// since RpcWithError doesn't inspect the status code.
+// previously set postgrest-go's sticky Client.ClientError.
 func dropConn(t *testing.T, w http.ResponseWriter) {
 	t.Helper()
 	hj, ok := w.(http.Hijacker)
@@ -49,6 +51,47 @@ func dropConn(t *testing.T, w http.ResponseWriter) {
 	conn, _, err := hj.Hijack()
 	require.NoError(t, err)
 	_ = conn.Close()
+}
+
+func TestCallDatabaseFunctionCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/rpc/slow" {
+			_, _ = io.Copy(io.Discard, r.Body)
+			cancel()
+
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+				t.Error("RPC request was not canceled")
+			}
+		}
+
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	s := newTestStorage(t, server.URL)
+	require.ErrorIs(t, s.CallDatabaseFunctionWithContext(ctx, "slow", nil, nil), context.Canceled)
+	require.NoError(t, s.CallDatabaseFunction("next", nil, nil))
+}
+
+func TestCallDatabaseFunctionNoArguments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != "{}" {
+			http.Error(w, "expected an empty object", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte("7"))
+	}))
+	defer server.Close()
+
+	var count int
+	require.NoError(t, newTestStorage(t, server.URL).CallDatabaseFunction("sync_api_key_usage", nil, &count))
+	require.Equal(t, 7, count)
 }
 
 // A failed RPC must not make the next (healthy) RPC report a stale failure.
