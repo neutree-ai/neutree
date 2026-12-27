@@ -369,6 +369,7 @@ func TestSyncExternalEndpointPartialUpstreamFailure(t *testing.T) {
 	require.NoError(t, err)
 
 	s := storagemocks.NewMockStorage(t)
+	s.On("CallDatabaseFunctionWithContext", mock.Anything, "upsert_gateway_config_entry", mock.Anything, nil).Return(nil)
 	// the referenced internal endpoint no longer exists
 	s.On("ListEndpoint", mock.Anything).Return([]v1.Endpoint{}, nil)
 
@@ -410,6 +411,7 @@ func TestSyncExternalEndpointAvailabilityLifecycle(t *testing.T) {
 			primary := v1.Endpoint{Metadata: &v1.Metadata{Name: "primary"}, Spec: &v1.EndpointSpec{Cluster: "c"}}
 			backup := v1.Endpoint{Metadata: &v1.Metadata{Name: "backup"}, Spec: &v1.EndpointSpec{Cluster: "c"}}
 			s := storagemocks.NewMockStorage(t)
+			s.On("CallDatabaseFunctionWithContext", mock.Anything, "upsert_gateway_config_entry", mock.Anything, nil).Return(nil)
 			s.On("ListCluster", mock.Anything).Return([]v1.Cluster{{
 				Spec:   &v1.ClusterSpec{Type: v1.KubernetesClusterType},
 				Status: &v1.ClusterStatus{Phase: v1.ClusterPhaseUpdating, DashboardURL: "http://router:8000"},

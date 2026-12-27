@@ -13,7 +13,6 @@ import (
 
 	"github.com/kong/go-kong/kong"
 	"github.com/pkg/errors"
-	"github.com/supabase-community/postgrest-go"
 	"go.openly.dev/pointy"
 	"k8s.io/klog/v2"
 
@@ -34,7 +33,6 @@ func init() { //nolint:gochecknoinits
 }
 
 type Kong struct {
-	configClient      *postgrest.Client
 	kongClient        *kong.Client
 	storage           storage.Storage
 	logRemoteWriteUrl string
@@ -47,6 +45,10 @@ type Kong struct {
 }
 
 func newKong(opts GatewayOptions) (Gateway, error) {
+	if opts.Storage == nil {
+		return nil, errors.New("storage is required")
+	}
+
 	kongClient, err := kong.NewClient(&opts.AdminUrl, newKongAdminHTTPClient(kongAdminRequestTimeout, kongAdminResponseHeaderTimeout))
 	if err != nil {
 		return nil, err
@@ -60,15 +62,6 @@ func newKong(opts GatewayOptions) (Gateway, error) {
 		quotaAPIURL:       opts.QuotaAPIURL,
 		serviceToken:      opts.ServiceToken,
 		probeKey:          opts.ProbeKey,
-	}
-
-	if opts.QuotaAPIURL != "" && opts.ServiceToken != "" {
-		k.configClient = postgrest.NewClient(opts.QuotaAPIURL, "api", nil)
-		if k.configClient.ClientError != nil {
-			return nil, k.configClient.ClientError
-		}
-
-		k.configClient.SetAuthToken(opts.ServiceToken)
 	}
 
 	return k, nil
@@ -599,15 +592,10 @@ func (k *Kong) upsertRouteConfig(key string, route state.Route) error {
 }
 
 func (k *Kong) configRPC(method string, params map[string]any) error {
-	if k.configClient == nil {
-		return nil
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, _, err := k.configClient.From("rpc/"+method).Insert(params, false, "", "", "").ExecuteWithContext(ctx)
-	if err != nil {
+	if err := k.storage.CallDatabaseFunctionWithContext(ctx, method, params, nil); err != nil {
 		return fmt.Errorf("%w: %w", ErrConfigPersist, err)
 	}
 
