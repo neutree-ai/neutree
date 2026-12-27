@@ -11,6 +11,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/routes/alerts"
 	"github.com/neutree-ai/neutree/internal/routes/auth"
+	"github.com/neutree-ai/neutree/internal/routes/benchmarks"
 	"github.com/neutree-ai/neutree/internal/routes/billing"
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
@@ -54,6 +55,7 @@ func NewBuilder() *Builder {
 		"job-artifacts":   JobsRouteFactory(jobs.RegisterJobArtifactRoutes),
 		"dataset-preview": DatasetsRouteFactory(datasets.RegisterDatasetPreviewRoutes),
 		"dataset-source":  LogsRouteFactory(logs.RegisterDatasetSourceRoutes),
+		"benchmark-job":   BenchmarksRouteFactory(benchmarks.RegisterBenchmarkJobRoutes),
 		"ai-traces":       LogsRouteFactory(logs.RegisterAITraceRoutes),
 		"billing":         BillingRouteFactory(billing.RegisterBillingRoutes),
 		"system":          SystemRouteFactory(system.RegisterSystemRoutes),
@@ -102,6 +104,7 @@ func NewBuilder() *Builder {
 		"rest/log-sinks":                    ProxiesRouteFactory(proxies.RegisterLogSinkRoutes),
 		"rest/jobs":                         ProxiesRouteFactory(proxies.RegisterJobRoutes),
 		"rest/datasets":                     ProxiesRouteFactory(proxies.RegisterDatasetRoutes),
+		"rest/benchmarks":                   ProxiesRouteFactory(proxies.RegisterBenchmarkRoutes),
 		"rest/org-units":                    ProxiesRouteFactory(proxies.RegisterOrgUnitRoutes),
 		"rest/org-unit-members":             ProxiesRouteFactory(proxies.RegisterOrgUnitMemberRoutes),
 		"rest/teams":                        ProxiesRouteFactory(proxies.RegisterTeamRoutes),
@@ -165,6 +168,7 @@ func NewBuilder() *Builder {
 		"rest/log-sinks":                    {"auth"},
 		"rest/jobs":                         {"auth"},
 		"rest/datasets":                     {"auth"},
+		"rest/benchmarks":                   {"auth"},
 		"rest/org-units":                    {"auth"},
 		"rest/org-unit-members":             {"auth"},
 		"rest/teams":                        {"auth"},

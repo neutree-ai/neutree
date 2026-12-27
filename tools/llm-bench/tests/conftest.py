@@ -38,7 +38,7 @@ def data_dir(tmp_path_factory):
 
 
 class ControlPlane:
-    """The source record endpoint and the job artifact upload."""
+    """The source record endpoint, the inputs of a benchmark and the job artifact upload."""
 
     token = "job-token"
     page_size = 50
@@ -49,7 +49,9 @@ class ControlPlane:
         self.upload_errors: list[int] = []
         self.cut_pages = 0  # the next pages stop in the middle
         self.repeat_last = 0  # each page repeats this many records of the page before
+        self.inputs: dict[str, bytes] = {}  # served by the last part of the path
         self.artifacts: dict[str, bytes] = {}
+        self.uploads: list[bytes] = []
         self.upload_order: list[str] = []
         self.calls = Counter()
         plane = self
@@ -72,6 +74,8 @@ class ControlPlane:
                     return self._reply(401)
                 if plane.source_errors:
                     return self._reply(plane.source_errors.pop(0))
+                if data := plane.inputs.get(url.path.rsplit("/", 1)[1]):
+                    return self._reply(200, data)
                 # an opaque cursor with characters that must be URL-encoded
                 start = int(query["before"][0].removeprefix("c+&= ")) if query else 0
                 end = start + plane.page_size
@@ -95,6 +99,7 @@ class ControlPlane:
                 if self.headers["Content-SHA256"] != hashlib.sha256(data).hexdigest():
                     return self._reply(400)
                 plane.artifacts[name] = data
+                plane.uploads.append(data)
                 plane.upload_order.append(name)
                 self._reply(200)
 

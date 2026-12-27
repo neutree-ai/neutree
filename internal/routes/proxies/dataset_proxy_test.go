@@ -30,6 +30,7 @@ func TestValidateWorkspaceDeletionCountsUserDatasets(t *testing.T) {
 			store.On("Count", mock.Anything, mock.Anything).Return(0, nil)
 			store.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{}, nil)
 			store.On("ListJob", mock.Anything).Return([]v1.Job{}, nil)
+			store.On("ListBenchmark", mock.Anything).Return([]v1.Benchmark{}, nil)
 			store.On("ListDataset", storage.ListOption{
 				Filters: []storage.Filter{{Column: "metadata->>workspace", Operator: "eq", Value: "default"}},
 			}).Return([]v1.Dataset{tt.dataset}, nil)

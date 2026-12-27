@@ -83,6 +83,29 @@ func userDatasetCount(s storage.Storage, workspace string) (int, error) {
 	return count, nil
 }
 
+// activeBenchmarkCount counts the unfinished benchmarks of a workspace.
+// Finished ones go with it.
+func activeBenchmarkCount(s storage.Storage, workspace string) (int, error) {
+	benchmarks, err := s.ListBenchmark(storage.ListOption{
+		Filters: []storage.Filter{
+			{Column: "metadata->>workspace", Operator: "eq", Value: workspace},
+		},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("failed to count %s: %w", storage.BENCHMARK_TABLE, err)
+	}
+
+	count := 0
+
+	for i := range benchmarks {
+		if benchmarks[i].GetDeletionTimestamp() == "" && (benchmarks[i].Status == nil || !benchmarks[i].Status.Phase.IsTerminal()) {
+			count++
+		}
+	}
+
+	return count, nil
+}
+
 func validateWorkspaceDeletion(s storage.Storage) middleware.DeletionValidatorFunc {
 	return func(workspace, name string) error {
 		counts := make(map[string]int)
@@ -133,6 +156,11 @@ func validateWorkspaceDeletion(s storage.Storage) middleware.DeletionValidatorFu
 		counts[storage.JOB_TABLE] = activeJobs
 
 		counts[storage.DATASET_TABLE], err = userDatasetCount(s, name)
+		if err != nil {
+			return err
+		}
+
+		counts[storage.BENCHMARK_TABLE], err = activeBenchmarkCount(s, name)
 		if err != nil {
 			return err
 		}

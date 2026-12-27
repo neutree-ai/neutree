@@ -60,13 +60,7 @@ func handlePutJobArtifact(deps *Dependencies) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		workspace, name, file := c.Param("workspace"), c.Param("name"), c.Param("file")
 
-		token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
-		if !ok || token == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "missing job artifact token"})
-			return
-		}
-
-		claims, err := auth.VerifyJobArtifactToken(deps.JwtSecret, token)
+		claims, err := auth.JobFromRequest(c.Request, deps.JwtSecret)
 		if err != nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
 			return

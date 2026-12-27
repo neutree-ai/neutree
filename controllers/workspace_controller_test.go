@@ -92,6 +92,7 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 				// Teardown also removes the model registries the control plane
 				// provisioned into this workspace.
 				s.On("ListModelRegistry", mock.Anything).Return(nil, nil)
+				s.On("ListBenchmark", mock.Anything).Return(nil, nil)
 				s.On("ListJob", mock.Anything).Return(nil, nil)
 				s.On("ListDataset", mock.Anything).Return(nil, nil)
 				s.On("UpdateWorkspace", workspaceIDStr, mock.MatchedBy(func(r *v1.Workspace) bool {
@@ -108,6 +109,7 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 				// Teardown also removes the model registries the control plane
 				// provisioned into this workspace.
 				s.On("ListModelRegistry", mock.Anything).Return(nil, nil)
+				s.On("ListBenchmark", mock.Anything).Return(nil, nil)
 				s.On("ListJob", mock.Anything).Return(nil, nil)
 				s.On("ListDataset", mock.Anything).Return(nil, nil)
 				s.On("UpdateWorkspace", workspaceIDStr, mock.MatchedBy(func(r *v1.Workspace) bool {
@@ -124,6 +126,7 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 				// Teardown also removes the model registries the control plane
 				// provisioned into this workspace.
 				s.On("ListModelRegistry", mock.Anything).Return(nil, nil)
+				s.On("ListBenchmark", mock.Anything).Return(nil, nil)
 				s.On("ListJob", mock.Anything).Return(nil, nil)
 				s.On("ListDataset", mock.Anything).Return(nil, nil)
 				s.On("UpdateWorkspace", workspaceIDStr, mock.MatchedBy(func(r *v1.Workspace) bool {
@@ -365,4 +368,23 @@ func TestWorkspaceController_Reconcile(t *testing.T) {
 			mockStorage.AssertExpectations(t)
 		})
 	}
+}
+
+func TestWorkspaceControllerSoftDeletesBenchmarks(t *testing.T) {
+	store := storagemocks.NewMockStorage(t)
+	c := newTestWorkspaceController(store, nil)
+
+	store.On("ListBenchmark", mock.Anything).Return([]v1.Benchmark{
+		{ID: 1, Metadata: &v1.Metadata{Name: "running"}, Status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseRUNNING}},
+		{ID: 2, Metadata: &v1.Metadata{Name: "finished"}, Status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseSUCCEEDED}},
+		{ID: 3, Metadata: &v1.Metadata{Name: "deleted", DeletionTimestamp: "2026-12-22T00:00:00Z"}},
+	}, nil)
+
+	for _, id := range []string{"1", "2"} {
+		store.On("UpdateBenchmark", id, mock.MatchedBy(func(b *v1.Benchmark) bool {
+			return b.Metadata.DeletionTimestamp != "" && b.Metadata.Name != "" && b.Spec == nil && b.Status == nil
+		})).Return(nil).Once()
+	}
+
+	assert.NoError(t, c.softDeleteBenchmarks(testWorkspace(1, v1.WorkspacePhaseCREATED)))
 }

@@ -16,14 +16,19 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from llm_bench.common import EXIT_CONTENT_TOO_LARGE, EXIT_NO_MATCHING_REQUESTS, BenchError, log
+from llm_bench.common import (
+    BENCHMARK_USER_AGENT,
+    EXIT_CONTENT_TOO_LARGE,
+    EXIT_NO_MATCHING_REQUESTS,
+    BenchError,
+    data_dir,
+    env,
+    log,
+)
 from llm_bench.content import BLOCK_TOKENS, MAX_EXPANDED_BYTES, read_content, summarize, write_content
 from llm_bench.controlplane import read_source, upload
 from llm_bench.corpus import Filler, load_tokenizer, read_image_corpus
 from llm_bench.fill import Shape, fill
-
-DATA_DIR = "/opt/llm-bench/data"
-BENCHMARK_USER_AGENT = "llm-bench/"  # sent by the platform's own benchmarks
 
 # Prompts are hashed in small units. A block is a whole number of units, and that number is only known after the
 # average characters per token is known, when the prompts themselves are gone.
@@ -172,19 +177,11 @@ def _iso(time: datetime) -> str:
     return time.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _env(name: str) -> str:
-    value = os.environ.get(name, "").strip()
-    if not value:
-        raise BenchError(f"The environment variable {name} is not set.")
-    return value
-
-
 def extract_from_env() -> None:
-    source_url, max_requests = _env("CONTROL_PLANE_DATASET_SOURCE_URL"), _env("DATASET_MAX_REQUESTS")
-    artifact_url, token = _env("CONTROL_PLANE_ARTIFACT_URL"), _env("CONTROL_PLANE_ARTIFACT_TOKEN")
+    source_url, max_requests = env("CONTROL_PLANE_DATASET_SOURCE_URL"), env("DATASET_MAX_REQUESTS")
+    artifact_url, token = env("CONTROL_PLANE_ARTIFACT_URL"), env("CONTROL_PLANE_ARTIFACT_TOKEN")
     if not max_requests.isdecimal() or int(max_requests) < 1:
         raise BenchError("DATASET_MAX_REQUESTS must be a positive number.")
-    data_dir = os.environ.get("LLM_BENCH_DATA_DIR", DATA_DIR)
 
     selection = select(read_source(source_url, token), int(max_requests))
     rows = selection.rows
@@ -193,8 +190,8 @@ def extract_from_env() -> None:
         raise BenchError("The time range has no usable request.", EXIT_NO_MATCHING_REQUESTS)
 
     # A random start: datasets extracted at different times should not contain the same text.
-    corpus = read_image_corpus(os.path.join(data_dir, "corpus.jsonl.zst"), random.random())
-    filler = Filler(load_tokenizer(os.path.join(data_dir, "tokenizer.json")), corpus)
+    corpus = read_image_corpus(os.path.join(data_dir(), "corpus.jsonl.zst"), random.random())
+    filler = Filler(load_tokenizer(os.path.join(data_dir(), "tokenizer.json")), corpus)
     with tempfile.TemporaryDirectory() as directory:
         path = os.path.join(directory, "content")
         write_content(path, fill(to_shapes(rows), filler))
@@ -206,3 +203,4 @@ def extract_from_env() -> None:
         with open(path, "rb") as f:
             upload(artifact_url, token, "content", f.read(), "application/zstd")
     upload(artifact_url, token, "dataset.json", json.dumps(summary).encode(), "application/json")
+    log("uploaded the dataset")
