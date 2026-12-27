@@ -17,6 +17,8 @@ func TestEndpointSpecStartupTimeoutSeconds(t *testing.T) {
 		{name: "no options"},
 		{name: "other option only", options: map[string]any{"deploy_mode": "x"}},
 		{name: "number", options: map[string]any{StartupTimeoutSecondsKey: float64(300)}, want: 300},
+		{name: "million", options: map[string]any{StartupTimeoutSecondsKey: float64(1000000)}, want: 1000000},
+		{name: "number over int32", options: map[string]any{StartupTimeoutSecondsKey: float64(3000000000)}, wantErr: "must not exceed 2147483647, got 3000000000"},
 		{name: "int", options: map[string]any{StartupTimeoutSecondsKey: 600}, want: 600},
 		{name: "int64", options: map[string]any{StartupTimeoutSecondsKey: int64(300)}, want: 300},
 		{name: "largest", options: map[string]any{StartupTimeoutSecondsKey: "2147483647"}, want: 2147483647},

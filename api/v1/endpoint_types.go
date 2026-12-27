@@ -77,14 +77,20 @@ func (s *EndpointSpec) StartupTimeoutSeconds() (int, error) {
 		return 0, nil
 	}
 
-	seconds, err := strconv.Atoi(fmt.Sprintf("%v", raw))
+	text := fmt.Sprintf("%v", raw)
+	// JSON numbers decode to float64, which %v prints as 1e+06 from a million up.
+	if number, isFloat := raw.(float64); isFloat {
+		text = strconv.FormatFloat(number, 'f', -1, 64)
+	}
+
+	seconds, err := strconv.Atoi(text)
 	if err != nil || seconds <= 0 {
-		return 0, fmt.Errorf("deployment_options.%s must be a positive integer, got %v", StartupTimeoutSecondsKey, raw)
+		return 0, fmt.Errorf("deployment_options.%s must be a positive integer, got %s", StartupTimeoutSecondsKey, text)
 	}
 
 	// Kubernetes stores the progress deadline as an int32.
 	if seconds > math.MaxInt32 {
-		return 0, fmt.Errorf("deployment_options.%s must not exceed %d, got %v", StartupTimeoutSecondsKey, math.MaxInt32, raw)
+		return 0, fmt.Errorf("deployment_options.%s must not exceed %d, got %s", StartupTimeoutSecondsKey, math.MaxInt32, text)
 	}
 
 	return seconds, nil
