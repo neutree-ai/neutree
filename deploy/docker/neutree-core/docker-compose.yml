@@ -218,7 +218,7 @@ services:
       - --kong-url=http://kong:8000
       - --vector-url=http://vector:30122
     environment:
-      NEUTREE_GATEWAY_PG_DSN: "postgres://kong_admin:kong_admin_password@postgres:5432/neutree?sslmode=disable&keepalives=1&keepalives_idle=10&keepalives_interval=5&keepalives_count=3&tcp_user_timeout=10000"
+      NEUTREE_GATEWAY_PG_DSN: "postgres://kong_admin:kong_admin_password@postgres:5432/neutree?sslmode=disable"
     ports:
       - 80:8080
     networks:
@@ -233,7 +233,7 @@ services:
       vector:
         condition: service_started
     healthcheck:
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
       interval: 5s
       timeout: 3s
       retries: 12
