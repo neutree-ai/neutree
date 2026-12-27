@@ -254,7 +254,7 @@ REFUSED = "The control plane refused to return the source requests. The dataset 
 @pytest.mark.parametrize(
     ("status", "code", "message"),
     [
-        (503, 5, "The control plane has no access log storage."),
+        (501, 5, "The control plane has no access log storage."),
         (
             403,
             1,
@@ -292,8 +292,8 @@ def test_unexpected_error_does_not_print_values(plane, run):
 
 def test_retry_gives_up(plane, monkeypatch):
     monkeypatch.setattr(controlplane.time, "sleep", lambda seconds: None)
-    plane.source_errors = [500] * 100
-    with pytest.raises(BenchError, match="HTTP 500"):
+    plane.source_errors = [503] * 100
+    with pytest.raises(BenchError, match="HTTP 503"):
         list(read_source(plane.url, plane.token))
     assert plane.calls["source"] == controlplane.ATTEMPTS
 

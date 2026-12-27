@@ -232,28 +232,43 @@ func (s *traceStore) List(scope string, f traceFilters, limit int, includeBody b
 	return items, nil
 }
 
+// maxListedRequestChunks bounds the memory of one ListRequests call. A chunk
+// holds up to about 1 MiB.
+const maxListedRequestChunks = 32
+
 // ListRequests returns up to limit traces with their request bodies and without
 // their response bodies, newest first, after skipping the first skip ones. The
-// order is total, so a caller can page through traces with the same time.
-func (s *traceStore) ListRequests(scope string, f traceFilters, skip, limit int, w timeWindow) ([]AITrace, error) {
+// order is total, so a caller can page through traces with the same time. It
+// returns fewer when their bodies are large, and whether there may be more.
+func (s *traceStore) ListRequests(scope string, f traceFilters, skip, limit int, w timeWindow) ([]AITrace, bool, error) {
 	query := strings.Join(append([]string{s.baseQuery(scope)}, f.clauses()...), " ") +
 		fmt.Sprintf(" | sort by (_time, request_id) desc offset %d limit %d | fields %s", skip, limit, requestProjection)
 
 	items, err := s.queryTraces(query, w.params())
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
+	more := len(items) == limit
 	traces := make([]*AITrace, 0, len(items))
+	chunks := 0
+
 	for i := range items {
+		chunks += items[i].requestChunks
+		if i > 0 && chunks > maxListedRequestChunks {
+			items, more = items[:i], true
+
+			break
+		}
+
 		traces = append(traces, &items[i])
 	}
 
 	if err := s.reassembleBodies(scope, traces, chunkKindRequest); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	return items, nil
+	return items, more, nil
 }
 
 // Get returns the single trace with the given request id — including the full

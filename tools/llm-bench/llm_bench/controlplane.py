@@ -76,7 +76,7 @@ def _read_page(url: str, token: str, seen: set[str]) -> Iterator[dict]:
                         record[prefix.removeprefix("items.item.")] = value
                 return cursor
         except urllib.error.HTTPError as e:
-            if e.code == 503:
+            if e.code == 501:
                 raise BenchError("The control plane has no access log storage.", EXIT_NOT_CONFIGURED) from None
             if e.code == 403:
                 raise BenchError(

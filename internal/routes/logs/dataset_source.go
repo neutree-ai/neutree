@@ -59,13 +59,15 @@ func handleDatasetSource(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
-		store := requireTraceStore(c, deps)
+		store := newTraceStore(deps)
 		if store == nil {
+			// Not 503: a proxy also answers that during a restart, and the job retries it.
+			c.JSON(http.StatusNotImplemented, gin.H{"error": "ai trace store is not configured"})
 			return
 		}
 
 		// The database narrowed endpoint_type to what the creator could read.
-		items, err := store.ListRequests(
+		items, more, err := store.ListRequests(
 			workspaceScopeClause(c.Param("workspace"), true, true),
 			traceFilters{
 				EndpointType:   source.EndpointType,
@@ -98,7 +100,7 @@ func handleDatasetSource(deps *Dependencies) gin.HandlerFunc {
 			})
 		}
 
-		if len(items) == datasetSourcePageSize {
+		if more {
 			resp.NextBefore = nextDatasetSourceCursor(items, c.Query("before"))
 		}
 

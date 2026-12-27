@@ -145,7 +145,7 @@ func TestDatasetSourceAuthorization(t *testing.T) {
 	})
 
 	t.Run("no trace store", func(t *testing.T) {
-		assert.Equal(t, http.StatusServiceUnavailable, getSource(t, "", []v1.Dataset{buildingDataset()}, valid, "").Code)
+		assert.Equal(t, http.StatusNotImplemented, getSource(t, "", []v1.Dataset{buildingDataset()}, valid, "").Code)
 	})
 }
 
@@ -284,6 +284,59 @@ func TestDatasetSourceCursor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := getSource(t, "http://unused", []v1.Dataset{buildingDataset()}, jobToken(t, sourceJobID, "ws1", time.Hour), "?before="+url.QueryEscape(before))
 			assert.Equal(t, http.StatusBadRequest, w.Code)
+		})
+	}
+}
+
+// A page ends early when the bodies are large, and still returns one record that
+// is larger than the bound.
+func TestDatasetSourceEndsAPageWithLargeBodies(t *testing.T) {
+	record := func(id, at string, chunks int) string {
+		return fmt.Sprintf(`{"request_id":%q,"_time":%q,"body_chunked":"true","request_chunks":"%d"}`+"\n", id, at, chunks)
+	}
+
+	const (
+		first  = "2026-12-20T01:30:00Z"
+		second = "2026-12-20T01:20:00Z"
+	)
+
+	tests := []struct {
+		name, response, wantNext string
+		wantIDs                  []string
+	}{
+		{"within the bound", record("a", first, 16) + record("b", second, 16), "", []string{"a", "b"}},
+		{"over the bound", record("a", first, 16) + record("b", second, 16) + record("c", second, 1), second + ",1", []string{"a", "b"}},
+		{"one record over the bound", record("a", first, 100) + record("b", second, 1), first + ",1", []string{"a"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var chunkQuery string
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if q := r.URL.Query().Get("query"); strings.Contains(q, "chunk_data") {
+					chunkQuery = q
+					return
+				}
+
+				_, _ = w.Write([]byte(tt.response))
+			}))
+			defer server.Close()
+
+			w := getSource(t, server.URL, []v1.Dataset{buildingDataset()}, jobToken(t, sourceJobID, "ws1", time.Hour), "")
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+			var resp DatasetSourceResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+
+			ids := make([]string, 0, len(resp.Items))
+			for _, item := range resp.Items {
+				ids = append(ids, item.RequestID)
+			}
+
+			assert.Equal(t, tt.wantIDs, ids)
+			assert.Equal(t, tt.wantNext, resp.NextBefore)
+			assert.Contains(t, chunkQuery, `request_id:in("`+strings.Join(tt.wantIDs, `","`)+`")`)
 		})
 	}
 }
