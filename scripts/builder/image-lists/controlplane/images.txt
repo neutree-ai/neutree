@@ -8,6 +8,7 @@ neutree/jwt-cli:6.2.0
 neutree/neutree-api:latest
 neutree/neutree-core:latest
 neutree/neutree-db-scripts:latest
+neutree/neutree-gateway:latest
 postgres:17.12
 postgrest/postgrest:v14.0
 supabase/gotrue:v2.197.0
