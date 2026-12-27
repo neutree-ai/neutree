@@ -51,7 +51,7 @@ spec:
             {{- end }}
           env:
             - name: NEUTREE_GATEWAY_PG_DSN
-              value: {{ include "neutree.db.url" (dict "root" $ "user" "kong_admin" "password" "kong_admin_password" "params" "sslmode=disable" "keepalive" true) | quote }}
+              value: {{ include "neutree.db.url" (dict "root" $ "user" "kong_admin" "password" "kong_admin_password" "params" "sslmode=disable" "keepalive" false) | quote }}
           ports:
             - name: http
               containerPort: 8080
