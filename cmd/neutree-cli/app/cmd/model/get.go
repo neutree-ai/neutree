@@ -3,7 +3,6 @@ package model
 import (
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,7 +59,7 @@ var infoFields = []infoField{
 }
 
 type getOptions struct {
-	output string
+	output outputFormat
 }
 
 func NewGetCmd() *cobra.Command {
@@ -73,7 +72,7 @@ func NewGetCmd() *cobra.Command {
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runGet(opts, args[0])
+			return runGet(opts, args[0], cmd.OutOrStdout())
 		},
 	}
 
@@ -82,7 +81,7 @@ func NewGetCmd() *cobra.Command {
 	return cmd
 }
 
-func runGet(opts *getOptions, modelTag string) error {
+func runGet(opts *getOptions, modelTag string, stdout io.Writer) error {
 	// Parse model tag
 	modelName, version, err := client.ParseModelTag(modelTag)
 	if err != nil {
@@ -111,12 +110,12 @@ func runGet(opts *getOptions, modelTag string) error {
 		return fmt.Errorf("failed to get model %s in registry %q: %w", modelTag, registry, err)
 	}
 
-	printed, err := printPayload(os.Stdout, opts.output, detail.Raw)
+	printed, err := printPayload(stdout, opts.output, detail.Raw)
 	if err != nil || printed {
 		return err
 	}
 
-	return renderModelDetail(os.Stdout, modelName, detail.Version)
+	return renderModelDetail(stdout, modelName, detail.Version)
 }
 
 // renderModelDetail writes one model version as label/value lines.

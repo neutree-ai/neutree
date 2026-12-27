@@ -3,7 +3,6 @@ package model
 import (
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"text/tabwriter"
 
@@ -63,7 +62,7 @@ var listColumns = []listColumn{
 }
 
 type listOptions struct {
-	output string
+	output outputFormat
 	search string
 	limit  int
 	offset int
@@ -81,7 +80,7 @@ func NewListCmd() *cobra.Command {
 		// usage block under it buries the one line worth reading.
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runList(opts)
+			return runList(opts, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 
@@ -105,7 +104,7 @@ func validatePagination(limit, offset int) error {
 	return nil
 }
 
-func runList(opts *listOptions) error {
+func runList(opts *listOptions, stdout, stderr io.Writer) error {
 	if err := validatePagination(opts.limit, opts.offset); err != nil {
 		return err
 	}
@@ -138,18 +137,20 @@ func runList(opts *listOptions) error {
 		return fmt.Errorf("failed to list models in registry %q: %w", registry, err)
 	}
 
-	printed, err := printPayload(os.Stdout, opts.output, models.Raw)
-	if err != nil || printed {
+	printed, err := printPayload(stdout, opts.output, models.Raw)
+	if err != nil {
 		return err
 	}
 
-	if err := renderModelTable(os.Stdout, models.Models); err != nil {
-		return err
+	if !printed {
+		if err := renderModelTable(stdout, models.Models); err != nil {
+			return err
+		}
 	}
 
-	// The page summary is an aside for a human, so it goes to stderr and leaves
-	// stdout a clean table.
-	fmt.Fprintln(os.Stderr, summarisePage(models))
+	// The page summary is an aside for a human, so it goes to stderr in every
+	// format and leaves stdout a clean table or a parseable document.
+	fmt.Fprintln(stderr, summarisePage(models))
 
 	return nil
 }
