@@ -46,7 +46,7 @@ BEGIN
           AND target_kind IS NOT DISTINCT FROM p_target_kind AND target_name IS NOT DISTINCT FROM p_target_name;
     END IF;
 
-    PERFORM api.set_gateway_config_entry('policy', p_scope_key, p_compiled_chain);
+    PERFORM api.upsert_gateway_config_entry('policy', p_scope_key, p_compiled_chain);
     RETURN to_jsonb(saved);
 END;
 $$;
@@ -66,7 +66,7 @@ BEGIN
         RETURN FALSE;
     END IF;
 
-    PERFORM api.set_gateway_config_entry('policy', p_scope_key, p_compiled_chain);
+    PERFORM api.upsert_gateway_config_entry('policy', p_scope_key, p_compiled_chain);
     RETURN TRUE;
 END;
 $$;
@@ -80,7 +80,7 @@ BEGIN
       AND target_kind IS NOT DISTINCT FROM p_target_kind AND target_name IS NOT DISTINCT FROM p_target_name;
 
     IF FOUND THEN
-        PERFORM api.set_gateway_config_entry('policy', p_scope_key, NULL);
+        PERFORM api.delete_gateway_config_entry('policy', p_scope_key);
     END IF;
 END;
 $$;

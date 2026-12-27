@@ -582,30 +582,31 @@ func (k *Kong) DeleteCluster(cluster *v1.Cluster) error {
 	return nil
 }
 
-// A nil route removes the projection. An empty route is a valid configuration.
-func (k *Kong) setRouteConfig(key string, route *state.Route) error {
-	if k.configClient == nil {
-		return nil
+func (k *Kong) upsertRouteConfig(key string, route state.Route) error {
+	for model, ids := range route.ModelProtocols {
+		if err := v1.ValidateSupportedProtocols(ids); err != nil {
+			return fmt.Errorf("%s model %q: %w", key, model, err)
+		}
 	}
 
-	if route != nil {
-		for model, ids := range route.ModelProtocols {
-			if err := v1.ValidateSupportedProtocols(ids); err != nil {
-				return fmt.Errorf("%s model %q: %w", key, model, err)
-			}
-		}
+	if err := route.ValidateProtocols(); err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
 
-		if err := route.ValidateProtocols(); err != nil {
-			return fmt.Errorf("%s: %w", key, err)
-		}
+	return k.configRPC("upsert_gateway_config_entry", map[string]any{
+		"p_resource": "route", "p_key": key, "p_payload": route,
+	})
+}
+
+func (k *Kong) configRPC(method string, params map[string]any) error {
+	if k.configClient == nil {
+		return nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, _, err := k.configClient.From("rpc/set_gateway_config_entry").Insert(
-		map[string]any{"p_resource": "route", "p_key": key, "p_payload": route}, false, "", "", "",
-	).ExecuteWithContext(ctx)
+	_, _, err := k.configClient.From("rpc/"+method).Insert(params, false, "", "", "").ExecuteWithContext(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrConfigPersist, err)
 	}
@@ -619,7 +620,7 @@ func (k *Kong) SyncEndpoint(ep *v1.Endpoint) error {
 		return err
 	}
 
-	if err := k.setRouteConfig(EndpointRoutePath(ep), &state.Route{SupportedProtocols: target.protocols}); err != nil {
+	if err := k.upsertRouteConfig(EndpointRoutePath(ep), state.Route{SupportedProtocols: target.protocols}); err != nil {
 		return err
 	}
 
@@ -696,7 +697,7 @@ func (k *Kong) deleteRouteConfig(key string, force bool, kongErr error) error {
 		return kongErr
 	}
 
-	configErr := k.setRouteConfig(key, nil)
+	configErr := k.configRPC("delete_gateway_config_entry", map[string]any{"p_resource": "route", "p_key": key})
 	if kongErr == nil {
 		return configErr
 	}
@@ -1138,7 +1139,7 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 		return statuses, errors.Wrap(err, "invalid model routes")
 	}
 
-	if err := k.setRouteConfig(getExternalEndpointRoutePath(ee), &state.Route{
+	if err := k.upsertRouteConfig(getExternalEndpointRoutePath(ee), state.Route{
 		ModelProtocols: compiled.modelProtocols, ModelDefaults: compiled.modelDefaults,
 	}); err != nil {
 		return statuses, err
