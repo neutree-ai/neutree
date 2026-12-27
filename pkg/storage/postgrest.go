@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -922,11 +923,15 @@ func (s *postgrestStorage) ListEndpoint(option ListOption) ([]v1.Endpoint, error
 }
 
 func (s *postgrestStorage) CallDatabaseFunction(method string, params map[string]interface{}, result interface{}) error {
+	return s.CallDatabaseFunctionWithContext(context.Background(), method, params, result)
+}
+
+func (s *postgrestStorage) CallDatabaseFunctionWithContext(ctx context.Context, method string, params map[string]interface{}, result interface{}) error {
 	if params == nil {
 		params = map[string]interface{}{}
 	}
 
-	response, _, err := s.postgrestClient.From("rpc/"+method).Insert(params, false, "", "", "").Execute()
+	response, _, err := s.postgrestClient.From("rpc/"+method).Insert(params, false, "", "", "").ExecuteWithContext(ctx)
 	if err != nil {
 		return errors.Wrapf(err, "rpc %s failed", method)
 	}
