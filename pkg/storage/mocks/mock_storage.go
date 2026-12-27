@@ -3,6 +3,8 @@
 package mocks
 
 import (
+	context "context"
+
 	storage "github.com/neutree-ai/neutree/pkg/storage"
 	mock "github.com/stretchr/testify/mock"
 
@@ -168,6 +170,55 @@ func (_c *MockStorage_CallDatabaseFunction_Call) Return(_a0 error) *MockStorage_
 }
 
 func (_c *MockStorage_CallDatabaseFunction_Call) RunAndReturn(run func(string, map[string]interface{}, interface{}) error) *MockStorage_CallDatabaseFunction_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// CallDatabaseFunctionWithContext provides a mock function with given fields: ctx, name, params, result
+func (_m *MockStorage) CallDatabaseFunctionWithContext(ctx context.Context, name string, params map[string]interface{}, result interface{}) error {
+	ret := _m.Called(ctx, name, params, result)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CallDatabaseFunctionWithContext")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, string, map[string]interface{}, interface{}) error); ok {
+		r0 = rf(ctx, name, params, result)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockStorage_CallDatabaseFunctionWithContext_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CallDatabaseFunctionWithContext'
+type MockStorage_CallDatabaseFunctionWithContext_Call struct {
+	*mock.Call
+}
+
+// CallDatabaseFunctionWithContext is a helper method to define mock.On call
+//   - ctx context.Context
+//   - name string
+//   - params map[string]interface{}
+//   - result interface{}
+func (_e *MockStorage_Expecter) CallDatabaseFunctionWithContext(ctx interface{}, name interface{}, params interface{}, result interface{}) *MockStorage_CallDatabaseFunctionWithContext_Call {
+	return &MockStorage_CallDatabaseFunctionWithContext_Call{Call: _e.mock.On("CallDatabaseFunctionWithContext", ctx, name, params, result)}
+}
+
+func (_c *MockStorage_CallDatabaseFunctionWithContext_Call) Run(run func(ctx context.Context, name string, params map[string]interface{}, result interface{})) *MockStorage_CallDatabaseFunctionWithContext_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(map[string]interface{}), args[3].(interface{}))
+	})
+	return _c
+}
+
+func (_c *MockStorage_CallDatabaseFunctionWithContext_Call) Return(_a0 error) *MockStorage_CallDatabaseFunctionWithContext_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockStorage_CallDatabaseFunctionWithContext_Call) RunAndReturn(run func(context.Context, string, map[string]interface{}, interface{}) error) *MockStorage_CallDatabaseFunctionWithContext_Call {
 	_c.Call.Return(run)
 	return _c
 }
