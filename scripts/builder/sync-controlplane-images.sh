@@ -77,6 +77,7 @@ collect_helm_images() {
         --set api.image.tag=latest \
         --set core.image.tag=latest \
         --set callout.image.tag=latest \
+        --set gateway.image.tag=latest \
         --set dbScripts.image.tag=latest \
         | extract_images
 }

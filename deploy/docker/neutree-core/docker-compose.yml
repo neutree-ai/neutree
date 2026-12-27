@@ -168,7 +168,7 @@ services:
       - --metrics-remote-write-url={{ .MetricsRemoteWriteURL }}
       - --gateway-type=kong
       - --gateway-proxy-url={{ .GatewayExternalURL }}
-      - --gateway-internal-proxy-url=http://kong:8000
+      - --gateway-internal-proxy-url=http://neutree-gateway:8080
       - --api-external-url={{ .APIExternalURL }}
       - --gateway-admin-url=http://kong:8001
       - --gateway-log-remote-write-url=http://vector:30122
@@ -208,6 +208,35 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  neutree-gateway:
+    image: neutree/neutree-gateway:{{ .NeutreeVersion }}
+    container_name: neutree-gateway
+    command:
+      - --host=0.0.0.0
+      - --port=8080
+      - --kong-url=http://kong:8000
+      - --vector-url=http://vector:30122
+    environment:
+      NEUTREE_GATEWAY_PG_DSN: "postgres://kong_admin:kong_admin_password@postgres:5432/neutree?sslmode=disable&keepalives=1&keepalives_idle=10&keepalives_interval=5&keepalives_count=3&tcp_user_timeout=10000"
+    ports:
+      - 80:8080
+    networks:
+      - neutree
+    restart: always
+    stop_grace_period: 135s
+    depends_on:
+      migration:
+        condition: service_completed_successfully
+      kong:
+        condition: service_started
+      vector:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
   neutree-api:
     image: neutree/neutree-api:{{ .NeutreeVersion }}
@@ -269,6 +298,7 @@ services:
     image: victoriametrics/vmagent:{{ .VictoriaMetricsVersion }}
     environment:
       NEUTREE_KONG_METRICS_HOST: kong
+      NEUTREE_GATEWAY_METRICS_HOST: neutree-gateway
     depends_on:
       neutree-core:
           condition: service_started
@@ -427,9 +457,6 @@ services:
       - {{ .NeutreeCoreWorkDir }}/gateway/kong/cluster_events/strategies:/neutree-kong-plugin/kong/cluster_events/strategies
     networks:
       - neutree
-    ports:
-      - 80:8000
-      - 443:8443
     depends_on:
       kong-migrations-up:
         condition: service_completed_successfully

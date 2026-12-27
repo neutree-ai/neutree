@@ -48,3 +48,19 @@ func TestCalloutServiceHTTPPort(t *testing.T) {
 	require.Equal(t, corev1.ServiceTypeClusterIP, service.Spec.Type)
 	require.Equal(t, []corev1.ServicePort{{Name: "http", Port: 8090, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromString("http")}}, service.Spec.Ports)
 }
+
+func TestGatewayServiceWiring(t *testing.T) {
+	resources := renderChart(t, nil)
+
+	var proxy, internal, metrics corev1.Service
+	renderedObject(t, resources, "Service", "neutree-kong-proxy", &proxy)
+	renderedObject(t, resources, "Service", "neutree-kong-internal", &internal)
+	renderedObject(t, resources, "Service", "neutree-gateway-metrics", &metrics)
+
+	require.Equal(t, corev1.ServiceTypeLoadBalancer, proxy.Spec.Type)
+	require.Equal(t, map[string]string{"app.kubernetes.io/component": "neutree-gateway"}, proxy.Spec.Selector)
+	require.Equal(t, []corev1.ServicePort{{Name: "kong-proxy", Port: 80, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromString("http")}}, proxy.Spec.Ports)
+	require.Equal(t, map[string]string{"app.kubernetes.io/component": "neutree-kong"}, internal.Spec.Selector)
+	require.Equal(t, int32(8000), internal.Spec.Ports[0].Port)
+	require.Equal(t, map[string]string{"app.kubernetes.io/component": "neutree-gateway"}, metrics.Spec.Selector)
+}

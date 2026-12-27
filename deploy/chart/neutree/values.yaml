@@ -390,6 +390,46 @@ callout:
   service:
     type: ClusterIP
 
+gateway:
+  replicaCount: null
+  image:
+    registry: ""
+    repository: neutree/neutree-gateway
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  readinessProbe:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  livenessProbe:
+    tcpSocket:
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 6
+  lifecycle:
+    preStop:
+      exec:
+        command: ["sleep", "5"]
+  terminationGracePeriodSeconds: 140
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  metricsService:
+    type: ClusterIP
+  callout:
+    allowCIDRs: []
+    denyCIDRs: []
+    maxInflightTotal: null
+    maxInspectedStreams: null
+
 vmagent:
   # replicaCount: unset means 1, or 2 when ha.enabled. In HA mode every
   # replica scrapes every target and VictoriaMetrics deduplicates the samples

@@ -12,6 +12,7 @@ IMAGE_TAG ?= ${shell echo $(VERSION) | awk -F '/' '{print $$NF}'}
 NEUTREE_CORE_IMAGE := $(IMAGE_PREFIX)neutree-core
 NEUTREE_API_IMAGE := $(IMAGE_PREFIX)neutree-api
 NEUTREE_CALLOUT_IMAGE := $(IMAGE_PREFIX)neutree-callout
+NEUTREE_GATEWAY_IMAGE := $(IMAGE_PREFIX)neutree-gateway
 NEUTREE_DB_SCRIPTS_IMAGE := $(IMAGE_PREFIX)neutree-db-scripts
 NEUTREE_RUNTIME_IMAGE := $(IMAGE_PREFIX)neutree-runtime
 NEUTREE_NODE_AGENT_IMAGE := $(IMAGE_PREFIX)neutree-node-agent
@@ -106,7 +107,7 @@ build-neutree-node-agent:
 	$(GO) build ${NODE_AGENT_GO_BUILD_ARGS} -o bin/neutree-node-agent ./cmd/neutree-node-agent/main.go
 
 # Choice of images to build/push
-ALL_DOCKER_BUILD ?= core api callout db-scripts
+ALL_DOCKER_BUILD ?= core api gateway callout db-scripts
 CLUSTER_DOCKER_BUILD ?= runtime node-agent
 
 .PHONY: docker-build-all ## Build all the architecture docker images
@@ -130,6 +131,10 @@ docker-build-api: # build api docker image
 .PHONY: docker-build-callout
 docker-build-callout: # build callout docker image
 	docker build --build-arg ARCH=$(ARCH) --build-arg GO_BUILD_ARGS=$(GO_BUILD_ARGS) . -t $(NEUTREE_CALLOUT_IMAGE)-$(ARCH):$(IMAGE_TAG) -f Dockerfile.callout
+
+.PHONY: docker-build-gateway
+docker-build-gateway: # build gateway docker image
+	docker build --build-arg ARCH=$(ARCH) --build-arg GO_BUILD_ARGS=$(GO_BUILD_ARGS) . -t $(NEUTREE_GATEWAY_IMAGE)-$(ARCH):$(IMAGE_TAG) -f Dockerfile.gateway
 
 .PHONY: docker-build-db-scripts
 docker-build-db-scripts:
@@ -169,6 +174,10 @@ docker-push-api: # push api docker image
 docker-push-callout: # push callout docker image
 	docker push $(NEUTREE_CALLOUT_IMAGE)-$(ARCH):$(IMAGE_TAG)
 
+.PHONY: docker-push-gateway
+docker-push-gateway: # push gateway docker image
+	docker push $(NEUTREE_GATEWAY_IMAGE)-$(ARCH):$(IMAGE_TAG)
+
 .PHONY: docker-push-db-scripts
 docker-push-db-scripts: # push db scripts docker image
 	docker push $(NEUTREE_DB_SCRIPTS_IMAGE)-$(ARCH):$(IMAGE_TAG)
@@ -199,6 +208,10 @@ docker-push-manifest-api: ## Push the api manifest docker image.
 .PHONY: docker-push-manifest-callout
 docker-push-manifest-callout: ## Push the callout manifest docker image.
 	docker buildx imagetools create -t $(NEUTREE_CALLOUT_IMAGE):$(IMAGE_TAG) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(NEUTREE_CALLOUT_IMAGE)\-&:$(IMAGE_TAG)~g")
+
+.PHONY: docker-push-manifest-gateway
+docker-push-manifest-gateway: ## Push the gateway manifest docker image.
+	docker buildx imagetools create -t $(NEUTREE_GATEWAY_IMAGE):$(IMAGE_TAG) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(NEUTREE_GATEWAY_IMAGE)\-&:$(IMAGE_TAG)~g")
 
 .PHONY: docker-push-manifest-db-scripts
 docker-push-manifest-db-scripts: ## Push the db scripts manifest docker image.
