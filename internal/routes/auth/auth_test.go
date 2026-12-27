@@ -3,9 +3,13 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -55,20 +59,21 @@ func TestCreateUserSuccess(t *testing.T) {
 	mockClient.AssertExpectations(t)
 }
 
-func TestCreateUserMissingUsername(t *testing.T) {
+func TestHandleCreateUserMissingUsername(t *testing.T) {
 	mockClient := authmocks.NewMockClient(t)
+	router := gin.New()
+	router.POST("/admin/users", handleCreateUser(&Dependencies{AuthClient: mockClient}))
 
-	req := CreateUserRequest{
-		Email:    "test@example.com",
-		Password: "securePassword123",
-		Username: "",
+	for _, body := range []string{
+		`{"email":"test@example.com","password":"securePassword123"}`,
+		`{"email":"test@example.com","password":"securePassword123","username":""}`,
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/admin/users", strings.NewReader(body)))
+
+		assert.Equal(t, http.StatusBadRequest, w.Code, body)
+		assert.Contains(t, w.Body.String(), "Username", body)
 	}
-
-	resp, err := createUser(mockClient, req)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "username is required")
 
 	mockClient.AssertNotCalled(t, "AdminCreateUser")
 }

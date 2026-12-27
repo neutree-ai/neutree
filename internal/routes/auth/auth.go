@@ -97,7 +97,7 @@ func handleCreateUser(deps *Dependencies) gin.HandlerFunc {
 type CreateUserRequest struct {
 	Email    string `json:"email" binding:"required"`
 	Password string `json:"password" binding:"required"`
-	Username string `json:"username"`
+	Username string `json:"username" binding:"required"`
 }
 
 type CreateUserResponse struct {
@@ -107,11 +107,6 @@ type CreateUserResponse struct {
 }
 
 func createUser(client auth.Client, req CreateUserRequest) (*CreateUserResponse, error) {
-	// Validate input
-	if req.Username == "" {
-		return nil, fmt.Errorf("username is required")
-	}
-
 	// Prepare user creation parameters
 	userParams := types.AdminCreateUserRequest{
 		Email:        req.Email,
