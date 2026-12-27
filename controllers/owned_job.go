@@ -36,49 +36,51 @@ type ownedJob struct {
 
 // claim returns the job, which it creates when there is none. problem is set
 // when a retry does not help: the registry does not have the image, or a
-// different job has the name.
-func (o ownedJob) claim(s storage.Storage, images registry.ImageService, want *v1.Job, image *jobImage) (job *v1.Job, problem string, err error) {
+// different job has the name. imageMissing tells the first from the second.
+func (o ownedJob) claim(s storage.Storage, images registry.ImageService, want *v1.Job, image *jobImage) (
+	job *v1.Job, problem string, imageMissing bool, err error,
+) {
 	if job, err = o.find(s); err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 
 	if job == nil {
 		// Only now: a job that exists may already run.
 		if image.missing(images) {
 			return nil, fmt.Sprintf("image %s is not in the image registry; import the llm-bench package with `neutree-cli import tool`",
-				image.ref), nil
+				image.ref), true, nil
 		}
 
 		if err = s.CreateJob(want); err != nil {
-			return nil, "", errors.Wrapf(err, "failed to create job %s", o.name)
+			return nil, "", false, errors.Wrapf(err, "failed to create job %s", o.name)
 		}
 
 		// Read it back for its ID.
 		if job, err = o.find(s); err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 
 		if job == nil {
-			return nil, "", errors.Errorf("job %s disappeared after creation", o.name)
+			return nil, "", false, errors.Errorf("job %s disappeared after creation", o.name)
 		}
 	}
 
 	if job.Metadata.DeletionTimestamp != "" {
-		return nil, "", errors.Errorf("waiting for the deletion of an older job %s", o.name)
+		return nil, "", false, errors.Errorf("waiting for the deletion of an older job %s", o.name)
 	}
 
 	// Any user with job:create can take the name first. Recording job_id gives
 	// a job access to the inputs, so the job must be exactly ours.
 	same, _, err := util.JsonEqual(want.Spec, job.Spec)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 
 	if !same {
-		return nil, fmt.Sprintf("another job is already named %s; delete it and create the %s again", o.name, o.kind), nil
+		return nil, fmt.Sprintf("another job is already named %s; delete it and create the %s again", o.name, o.kind), false, nil
 	}
 
-	return job, "", nil
+	return job, "", false, nil
 }
 
 // release soft-deletes the job, if there is one.

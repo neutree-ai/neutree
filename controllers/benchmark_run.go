@@ -86,9 +86,13 @@ func (c *BenchmarkController) start(benchmark *v1.Benchmark, status *v1.Benchmar
 
 	want := c.job(benchmark, endpoint.Spec.Cluster, image.ref)
 
-	job, problem, err := benchmarkJob(benchmark).claim(c.storage, c.imageService, want, image)
+	job, problem, imageMissing, err := benchmarkJob(benchmark).claim(c.storage, c.imageService, want, image)
 	if err != nil {
 		return c.reportTransient(benchmark, status, err)
+	}
+
+	if imageMissing {
+		return c.end(benchmark, status, v1.BenchmarkReasonImageNotFound, problem)
 	}
 
 	if problem != "" {

@@ -68,9 +68,13 @@ func (c *DatasetController) startBuild(dataset *v1.Dataset, status *v1.DatasetSt
 		return c.fail(dataset, status, v1.DatasetReasonInvalidSource, problem)
 	}
 
-	job, problem, err := datasetJob(dataset).claim(c.storage, c.imageService, want, image)
+	job, problem, imageMissing, err := datasetJob(dataset).claim(c.storage, c.imageService, want, image)
 	if err != nil {
 		return c.reportTransient(dataset, status, err)
+	}
+
+	if imageMissing {
+		return c.fail(dataset, status, v1.DatasetReasonImageNotFound, problem)
 	}
 
 	if problem != "" {

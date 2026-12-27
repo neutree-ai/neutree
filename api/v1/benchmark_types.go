@@ -26,8 +26,11 @@ const (
 	BenchmarkReasonRequestsTooLong      = "RequestsTooLong"
 	BenchmarkReasonEndpointUnreachable  = "EndpointUnreachable"
 	BenchmarkReasonNoSuccessfulRequests = "NoSuccessfulRequests"
-	BenchmarkReasonJobFailed            = "JobFailed"
-	BenchmarkReasonCancelled            = "Cancelled"
+	// BenchmarkReasonImageNotFound means that the registry of the cluster does
+	// not have the image of the benchmark job.
+	BenchmarkReasonImageNotFound = "ImageNotFound"
+	BenchmarkReasonJobFailed     = "JobFailed"
+	BenchmarkReasonCancelled     = "Cancelled"
 )
 
 type BenchmarkLevelState string

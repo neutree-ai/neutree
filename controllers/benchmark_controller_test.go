@@ -334,7 +334,7 @@ func TestBenchmarkControllerStartProblems(t *testing.T) {
 		"job name taken": {func(w *benchmarkWorld) {
 			w.job = &v1.Job{ID: 9, Metadata: &v1.Metadata{Name: "benchmark-5"}, Spec: &v1.JobSpec{Image: "evil"}}
 		}, v1.BenchmarkReasonJobFailed},
-		"image missing":         {func(w *benchmarkWorld) { w.images = imageServiceAnswering(w.t, false, nil) }, v1.BenchmarkReasonJobFailed},
+		"image missing":         {func(w *benchmarkWorld) { w.images = imageServiceAnswering(w.t, false, nil) }, v1.BenchmarkReasonImageNotFound},
 		"old job being deleted": {func(w *benchmarkWorld) { w.job = &v1.Job{ID: 9, Metadata: deleted, Spec: &v1.JobSpec{}} }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {

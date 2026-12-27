@@ -114,7 +114,7 @@ func TestDatasetBuildStart(t *testing.T) {
 		status := expectDatasetStatus(store)
 		require.NoError(t, c.Reconcile(accessLogDataset("", 0)))
 		assert.Equal(t, v1.DatasetPhaseFAILED, status.Phase)
-		assert.Equal(t, v1.DatasetReasonJobFailed, status.Reason)
+		assert.Equal(t, v1.DatasetReasonImageNotFound, status.Reason)
 		assert.Equal(t, missingImageMessage("registry.example.com/team"), status.ErrorMessage)
 		assert.Zero(t, status.JobID)
 		store.AssertNotCalled(t, "CreateJob", mock.Anything)
