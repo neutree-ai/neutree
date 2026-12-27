@@ -138,6 +138,66 @@ describe("convert_request()", function()
     end)
 end)
 
+describe("convert_messages() images in tool results", function()
+    local function image(data)
+        return { type = "image", source = { type = "base64", media_type = "image/png", data = data } }
+    end
+    local function image_url(data)
+        return { type = "image_url", image_url = { url = "data:image/png;base64," .. data } }
+    end
+    local function result(id, content)
+        return { type = "tool_result", tool_use_id = id, content = content }
+    end
+
+    it("moves an image to a user message after the tool message", function()
+        local out = T.convert_messages({ { role = "user", content = { result("a", { image("AA") }) } } })
+        assert.are.same({
+            { role = "tool", tool_call_id = "a", content = "" },
+            { role = "user", content = { image_url("AA") } },
+        }, out)
+    end)
+
+    it("keeps parallel results together and puts images before trailing content", function()
+        local out = T.convert_messages({ { role = "user", content = {
+            result("a", { { type = "text", text = "first" }, image("AA") }),
+            result("b", { image("BB") }),
+            { type = "text", text = "next" },
+        } } })
+        assert.are.same({
+            { role = "tool", tool_call_id = "a", content = "first" },
+            { role = "tool", tool_call_id = "b", content = "" },
+            { role = "user", content = { image_url("AA"), image_url("BB"), { type = "text", text = "next" } } },
+        }, out)
+    end)
+
+    it("does not split results that span several user messages", function()
+        local out = T.convert_messages({
+            { role = "user", content = { result("a", { image("AA") }) } },
+            { role = "user", content = { result("b", "done") } },
+            { role = "assistant", content = "ok" },
+        })
+        assert.are.same({
+            { role = "tool", tool_call_id = "a", content = "" },
+            { role = "tool", tool_call_id = "b", content = "done" },
+            { role = "user", content = { image_url("AA") } },
+            { role = "assistant", content = "ok" },
+        }, out)
+    end)
+
+    it("skips unusable images and leaves text-only results unchanged", function()
+        local out = T.convert_messages({ { role = "user", content = {
+            result("a", { { type = "text", text = "one" }, { type = "image", source = { type = "url", url = "file:///x" } } }),
+            result("b", "two"),
+            { type = "text", text = "next" },
+        } } })
+        assert.are.same({
+            { role = "tool", tool_call_id = "a", content = "one" },
+            { role = "tool", tool_call_id = "b", content = "two" },
+            { role = "user", content = "next" },
+        }, out)
+    end)
+end)
+
 describe("convert_response()", function()
     it("emits content as a non-empty array even when the model returns nothing", function()
         local resp = T.convert_response({ choices = { { message = {} } } }, "m")
