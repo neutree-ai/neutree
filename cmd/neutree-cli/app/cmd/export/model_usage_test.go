@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
 	"github.com/neutree-ai/neutree/pkg/client"
@@ -202,6 +203,12 @@ func TestResolveWindow(t *testing.T) {
 
 	_, _, err = resolveWindow("", "nope", fixedNow)
 	require.ErrorContains(t, err, "invalid --until")
+}
+
+func TestSinceHelpStatesDefaultWindow(t *testing.T) {
+	for _, cmd := range []*cobra.Command{newCostCmd(), newModelUsageCmd()} {
+		require.Contains(t, cmd.Flags().Lookup("since").Usage, "30-day window ending at --until", cmd.Name())
+	}
 }
 
 func TestResolveUsageWorkspace(t *testing.T) {
