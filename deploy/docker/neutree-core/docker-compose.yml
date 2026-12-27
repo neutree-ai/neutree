@@ -127,8 +127,8 @@ services:
     image: postgrest/postgrest:v14.0
     container_name: postgrest
     environment:
-      PGRST_DB_URI: postgres://postgres:{{ .DbPassword }}@postgres:5432/neutree
-      PGRST_DB_SCHEMA: api
+      PGRST_DB_URI: postgres://postgres:{{ .DbPassword }}@postgres:5432/neutree?keepalives=1&keepalives_idle=10&keepalives_interval=5&keepalives_count=3&tcp_user_timeout=10000
+      PGRST_DB_SCHEMAS: api,neutree_gateway
       PGRST_SERVER_HOST: 0.0.0.0
       PGRST_SERVER_PORT: 6432
       PGRST_JWT_SECRET: {{ .JwtSecret }}
@@ -217,8 +217,10 @@ services:
       - --port=8080
       - --kong-url=http://kong:8000
       - --vector-url=http://vector:30122
-    environment:
-      NEUTREE_GATEWAY_PG_DSN: "postgres://kong_admin:kong_admin_password@postgres:5432/neutree?sslmode=disable"
+      - --postgrest-url=http://postgrest:6432
+      - --postgrest-token-file=/etc/neutree/gateway/reader.jwt
+    volumes:
+      - {{ .NeutreeCoreWorkDir }}/gateway-reader.jwt:/etc/neutree/gateway/reader.jwt:ro
     ports:
       - 80:8080
     networks:
@@ -226,8 +228,8 @@ services:
     restart: always
     stop_grace_period: 135s
     depends_on:
-      migration:
-        condition: service_completed_successfully
+      postgrest:
+        condition: service_started
       kong:
         condition: service_started
       vector:
