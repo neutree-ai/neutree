@@ -1,0 +1,105 @@
+name: PR Slack notification
+
+on:
+  pull_request_target:
+    types: [closed]
+  issue_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+  pull_request_review_comment:
+    types: [created]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  notify:
+    if: >-
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       github.event.comment.user.type != 'Bot') ||
+      (github.event.pull_request && github.event.pull_request.head.repo.id == github.event.repository.id &&
+       ((github.event_name == 'pull_request_target' && github.event.pull_request.merged) ||
+        (github.event_name == 'pull_request_review' && github.event.review.user.type != 'Bot') ||
+        (github.event_name == 'pull_request_review_comment' && github.event.comment.user.type != 'Bot')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Post PR activity to Slack
+        uses: actions/github-script@v8
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        with:
+          script: |
+            const webhook = process.env.SLACK_WEBHOOK_URL
+            if (!webhook) return core.notice('PR notifications are not configured')
+
+            const event = context.payload
+            let pr = event.pull_request
+            if (event.issue) {
+              // Issue comments only link to the PR, so fetch its head repository to exclude forks.
+              const { data } = await github.rest.pulls.get({ ...context.repo, pull_number: event.issue.number })
+              if (data.head.repo?.id !== event.repository.id) return
+              pr = data
+            }
+
+            const activity = event.review || event.comment
+            const actor = activity?.user.login || event.sender.login
+            let body = activity?.body?.trim()
+            let action = `New comment by ${actor} on`
+            let details = ''
+            if (event.review) {
+              switch (event.review.state.toLowerCase()) {
+                case 'approved': action = `${actor} approved`; break
+                case 'changes_requested': action = `${actor} requested changes on`; break
+                case 'commented':
+                  // An inline-only review also generates a submission without a summary.
+                  if (!body) return
+                  action = `New review by ${actor} on`
+                  break
+                default: return
+              }
+            } else if (event.comment?.path) {
+              details = ` (${activity.path}${activity.line ? `:${activity.line}` : ''})`
+            } else if (!activity) {
+              action = `${actor} merged`
+              details = ` into ${pr.base.ref} (author: ${pr.user.login})`
+            }
+
+            const prefix = `[${event.repository.full_name}] ${action} pull request `
+            const title = `#${pr.number}: ${pr.title}`
+            const header = prefix + title + details
+            const available = Math.max(1, 2900 - header.length - 1)
+            if (body && body.length > available) body = body.slice(0, available - 1).toWellFormed() + '…'
+
+            // Keep the GitHub link separate so user text cannot inject Slack links or mentions.
+            const elements = [
+              { type: 'text', text: prefix },
+              { type: 'link', url: activity?.html_url || pr.html_url, text: title }
+            ]
+            if (details) elements.push({ type: 'text', text: details })
+            const fallback = [header, body].filter(Boolean).join('\n')
+              .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+            const message = {
+              text: fallback,
+              unfurl_links: false,
+              unfurl_media: false,
+              blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements }] }]
+            }
+            // Slack applies the colored left border to the entire attachment, so only include the body.
+            if (body) {
+              message.attachments = [{
+                color: '#C5E8B5',
+                blocks: [{ type: 'section', text: { type: 'plain_text', text: body } }]
+              }]
+            }
+            const response = await fetch(webhook, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              redirect: 'error',
+              signal: AbortSignal.timeout(15000),
+              body: JSON.stringify(message)
+            })
+            if (!response.ok || (await response.text()).trim() !== 'ok') {
+              core.setFailed(`Slack rejected the notification (HTTP ${response.status})`)
+            }
