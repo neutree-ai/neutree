@@ -26,6 +26,11 @@ func TestNvidiaAdapterEvaluatesHardwareHealth(t *testing.T) {
 		healthy   bool
 	}{
 		{
+			name: "NVLink failure without node annotations preserves hardware health",
+			text: `DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-abc",health_watch="NVLINK"} 20`,
+			up:   true,
+		},
+		{
 			name:      "one zero sample",
 			text:      `DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-abc",health_watch="PCIE"} 0`,
 			up:        true,
@@ -144,7 +149,7 @@ DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-abc",health_watch="POWER"} 0`,
 func TestNewNVLinkSkipMetricsHealthCheck(t *testing.T) {
 	const annotationKey = "neutree.ai/ignore-nvlink-health-check"
 	ignore := map[string]string{annotationKey: "true"}
-	strict := map[string]string{annotationKey: "false"}
+	enabled := map[string]string{annotationKey: "false"}
 	cases := []struct {
 		name        string
 		product     string
@@ -152,22 +157,22 @@ func TestNewNVLinkSkipMetricsHealthCheck(t *testing.T) {
 		labels      prommodel.Metric
 		wantSkip    bool
 	}{
-		{name: "nil annotations use defaults", product: "NVIDIA TITAN RTX", wantSkip: true},
-		{name: "unrelated annotations use defaults", product: "NVIDIA TITAN RTX", annotations: map[string]string{"other": "value"}, wantSkip: true},
-		{name: "PCIe name variation", product: "NVIDIA A800-PCIE-80GB", wantSkip: true},
-		{name: "PCIe name is case insensitive", product: "NVIDIA H100 pcie", wantSkip: true},
-		{name: "NVL optional bridge model", product: "NVIDIA H100 NVL", wantSkip: true},
-		{name: "fixed fabric keeps strict default", product: "NVIDIA A100-SXM4-40GB"},
-		{name: "missing model keeps strict default"},
-		{name: "explicit true overrides model default", product: "NVIDIA H100 SXM5", annotations: ignore, wantSkip: true},
-		{name: "explicit false overrides model default", product: "NVIDIA A800-PCIE-80GB", annotations: strict},
-		{name: "invalid annotation keeps strict checks", product: "NVIDIA TITAN RTX", annotations: map[string]string{annotationKey: "1"}},
+		{name: "no annotations skip NVLink", product: "NVIDIA A100-SXM4-40GB", wantSkip: true},
+		{name: "unrelated annotations skip NVLink", annotations: map[string]string{"other": "value"}, wantSkip: true},
+		{name: "empty annotation skips NVLink", annotations: map[string]string{annotationKey: ""}, wantSkip: true},
+		{name: "invalid annotation skips NVLink", annotations: map[string]string{annotationKey: "0"}, wantSkip: true},
+		{name: "explicit true skips NVLink", product: "NVIDIA H100 SXM5", annotations: ignore, wantSkip: true},
+		{name: "explicit false checks fixed fabric", product: "NVIDIA A100-SXM4-40GB", annotations: enabled},
+		{name: "explicit false checks missing model", annotations: enabled},
+		{name: "PCIe name variation", product: "NVIDIA A800-PCIE-80GB", annotations: enabled, wantSkip: true},
+		{name: "PCIe name is case insensitive", product: "NVIDIA H100 pcie", annotations: enabled, wantSkip: true},
+		{name: "NVL optional bridge model", product: "NVIDIA H100 NVL", annotations: enabled, wantSkip: true},
 		{name: "other watch remains checked", product: "NVIDIA TITAN RTX", annotations: ignore, labels: prommodel.Metric{"health_watch": "ALL"}},
-		{name: "optional bridge ignores fabric probe failure", product: "NVIDIA RTX A6000", wantSkip: true,
+		{name: "optional bridge ignores fabric probe failure", product: "NVIDIA RTX A6000", annotations: enabled, wantSkip: true,
 			labels: prommodel.Metric{"health_error_code": "DCGM_FR_FABRIC_PROBE_STATE"}},
 		{name: "explicit true ignores other NVLink errors", product: "NVIDIA TITAN RTX", annotations: ignore, wantSkip: true,
 			labels: prommodel.Metric{"health_error_code": "DCGM_FR_NVLINK_CRC_ERROR"}},
-		{name: "missing error code uses model default", product: "NVIDIA TITAN RTX", wantSkip: true, labels: prommodel.Metric{"health_error_code": ""}},
+		{name: "missing error code keeps model exemption", product: "NVIDIA TITAN RTX", annotations: enabled, wantSkip: true, labels: prommodel.Metric{"health_error_code": ""}},
 	}
 
 	for _, tc := range cases {
