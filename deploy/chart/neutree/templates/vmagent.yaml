@@ -32,8 +32,6 @@ spec:
           env:
             - name: NEUTREE_KONG_METRICS_HOST
               value: {{ printf "%s-kong-metrics.%s.svc.%s" (include "neutree.fullname" .) .Release.Namespace .Values.global.clusterDomain | quote }}
-            - name: NEUTREE_GATEWAY_METRICS_HOST
-              value: {{ printf "%s-gateway-metrics.%s.svc.%s" (include "neutree.fullname" .) .Release.Namespace .Values.global.clusterDomain | quote }}
             {{- if $ha }}
             - name: POD_NAME
               valueFrom:
