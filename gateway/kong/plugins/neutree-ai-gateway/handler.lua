@@ -680,11 +680,19 @@ local function image_part_from_block(block)
     return { type = "image_url", image_url = { url = url } }
 end
 
+local function starts_with_tool_result(msg)
+    return type(msg) == "table" and msg.role == "user" and type(msg.content) == "table"
+        and type(msg.content[1]) == "table" and msg.content[1].type == "tool_result"
+end
+
 local function convert_messages(anthropic_messages, raw_json)
     local openai_messages = {}
     local system_parts = {}
+    -- Chat Completions tool messages carry text only, so images returned by
+    -- tools go into the user message that follows the tool results.
+    local tool_images = {}
 
-    for _, msg in ipairs(anthropic_messages) do
+    for i, msg in ipairs(anthropic_messages) do
         local role = msg.role
         if role == "ctx" or role == "msg" then
             role = "user"
@@ -718,6 +726,8 @@ local function convert_messages(anthropic_messages, raw_json)
                             for _, cb in ipairs(block.content) do
                                 if cb.type == "text" then
                                     parts[#parts + 1] = cb.text or ""
+                                elseif cb.type == "image" or cb.type == "image_url" then
+                                    tool_images[#tool_images + 1] = image_part_from_block(cb)
                                 end
                             end
                             tool_content = table.concat(parts, "\n")
@@ -768,6 +778,17 @@ local function convert_messages(anthropic_messages, raw_json)
 
                 for _, tr in ipairs(tool_results) do
                     openai_messages[#openai_messages + 1] = tr
+                end
+
+                -- Results of one turn may span several user messages. Hold the
+                -- images until the last one: a user message between tool messages
+                -- would separate a tool call from its result.
+                if #tool_images > 0 and (#trailing_user_parts > 0
+                    or not starts_with_tool_result(anthropic_messages[i + 1])) then
+                    for _, part in ipairs(trailing_user_parts) do
+                        tool_images[#tool_images + 1] = part
+                    end
+                    trailing_user_parts, tool_images = tool_images, {}
                 end
 
                 if #trailing_user_parts > 0 then
