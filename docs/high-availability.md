@@ -11,7 +11,7 @@ HA mode covers three layers:
 | Layer | Components |
 |---|---|
 | Control plane | neutree-api, neutree-core, auth (GoTrue), PostgREST, PostgreSQL, Grafana |
-| Inference gateway | Kong with the Neutree plugins; Vector, which writes usage records back through the API |
+| Inference gateway | neutree-gateway in front of Kong with the Neutree plugins; Vector, which writes usage records back through the API |
 | Observability | vmagent, VictoriaMetrics cluster, VictoriaLogs |
 
 HA mode does not cover the inference clusters themselves (Ray head, router, engine replicas). Their availability depends on the cluster and endpoint configuration.
@@ -25,6 +25,7 @@ HA mode does not cover the inference clusters themselves (Ray head, router, engi
 | auth (GoTrue) | 1 | 3 | Active-active |
 | PostgREST | 1 | 3 | Active-active |
 | PostgreSQL | 1 instance | 3 instances | One primary, two standbys (CloudNativePG). Synchronous replication: a commit returns after one standby has it |
+| neutree-gateway | 1 | 3 | Active-active |
 | Kong | 1 | 3 | Active-active |
 | Vector | 1 | 3 | Active-active. A StatefulSet in HA mode, so each pod keeps its disk buffers on its own volume |
 | vmagent | 1 | 2 | Active-active. Each replica scrapes every target; storage keeps one copy |

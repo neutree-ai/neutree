@@ -146,10 +146,9 @@ is set — callers treat the empty result as "AI inference trace disabled".
 {{- end -}}
 
 {{/*
-Choose the Kong proxy URL used as the user-facing inference endpoint base URL.
-When Kong Ingress is enabled this must be the external Ingress URL. Otherwise
-the value remains the in-cluster Service URL, which neutree-core may transform
-through Kubernetes Service discovery for LoadBalancer installs.
+Choose the front-proxy URL used as the user-facing inference endpoint base URL.
+The stable Service keeps the historical kong-proxy name while its endpoints
+are served by neutree-gateway.
 */}}
 {{- define "neutree.kong.proxyUrl" -}}
 {{- $url := printf "http://%s-kong-proxy:80" (include "neutree.fullname" .) -}}
@@ -402,6 +401,7 @@ api: neutree-api
 auth: neutree-auth
 postgrest: neutree-postgrest
 core: neutree-core
+gateway: neutree-gateway
 kong: {{ include "neutree.fullname" . }}-kong
 vector: neutree-vector
 {{- if or .Values.metrics.remoteWriteUrl (index .Values "victoria-metrics-cluster" "enabled") }}

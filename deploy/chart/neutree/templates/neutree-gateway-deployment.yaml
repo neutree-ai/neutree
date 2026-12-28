@@ -1,0 +1,117 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "neutree.fullname" . }}-gateway
+  labels:
+    {{- include "neutree.labels" . | nindent 4 }}
+spec:
+  progressDeadlineSeconds: 1200
+  replicas: {{ include "neutree.replicaCount" (dict "root" $ "values" .Values.gateway) }}
+  {{- if include "neutree.ha.enabled" . }}
+  {{- include "neutree.ha.strategy" . | nindent 2 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: neutree-gateway
+  template:
+    metadata:
+      annotations:
+        checksum/gateway-jwt: {{ include "neutree.jwtSecret" . | sha256sum | quote }}
+      labels:
+        app.kubernetes.io/component: neutree-gateway
+    spec:
+      serviceAccountName: {{ include "neutree.fullname" . }}-gateway
+      automountServiceAccountToken: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: init-jwt-secret
+          image: {{ include "neutree.image" (dict "global" .Values.global "componentRegistry" .Values.jwtCli.image.registry "repository" .Values.jwtCli.image.repository "tag" .Values.jwtCli.image.tag "defaultTag" .Values.jwtCli.image.tag) }}
+          imagePullPolicy: {{ .Values.jwtCli.image.pullPolicy }}
+          args:
+            - encode
+            - --secret
+            - $(JWT_SECRET)
+            - --out
+            - /etc/neutree/gateway/reader.jwt
+            - '{"role":"neutree_gateway_reader"}'
+          env:
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "neutree.fullname" . }}-gateway-jwt
+                  key: secret
+          volumeMounts:
+            - name: reader
+              mountPath: /etc/neutree/gateway
+      containers:
+        - name: neutree-gateway
+          image: {{ include "neutree.image" (dict "global" .Values.global "componentRegistry" .Values.gateway.image.registry "repository" .Values.gateway.image.repository "tag" .Values.gateway.image.tag "defaultTag" .Chart.AppVersion) }}
+          imagePullPolicy: {{ .Values.gateway.image.pullPolicy }}
+          args:
+            - --host=0.0.0.0
+            - --port=8000
+            {{- if not (include "neutree.aiTraceStoreUrl" .) }}
+            - --trace-body-limit-bytes=0
+            {{- end }}
+            - --kong-url=http://{{ include "neutree.fullname" . }}-kong-internal:8000
+            - --vector-url=http://{{ include "neutree.fullname" . }}-vector:30122
+            - --postgrest-url=http://{{ include "neutree.fullname" . }}-postgrest-service:6432
+            - --postgrest-token-file=/etc/neutree/gateway/reader.jwt
+          volumeMounts:
+            - name: reader
+              mountPath: /etc/neutree/gateway
+              readOnly: true
+          {{- with .Values.gateway.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          {{- with .Values.gateway.lifecycle }}
+          lifecycle:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.gateway.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.gateway.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.gateway.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: reader
+          emptyDir:
+            medium: Memory
+      terminationGracePeriodSeconds: {{ .Values.gateway.terminationGracePeriodSeconds }}
+      {{- with (include "neutree.ha.podScheduling" (dict "root" $ "values" .Values.gateway "component" "neutree-gateway")) }}
+      {{- . | trim | nindent 6 }}
+      {{- end }}
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "neutree.fullname" . }}-gateway
+  labels:
+    {{- include "neutree.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "neutree.fullname" . }}-gateway-jwt
+  labels:
+    {{- include "neutree.labels" . | nindent 4 }}
+type: Opaque
+data:
+  secret: {{ include "neutree.jwtSecret" . | b64enc | quote }}

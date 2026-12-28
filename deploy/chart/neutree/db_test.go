@@ -357,6 +357,20 @@ func TestDBConnections(t *testing.T) {
 				require.Equal(t, "5432", env(kind, name, container, "KONG_PG_PORT"), workload)
 			}
 		}
+		require.Equal(t, "api,neutree_gateway",
+			env("Deployment", "neutree-postgrest", "postgrest", "PGRST_DB_SCHEMAS"))
+		gateway := podSpec(t, resources, "Deployment", "neutree-gateway")
+		require.Equal(t, "neutree-gateway", gateway.ServiceAccountName)
+		require.Equal(t, false, *gateway.AutomountServiceAccountToken)
+		require.Len(t, gateway.InitContainers, 1)
+		init := gateway.InitContainers[0]
+		require.Contains(t, init.Args, `{"role":"neutree_gateway_reader"}`)
+		reader := gateway.Containers[0]
+		require.Contains(t, reader.Args, "--postgrest-url=http://neutree-postgrest-service:6432")
+		require.Contains(t, reader.Args, "--postgrest-token-file=/etc/neutree/gateway/reader.jwt")
+		require.Equal(t, init.VolumeMounts[0].Name, reader.VolumeMounts[0].Name)
+		require.True(t, reader.VolumeMounts[0].ReadOnly)
+		require.Empty(t, reader.Env)
 
 		var migration batchv1.Job
 		renderedObject(t, resources, "Job", "neutree-migration-job-1", &migration)
@@ -427,7 +441,7 @@ func TestDBDeploymentsStableAcrossRevisions(t *testing.T) {
 
 	first, second := render(1), render(2)
 
-	for _, name := range []string{"neutree-auth", "neutree-postgrest", "neutree-kong"} {
+	for _, name := range []string{"neutree-auth", "neutree-postgrest", "neutree-kong", "neutree-gateway"} {
 		var a, b appsv1.Deployment
 		renderedObject(t, first, "Deployment", name, &a)
 		renderedObject(t, second, "Deployment", name, &b)

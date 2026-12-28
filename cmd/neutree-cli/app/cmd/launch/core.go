@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/url"
 	"os"
@@ -58,10 +59,6 @@ const (
 	// defaultKongWorkerProcesses keeps Kong's PostgreSQL connection demand from
 	// scaling with host CPU count unless an operator explicitly opts in to auto.
 	defaultKongWorkerProcesses = "2"
-
-	// controlPlaneComposeStopTimeoutSeconds lets NFS/RPC cleanup complete while
-	// Compose replaces an existing control-plane container.
-	controlPlaneComposeStopTimeoutSeconds = "60"
 )
 
 var kongWorkerProcessesPattern = regexp.MustCompile(`^(auto|[1-9][0-9]*)$`)
@@ -231,7 +228,7 @@ func installNeutreeCoreSingleNodeByDocker(exector command.Executor, options neut
 
 	output, err := exector.Execute(context.Background(), "docker", []string{
 		"compose", "-p", neutreeCoreComposeProject, "-f", composeFilePath,
-		"up", "-d", "--timeout", controlPlaneComposeStopTimeoutSeconds,
+		"up", "-d",
 	})
 	if err != nil {
 		return errors.Wrapf(err, "error when executing docker compose up, failed msg %s", string(output))
@@ -297,6 +294,15 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 		return errors.Wrap(err, "create jwt token failed")
 	}
 
+	readerToken, err := storage.CreateGatewayReaderToken(options.jwtSecret)
+	if err != nil {
+		return errors.Wrap(err, "create gateway reader token")
+	}
+
+	if err := os.WriteFile(filepath.Join(renderedCoreWorkDir, "gateway-reader.jwt"), []byte(*readerToken), 0600); err != nil {
+		return errors.Wrap(err, "write gateway reader token")
+	}
+
 	// Fall back to the default when unset (e.g. options constructed directly
 	// rather than via the CLI flag) so the compose never renders an empty
 	// -retentionPeriod= argument.
@@ -332,6 +338,7 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 	templateParams := map[string]string{
 		"NeutreeCoreWorkDir":           coreWorkDir,
 		"JwtSecret":                    options.jwtSecret,
+		"GatewayJWTChecksum":           fmt.Sprintf("%x", sha256.Sum256([]byte(options.jwtSecret))),
 		"DbPassword":                   options.dbPassword,
 		"MetricsRemoteWriteURL":        options.metricsRemoteWriteURL,
 		"MetricsQueryURL":              metricsQueryURL,
