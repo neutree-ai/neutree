@@ -22,12 +22,18 @@ const (
 	InputConversation   = "conversation"
 	FailOpen            = "open"
 
-	PolicyScopeGlobal    = "global"
-	PolicyScopeWorkspace = "workspace:"
-	PolicyScopeRoute     = "route:"
-	defaultFailMode      = "close"
-	defaultOnOversize    = "reject"
-	truncateOversize     = "truncate"
+	PolicyScopeGlobal      = "global"
+	PolicyScopeWorkspace   = "workspace:"
+	PolicyScopeRoute       = "route:"
+	DefaultMaxRequestBytes = 512 << 10
+	MaxMaxRequestBytes     = 8 << 20
+	DefaultMaxBufferBytes  = 256 << 10
+	MaxMaxBufferBytes      = 2 << 20
+	MaxPolicyInflight      = 4096
+	MaxAuditTagKeys        = 16
+	defaultFailMode        = "close"
+	defaultOnOversize      = "reject"
+	truncateOversize       = "truncate"
 )
 
 var policyStages = []string{StageIngress, StageRequest, StageResponse, StageResponseStream}
@@ -140,7 +146,7 @@ func (p PolicyItem) validateStage(stage string) error {
 
 		buffer := p.MaxBufferBytes
 		if buffer == 0 {
-			buffer = 64 << 10
+			buffer = DefaultMaxBufferBytes
 		}
 
 		if window+p.HoldbackBytes > buffer {
@@ -359,17 +365,17 @@ func (p PolicyItem) validateLimits() error {
 		return err
 	}
 
-	if p.TimeoutMS < 0 || p.TimeoutMS > 10000 || p.MaxInflight < 0 || p.MaxInflight > 128 || p.MaxRequestBytes < 0 || p.MaxRequestBytes > 256<<10 {
+	if p.TimeoutMS < 0 || p.TimeoutMS > 10000 || p.MaxInflight < 0 || p.MaxInflight > MaxPolicyInflight || p.MaxRequestBytes < 0 || p.MaxRequestBytes > MaxMaxRequestBytes {
 		return errors.New("policy limits out of range")
 	}
 
 	if p.WindowBytes < 0 || p.WindowBytes > 16<<10 ||
 		p.HoldbackBytes < 0 || p.HoldbackBytes > 4096 || p.ContextTailBytes < 0 || p.ContextTailBytes > 4096 ||
-		p.WindowMaxWaitMS < 0 || p.WindowMaxWaitMS > 2000 || p.MaxBufferBytes < 0 || p.MaxBufferBytes > 256<<10 {
+		p.WindowMaxWaitMS < 0 || p.WindowMaxWaitMS > 2000 || p.MaxBufferBytes < 0 || p.MaxBufferBytes > MaxMaxBufferBytes {
 		return errors.New("policy stream limits out of range")
 	}
 
-	if len(p.AllowedAuditTagKeys) > 8 || len(p.ForwardHeaders) > 16 || len(p.WriteHeaders) > 8 {
+	if len(p.AllowedAuditTagKeys) > MaxAuditTagKeys || len(p.ForwardHeaders) > 16 || len(p.WriteHeaders) > 8 {
 		return errors.New("policy header or audit key limit exceeded")
 	}
 

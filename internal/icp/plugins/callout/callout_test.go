@@ -218,6 +218,44 @@ func TestCalloutResponseLimit(t *testing.T) {
 	}
 }
 
+func TestCalloutCapacityLimitsFollowStageBudgets(t *testing.T) {
+	rt := NewRuntime(NetworkOptions{MaxInflightTotal: 321})
+	tr, ok := rt.http.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport type = %T", rt.http.Transport)
+	}
+	if tr.MaxIdleConns != 321 || tr.MaxIdleConnsPerHost != 321 || tr.MaxConnsPerHost != 321 {
+		t.Fatalf("transport limits = %d/%d/%d", tr.MaxIdleConns, tr.MaxIdleConnsPerHost, tr.MaxConnsPerHost)
+	}
+
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/response" {
+			io.WriteString(w, `{"decision":"allow","padding":"`+strings.Repeat("x", 600<<10)+`"}`)
+			return
+		}
+		io.WriteString(w, `{"decision":"allow"}`)
+	}))
+	defer s.Close()
+	rt.http.Transport = s.Client().Transport
+	item := state.PolicyItem{ID: "p", URL: s.URL + "/request", Input: state.InputConversation, MaxRequestBytes: 600 << 10}
+	c, err := rt.Client("p", item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	large := strings.Repeat("x", 600<<10)
+	request := Request{Stage: state.StageRequest, RequestPayload: &RequestPayload{Messages: []Message{{Role: "user", Parts: []MessagePart{{Text: large}}}}}}
+	if _, err := c.Do(context.Background(), request, nil); err != nil {
+		t.Fatalf("conversation request over old 512 KiB limit failed: %v", err)
+	}
+	responseClient, err := rt.Client("response", state.PolicyItem{ID: "response", URL: s.URL + "/response"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := responseClient.Do(context.Background(), Request{Stage: state.StageResponse}, nil); err != nil {
+		t.Fatalf("response over old 512 KiB limit failed: %v", err)
+	}
+}
+
 func TestCalloutParamsAreOmittedAndForwarded(t *testing.T) {
 	want := json.RawMessage(`{"tenant":"ws-a"}`)
 	received := make(chan json.RawMessage, 1)

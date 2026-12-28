@@ -143,7 +143,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 
 	limit := policy.MaxRequestBytes
 	if limit == 0 {
-		limit = 64 << 10
+		limit = state.DefaultMaxRequestBytes
 	}
 
 	projector := &conversationProjector{view: v, limit: limit}

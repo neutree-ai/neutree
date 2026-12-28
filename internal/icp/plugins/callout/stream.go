@@ -19,17 +19,24 @@ const drainChunkBytes = 512
 // Each stage owns its FIFO. A later block can receive approval first but
 // cannot overtake an earlier block whose text is still held.
 type streamEntry struct {
-	event   protocol.Event
-	pending string
-	ready   bool
-	output  string
+	event         protocol.Event
+	pending       string
+	argumentParts []string
+	argumentBytes int
+	ready         bool
+	output        string
 }
 
 // Logical payload bytes retained by a hook, including events held behind it.
 func (e *streamEntry) bytes() int {
 	b := &e.event.Delta
 
-	return len(e.pending) + len(e.output) + len(b.Text) + len(b.Arguments) +
+	arguments := len(b.Arguments)
+	if len(e.argumentParts) > 0 {
+		arguments = e.argumentBytes
+	}
+
+	return len(e.pending) + len(e.output) + len(b.Text) + arguments +
 		len(b.Opaque.Data) + len(b.Name) + len(b.ID) + len(e.event.ID) + len(e.event.Model) + len(e.event.Err)
 }
 
@@ -97,7 +104,7 @@ func newStreamCallout(h *policyHook, budget *streamBudget, guard *streamSlotGuar
 	}
 
 	if s.limit == 0 {
-		s.limit = 64 << 10
+		s.limit = state.DefaultMaxBufferBytes
 	}
 
 	if s.tailBytes == 0 {
@@ -226,7 +233,8 @@ func (s *streamCallout) OnStreamEvent(rc *proxy.RequestContext, ev *protocol.Eve
 	if block && len(s.queue) > 0 && canCoalesceBlock(s.queue[len(s.queue)-1], *ev) {
 		last := s.queue[len(s.queue)-1]
 		if b.kind == blockToolUse {
-			last.event.Delta.Arguments += ev.Delta.Arguments
+			last.argumentParts = append(last.argumentParts, ev.Delta.Arguments)
+			last.argumentBytes += len(ev.Delta.Arguments)
 			s.charge(len(ev.Delta.Arguments))
 		} else {
 			last.pending += ev.Delta.Text
@@ -239,6 +247,12 @@ func (s *streamCallout) OnStreamEvent(rc *proxy.RequestContext, ev *protocol.Eve
 		if block {
 			e.pending = ev.Delta.Text
 			e.event.Delta.Text = ""
+
+			if b.kind == blockToolUse {
+				e.argumentParts = []string{ev.Delta.Arguments}
+				e.argumentBytes = len(ev.Delta.Arguments)
+				e.event.Delta.Arguments = ""
+			}
 
 			if b.kind != blockToolUse && e.pending == "" {
 				e.ready = true
@@ -283,6 +297,9 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 		}
 
 		ev := e.event
+		if ev.Kind == eventBlock && ev.Delta.Kind == blockToolUse && len(e.argumentParts) > 0 {
+			ev.Delta.Arguments = strings.Join(e.argumentParts, "")
+		}
 
 		chunk := e.output
 		if ev.Kind == eventBlock && s.inspects(ev.Delta.Kind) && ev.Delta.Kind != blockToolUse {
@@ -312,20 +329,32 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 
 	return nil
 }
-func (s *streamCallout) release(rc *proxy.RequestContext, index int, b *streamBlock, final, timed bool) error {
+func (s *streamCallout) pendingFor(index int, kind string) string {
 	var buf strings.Builder
 
 	for _, e := range s.queue {
-		if !e.ready && e.event.Index == index {
-			if b.kind == blockToolUse {
-				buf.WriteString(e.event.Delta.Arguments)
-			} else {
-				buf.WriteString(e.pending)
+		if e.ready || e.event.Index != index {
+			continue
+		}
+
+		if kind == blockToolUse {
+			for _, part := range e.argumentParts {
+				buf.WriteString(part)
 			}
+		} else {
+			buf.WriteString(e.pending)
 		}
 	}
 
-	pending := buf.String()
+	return buf.String()
+}
+
+func (s *streamCallout) release(rc *proxy.RequestContext, index int, b *streamBlock, final, timed bool) error {
+	if b.kind == blockToolUse && !final {
+		return nil
+	}
+
+	pending := s.pendingFor(index, b.kind)
 
 	if b.kind == blockToolUse {
 		if !final {
@@ -365,11 +394,13 @@ func (s *streamCallout) release(rc *proxy.RequestContext, index int, b *streamBl
 
 		window := &StreamWindow{
 			BlockType: b.kind, BlockIndex: index, WindowIndex: b.index,
-			IsFinal: last, ContextTail: b.tail, Text: text, Lookahead: ahead,
+			IsFinal: last, ContextTail: b.tail, Lookahead: ahead,
 		}
 		if b.kind == blockToolUse {
 			window.Name = b.name
 			window.Arguments = text
+		} else {
+			window.Text = text
 		}
 
 		replacement := text

@@ -664,7 +664,7 @@ func TestStreamCalloutCoalescesToolArguments(t *testing.T) {
 	if err := push(`"query":"x"}`, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.queue) != 1 || s.queue[0].event.Delta.Arguments != `{"query":"x"}` {
+	if len(s.queue) != 1 || strings.Join(s.queue[0].argumentParts, "") != `{"query":"x"}` || s.queue[0].event.Delta.Arguments != "" {
 		t.Fatalf("tool arguments were not coalesced: %+v", s.queue)
 	}
 }

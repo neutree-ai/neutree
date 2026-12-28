@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -147,7 +148,7 @@ func NewRuntime(cfg NetworkOptions) *Runtime {
 
 	tr := &http.Transport{
 		DialContext: restrictedDialer(cfg), DisableCompression: true, TLSHandshakeTimeout: 2 * time.Second,
-		MaxIdleConns: 128, MaxIdleConnsPerHost: 64, MaxConnsPerHost: 128,
+		MaxIdleConns: cfg.MaxInflightTotal, MaxIdleConnsPerHost: cfg.MaxInflightTotal, MaxConnsPerHost: cfg.MaxInflightTotal,
 		IdleConnTimeout: 90 * time.Second, MaxResponseHeaderBytes: 64 << 10,
 	}
 
@@ -196,6 +197,55 @@ func (r *Runtime) Client(id string, p state.PolicyItem) (*Client, error) {
 	}
 
 	return &Client{r, p, g}, nil
+}
+
+const (
+	calloutBaseLimit           = 512 << 10
+	calloutResponsePacketLimit = 2 << 20
+	calloutPacketSlack         = 64 << 10
+)
+
+func effectiveRequestBytes(p state.PolicyItem) int {
+	if p.MaxRequestBytes == 0 {
+		return state.DefaultMaxRequestBytes
+	}
+
+	return p.MaxRequestBytes
+}
+
+func effectiveBufferBytes(p state.PolicyItem) int {
+	if p.MaxBufferBytes == 0 {
+		return state.DefaultMaxBufferBytes
+	}
+
+	return p.MaxBufferBytes
+}
+
+func calloutRequestLimit(p state.PolicyItem, stage string) int {
+	switch stage {
+	case state.StageRequest:
+		if p.Input != state.InputConversation {
+			return calloutBaseLimit
+		}
+
+		return max(calloutBaseLimit, 2*effectiveRequestBytes(p)+calloutPacketSlack)
+	case state.StageResponseStream:
+		return max(calloutBaseLimit, 2*effectiveBufferBytes(p)+calloutPacketSlack)
+	default:
+		return calloutBaseLimit
+	}
+}
+
+func calloutResponseLimit(p state.PolicyItem, stage string) int {
+	if stage == state.StageResponse {
+		return calloutResponsePacketLimit
+	}
+
+	if stage == state.StageRequest && p.Input == state.InputConversation && slices.Contains(p.AllowMutations, "messages") {
+		return calloutRequestLimit(p, stage)
+	}
+
+	return calloutBaseLimit
 }
 
 // generation prevents late replies from closing a circuit opened by other calls.
@@ -258,8 +308,15 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 	p := c.item
 	payload.Params = p.Params
 
+	select {
+	case c.runtime.total <- struct{}{}:
+		defer func() { <-c.runtime.total }()
+	default:
+		return out, ErrBusy
+	}
+
 	b, err := json.Marshal(payload)
-	if err != nil || len(b) > 512<<10 {
+	if err != nil || len(b) > calloutRequestLimit(p, payload.Stage) {
 		return out, ErrUnavailable
 	}
 
@@ -287,14 +344,9 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 			return out, ErrUnavailable
 		}
 	}
-	select {
-	case c.runtime.total <- struct{}{}:
-		defer func() { <-c.runtime.total }()
-	default:
-		return out, ErrBusy
-	}
 
 	generation, err := c.gate.enter(p.MaxInflight)
+
 	if err != nil {
 		return out, err
 	}
@@ -312,8 +364,10 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 		return out, ErrUnavailable
 	}
 
-	body, err := io.ReadAll(io.LimitReader(res.Body, (512<<10)+1))
-	if err != nil || len(body) > 512<<10 || !utf8.Valid(body) || json.Unmarshal(body, &out) != nil {
+	limit := calloutResponseLimit(p, payload.Stage)
+	body, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
+
+	if err != nil || len(body) > limit || !utf8.Valid(body) || json.Unmarshal(body, &out) != nil {
 		return out, ErrUnavailable
 	}
 

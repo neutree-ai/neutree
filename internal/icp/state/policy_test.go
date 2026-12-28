@@ -99,6 +99,37 @@ func TestPolicyValidationStreamAndStageParameterContracts(t *testing.T) {
 	}}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := ValidatePolicyScope("global", PolicyChain{ResponseStream: []PolicyItem{{ID: "p", URL: base.URL, WindowBytes: 16 << 10, HoldbackBytes: 4096}}}); err != nil {
+		t.Fatal("rejected stream window and holdback under default buffer:", err)
+	}
+	for _, tc := range []struct {
+		name string
+		item PolicyItem
+	}{
+		{"max inflight", PolicyItem{ID: "p", URL: base.URL, MaxInflight: MaxPolicyInflight}},
+		{"max request bytes", PolicyItem{ID: "p", URL: base.URL, MaxRequestBytes: MaxMaxRequestBytes}},
+		{"max buffer bytes", PolicyItem{ID: "p", URL: base.URL, MaxBufferBytes: MaxMaxBufferBytes}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.item.Validate(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		item PolicyItem
+	}{
+		{"max inflight", PolicyItem{ID: "p", URL: base.URL, MaxInflight: MaxPolicyInflight + 1}},
+		{"max request bytes", PolicyItem{ID: "p", URL: base.URL, MaxRequestBytes: MaxMaxRequestBytes + 1}},
+		{"max buffer bytes", PolicyItem{ID: "p", URL: base.URL, MaxBufferBytes: MaxMaxBufferBytes + 1}},
+	} {
+		t.Run(tc.name+" over limit", func(t *testing.T) {
+			if err := tc.item.Validate(); err == nil {
+				t.Fatal("accepted value over limit")
+			}
+		})
+	}
 	for _, tc := range []struct {
 		name  string
 		stage string

@@ -249,8 +249,8 @@ func (p *policyHook) applyDecision(ic *proxy.IngressContext, res Response, apply
 }
 
 func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage) map[string]string {
-	var tags map[string]string
-	if json.Unmarshal(raw, &tags) != nil || tags == nil {
+	tags, err := p.selectAuditTags(raw, false)
+	if err != nil {
 		return nil
 	}
 
@@ -284,19 +284,13 @@ func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage
 
 	for _, key := range slices.Sorted(maps.Keys(tags)) {
 		value := tags[key]
-		if key == "" || len(key) > 32 || len(value) > 128 ||
-			!httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(value) ||
-			p.item.AllowedAuditTagKeys != nil && !slices.Contains(p.item.AllowedAuditTagKeys, key) {
-			continue
-		}
-
 		old, exists := merged[key]
 		candidateSize := size
 
 		if exists {
 			candidateSize += len(key) + len(value) - len(key) - len(old)
 		} else {
-			if len(merged) >= 8 {
+			if len(merged) >= state.MaxAuditTagKeys {
 				continue
 			}
 
@@ -320,19 +314,9 @@ func (p *policyHook) auditTags(ic *proxy.IngressContext, raw json.RawMessage) (m
 		return nil, nil
 	}
 
-	var tags map[string]string
-	if err := json.Unmarshal(raw, &tags); err != nil || tags == nil || len(tags) > 8 {
-		return nil, ErrUnavailable
-	}
-
-	for key, value := range tags {
-		if key == "" || len(key) > 32 || len(value) > 128 || !httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(value) {
-			return nil, ErrUnavailable
-		}
-
-		if p.item.AllowedAuditTagKeys != nil && !slices.Contains(p.item.AllowedAuditTagKeys, key) {
-			delete(tags, key)
-		}
+	tags, err := p.selectAuditTags(raw, true)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(tags) > 0 {
@@ -351,7 +335,7 @@ func (p *policyHook) auditTags(ic *proxy.IngressContext, raw json.RawMessage) (m
 			merged[key] = value
 		}
 
-		if len(merged) > 8 {
+		if len(merged) > state.MaxAuditTagKeys {
 			return nil, ErrUnavailable
 		}
 
@@ -372,6 +356,45 @@ func (p *policyHook) auditTags(ic *proxy.IngressContext, raw json.RawMessage) (m
 		if size > 8192 {
 			return nil, ErrUnavailable
 		}
+	}
+
+	return tags, nil
+}
+
+func (p *policyHook) selectAuditTags(raw json.RawMessage, strict bool) (map[string]string, error) {
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &values); err != nil || values == nil {
+		return nil, ErrUnavailable
+	}
+
+	tags := make(map[string]string)
+
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		if p.item.AllowedAuditTagKeys != nil && !slices.Contains(p.item.AllowedAuditTagKeys, key) {
+			continue
+		}
+
+		var value string
+		valid := json.Unmarshal(values[key], &value) == nil && state.ValidateAuditTagKey(key) == nil &&
+			len(value) <= 128 && httpguts.ValidHeaderFieldValue(value)
+
+		if !valid {
+			if strict {
+				return nil, ErrUnavailable
+			}
+
+			continue
+		}
+
+		if len(tags) >= state.MaxAuditTagKeys {
+			if strict {
+				return nil, ErrUnavailable
+			}
+
+			continue
+		}
+
+		tags[key] = value
 	}
 
 	return tags, nil
