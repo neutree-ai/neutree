@@ -137,6 +137,7 @@ func (p PolicyItem) validateStage(stage string) error {
 		if window == 0 {
 			window = 512
 		}
+
 		buffer := p.MaxBufferBytes
 		if buffer == 0 {
 			buffer = 64 << 10
@@ -324,9 +325,11 @@ func normalizePolicyChain(c PolicyChain) PolicyChain {
 	for i := range c.Request {
 		c.Request[i] = normalizePolicyItem(c.Request[i])
 	}
+
 	for i := range c.Response {
 		c.Response[i] = normalizePolicyItem(c.Response[i])
 	}
+
 	for i := range c.ResponseStream {
 		c.ResponseStream[i] = normalizePolicyItem(c.ResponseStream[i])
 	}
