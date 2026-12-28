@@ -201,7 +201,11 @@ func (p PolicyItem) Validate() error {
 		return errors.New("principal-dependent callouts require gateway-managed authentication")
 	}
 
-	if p.FailMode != "close" && p.FailMode != FailOpen {
+	failMode := p.FailMode
+	if failMode == "" {
+		failMode = "close"
+	}
+	if failMode != "close" && failMode != FailOpen {
 		return fmt.Errorf("invalid policy fail_mode %q", p.FailMode)
 	}
 

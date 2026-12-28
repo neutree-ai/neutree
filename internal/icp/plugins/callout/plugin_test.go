@@ -598,7 +598,7 @@ func TestStreamPoliciesShareRetainedByteLimit(t *testing.T) {
 		io.WriteString(w, `{"decision":"allow"}`)
 	})
 	a := state.PolicyItem{ID: "first", URL: svc.URL, WindowBytes: 4, MaxBufferBytes: 8}
-	b := state.PolicyItem{ID: "second", URL: svc.URL, WindowBytes: 4, MaxBufferBytes: 8}
+	b := state.PolicyItem{ID: "second", URL: svc.URL, WindowBytes: 4, MaxBufferBytes: 12}
 	app, plugin := calloutAppWithPlugin(t, "http://kong", svc, state.PolicyChain{ResponseStream: []state.PolicyItem{a, b}})
 	rc := proxy.RequestContext{IngressContext: proxy.IngressContext{
 		Request: post(chatPath, "{}"), Config: app.Store.Config(), RouteKey: "/workspace/ws/endpoint/ep", Wire: protocol.OpenAIChat,
