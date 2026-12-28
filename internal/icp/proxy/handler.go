@@ -295,6 +295,7 @@ func requestRoute(path string) (rawSuffix, cleanSuffix, key, workspace, endpoint
 		rawPrefix := "/" + strings.Join(rawSegs[:4], "/")
 		rawSuffix = strings.TrimPrefix(path, rawPrefix)
 		cleanSuffix = "/" + strings.Join(segs[4:], "/")
+
 		if trailing {
 			cleanSuffix += "/"
 		}
