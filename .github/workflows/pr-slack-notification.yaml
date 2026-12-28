@@ -44,41 +44,51 @@ jobs:
             }
 
             const activity = event.review || event.comment
-            let action = 'commented on'
-            let location = ''
+            const actor = activity?.user.login || event.sender.login
+            let action = `New comment by ${actor} on`
+            let details = ''
             if (event.review) {
               switch (event.review.state.toLowerCase()) {
-                case 'approved': action = 'approved'; break
-                case 'changes_requested': action = 'requested changes on'; break
+                case 'approved': action = `${actor} approved`; break
+                case 'changes_requested': action = `${actor} requested changes on`; break
                 case 'commented':
                   // An inline-only review also generates a submission without a summary.
                   if (!activity.body?.trim()) return
-                  action = 'reviewed'
+                  action = `New review by ${actor} on`
                   break
                 default: return
               }
             } else if (event.comment?.path) {
-              location = activity.path + (activity.line ? `:${activity.line}` : '')
+              details = ` (${activity.path}${activity.line ? `:${activity.line}` : ''})`
+            } else if (!activity) {
+              action = `${actor} merged`
+              details = ` into ${pr.base.ref} (author: ${pr.user.login})`
             }
 
-            const summary = activity
-              ? `${activity.user.login} ${action} #${pr.number}`
-              : `${event.sender.login} merged #${pr.number} into ${pr.base.ref} (author: ${pr.user.login})`
-            const url = activity?.html_url || pr.html_url
-            // Keep user content out of Slack markup, including mention and link syntax.
-            const details = [summary, pr.title, location, activity?.body?.trim()].filter(Boolean).join('\n')
-            const text = details.length > 2900 ? details.slice(0, 2899).toWellFormed() + '…' : details
+            const prefix = `[${event.repository.full_name}] ${action} pull request `
+            const title = `#${pr.number}: ${pr.title}`
+            const body = activity?.body?.trim()
+            if (body) details += `\n${body}`
+            const available = 2900 - prefix.length - title.length
+            if (details.length > available) details = details.slice(0, available - 1).toWellFormed() + '…'
+
+            // Keep the GitHub link separate so user text cannot inject Slack links or mentions.
+            const elements = [
+              { type: 'text', text: prefix },
+              { type: 'link', url: activity?.html_url || pr.html_url, text: title }
+            ]
+            if (details) elements.push({ type: 'text', text: details })
+            const fallback = (prefix + title + details).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
             const response = await fetch(webhook, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               redirect: 'error',
               signal: AbortSignal.timeout(15000),
               body: JSON.stringify({
-                text: `PR #${pr.number} · ${url}`,
-                blocks: [
-                  { type: 'section', text: { type: 'plain_text', text } },
-                  { type: 'section', text: { type: 'mrkdwn', text: `<${url}|View on GitHub>` } }
-                ]
+                text: fallback,
+                unfurl_links: false,
+                unfurl_media: false,
+                blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements }] }]
               })
             })
             if (!response.ok || (await response.text()).trim() !== 'ok') {
