@@ -238,3 +238,21 @@ func TestAuthRemovalDetected(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, result, "should detect auth removal: Kong has token but desired has nil")
 }
+
+func TestChangedJSONPaths(t *testing.T) {
+	app := func(token string, extra map[string]interface{}) map[string]interface{} {
+		env := map[string]interface{}{"HF_TOKEN": token, "SAME": "x"}
+		for key, value := range extra {
+			env[key] = value
+		}
+
+		return map[string]interface{}{"name": "app", "runtime_env": map[string]interface{}{"env_vars": env}}
+	}
+
+	assert.Empty(t, ChangedJSONPaths(app("old-secret", nil), app("old-secret", nil)))
+	assert.Equal(t,
+		[]string{"/runtime_env/env_vars/API_KEY", "/runtime_env/env_vars/HF_TOKEN"},
+		ChangedJSONPaths(app("old-secret", nil), app("new-secret", map[string]interface{}{"API_KEY": "s"})))
+	assert.Equal(t, []string{"/args"}, ChangedJSONPaths(
+		map[string]interface{}{"args": []int{1}}, map[string]interface{}{"args": []int{1, 2}}))
+}
