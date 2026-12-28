@@ -214,6 +214,8 @@ paths = [
   ".github/pull_request_template.md",
   ".github/workflows/ci.yaml",
   ".github/workflows/ownership-comment.yaml",
+  ".github/workflows/pr-review-event.yaml",
+  ".github/workflows/pr-slack-notification.yaml",
   ".github/workflows/dewhale-issue-trigger.yaml",
   "CLAUDE.md",
   "README.md",

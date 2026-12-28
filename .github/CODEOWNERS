@@ -392,6 +392,8 @@
 /.github/pull_request_template.md @Levi080513 @Yuyz0112
 /.github/workflows/ci.yaml @Levi080513 @Yuyz0112
 /.github/workflows/ownership-comment.yaml @Levi080513 @Yuyz0112
+/.github/workflows/pr-review-event.yaml @Levi080513 @Yuyz0112
+/.github/workflows/pr-slack-notification.yaml @Levi080513 @Yuyz0112
 /.github/workflows/dewhale-issue-trigger.yaml @Levi080513 @Yuyz0112
 /CLAUDE.md @Levi080513 @Yuyz0112
 /README.md @Levi080513 @Yuyz0112

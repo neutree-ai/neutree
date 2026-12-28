@@ -1,0 +1,93 @@
+name: PR Slack notification
+
+on:
+  pull_request_target:
+    types: [closed]
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: [PR review event]
+    types: [completed]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  notify:
+    if: >-
+      (github.event_name == 'pull_request_target' && github.event.pull_request.merged) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       github.event.comment.user.type != 'Bot') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.path == '.github/workflows/pr-review-event.yaml' &&
+       (github.event.workflow_run.event == 'pull_request_review' ||
+        github.event.workflow_run.event == 'pull_request_review_comment'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Post to the PR notification channel
+        uses: actions/github-script@v8
+        env:
+          PR_SLACK_WEBHOOK_URL: ${{ secrets.PR_SLACK_WEBHOOK_URL }}
+        with:
+          script: |
+            const webhook = process.env.PR_SLACK_WEBHOOK_URL
+            if (!webhook) return core.notice('PR notifications are not configured')
+
+            const event = context.payload
+            let pr = event.pull_request || event.issue
+            let activity = event.comment
+            let action = 'commented on'
+            let location = ''
+            if (event.workflow_run) {
+              // Never check out PR code or trust review text from the triggering workflow.
+              const run = event.workflow_run
+              const ids = /^PR (\d+) event (\d+)$/.exec(run.display_title)
+              if (!ids) return core.setFailed('Invalid PR review event identifiers')
+              const pull = { ...context.repo, pull_number: Number(ids[1]) }
+              const { pulls } = github.rest
+              pr = (await pulls.get(pull)).data
+              if (run.event === 'pull_request_review_comment') {
+                activity = (await pulls.getReviewComment({ ...context.repo, comment_id: Number(ids[2]) })).data
+                location = activity.path + (activity.line ? `:${activity.line}` : '')
+              } else {
+                activity = (await pulls.getReview({ ...pull, review_id: Number(ids[2]) })).data
+                switch (activity.state) {
+                  case 'APPROVED': action = 'approved'; break
+                  case 'CHANGES_REQUESTED': action = 'requested changes on'; break
+                  case 'COMMENTED':
+                    // An inline-only review also generates a submission without a summary.
+                    if (!activity.body?.trim()) return
+                    action = 'reviewed'
+                    break
+                  default: return
+                }
+              }
+              if (activity.user.type === 'Bot') return
+              if (activity.pull_request_url !== pr.url) return core.setFailed('Review belongs to another PR')
+              if (activity.user.id !== run.actor.id) return core.setFailed('Review author does not match the event')
+            }
+
+            const summary = activity
+              ? `${activity.user.login} ${action} #${pr.number}`
+              : `${event.sender.login} merged #${pr.number} into ${pr.base.ref} (author: ${pr.user.login})`
+            const url = activity?.html_url || pr.html_url
+            // Keep user content out of Slack markup, including mention and link syntax.
+            const details = [summary, pr.title, location, activity?.body?.trim()].filter(Boolean).join('\n')
+            const text = details.length > 2900 ? details.slice(0, 2899).toWellFormed() + '…' : details
+            const response = await fetch(webhook, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              redirect: 'error',
+              signal: AbortSignal.timeout(15000),
+              body: JSON.stringify({
+                text: `PR #${pr.number} · ${url}`,
+                blocks: [
+                  { type: 'section', text: { type: 'plain_text', text } },
+                  { type: 'section', text: { type: 'mrkdwn', text: `<${url}|View on GitHub>` } }
+                ]
+              })
+            })
+            if (!response.ok || (await response.text()).trim() !== 'ok') {
+              core.setFailed(`Slack rejected the notification (HTTP ${response.status})`)
+            }
