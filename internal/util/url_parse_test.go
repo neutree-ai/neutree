@@ -102,3 +102,28 @@ func TestParseURLComponents(t *testing.T) {
 		})
 	}
 }
+
+func TestParseURLComponentsErrorOmitsURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		rawURL  string
+		wantErr string
+	}{
+		{"missing scheme name", "://u:MARK@h.example/v1?k=MARK#MARK", "malformed URL"},
+		{"bad escape", "https://u:MARK@h.example/%zz?k=MARK#MARK", "invalid percent-encoding"},
+		{"bad host character", "https://u:MARK@h MARK.example/v1", "invalid character in host"},
+		{"password read as port", "https://u:MARK", "invalid port"},
+		{"unsupported scheme", "ftp://u:MARK@h.example/v1?k=MARK#MARK", "unsupported or missing scheme, expected http or https"},
+		{"no scheme", "u:MARK@h.example/v1", "unsupported or missing scheme, expected http or https"},
+		{"missing host", "https://u:MARK@/v1?k=MARK#MARK", "missing host"},
+		{"port out of range", "https://u:MARK@h.example:65536/v1?k=MARK#MARK", "port out of range, expected 1 to 65535"},
+		{"port overflows int", "https://u:99999999999999999999", "port out of range, expected 1 to 65535"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseURLComponents(tt.rawURL)
+			assert.EqualError(t, err, tt.wantErr)
+		})
+	}
+}

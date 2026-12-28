@@ -1389,7 +1389,7 @@ func (k *Kong) resolveExternalEndpointUpstreams(ee *v1.ExternalEndpoint) []resol
 		case entry.Upstream != nil:
 			uc, err := util.ParseURLComponents(entry.Upstream.URL)
 			if err != nil {
-				r.err = errors.Wrapf(err, "failed to parse upstream URL %s", entry.Upstream.URL)
+				r.err = errors.Wrap(err, "invalid upstream URL")
 				break
 			}
 

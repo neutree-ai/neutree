@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/neutree-ai/neutree/pkg/scheme"
 )
@@ -152,8 +153,8 @@ func (e *ExternalEndpointUpstreamEntry) Ref() string {
 	return ""
 }
 
-// unparsableUpstreamURL stands in for a URL we could not parse. Echoing the raw
-// value would risk leaking whatever it embeds.
+// unparsableUpstreamURL stands in for a URL we could not parse or sanitize.
+// Echoing the raw value would risk leaking whatever it embeds.
 const unparsableUpstreamURL = "(unparsable upstream url)"
 
 // SanitizeUpstreamURL strips the credential-bearing parts of an upstream URL:
@@ -165,6 +166,12 @@ const unparsableUpstreamURL = "(unparsable upstream url)"
 func SanitizeUpstreamURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
+		return unparsableUpstreamURL
+	}
+
+	// Without a host the userinfo is not recognized as such: it stays in the
+	// path ("key@host/v1") or in the opaque part ("user:key@host/v1").
+	if u.Host == "" && strings.Contains(u.Opaque+u.Path, "@") {
 		return unparsableUpstreamURL
 	}
 

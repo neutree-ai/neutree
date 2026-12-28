@@ -5,11 +5,11 @@ import (
 	"strings"
 
 	"github.com/pkg/errors"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/gateway"
-	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -274,26 +274,9 @@ func externalEndpointStatusChanged(old, newSt *v1.ExternalEndpointStatus) bool {
 
 // upstreamStatusesChanged compares the per-upstream detail. The lists are built
 // in spec order by the gateway, and the model names within an entry are sorted,
-// so comparing them as a whole is stable across reconciles — and unlike a
-// field-by-field compare it cannot go stale when the status type gains a field.
+// so comparing them as a whole is stable across reconciles. Semantic equality
+// treats nil and empty slices alike, as the stored status does not tell them
+// apart.
 func upstreamStatusesChanged(old, newSt []v1.ExternalEndpointUpstreamStatus) bool {
-	// An absent list and an empty list mean the same thing here, but marshal
-	// differently (null vs []), so short-circuit before comparing.
-	if len(old) == 0 && len(newSt) == 0 {
-		return false
-	}
-
-	equal, diff, err := util.JsonEqual(old, newSt)
-	if err != nil {
-		// Comparison is only an optimization; on failure fall back to writing.
-		klog.Warningf("failed to compare external_endpoint upstream statuses: %v", err)
-
-		return true
-	}
-
-	if !equal {
-		klog.V(4).Infof("external_endpoint upstream statuses changed, diff: %s", diff)
-	}
-
-	return !equal
+	return !apiequality.Semantic.DeepEqual(old, newSt)
 }
