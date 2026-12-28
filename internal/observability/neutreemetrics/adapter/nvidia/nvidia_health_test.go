@@ -19,18 +19,16 @@ func TestNvidiaAdapterEvaluatesHardwareHealth(t *testing.T) {
 	require.True(t, ok)
 
 	cases := []struct {
-		name                   string
-		text                   string
-		up                     bool
-		annotationsUnavailable bool
-		evaluated              bool
-		healthy                bool
+		name      string
+		text      string
+		up        bool
+		evaluated bool
+		healthy   bool
 	}{
 		{
-			name:                   "unavailable node annotations skip NVLink failures",
-			text:                   `DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-abc",health_watch="NVLINK"} 20`,
-			up:                     true,
-			annotationsUnavailable: true,
+			name: "NVLink failure without node annotations preserves hardware health",
+			text: `DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-abc",health_watch="NVLINK"} 20`,
+			up:   true,
 		},
 		{
 			name:      "one zero sample",
@@ -128,9 +126,8 @@ DCGM_EXP_GPU_HEALTH_STATUS{UUID="GPU-abc",health_watch="POWER"} 0`,
 				original := hardware.Clone()
 
 				result := provider.EvaluateHardwareHealth(hardware, adapter.CommonEvidence{
-					ExporterText:               testCase.text,
-					ExporterUp:                 testCase.up,
-					NodeAnnotationsUnavailable: testCase.annotationsUnavailable,
+					ExporterText: testCase.text,
+					ExporterUp:   testCase.up,
 				})
 
 				wantHealthy := initialHealth

@@ -401,8 +401,6 @@ func (s *Server) evaluateAdapterHardwareHealth(
 
 	// Static clusters have no Node annotations and always use the adapter's default health policy.
 	if s.config.ClusterType == v1.KubernetesClusterType && evidence.ExporterUp {
-		evidence.NodeAnnotationsUnavailable = true
-
 		writer := s.config.KubernetesWriter
 		if writer != nil && writer.Client != nil && writer.NodeName != "" {
 			node := &corev1.Node{}
@@ -410,7 +408,6 @@ func (s *Server) evaluateAdapterHardwareHealth(
 				klog.ErrorS(err, "Failed to read local node health annotations", "node", writer.NodeName)
 			} else {
 				evidence.NodeAnnotations = node.Annotations
-				evidence.NodeAnnotationsUnavailable = false
 			}
 		}
 	}
