@@ -68,6 +68,10 @@ func (i *Importer) importFromManifest(ctx context.Context, opts *ImportOptions, 
 		return nil, errors.Wrap(err, "failed to parse manifest file")
 	}
 
+	if err := i.checkEnginesImportable(manifest); err != nil {
+		return nil, err
+	}
+
 	// If skip image load, just register engine metadata
 	if opts.SkipImageLoad {
 		klog.Info("Skipping image handling as per configuration")
@@ -163,6 +167,10 @@ func (i *Importer) importFromArchive(ctx context.Context, opts *ImportOptions, r
 		return nil, errors.Wrap(err, "failed to parse manifest")
 	}
 
+	if err := i.checkEnginesImportable(manifest); err != nil {
+		return nil, err
+	}
+
 	// Push images
 	klog.Info("Pushing images to registry")
 
@@ -174,6 +182,23 @@ func (i *Importer) importFromArchive(ctx context.Context, opts *ImportOptions, r
 	result.ImagesImported = pushedImages
 
 	return i.registerEngines(ctx, opts, manifest, result)
+}
+
+// checkEnginesImportable rejects a package that defines engines when the importer
+// has no API client to register them with. It runs before any image is loaded or
+// pushed, because an engine package can take a long time to push.
+func (i *Importer) checkEnginesImportable(manifest *PackageManifest) error {
+	if i.apiClient != nil || len(manifest.Engines) == 0 {
+		return nil
+	}
+
+	names := make([]string, 0, len(manifest.Engines))
+	for _, engine := range manifest.Engines {
+		names = append(names, engine.Name)
+	}
+
+	return errors.Errorf("this is an engine package (engines: %s), no images were loaded or pushed; "+
+		"use \"neutree-cli import engine\" to import it", strings.Join(names, ", "))
 }
 
 // registerEngines registers engine metadata from manifest.
