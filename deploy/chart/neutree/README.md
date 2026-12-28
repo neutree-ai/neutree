@@ -35,6 +35,13 @@ All `cnpg.*` values are passed to that chart.
   also creates the Grafana database of HA mode, with SQL.) The same happens on the first upgrade from a
   release with the PostgreSQL Deployment. No manual step is needed; with
   `--wait`, allow a few minutes (`--timeout 15m`).
+- **First upgrade to neutree-gateway.** Move TLS termination to the Ingress
+  (`kong.ingress.tls`) or an external load balancer before upgrading. The
+  `kong-proxy` Service no longer exposes port 443. Forward HTTP to port 80.
+  Use `helm upgrade` with `--wait --timeout 15m` and hooks enabled. The
+  upgrade hook waits for the gateway rollout before switching the Service
+  from Kong. Offline rendering cannot detect the live selector and selects
+  the gateway immediately.
 - **Uninstall keeps the database.** A pre-delete hook (Job
   `<release>-pg-keep`) detaches the `Cluster` from the ConfigMap
   `<release>-pg-resources` and hibernates it: the PostgreSQL pods stop, and
@@ -140,7 +147,7 @@ under failures.
 | Parameter | Default | HA mode (`values-ha.yaml`) |
 |---|---|---|
 | `ha.enabled` | `false` | `true`. Set it only through `values-ha.yaml`: rendering fails when `ha.enabled=true` is set without the overlay, and when the overlay is used with `ha.enabled=false` |
-| `<component>.replicaCount` (`api`, `auth`, `postgrest`, `core`, `kong`, `vector`) | unset: 1 | unset: 3. An explicit value always wins |
+| `<component>.replicaCount` (`api`, `auth`, `postgrest`, `core`, `gateway`, `kong`, `vector`) | unset: 1 | unset: 3. An explicit value always wins |
 | `<component>.affinity` | `{}` | When empty, a required one-pod-per-node anti-affinity. An explicit value is used as given |
 | `db.instances` | unset: 1 | unset: 3, synchronous replication (`method: any, number: 1, dataDurability: required`), one instance per node |
 | `vmagent.replicaCount` | unset: 1 | unset: 2 |

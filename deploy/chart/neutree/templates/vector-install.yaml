@@ -171,6 +171,8 @@ data:
               "prompt_tokens":     .ai."statistics".usage.prompt_tokens,
               "completion_tokens": .ai."statistics".usage.completion_tokens,
               "total_tokens":      .ai."statistics".usage.total_tokens,
+              "cache_read_tokens":     .ai."statistics".usage.cache_read_tokens,
+              "cache_creation_tokens": .ai."statistics".usage.cache_creation_tokens,
               "finish_reason":  .ai."trace".finish_reason || "",
               "stream":         .ai."trace".stream || false,
               "user_agent":     .request.headers."user-agent" || "",

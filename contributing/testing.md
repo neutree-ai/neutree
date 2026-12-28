@@ -23,12 +23,17 @@
 - **Style**: stub the Kong PDK as globals before loading the handler, then drive its public entry points (`handler:access(conf)`), so tests pin the plugin's decision for a request shape rather than the shape of its internals.
 - **Priorities are load-bearing**: `PRIORITY` decides which plugin enforces first (Kong runs high to low within a phase, and `kong.response.exit` aborts the rest of the phase). `internal/gateway/kong_plugin_priority_test.go` pins the values; read it before reasoning about ordering.
 
+### Tests against a real Kong
+
+`make gateway-kong-test` starts Kong with our plugins from `gateway/kong/docker-compose.test.yml` and runs the `*OnKong` tests of `internal/gateway`, which skip elsewhere. Use them for what a stub cannot show: credential expiry, ACL decisions, and what reaches the access log. The `TestBenchmarkFlow*` tests of `db/dbtest` use the same Kong when `TEST_KONG_ADMIN_URL` and `TEST_KONG_PROXY_URL` are set, and a stub otherwise.
+
 ## Python Unit Tests
 
 Python unit tests use **pytest** and **Python 3.12**. The local
 `make python-test` target and the `python-test` CI job collect tests under
-`cluster-image-builder/` and `python/`. The generated
-`cluster-image-builder/downloader/` copy is excluded to avoid duplicate tests.
+`cluster-image-builder/` and `python/`, and then under `tools/llm-bench/`. The
+generated `cluster-image-builder/downloader/` copy is excluded to avoid
+duplicate tests.
 
 ### Running tests
 
@@ -56,7 +61,7 @@ PYTHONPATH=python:cluster-image-builder python3.12 -m pytest path/to/test_module
 - Place tests beside the source file and name them `test_<module>.py`; a suite
   that exercises several related modules together may use a descriptive
   `test_<suite>.py` name. Add or update tests when changing a Python module;
-  files under the two collection roots are discovered automatically.
+  files under the collection roots are discovered automatically.
 - Use `test_` function names and `pytest.mark.parametrize` for input variations.
   Cover expected behavior, invalid inputs, and relevant failure paths.
 - Keep unit tests independent of GPUs, inference engine installations, model

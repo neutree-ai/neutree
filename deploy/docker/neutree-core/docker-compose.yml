@@ -14,6 +14,7 @@ services:
       restart_policy:
         condition: none
   postgres:
+    stop_grace_period: 60s
     image: postgres:17.12
     container_name: postgres
     environment:
@@ -168,7 +169,7 @@ services:
       - --metrics-remote-write-url={{ .MetricsRemoteWriteURL }}
       - --gateway-type=kong
       - --gateway-proxy-url={{ .GatewayExternalURL }}
-      - --gateway-internal-proxy-url=http://neutree-gateway:8080
+      - --gateway-internal-proxy-url=http://neutree-gateway:8000
       - --api-external-url={{ .APIExternalURL }}
       - --gateway-admin-url=http://kong:8001
       - --gateway-log-remote-write-url=http://vector:30122
@@ -212,9 +213,11 @@ services:
   neutree-gateway:
     image: neutree/neutree-gateway:{{ .NeutreeVersion }}
     container_name: neutree-gateway
+    labels:
+      neutree.ai/gateway-jwt-checksum: "{{ .GatewayJWTChecksum }}"
     command:
       - --host=0.0.0.0
-      - --port=8080
+      - --port=8000
       - --kong-url=http://kong:8000
       - --vector-url=http://vector:30122
       - --postgrest-url=http://postgrest:6432
@@ -222,7 +225,7 @@ services:
     volumes:
       - {{ .NeutreeCoreWorkDir }}/gateway-reader.jwt:/etc/neutree/gateway/reader.jwt:ro
     ports:
-      - 80:8080
+      - 80:8000
     networks:
       - neutree
     restart: always
@@ -235,7 +238,7 @@ services:
       vector:
         condition: service_started
     healthcheck:
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8000 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -289,8 +292,8 @@ services:
     container_name: vmagent
     image: victoriametrics/vmagent:{{ .VictoriaMetricsVersion }}
     environment:
-      NEUTREE_KONG_METRICS_HOST: kong
       NEUTREE_GATEWAY_METRICS_HOST: neutree-gateway
+      NEUTREE_KONG_METRICS_HOST: kong
     depends_on:
       neutree-core:
           condition: service_started
@@ -361,6 +364,7 @@ services:
         max-file: "3"
 
   victorialogs:
+    stop_grace_period: 60s
     container_name: victorialogs
     image: victoriametrics/victoria-logs:v1.50.0
     command:
@@ -387,6 +391,7 @@ services:
         max-file: "3"
 
   vector:
+    stop_grace_period: 60s
     container_name: vector
     image: timberio/vector:{{ .VectorVersion }}
     command:
@@ -412,6 +417,7 @@ services:
         max-size: "10m"
         max-file: "3"
   kong:
+    stop_grace_period: 60s
     image: kong/kong:{{ .KongVersion }}
     container_name: kong
     labels:

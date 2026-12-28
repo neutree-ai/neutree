@@ -56,4 +56,4 @@ scrape_configs:
   dns_sd_configs:
     - names: ['%{NEUTREE_GATEWAY_METRICS_HOST}']
       type: A
-      port: 8080
+      port: 8000

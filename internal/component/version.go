@@ -37,6 +37,10 @@ const NeutreeNodeAgentV130 = "v1.3.0-rc.2"
 // Later release cycles must use new versioned constants.
 const NeutreeNodeAgentV140 = "v1.4.0-alpha.3"
 
+// LLMBench is the version of the llm-bench image that builds datasets. It is the
+// version of tools/llm-bench.
+const LLMBench = "v0.1.0"
+
 // Grafana image version.
 const Grafana = "11.5.3"
 
