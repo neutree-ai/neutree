@@ -497,7 +497,9 @@ if [ -z "$MANIFEST_ONLY" ]; then
     COMBINED_TAR_BASENAME=$(basename "$COMBINED_TAR")
     print_info "Saving ${#ALL_IMAGES[@]} image(s) into $COMBINED_TAR_BASENAME..."
 
-    if ! docker save "${ALL_IMAGES[@]}" -o "$COMBINED_TAR"; then
+    if [[ "$ENGINE_NAME" == vllm && ",$IMAGES" == *,nvidia_gpu:* ]]; then
+        python3 "$(dirname "${BASH_SOURCE[0]}")/save_images.py" "$COMBINED_TAR" "$PLATFORM" "${ALL_IMAGES[@]}"
+    elif ! docker save "${ALL_IMAGES[@]}" -o "$COMBINED_TAR"; then
         print_error "Failed to export images"
         exit 1
     fi

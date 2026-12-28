@@ -56,7 +56,7 @@ jobs:
     runs-on: ["serve-builder", "X64"]
     outputs:
       manifest_version: ${{ steps.package.outputs.manifest_version }}
-      package_arch: ${{ steps.package.outputs.package_arch }}
+      package_arches: ${{ steps.package.outputs.package_arches }}
     steps:
       - uses: actions/checkout@v4
 
@@ -70,7 +70,6 @@ jobs:
           BASE_IMAGE_TAG_OVERRIDE: ${{ inputs.base_image_tag_override }}
           RAY_SHORT_VERSION: ${{ inputs.ray_short_version }}
           ENGINE_PATCH_SUFFIX: ${{ inputs.engine_patch_suffix }}
-          PACKAGE_ARCH: amd64
           IMAGE_PROJECT: ${{ secrets.RELEASE_SERVE_IMAGE_PROJECT }}
         run: |
           set -euo pipefail
@@ -94,8 +93,10 @@ jobs:
             image_patch_tag="-${ENGINE_PATCH_SUFFIX}"
           fi
 
+          package_arches=amd64
           case "$ENGINE:$ACCELERATOR" in
             vllm:nvidia)
+              package_arches="amd64 arm64"
               supported_tasks="text-generation,text-embedding,text-rerank"
               image_ref="${IMAGE_PROJECT}/engine-vllm:${BASE_IMAGE_TAG_OVERRIDE:-$ENGINE_VERSION}${image_patch_tag}-${RAY_SHORT_VERSION}"
               image_spec="nvidia_gpu:${image_ref}"
@@ -121,7 +122,7 @@ jobs:
           mkdir -p "$output_dir"
           {
             printf 'manifest_version=%s\n' "$manifest_version"
-            printf 'package_arch=%s\n' "$PACKAGE_ARCH"
+            printf 'package_arches=%s\n' "$package_arches"
             printf 'image_ref=%s\n' "$image_ref"
             printf 'image_spec=%s\n' "$image_spec"
             printf 'output_dir=%s\n' "$output_dir"
@@ -137,12 +138,13 @@ jobs:
           username: ${{ secrets.SERVE_IMAGE_PUSH_USERNAME }}
           password: ${{ secrets.SERVE_IMAGE_PUSH_TOKEN }}
 
-      - name: Build engine package
+      - name: Build and upload engine packages
         shell: bash
         env:
           ENGINE: ${{ inputs.engine }}
           MANIFEST_VERSION: ${{ steps.package.outputs.manifest_version }}
-          PACKAGE_ARCH: ${{ steps.package.outputs.package_arch }}
+          PACKAGE_ARCHES: ${{ steps.package.outputs.package_arches }}
+          ENGINE_PACKAGE_FILE_SERVER_URL: ${{ secrets.ENGINE_PACKAGE_FILE_SERVER_URL }}
           IMAGE_SPEC: ${{ steps.package.outputs.image_spec }}
           OUTPUT_DIR: ${{ steps.package.outputs.output_dir }}
           SCHEMA_PATH: ${{ steps.package.outputs.schema_path }}
@@ -150,38 +152,33 @@ jobs:
           SUPPORTED_TASKS: ${{ steps.package.outputs.supported_tasks }}
         run: |
           set -euo pipefail
-          archive_name="$ENGINE-$MANIFEST_VERSION-$PACKAGE_ARCH.tar.gz"
-          OUTPUT_DIR="$OUTPUT_DIR" bash scripts/builder/build-engine-package.sh \
-            --name "$ENGINE" \
-            --version "$MANIFEST_VERSION" \
-            --images "$IMAGE_SPEC" \
-            --supported-tasks "$SUPPORTED_TASKS" \
-            --platform "linux/$PACKAGE_ARCH" \
-            --schema "$SCHEMA_PATH" \
-            --template-dir "$TEMPLATE_DIR" \
-            --output "$archive_name" \
-            --description "$ENGINE inference engine"
+          # Both platforms use the same local Docker tag and large archives.
+          # Finish one export and upload before pulling the next platform.
+          for arch in $PACKAGE_ARCHES; do
+            base="$ENGINE-$MANIFEST_VERSION-$arch"
+            bash scripts/builder/build-engine-package.sh \
+              --name "$ENGINE" \
+              --version "$MANIFEST_VERSION" \
+              --images "$IMAGE_SPEC" \
+              --supported-tasks "$SUPPORTED_TASKS" \
+              --platform "linux/$arch" \
+              --schema "$SCHEMA_PATH" \
+              --template-dir "$TEMPLATE_DIR" \
+              --output "$base.tar.gz" \
+              --description "$ENGINE inference engine"
 
-      - name: Upload engine package
-        shell: bash
-        env:
-          ENGINE: ${{ inputs.engine }}
-          MANIFEST_VERSION: ${{ steps.package.outputs.manifest_version }}
-          PACKAGE_ARCH: ${{ steps.package.outputs.package_arch }}
-          ENGINE_PACKAGE_FILE_SERVER_URL: ${{ secrets.ENGINE_PACKAGE_FILE_SERVER_URL }}
-          OUTPUT_DIR: ${{ steps.package.outputs.output_dir }}
-        run: |
-          set -euo pipefail
-          archive="$OUTPUT_DIR/$ENGINE-$MANIFEST_VERSION-$PACKAGE_ARCH.tar.gz"
-          checksum="$archive.sha256"
-          manifest="$OUTPUT_DIR/$ENGINE-$MANIFEST_VERSION-$PACKAGE_ARCH-manifest.yaml"
-          for artifact in "$archive" "$checksum" "$manifest"; do
-            [[ -s "$artifact" ]] || { echo "engine package artifact is missing or empty: $artifact" >&2; exit 1; }
+            archive="$OUTPUT_DIR/$base.tar.gz"
+            checksum="$archive.sha256"
+            manifest="$OUTPUT_DIR/$base-manifest.yaml"
+            for artifact in "$archive" "$checksum" "$manifest"; do
+              [[ -s "$artifact" ]] || { echo "engine package artifact is missing or empty: $artifact" >&2; exit 1; }
+            done
+            sha256sum --check "$checksum"
+            curl --fail -T "$archive" "$ENGINE_PACKAGE_FILE_SERVER_URL"
+            curl --fail -T "$checksum" "$ENGINE_PACKAGE_FILE_SERVER_URL"
+            curl --fail -T "$manifest" "$ENGINE_PACKAGE_FILE_SERVER_URL"
+            rm -- "$archive"
           done
-          package_url="${ENGINE_PACKAGE_FILE_SERVER_URL}"
-          curl --fail -T "$archive" "$package_url"
-          curl --fail -T "$checksum" "$package_url"
-          curl --fail -T "$manifest" "$package_url"
 
   update-package-metadata:
     needs: release-package
@@ -191,7 +188,7 @@ jobs:
     env:
       ENGINE: ${{ inputs.engine }}
       MANIFEST_VERSION: ${{ needs.release-package.outputs.manifest_version }}
-      PACKAGE_ARCH: ${{ needs.release-package.outputs.package_arch }}
+      PACKAGE_ARCHES: ${{ needs.release-package.outputs.package_arches }}
     steps:
       - name: Checkout shared Quick Start implementation
         uses: actions/checkout@v4
@@ -216,7 +213,7 @@ jobs:
           set -euo pipefail
           python3 .bootstrap-shell/scripts/quick-start/package-metadata.py \
             --kind engine --engine-name "$ENGINE" \
-            --source-version "$MANIFEST_VERSION" --release-version "$PLATFORM_RELEASE_VERSION" --arches "$PACKAGE_ARCH" \
+            --source-version "$MANIFEST_VERSION" --release-version "$PLATFORM_RELEASE_VERSION" --arches "$PACKAGE_ARCHES" \
             --source-url "$ENGINE_PACKAGE_FILE_SERVER_URL" \
             --server-url "$ARTIFACT_URL"
 
@@ -229,16 +226,13 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n "$SLACK_WEBHOOK_URL" ]] || exit 0
-          archive_name="$ENGINE-$MANIFEST_VERSION-$PACKAGE_ARCH.tar.gz"
-          checksum_name="$archive_name.sha256"
-          manifest_name="$ENGINE-$MANIFEST_VERSION-$PACKAGE_ARCH-manifest.yaml"
           package_dir="${ENGINE_PACKAGE_FILE_SERVER_URL%/}"
-          archive_url="$package_dir/$archive_name"
-          checksum_url="$package_dir/$checksum_name"
-          manifest_url="$package_dir/$manifest_name"
-          message=$(printf '%s engine package published: %s\nArchitecture: %s' "$ENGINE" "$MANIFEST_VERSION" "$PACKAGE_ARCH")
-          message+=$(printf '\nManifest: %s' "$manifest_url")
-          message+=$(printf '\nArchive: %s\nChecksum: %s' "$archive_url" "$checksum_url")
+          message=$(printf '%s engine package published: %s' "$ENGINE" "$MANIFEST_VERSION")
+          for arch in $PACKAGE_ARCHES; do
+            base_url="$package_dir/$ENGINE-$MANIFEST_VERSION-$arch"
+            message+=$(printf '\nArchitecture: %s\nManifest: %s-manifest.yaml' "$arch" "$base_url")
+            message+=$(printf '\nArchive: %s.tar.gz\nChecksum: %s.tar.gz.sha256' "$base_url" "$base_url")
+          done
           escaped_message=${message//\\/\\\\}
           escaped_message=${escaped_message//\"/\\\"}
           escaped_message=${escaped_message//$'\n'/\\n}

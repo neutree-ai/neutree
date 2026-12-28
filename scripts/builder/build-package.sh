@@ -10,6 +10,7 @@ ARCH="${ARCH:-amd64}"
 OUTPUT_DIR="./dist"
 MIRROR_REGISTRY=""
 TEMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TEMP_DIR"' EXIT
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -283,7 +284,9 @@ done < "$MERGED_IMAGE_LIST"
 log_info "Saving all images to single archive..."
 ALL_IMAGES_FILE="${PACKAGE_DIR}/images/all-images.tar"
 
-if ! docker save -o "$ALL_IMAGES_FILE" "${IMAGES_TO_PULL[@]}"; then
+if [[ "$PACKAGE_TYPE" == cluster && "$ACCELERATOR" == nvidia_gpu ]]; then
+    python3 "$(dirname "${BASH_SOURCE[0]}")/save_images.py" "$ALL_IMAGES_FILE" "linux/$ARCH" "${IMAGES_TO_PULL[@]}"
+elif ! docker save -o "$ALL_IMAGES_FILE" "${IMAGES_TO_PULL[@]}"; then
     log_error "Failed to save images"
     exit 1
 fi
@@ -391,9 +394,6 @@ if command -v sha256sum &> /dev/null; then
 else
     shasum -a 256 "$PACKAGE_FILE" > "${PACKAGE_FILE}.sha256"
 fi
-
-# Clean up
-rm -rf "$TEMP_DIR"
 
 log_info "Package created successfully: $PACKAGE_FILE"
 log_info "Package size: $(du -h "$PACKAGE_FILE" | cut -f1)"

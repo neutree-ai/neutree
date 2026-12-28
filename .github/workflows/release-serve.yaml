@@ -17,52 +17,66 @@ on:
         type: string
         default: "ray-2.53.0-neutree"
       accelerators:
-        description: "accelerator types to build (e.g : gpu, amd-gpu)"
+        description: "Space-separated accelerator types to build (gpu, amd-gpu)"
         required: false
         type: string
         default: "gpu"
 
+env:
+  IMAGE_PROJECT: ${{ secrets.RELEASE_SERVE_IMAGE_PROJECT }}
+  IMAGE_REPO: ${{ secrets.SERVE_IMAGE_REPO }}
+  VERSION: ${{ inputs.version }}
+  RAY_VERSION: ${{ inputs.ray_version }}
+  ACCELERATORS: ${{ inputs.accelerators }}
+
 jobs:
-  build-amd64-image:
-    runs-on: ["serve-builder","X64"]
-    name: build amd64 image
+  build-image:
+    strategy:
+      matrix:
+        # Match the whole token so amd-gpu alone never schedules an ARM build.
+        arch: ${{ fromJSON(contains(format(' {0} ', inputs.accelerators), ' gpu ') && '["amd64","arm64"]' || '["amd64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-22.04-arm' || fromJSON('["serve-builder","X64"]') }}
+    name: build ${{ matrix.arch }} image
     steps:
-      - uses: actions/checkout@v2
-      - name: Check out specific tag when manually triggered
-        if: github.event_name == 'workflow_dispatch'
-        run: git fetch --all && git checkout ${{ github.event.inputs.tag }}
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
       - name: Login docker
-        uses: docker/login-action@v2
+        uses: docker/login-action@v3
         with:
           registry: ${{ secrets.SERVE_IMAGE_REPO }}
           username: ${{ secrets.SERVE_IMAGE_PUSH_USERNAME }}
           password: ${{ secrets.SERVE_IMAGE_PUSH_TOKEN }}
-      - name: build amd64 image
-        run: cd cluster-image-builder; export ARCH=amd64 VERSION=${{ github.event.inputs.version }} RAY_VERSION=${{ github.event.inputs.ray_version }} ACCELERATORS="${{ github.event.inputs.accelerators }}"; make docker-build && make docker-push
+      - name: Build and push images
+        working-directory: cluster-image-builder
         env:
-          IMAGE_PROJECT: ${{ secrets.RELEASE_SERVE_IMAGE_PROJECT }}
-          IMAGE_REPO: ${{ secrets.SERVE_IMAGE_REPO }}
+          ARCH: ${{ matrix.arch }}
+          ACCELERATORS: ${{ matrix.arch == 'arm64' && 'gpu' || inputs.accelerators }}
+        run: make docker-build && make docker-push
   push-manifests:
     runs-on: ["serve-builder","X64"]
     name: merge and push manifests
     needs:
-      - build-amd64-image
+      - build-image
     steps:
-      - uses: actions/checkout@v2
-      - name: Check out specific tag when manually triggered
-        if: github.event_name == 'workflow_dispatch'
-        run: git fetch --all && git checkout ${{ github.event.inputs.tag }}
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
       - name: Login docker
-        uses: docker/login-action@v2
+        uses: docker/login-action@v3
         with:
           registry: ${{ secrets.SERVE_IMAGE_REPO }}
           username: ${{ secrets.SERVE_IMAGE_PUSH_USERNAME }}
           password: ${{ secrets.SERVE_IMAGE_PUSH_TOKEN }}
       - name: push manifests
+        working-directory: cluster-image-builder
+        shell: bash
         run: |
-          cd cluster-image-builder
-          export VERSION=${{ github.event.inputs.version }} RAY_VERSION=${{ github.event.inputs.ray_version }} ALL_ARCH=amd64 ACCELERATORS="${{ github.event.inputs.accelerators }}"; make docker-push-manifest
-
-        env:
-          IMAGE_PROJECT: ${{ secrets.RELEASE_SERVE_IMAGE_PROJECT }}
-          IMAGE_REPO: ${{ secrets.SERVE_IMAGE_REPO }}
+          read -ra targets <<< "$ACCELERATORS"
+          for target in "${targets[@]}"; do
+            arches=amd64
+            if [[ "$target" == gpu ]]; then
+              arches="amd64 arm64"
+            fi
+            make docker-push-manifest ACCELERATORS="$target" ALL_ARCH="$arches"
+          done

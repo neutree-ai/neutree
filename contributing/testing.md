@@ -31,7 +31,8 @@
 
 Python unit tests use **pytest** and **Python 3.12**. The local
 `make python-test` target and the `python-test` CI job collect tests under
-`cluster-image-builder/` and `python/`, and then under `tools/llm-bench/`. The
+`cluster-image-builder/` and `python/` together with
+`scripts/builder/test_save_images.py`, and then under `tools/llm-bench/`. The
 generated `cluster-image-builder/downloader/` copy is excluded to avoid
 duplicate tests.
 
