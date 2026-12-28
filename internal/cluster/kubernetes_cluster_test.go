@@ -101,6 +101,27 @@ func newPodWithAnnotations(
 	}
 }
 
+func TestNativeKubernetesCluster_SyncNodeResourcesRefreshesReady(t *testing.T) {
+	cluster := cordonTestCluster()
+	cluster.Status.ResourceInfo = &v1.ClusterResources{
+		NodeResources: map[string]*v1.NodeResourceStatus{
+			"worker-1": {Ready: ptr.To(true)},
+		},
+	}
+	worker := newNode("worker-1", true, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}, nil)
+	worker.Status.Conditions = []corev1.NodeCondition{{
+		Type:   corev1.NodeReady,
+		Status: corev1.ConditionFalse,
+	}}
+	writer := fake.NewClientBuilder().WithObjects(worker).Build()
+	state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
+	reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.NotNil(t, cluster.Status.ResourceInfo.NodeResources[worker.Name])
+	require.False(t, *cluster.Status.ResourceInfo.NodeResources[worker.Name].Ready)
+}
+
 func TestNodeCordonOwnership(t *testing.T) {
 	cases := []struct {
 		name                           string
