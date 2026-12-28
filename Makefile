@@ -16,7 +16,7 @@ NEUTREE_DB_SCRIPTS_IMAGE := $(IMAGE_PREFIX)neutree-db-scripts
 NEUTREE_RUNTIME_IMAGE := $(IMAGE_PREFIX)neutree-runtime
 NEUTREE_NODE_AGENT_IMAGE := $(IMAGE_PREFIX)neutree-node-agent
 LLM_BENCH_VERSION := $(shell sed -n 's/^const LLMBench = "\(.*\)"/\1/p' internal/component/version.go)
-LLM_BENCH_IMAGE := $(IMAGE_PREFIX)llm-bench:$(LLM_BENCH_VERSION)
+LLM_BENCH_IMAGE := $(IMAGE_PREFIX)llm-bench
 
 ARCH ?= amd64
 ALL_ARCH ?= amd64 arm64
@@ -148,10 +148,10 @@ docker-build-node-agent:
 docker-build-runtime:
 	docker build --build-arg ARCH=$(ARCH) . -t $(NEUTREE_RUNTIME_IMAGE)-$(ARCH):$(IMAGE_TAG) -f Dockerfile.runtime
 
-# llm-bench has its own version and, because of its base image, only linux/amd64.
+# llm-bench has its own version, not $(IMAGE_TAG).
 .PHONY: docker-build-llm-bench
 docker-build-llm-bench: ## Build the llm-bench image
-	docker build --platform linux/amd64 -t $(LLM_BENCH_IMAGE) tools/llm-bench
+	docker build --platform linux/$(ARCH) -t $(LLM_BENCH_IMAGE)-$(ARCH):$(LLM_BENCH_VERSION) tools/llm-bench
 
 .PHONY: docker-build-cluster
 docker-build-cluster: ## Build cluster-level images such as runtime and node-agent.
@@ -195,17 +195,17 @@ docker-push-runtime: # push runtime docker image
 # first release. Any other error stops the push, because the version may exist.
 .PHONY: check-llm-bench-unpublished
 check-llm-bench-unpublished: ## Fail if the llm-bench version is already published
-	@if out=$$(docker buildx imagetools inspect $(LLM_BENCH_IMAGE) 2>&1); then \
-		echo "$(LLM_BENCH_IMAGE) is already published. Raise the version in internal/component/version.go and tools/llm-bench/pyproject.toml." >&2; \
+	@if out=$$(docker buildx imagetools inspect $(LLM_BENCH_IMAGE):$(LLM_BENCH_VERSION) 2>&1); then \
+		echo "$(LLM_BENCH_IMAGE):$(LLM_BENCH_VERSION) is already published. Raise the version in internal/component/version.go and tools/llm-bench/pyproject.toml." >&2; \
 		exit 1; \
 	elif ! grep -qE "not found|repository does not exist" <<< "$$out"; then \
-		echo "Cannot check whether $(LLM_BENCH_IMAGE) is published: $$out" >&2; \
+		echo "Cannot check whether $(LLM_BENCH_IMAGE):$(LLM_BENCH_VERSION) is published: $$out" >&2; \
 		exit 1; \
 	fi
 
 .PHONY: docker-push-llm-bench
-docker-push-llm-bench: check-llm-bench-unpublished ## Push the llm-bench image, unless its version is already published
-	docker push $(LLM_BENCH_IMAGE)
+docker-push-llm-bench: check-llm-bench-unpublished ## Push the llm-bench image of one architecture, unless its version is already published
+	docker push $(LLM_BENCH_IMAGE)-$(ARCH):$(LLM_BENCH_VERSION)
 
 .PHONY: docker-push-cluster
 docker-push-cluster: ## Push cluster-level images such as runtime and node-agent.
@@ -233,6 +233,10 @@ docker-push-manifest-db-scripts: ## Push the db scripts manifest docker image.
 .PHONY: docker-push-manifest-node-agent
 docker-push-manifest-node-agent: ## Push the node agent manifest docker image.
 	docker buildx imagetools create -t $(NEUTREE_NODE_AGENT_IMAGE):$(IMAGE_TAG) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(NEUTREE_NODE_AGENT_IMAGE)\-&:$(IMAGE_TAG)~g")
+
+.PHONY: docker-push-manifest-llm-bench
+docker-push-manifest-llm-bench: check-llm-bench-unpublished ## Publish the llm-bench version from its pushed architectures
+	docker buildx imagetools create -t $(LLM_BENCH_IMAGE):$(LLM_BENCH_VERSION) $(foreach arch,$(ALL_ARCH),$(LLM_BENCH_IMAGE)-$(arch):$(LLM_BENCH_VERSION))
 
 .PHONY: docker-push-manifest-runtime
 docker-push-manifest-runtime: ## Push the runtime manifest docker image.
@@ -556,7 +560,7 @@ TOOL_PACKAGE_OUTPUT_DIR ?= dist
 TOOL_PACKAGE_MIRROR_REGISTRY ?=
 
 .PHONY: build-tool-package
-build-tool-package: ## Build the llm-bench tool package (linux/amd64 only)
+build-tool-package: ## Build the llm-bench tool package
 	@mkdir -p $(TOOL_PACKAGE_OUTPUT_DIR)
 	cd $(CLUSTER_PACKAGE_SCRIPT_DIR) && bash $(CLUSTER_PACKAGE_SCRIPT_NAME) \
 		--type tool \

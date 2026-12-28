@@ -35,7 +35,7 @@ Usage: $0 [OPTIONS]
 Options:
     --type <TYPE>              Package type: controlplane, cluster, tool
     --version <VERSION>        Version tag (default: latest; type=tool: the version of the tool)
-    --arch <ARCH>              Architecture: amd64, arm64 (default: amd64; type=tool: amd64 only)
+    --arch <ARCH>              Architecture: amd64, arm64 (default: amd64)
     --cluster-type <TYPE>      Cluster type: k8s or ssh (required if type=cluster)
     --accelerator <ACCEL>      Accelerator type: nvidia_gpu, amd_gpu (for k8s/ssh cluster; appends <ACCEL>-images.txt)
     --mirror-registry <URL>    Mirror registry URL to pull images from (e.g., registry.example.com)
@@ -164,11 +164,6 @@ case "$PACKAGE_TYPE" in
         esac
         ;;
     tool)
-        if [[ "$ARCH" != "amd64" ]]; then
-            log_error "The llm-bench tool package supports only amd64, not $ARCH"
-            exit 1
-        fi
-
         TOOL_VERSION=$(sed -n 's/^const LLMBench = "\(.*\)"/\1/p' ../../internal/component/version.go)
         if [[ -z "$TOOL_VERSION" ]]; then
             log_error "Cannot read the llm-bench version from internal/component/version.go"
