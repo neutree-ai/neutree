@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -26,11 +27,18 @@ func TestNativeRouteProtocol(t *testing.T) {
 				if r.URL.Path != key+tc.path {
 					t.Error(r.URL)
 				}
+				var fields map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&fields); err != nil || fields["temperature"] != nil {
+					t.Errorf("unexpected native request: %v, %v", fields, err)
+				}
 				fmt.Fprint(w, "{}")
 			}))
 			defer upstream.Close()
 			s := appFor(t, upstream.URL)
-			if err := s.Store.Apply(state.RouteUpsertEvent(key, state.Route{SupportedProtocols: []string{tc.wire}})); err != nil {
+			if err := s.Store.Apply(state.RouteUpsertEvent(key, state.Route{
+				SupportedProtocols: []string{tc.wire},
+				ModelDefaults:      map[string]map[string]json.RawMessage{"m": {"temperature": json.RawMessage("0.7")}},
+			})); err != nil {
 				t.Fatal(err)
 			}
 			rec := httptest.NewRecorder()

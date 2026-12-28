@@ -1127,7 +1127,9 @@ func (k *Kong) SyncExternalEndpoint(ee *v1.ExternalEndpoint) ([]v1.ExternalEndpo
 		return statuses, errors.Wrap(err, "invalid model routes")
 	}
 
-	if err := k.upsertRouteConfig(getExternalEndpointRoutePath(ee), state.Route{ModelProtocols: compiled.modelProtocols}); err != nil {
+	if err := k.upsertRouteConfig(getExternalEndpointRoutePath(ee), state.Route{
+		ModelProtocols: compiled.modelProtocols, ModelDefaults: compiled.modelDefaults,
+	}); err != nil {
 		return statuses, err
 	}
 

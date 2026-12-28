@@ -603,6 +603,32 @@ func TestCreateStructProxyHandlerMasksClusterCredentials(t *testing.T) {
 	assert.NotContains(t, recorder.Body.String(), "synthetic-private-key")
 }
 
+func TestExternalEndpointPatchPreservesDefaultPrecision(t *testing.T) {
+	const temperature = "0.1234567890123456789"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `[{"spec":{"upstreams":[{"upstream":{"url":"https://example.com"},"auth":{"credential":"secret"}}]}}]`)
+			return
+		}
+
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.Contains(t, string(body), `"credential":"secret"`)
+		assert.Contains(t, string(body), temperature)
+		_, _ = w.Write(body)
+	}))
+	defer upstream.Close()
+
+	body := `{"spec":{"upstreams":[{"upstream":{"url":"https://example.com"}}],
+		"model_routes":[{"model":"m","default_parameters":{"temperature":` + temperature + `}}]}}`
+	rec := servePatchAs(RegisterExternalEndpointRoutes, nil, "Bearer "+sessionJWT,
+		&Dependencies{StorageAccessURL: upstream.URL}, "/api/v1/external_endpoints?id=eq.1", body)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "secret")
+	assert.Contains(t, rec.Body.String(), temperature)
+}
+
 func TestCreateStructProxyHandlerFiltersSoftDeletePayloadAndInfersColumns(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
