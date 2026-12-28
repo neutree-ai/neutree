@@ -35,7 +35,7 @@ jobs:
       matrix:
         # Match the whole token so amd-gpu alone never schedules an ARM build.
         arch: ${{ fromJSON(contains(format(' {0} ', inputs.accelerators), ' gpu ') && '["amd64","arm64"]' || '["amd64"]') }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-22.04-arm' || fromJSON('["serve-builder","X64"]') }}
+    runs-on: ["serve-builder", "${{ matrix.arch == 'arm64' && 'ARM64' || 'X64' }}"]
     name: build ${{ matrix.arch }} image
     steps:
       - uses: actions/checkout@v4

@@ -51,7 +51,7 @@ jobs:
     strategy:
       matrix:
         arch: ${{ fromJSON(inputs.accelerator == 'nvidia' && '["amd64","arm64"]' || '["amd64"]') }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-22.04-arm' || fromJSON('["serve-builder","X64"]') }}
+    runs-on: ["serve-builder", "${{ matrix.arch == 'arm64' && 'ARM64' || 'X64' }}"]
     name: build ${{ matrix.arch }} vllm engine image
     steps:
       - uses: actions/checkout@v4
