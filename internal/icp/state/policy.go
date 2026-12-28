@@ -93,6 +93,7 @@ func ValidatePolicyScope(scope string, chain PolicyChain) error {
 	return nil
 }
 
+//nolint:wsl
 func (p PolicyItem) validateStage(stage string) error {
 	for _, mutation := range p.AllowMutations {
 		if !p.SupportsMutation(stage, mutation) {
@@ -126,6 +127,9 @@ func (p PolicyItem) validateStage(stage string) error {
 
 	if p.WindowBytes != 0 && p.WindowBytes < 4 || p.WindowMaxWaitMS != 0 && p.WindowMaxWaitMS < 10 {
 		return errors.New("stream window too small")
+	}
+	if p.MaxBufferBytes > 0 && p.MaxBufferBytes <= p.HoldbackBytes {
+		return errors.New("stream max_buffer_bytes must exceed holdback_bytes")
 	}
 
 	return nil
@@ -164,13 +168,14 @@ func validScope(scope string) bool {
 	}
 }
 
+//nolint:gocyclo,wsl
 func (p PolicyItem) Validate() error {
 	if !validName(p.ID) || len(p.ID) > 64 {
 		return fmt.Errorf("invalid policy id %q", p.ID)
 	}
 
 	u, err := url.Parse(p.URL)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("invalid policy URL")
 	}
 
@@ -207,6 +212,11 @@ func (p PolicyItem) Validate() error {
 			return fmt.Errorf("invalid policy option %q", v)
 		}
 	}
+	for _, key := range p.AllowedAuditTagKeys {
+		if len(key) > 32 || !httpguts.ValidHeaderFieldName(key) {
+			return fmt.Errorf("invalid policy audit tag key %q", key)
+		}
+	}
 
 	if p.Credential != "" {
 		if len(p.Credential) > 8192 || strings.TrimSpace(p.Credential) == "" ||
@@ -222,13 +232,10 @@ func (p PolicyItem) Validate() error {
 	return nil
 }
 
+//nolint:wsl
 func validateParams(raw json.RawMessage) error {
 	if len(raw) == 0 {
 		return nil
-	}
-
-	if len(raw) > 16<<10 {
-		return errors.New("policy params exceed 16 KiB")
 	}
 
 	var object map[string]json.RawMessage
@@ -236,12 +243,24 @@ func validateParams(raw json.RawMessage) error {
 		return errors.New("policy params must be a JSON object")
 	}
 
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return errors.New("policy params must be valid JSON")
+	}
+	if compact.Len() > 16<<10 {
+		return errors.New("policy params exceed 16 KiB")
+	}
+
 	return nil
 }
 
+//nolint:wsl
 func (p PolicyItem) validateLimits() error {
 	if err := validateParams(p.Params); err != nil {
 		return err
+	}
+	if len(p.RequiredRevision) > 128 {
+		return errors.New("policy required_revision exceeds 128 bytes")
 	}
 
 	if p.TimeoutMS < 0 || p.TimeoutMS > 10000 || p.MaxInflight < 0 || p.MaxInflight > 128 || p.MaxRequestBytes < 0 || p.MaxRequestBytes > 256<<10 {

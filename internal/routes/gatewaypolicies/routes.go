@@ -190,11 +190,13 @@ func (h handler) put(c *gin.Context) {
 	var previous apiChain[intentItem]
 
 	if len(existing) > 0 {
-		previous = existing[0].Chain
+		if stored, decodeErr := existing[0].decode(); decodeErr == nil {
+			previous = stored.Chain
+		}
 	}
 
 	chain := mergeCredentials(input.Chain, previous)
-	normalized, compiled, err := NormalizeAndCompile(h.builtinBaseURL, chain)
+	normalized, compiled, err := NormalizeAndCompile(h.builtinBaseURL, input.Scope.Key(), chain)
 
 	if err != nil {
 		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_INVALID_CHAIN", err.Error())
@@ -222,7 +224,12 @@ func (h handler) put(c *gin.Context) {
 	c.JSON(http.StatusOK, redact(saved))
 }
 
+//nolint:wsl
 func (h handler) remove(c *gin.Context) {
+	if err := validateQueryKeys(c, "scope_type", "workspace", "target_kind", "target_name"); err != nil {
+		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_INVALID_SCOPE", err.Error())
+		return
+	}
 	var scope gatewaypolicy.Scope
 	if err := c.ShouldBindQuery(&scope); err != nil {
 		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_INVALID_SCOPE", err.Error())

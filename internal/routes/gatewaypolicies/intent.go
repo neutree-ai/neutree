@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -91,6 +92,9 @@ func (i *intentItem) UnmarshalJSON(data []byte) error {
 	}
 
 	*i = intentItem(value)
+	if bytes.Equal(bytes.TrimSpace(i.Params), []byte("null")) {
+		i.Params = nil
+	}
 	i.fields = make(map[string]bool, len(fields))
 	for key := range fields {
 		i.fields[key] = true
@@ -185,6 +189,14 @@ func normalizeItem(stage string, item intentItem) (intentItem, error) {
 		if item.FailMode == "" {
 			item.FailMode = defaultFailModeClose
 		}
+		for _, header := range append(slices.Clone(item.ForwardHeaders), item.WriteHeaders...) {
+			if !httpguts.ValidHeaderFieldName(header) || !callout.HeaderAllowed(header, []string{header}) {
+				return item, fmt.Errorf("invalid custom callout header %q", header)
+			}
+		}
+		if len(item.WriteHeaders) > 0 && stage != state.StageIngress && stage != state.StageRequest {
+			return item, errors.New("write_headers are only valid in ingress or request stage")
+		}
 		return item, nil
 	}
 
@@ -235,6 +247,9 @@ func normalizeItem(stage string, item intentItem) (intentItem, error) {
 		}
 		item.Config = config
 	case builtinContentGuardrail:
+		if stage == state.StageIngress {
+			return item, errors.New("content_guardrail is not valid in ingress stage")
+		}
 		config, err := normalizeContentGuardrailConfig(item.Config)
 		if err != nil {
 			return item, err
@@ -259,7 +274,7 @@ func validateBuiltinStages(chain apiChain[intentItem]) error {
 				continue
 			}
 
-			key := item.ID + "\x00" + item.Builtin
+			key := item.ID
 			record := seen[key]
 
 			if record == nil {
@@ -287,7 +302,7 @@ func validateBuiltinStages(chain apiChain[intentItem]) error {
 }
 
 //nolint:wsl
-func NormalizeAndCompile(baseURL string, chain apiChain[intentItem]) (apiChain[intentItem], state.PolicyChain, error) {
+func NormalizeAndCompile(baseURL, scopeKey string, chain apiChain[intentItem]) (apiChain[intentItem], state.PolicyChain, error) {
 	normalized, err := normalizeChain(chain)
 	if err != nil {
 		return apiChain[intentItem]{}, state.PolicyChain{}, err
@@ -307,7 +322,7 @@ func NormalizeAndCompile(baseURL string, chain apiChain[intentItem]) (apiChain[i
 			setCompiledStage(&compiled, stage, index, compiledItem)
 		}
 	}
-	if err := state.ValidatePolicyScope("global", compiled); err != nil {
+	if err := state.ValidatePolicyScope(scopeKey, compiled); err != nil {
 		return apiChain[intentItem]{}, state.PolicyChain{}, err
 	}
 	return normalized, compiled, nil
@@ -315,7 +330,7 @@ func NormalizeAndCompile(baseURL string, chain apiChain[intentItem]) (apiChain[i
 
 func parseBuiltinBaseURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimRight(raw, "/"))
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("invalid callout builtin base URL")
 	}
 

@@ -62,6 +62,10 @@ func TestInvalidPolicy(t *testing.T) {
 		{"DELETE", "?scope_type=route&workspace=prod&target_name=chat", ""},
 		{"GET", "/effective?workspace=_all_&kind=endpoint&name=x", ""},
 		{"GET", "/effective?workspace=prod&kind=external_endpoint&name=x", ""},
+		{"GET", "?kind=endpoint", ""},
+		{"GET", "?target_kind=external_endpoint", ""},
+		{"DELETE", "?scope_type=global&unknown=value", ""},
+		{"GET", "/effective?workspace=prod&kind=endpoint&name=x&unknown=value", ""},
 		{"PUT", "", `{"scope_type":"workspace","workspace":"_all_"}`},
 		{"PUT", "", `{"scope_type":"global"}`},
 		{"PUT", "", `{"scope_type":"global","chain":{"request":[]}}`},
@@ -69,6 +73,29 @@ func TestInvalidPolicy(t *testing.T) {
 	} {
 		assert.Equal(t, 400, call(tc.method, tc.path, tc.body, false).Code, "%+v", tc)
 	}
+}
+
+func TestBrokenStoredPolicyCanBeReadAndRepaired(t *testing.T) {
+	call := api(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rpc/has_permission":
+			fmt.Fprint(w, "true")
+		case "/gateway_policies":
+			fmt.Fprint(w, `[{"id":42,"scope_type":"global","chain":{"request":[{"unknown_field":true}]}}]`)
+		case "/rpc/upsert_gateway_policy":
+			fmt.Fprint(w, `{"id":42,"scope_type":"global","chain":{"request":[{"id":"fixed","url":"http://policy","fail_mode":"close"}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	list := call("GET", "", "", false)
+	require.Equal(t, 200, list.Code)
+	assert.JSONEq(t, `[]`, list.Body.String())
+
+	put := call("PUT", "", `{"scope_type":"global","chain":{"request":[{"id":"fixed","url":"http://policy"}]}}`, false)
+	require.Equal(t, 200, put.Code, put.Body.String())
+	assert.Contains(t, put.Body.String(), `"id":"fixed"`)
 }
 
 func TestListCallerScope(t *testing.T) {
@@ -104,7 +131,7 @@ func TestListCallerScope(t *testing.T) {
 func TestListOnlyGrantedScopes(t *testing.T) {
 	call := api(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/gateway_policies" {
-			fmt.Fprint(w, `[{"scope_type":"global"},{"scope_type":"workspace","workspace":"prod"},{"scope_type":"workspace","workspace":"hidden"}]`)
+			fmt.Fprint(w, `[{"scope_type":"global","chain":{"request":[{"id":"global","url":"http://policy"}]}},{"scope_type":"workspace","workspace":"prod","chain":{"request":[{"id":"prod","url":"http://policy"}]}},{"scope_type":"workspace","workspace":"hidden","chain":{"request":[{"id":"hidden","url":"http://policy"}]}}]`)
 			return
 		}
 		var p map[string]any

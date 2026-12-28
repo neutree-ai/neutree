@@ -34,7 +34,7 @@ func Reconcile(store storage.Storage, builtinBaseURL string) error {
 			continue
 		}
 
-		_, compiled, err := NormalizeAndCompile(builtinBaseURL, chain)
+		_, compiled, err := NormalizeAndCompile(builtinBaseURL, policy.Key(), chain)
 		if err != nil {
 			klog.Errorf("Skipping gateway policy %d: cannot compile intent", policy.ID)
 			continue

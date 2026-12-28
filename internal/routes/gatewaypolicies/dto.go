@@ -1,6 +1,7 @@
 package gatewaypolicies
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/gatewaypolicy"
@@ -16,6 +17,20 @@ type policyMetadata struct {
 type GatewayPolicy struct {
 	policyMetadata
 	Chain apiChain[intentItem] `json:"chain"`
+}
+
+type storedGatewayPolicy struct {
+	policyMetadata
+	Chain json.RawMessage `json:"chain"`
+}
+
+func (p storedGatewayPolicy) decode() (GatewayPolicy, error) {
+	var chain apiChain[intentItem]
+	if err := json.Unmarshal(p.Chain, &chain); err != nil {
+		return GatewayPolicy{}, err
+	}
+
+	return GatewayPolicy{policyMetadata: p.policyMetadata, Chain: chain}, nil
 }
 
 type inputItem = intentItem
