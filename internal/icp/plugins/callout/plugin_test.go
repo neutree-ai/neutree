@@ -633,8 +633,8 @@ func TestStreamCalloutCoalescesToolArguments(t *testing.T) {
 func TestStreamCalloutDrainChunksApprovedUTF8Output(t *testing.T) {
 	budget := streamBudget{limit: 4096}
 	s := &streamCallout{policyHook: &policyHook{item: state.PolicyItem{}}, budget: &budget, queue: []*streamEntry{{
-		event: protocol.Event{Kind: eventBlock, Index: 0, Delta: protocol.Delta{Kind: blockText}},
-		ready: true, output: strings.Repeat("界", 300),
+		event:   protocol.Event{Kind: eventBlock, Index: 0, Delta: protocol.Delta{Kind: blockText}},
+		pending: "holdback", output: strings.Repeat("界", 300),
 	}}}
 	s.charge(s.queue[0].bytes())
 	var chunks []string
@@ -642,13 +642,37 @@ func TestStreamCalloutDrainChunksApprovedUTF8Output(t *testing.T) {
 		chunks = append(chunks, ev.Delta.Text)
 		return nil
 	})
-	if err != nil || len(chunks) != 2 || strings.Join(chunks, "") != strings.Repeat("界", 300) || s.retained != 0 || budget.used != 0 {
-		t.Fatalf("drain chunks=%d bytes=%d retained=%d budget=%d err=%v", len(chunks), len(strings.Join(chunks, "")), s.retained, budget.used, err)
+	output, pending := "<missing>", "<missing>"
+	if len(s.queue) == 1 {
+		output, pending = s.queue[0].output, s.queue[0].pending
+	}
+	if err != nil || len(chunks) != 2 || strings.Join(chunks, "") != strings.Repeat("界", 300) || len(s.queue) != 1 || s.queue[0].output != "" || s.queue[0].pending != "holdback" || s.retained != len("holdback") || budget.used != len("holdback") {
+		t.Fatalf("drain chunks=%d bytes=%d queue=%d output=%q pending=%q retained=%d budget=%d err=%v", len(chunks), len(strings.Join(chunks, "")), len(s.queue), output, pending, s.retained, budget.used, err)
 	}
 	for _, chunk := range chunks {
 		if len(chunk) > drainChunkBytes || !utf8.ValidString(chunk) {
 			t.Fatalf("invalid drain chunk %q", chunk)
 		}
+	}
+
+	invalid := &streamCallout{policyHook: &policyHook{item: state.PolicyItem{}}, budget: &streamBudget{limit: 4096}, queue: []*streamEntry{{
+		event: protocol.Event{Kind: eventBlock, Index: 0, Delta: protocol.Delta{Kind: blockText}},
+		ready: true, output: strings.Repeat("\x80", drainChunkBytes+1),
+	}}}
+	invalid.charge(invalid.queue[0].bytes())
+	var invalidChunks []string
+	if err := invalid.drain(func(ev protocol.Event) error {
+		invalidChunks = append(invalidChunks, ev.Delta.Text)
+		return nil
+	}); err != nil || len(invalidChunks) != 2 || len(invalidChunks[0]) != drainChunkBytes || len(invalidChunks[1]) != 1 || invalid.retained != 0 {
+		firstLen, secondLen := -1, -1
+		if len(invalidChunks) > 0 {
+			firstLen = len(invalidChunks[0])
+		}
+		if len(invalidChunks) > 1 {
+			secondLen = len(invalidChunks[1])
+		}
+		t.Fatalf("invalid drain chunks=%v lengths=%d,%d retained=%d err=%v", invalidChunks, firstLen, secondLen, invalid.retained, err)
 	}
 }
 

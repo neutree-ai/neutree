@@ -247,7 +247,7 @@ func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
 }
 
 func requestRoute(path string) (rawSuffix, cleanSuffix, key, workspace, endpointType, endpointName string, err error) {
-	if path == "/" {
+	if path == "" || path == "/" {
 		return "/", "/", "", "", "", "", nil
 	}
 

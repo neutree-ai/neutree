@@ -63,6 +63,7 @@ func TestRequestRouteCanonicalPaths(t *testing.T) {
 		name, path, rawSuffix, cleanSuffix, key, workspace, endpointType, endpointName string
 		invalid                                                                        bool
 	}{
+		{name: "empty", path: "", rawSuffix: "/", cleanSuffix: "/"},
 		{name: "root", path: "/", rawSuffix: "/", cleanSuffix: "/"},
 		{name: "unmanaged", path: "/v1/models", rawSuffix: "/v1/models", cleanSuffix: "/v1/models"},
 		{name: "trailing slash", path: chatPath + "/", rawSuffix: "/v1/chat/completions/", cleanSuffix: "/v1/chat/completions/", key: "/workspace/ws/endpoint/ep", workspace: "ws", endpointType: "endpoint", endpointName: "ep"},

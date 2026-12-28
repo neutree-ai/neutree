@@ -284,6 +284,9 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 		chunk := e.output
 		if ev.Kind == eventBlock && s.inspects(ev.Delta.Kind) && ev.Delta.Kind != blockToolUse {
 			chunk = Prefix(chunk, drainChunkBytes)
+			if chunk == "" && e.output != "" {
+				chunk = e.output[:min(len(e.output), drainChunkBytes)]
+			}
 			ev.Delta.Text = chunk
 		}
 
@@ -302,9 +305,6 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 			return err
 		}
 
-		if !e.ready {
-			break
-		}
 	}
 
 	return nil
