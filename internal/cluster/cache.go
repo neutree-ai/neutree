@@ -8,6 +8,7 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/constants"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/clustercache"
 )
@@ -29,7 +30,7 @@ func (c *NativeKubernetesClusterReconciler) cacheContext(rc *ReconcileContext) (
 	}
 
 	return &clustercache.Context{Cluster: rc.Cluster, Client: rc.ctrClient,
-		RESTConfig: config, Namespace: rc.clusterNamespace, ImagePrefix: prefix, ImagePullSecret: ImagePullSecretName,
+		RESTConfig: config, Namespace: rc.clusterNamespace, ImagePrefix: prefix, ImagePullSecret: constants.ImagePullSecretName,
 		SaveStatus: func(status *v1.ClusterStatus) error {
 			rc.Cluster.Status = status
 			return c.storage.UpdateCluster(strconv.Itoa(rc.Cluster.ID), &v1.Cluster{Status: status})
