@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -47,8 +48,12 @@ func validatePlacementSelectors(placement *v1.Placement) error {
 	return nil
 }
 
-func samePlacementRequirements(current, requested *v1.EndpointSpec) bool {
-	if current == nil || !reflect.DeepEqual(current.Placement.Sorted(), requested.Placement.Sorted()) {
+func isPlacementPreservingPauseOrResume(current, requested *v1.EndpointSpec) bool {
+	if current == nil || (endpointReplicaCount(current) != 0 && endpointReplicaCount(requested) != 0) {
+		return false
+	}
+
+	if !reflect.DeepEqual(current.Placement.Sorted(), requested.Placement.Sorted()) {
 		return false
 	}
 
@@ -63,13 +68,13 @@ func samePlacementRequirements(current, requested *v1.EndpointSpec) bool {
 
 func validateEndpointPlacement(store endpointTargetReader, input *endpointValidationInput, manager internalaccelerator.CapabilityManager) *validationError {
 	spec := input.New.Spec
-	if err := validatePlacementSelectors(spec.Placement); err != nil {
-		return invalidEndpointPayloadError(err)
+	// Pausing or resuming an existing placement must not depend on current inventory.
+	if input.Current != nil && isPlacementPreservingPauseOrResume(input.Current.Spec, spec) {
+		return nil
 	}
 
-	// A user must still be able to pause the endpoint when device discovery is unavailable.
-	if input.Current != nil && endpointReplicaCount(spec) == 0 && samePlacementRequirements(input.Current.Spec, spec) {
-		return nil
+	if err := validatePlacementSelectors(spec.Placement); err != nil {
+		return invalidEndpointPayloadError(err)
 	}
 
 	cluster, lookupErr := resolveEndpointCluster(store, input.New)
@@ -82,7 +87,18 @@ func validateEndpointPlacement(store endpointTargetReader, input *endpointValida
 			return invalidEndpointPayloadError(fmt.Errorf("spec.placement requires a Kubernetes cluster"))
 		}
 
-		return nil
+		if cluster.Status == nil || cluster.Status.ResourceInfo == nil || cluster.Status.ResourceInfo.NodeResources == nil {
+			return invalidEndpointPayloadError(fmt.Errorf("cluster node inventory has not been reported"))
+		}
+
+		selector := labels.ValidatedSetSelector(spec.Placement.NodeSelector)
+		for _, node := range cluster.Status.ResourceInfo.NodeResources {
+			if selector.Matches(labels.Set(node.Labels)) {
+				return nil
+			}
+		}
+
+		return invalidEndpointPayloadError(fmt.Errorf("spec.placement.node_selector does not match any cluster node"))
 	}
 
 	if spec.Resources == nil || spec.Resources.GetAcceleratorType() == "" || spec.Resources.GetAcceleratorProduct() == "" {
@@ -108,30 +124,26 @@ func validateDeviceSelection(manager internalaccelerator.CapabilityManager, clus
 		return fmt.Errorf("%s requires a supported cluster type, version >= %s and virtualization", acceleratorType, rule.MinClusterVersion)
 	}
 
-	if err := validateDeviceReferences(cluster.Status.ResourceInfo, spec.Placement.DeviceSelector, spec.Resources.GetAcceleratorProduct()); err != nil {
-		return err
-	}
-
-	registered, _ := manager.GetPlugin(acceleratorType)
-	if validator, ok := registered.(accelerator.DevicePlacementValidator); ok {
-		return validator.ValidateDevicePlacement(cluster, spec.Resources)
-	}
-
-	return nil
+	return validateDeviceReferences(cluster.Status.ResourceInfo, spec.Placement, spec.Resources.GetAcceleratorProduct())
 }
 
-func validateDeviceReferences(inventory *v1.ClusterResources, selectors []v1.DeviceSelector, requestedProduct string) error {
+func validateDeviceReferences(inventory *v1.ClusterResources, placement *v1.Placement, requestedProduct string) error {
 	if inventory == nil || inventory.NodeResources == nil {
 		return fmt.Errorf("cluster device inventory has not been reported")
 	}
 
-	for _, group := range selectors {
+	selector := labels.ValidatedSetSelector(placement.NodeSelector)
+	matched := false
+
+	for _, group := range placement.DeviceSelector {
 		node := inventory.NodeResources[group.Node]
 		if node == nil || node.Devices == nil {
 			return fmt.Errorf("device inventory has not been reported for node %q", group.Node)
 		}
 
-		// Inventory collection guarantees unique IDs. Scheduling and capacity are decided per Pod.
+		// One matching node is sufficient, but every selected device must belong to its node.
+		matched = matched || selector.Matches(labels.Set(node.Labels))
+
 		for _, deviceID := range group.IDs {
 			if !slices.ContainsFunc(node.Devices, func(device *v1.DeviceResource) bool {
 				return device.UUID == deviceID && device.Product == requestedProduct
@@ -139,6 +151,10 @@ func validateDeviceReferences(inventory *v1.ClusterResources, selectors []v1.Dev
 				return fmt.Errorf("no %s device with ID %q on node %q", requestedProduct, deviceID, group.Node)
 			}
 		}
+	}
+
+	if !matched {
+		return fmt.Errorf("no selected device is on a node matching spec.placement.node_selector")
 	}
 
 	return nil

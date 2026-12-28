@@ -83,19 +83,20 @@ func TestSelectedDeviceIdentity(t *testing.T) {
 		"worker-a": {Devices: []*v1.DeviceResource{{UUID: "first", Product: "Tesla-T4"}}},
 		"worker-b": {Devices: []*v1.DeviceResource{{UUID: "second", Product: "Tesla-T4"}}},
 	}}
-	groups := []v1.DeviceSelector{{Node: "worker-a", IDs: []string{"first"}}}
-	require.NoError(t, validateDeviceReferences(inventory, groups, "Tesla-T4"))
-	require.ErrorContains(t, validateDeviceReferences(inventory, groups, "L20"), "no L20")
-	groups[0].Node = "worker-b"
-	require.ErrorContains(t, validateDeviceReferences(inventory, groups, "Tesla-T4"), "worker-b")
+	placement := &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "worker-a", IDs: []string{"first"}}}}
+	require.NoError(t, validateDeviceReferences(inventory, placement, "Tesla-T4"))
+	require.ErrorContains(t, validateDeviceReferences(inventory, placement, "L20"), "no L20")
+	placement.DeviceSelector[0].Node = "worker-b"
+	require.ErrorContains(t, validateDeviceReferences(inventory, placement, "Tesla-T4"), "worker-b")
 
-	groups[0].Node = "missing"
-	require.ErrorContains(t, validateDeviceReferences(inventory, groups, "Tesla-T4"), "inventory")
+	placement.DeviceSelector[0].Node = "missing"
+	require.ErrorContains(t, validateDeviceReferences(inventory, placement, "Tesla-T4"), "inventory")
 }
 
 func TestEndpointPlacementAdmission(t *testing.T) {
 	id := "GPU-11111111-1111-1111-1111-111111111111"
 	cluster := clusterWithNVIDIAGPUProduct("Tesla-T4", 16384, []*v1.DeviceResource{healthyDevice(id, "Tesla-T4", 16384, 100)})
+	cluster.Status.ResourceInfo.NodeResources["node-0"].Labels = map[string]string{"pool": "inference"}
 	markClusterVGPUReady(cluster, "cluster-a", "team-a")
 	cluster.Status.Version = "v1.3.0"
 	store := &fakeClusterStorage{clusters: []v1.Cluster{*cluster}}
@@ -145,6 +146,11 @@ func TestEndpointPlacementAdmission(t *testing.T) {
 		require.NoError(t, err)
 		return runEndpointVGPUValidationWithPath(http.MethodPatch, "/endpoints?id=eq.1", string(body), store)
 	}
+	response, called = replace(2, id, second)
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	require.False(t, called)
+	require.Contains(t, response.Body.String(), "inventory")
+
 	response, called = replace(0, id, second)
 	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
 	require.True(t, called)
@@ -154,9 +160,113 @@ func TestEndpointPlacementAdmission(t *testing.T) {
 	require.False(t, called)
 	require.Contains(t, response.Body.String(), "inventory")
 	response, called = replace(1, id, second)
+	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
+	require.True(t, called)
+	response, called = replace(1, id)
 	require.Equal(t, http.StatusBadRequest, response.Code)
 	require.False(t, called)
 	require.Contains(t, response.Body.String(), "inventory")
+}
+
+func TestEndpointLabelPlacementWithoutInventory(t *testing.T) {
+	cluster := v1.Cluster{
+		Metadata: &v1.Metadata{Name: "cluster-a", Workspace: "team-a"},
+		Spec:     &v1.ClusterSpec{Type: v1.KubernetesClusterType},
+	}
+	store := &fakeClusterStorage{clusters: []v1.Cluster{cluster}}
+	endpoint := endpointWithVGPU("cluster-a", "team-a")
+	endpoint.Spec.Resources = nil
+	endpoint.Spec.Placement = &v1.Placement{NodeSelector: map[string]string{"pool": "inference"}}
+	paused := *endpoint.Spec
+	zero := 0
+	paused.Replicas.Num = &zero
+	input := &endpointValidationInput{Current: endpoint, New: &v1.Endpoint{Spec: &paused}}
+	require.Nil(t, validateEndpointPlacement(store, input, nil))
+	input.Current, input.New = input.New, input.Current
+	require.Nil(t, validateEndpointPlacement(store, input, nil))
+	require.Zero(t, store.listCalls)
+
+	input.Current = nil
+	err := validateEndpointPlacement(store, input, nil)
+	require.NotNil(t, err)
+	require.Contains(t, err.Hint, "inventory")
+}
+
+func TestEndpointPlacementNodeLabels(t *testing.T) {
+	cluster := clusterWithNVIDIAGPUProduct("Tesla-T4", 16384, nil)
+	markClusterVGPUReady(cluster, "cluster-a", "team-a")
+	cluster.Status.Version = "v1.3.0"
+	disabled := true
+	cluster.Status.ResourceInfo.NodeResources = map[string]*v1.NodeResourceStatus{
+		"worker-a": {
+			Labels:  map[string]string{"team": "nlp", "zone": "west"},
+			Devices: []*v1.DeviceResource{{UUID: "card-a", Product: "Tesla-T4"}},
+		},
+		"worker-b": {
+			Labels:        map[string]string{"team": "vision", "zone": "east", "dedicated": ""},
+			Unschedulable: &disabled,
+			Devices:       []*v1.DeviceResource{{UUID: "card-b", Product: "Tesla-T4", Unschedulable: &disabled}},
+		},
+	}
+	store := &fakeClusterStorage{clusters: []v1.Cluster{*cluster}}
+	manager := accelerator.NewManager()
+	first := v1.DeviceSelector{Node: "worker-a", IDs: []string{"card-a"}}
+	second := v1.DeviceSelector{Node: "worker-b", IDs: []string{"card-b"}}
+	for _, test := range []struct {
+		name     string
+		selector map[string]string
+		devices  []v1.DeviceSelector
+		wantErr  string
+	}{
+		{
+			name:     "labels must match the same node",
+			selector: map[string]string{"team": "nlp", "zone": "east"},
+			wantErr:  "node_selector",
+		},
+		{
+			name:     "missing key does not match an empty value",
+			selector: map[string]string{"team": "nlp", "dedicated": ""},
+			wantErr:  "node_selector",
+		},
+		{
+			name:     "labels match a cordoned node",
+			selector: map[string]string{"team": "vision", "dedicated": ""},
+		},
+		{
+			name:     "matching node is outside the device pool",
+			selector: map[string]string{"team": "vision"},
+			devices:  []v1.DeviceSelector{first},
+			wantErr:  "node_selector",
+		},
+		{
+			name:     "one matching device node suffices even when cordoned",
+			selector: map[string]string{"team": "vision", "zone": "east"},
+			devices:  []v1.DeviceSelector{first, second},
+		},
+		{
+			name:     "a match does not bypass remaining device checks",
+			selector: map[string]string{"team": "nlp"},
+			devices:  []v1.DeviceSelector{first, {Node: "worker-b", IDs: []string{"missing"}}},
+			wantErr:  "missing",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			endpoint := endpointWithVGPU("cluster-a", "team-a")
+			endpoint.Spec.Resources = nil
+			if len(test.devices) > 0 {
+				endpoint.Spec.Resources = vgpuResources("1", "Tesla-T4", nil)
+			}
+			endpoint.Spec.Placement = &v1.Placement{NodeSelector: test.selector, DeviceSelector: test.devices}
+			err := validateEndpointPlacement(store, &endpointValidationInput{New: endpoint}, manager)
+			if test.wantErr == "" {
+				require.Nil(t, err)
+				return
+			}
+
+			require.NotNil(t, err)
+			require.Contains(t, err.Hint, test.wantErr)
+		})
+	}
 }
 
 func TestWholeDevicePlacementAdmission(t *testing.T) {

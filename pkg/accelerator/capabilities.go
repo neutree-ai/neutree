@@ -34,11 +34,6 @@ type CapabilityProvider interface {
 	Capabilities() Capabilities
 }
 
-// Plugins can narrow cluster support by product or resource configuration.
-type DevicePlacementValidator interface {
-	ValidateDevicePlacement(cluster *v1.Cluster, resources *v1.ResourceSpec) error
-}
-
 // Cleanup still needs to reach the running scheduler after a prerequisite is disabled.
 func (requirements CapabilityRequirements) SupportsCluster(cluster *v1.Cluster) bool {
 	if cluster.Status == nil || !slices.Contains(requirements.ClusterTypes, cluster.Spec.Type) {

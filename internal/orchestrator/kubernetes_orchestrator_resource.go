@@ -52,7 +52,7 @@ type DeploymentManifestVariables struct {
 	EngineArgs      map[string]interface{}
 	Resources       map[string]string
 	Env             map[string]string
-	Annotations     map[string]string // Kept empty for stored templates that reference .Annotations.
+	Annotations     map[string]string
 	Volumes         []corev1.Volume
 	VolumeMounts    []corev1.VolumeMount
 	RoutingLogic    string
@@ -67,72 +67,10 @@ type DeploymentManifestVariables struct {
 	// startup_timeout_seconds (default 1200s).
 	ProgressDeadlineSeconds      int
 	StartupProbeFailureThreshold int
-
-	DeploymentAnnotations map[string]string
-	// These fields are merged after rendering, not exposed to the YAML template.
-	podTemplateAnnotations map[string]string
-	placementNodeSelector  map[string]string
 }
 
 func buildDeploymentObjects(deployTemplate string, renderVars DeploymentManifestVariables) (*unstructured.UnstructuredList, error) {
-	objects, err := util.RenderKubernetesManifest(deployTemplate, renderVars)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(renderVars.placementNodeSelector) == 0 && len(renderVars.podTemplateAnnotations) == 0 {
-		return objects, nil
-	}
-
-	// Apply compares the rendered spec before running its mutation callbacks.
-	// Device-only changes must already be present in the desired Pod template.
-	deployment, err := findEndpointDeployment(objects, renderVars.Namespace, renderVars.EndpointName)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := mergePodTemplateFields(deployment, renderVars.placementNodeSelector, "spec", "nodeSelector"); err != nil {
-		return nil, err
-	}
-
-	if err := mergePodTemplateFields(deployment, renderVars.podTemplateAnnotations, "metadata", "annotations"); err != nil {
-		return nil, err
-	}
-
-	return objects, nil
-}
-
-func mergePodTemplateFields(deployment *unstructured.Unstructured, values map[string]string, section, field string) error {
-	if len(values) == 0 {
-		return nil
-	}
-
-	fields := []string{"spec", "template", section, field}
-
-	raw, _, err := unstructured.NestedFieldNoCopy(deployment.Object, fields...)
-	if err != nil {
-		return errors.Wrapf(err, "read %s in deployment %s", field, deployment.GetName())
-	}
-
-	// A stored template with an empty range can render a null map.
-	if raw == nil {
-		return unstructured.SetNestedStringMap(deployment.Object, values, fields...)
-	}
-
-	existing, _, err := unstructured.NestedStringMap(deployment.Object, fields...)
-	if err != nil {
-		return errors.Wrapf(err, "read %s in deployment %s", field, deployment.GetName())
-	}
-
-	for key, value := range values {
-		if current, found := existing[key]; found && current != value {
-			return fmt.Errorf("pod template %s key %q conflicts with deployment %s", field, key, deployment.GetName())
-		}
-
-		existing[key] = value
-	}
-
-	return unstructured.SetNestedStringMap(deployment.Object, existing, fields...)
+	return util.RenderKubernetesManifest(deployTemplate, renderVars)
 }
 
 // setBasicVariables initializes the basic deployment variables
@@ -371,7 +309,7 @@ func (k *kubernetesOrchestrator) setResourceVariables(data *DeploymentManifestVa
 		Cluster:   deployedCluster,
 		Endpoint:  endpoint,
 		Spec:      endpoint.Spec.Resources,
-		Placement: endpoint.Spec.Placement,
+		Placement: endpoint.Spec.Placement.Sorted(),
 	})
 	if err != nil {
 		return errors.Wrapf(err, "failed to convert resources for endpoint %s", endpoint.Metadata.Name)
@@ -385,22 +323,12 @@ func (k *kubernetesOrchestrator) setResourceVariables(data *DeploymentManifestVa
 		maps.Copy(data.Resources, resourceSpec.Requests)
 	}
 
-	data.DeploymentAnnotations = resourceSpec.DeploymentAnnotations
-	data.podTemplateAnnotations = resourceSpec.PodTemplateAnnotations
+	if resourceSpec.NodeSelector != nil {
+		maps.Copy(data.NodeSelector, resourceSpec.NodeSelector)
+	}
 
-	// Legacy templates can interpret unquoted selectors as YAML numbers or booleans.
-	// With placement, merge both sources as strings after rendering instead.
-	if placement := endpoint.Spec.Placement; !placement.IsZero() {
-		data.placementNodeSelector = resourceSpec.NodeSelector
-		for key, value := range placement.NodeSelector {
-			if required, exists := data.placementNodeSelector[key]; exists && required != value {
-				return fmt.Errorf("node selector %q conflicts with accelerator requirements", key)
-			}
-
-			data.placementNodeSelector[key] = value
-		}
-	} else {
-		data.NodeSelector = resourceSpec.NodeSelector
+	if resourceSpec.Annotations != nil {
+		maps.Copy(data.Annotations, resourceSpec.Annotations)
 	}
 
 	if resourceSpec.Env != nil {
@@ -770,6 +698,8 @@ func generateModelCacheConfig(modelCaches []v1.ModelCache) ([]corev1.Volume, []c
 func newDeploymentManifestVariables() DeploymentManifestVariables {
 	return DeploymentManifestVariables{
 		Resources:                    make(map[string]string),
+		NodeSelector:                 make(map[string]string),
+		Annotations:                  make(map[string]string),
 		Env:                          make(map[string]string),
 		ModelArgs:                    make(map[string]interface{}),
 		EngineArgs:                   make(map[string]interface{}),

@@ -194,6 +194,30 @@ func TestConverterManager_CPUOnly(t *testing.T) {
 	assert.Equal(t, "8Gi", k8s.Requests["memory"])
 }
 
+func TestKubernetesPlacementNodeSelector(t *testing.T) {
+	manager := accelerator.NewManager()
+	input := accpkg.ConvertInput{
+		Spec:      &v1.ResourceSpec{},
+		Placement: &v1.Placement{NodeSelector: map[string]string{"team": "blue"}},
+	}
+	cpu, err := accelerator.ConvertToKubernetes(manager, input)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"team": "blue"}, cpu.NodeSelector)
+
+	count := "1"
+	input.Spec.GPU = &count
+	input.Spec.SetAcceleratorType(string(v1.AcceleratorTypeNVIDIAGPU))
+	input.Spec.SetAcceleratorProduct("Tesla-T4")
+	input.Placement.NodeSelector[plugin.NvidiaGPUKubernetesNodeSelectorKey] = "Tesla-T4"
+	gpu, err := accelerator.ConvertToKubernetes(manager, input)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"team": "blue", plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4"}, gpu.NodeSelector)
+
+	input.Placement.NodeSelector[plugin.NvidiaGPUKubernetesNodeSelectorKey] = "L20"
+	_, err = accelerator.ConvertToKubernetes(manager, input)
+	require.ErrorContains(t, err, plugin.NvidiaGPUKubernetesNodeSelectorKey)
+}
+
 func TestCPUOnly_MinimalConfig(t *testing.T) {
 	mgr := &acceleratormocks.MockManager{}
 

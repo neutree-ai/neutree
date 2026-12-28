@@ -101,7 +101,7 @@ func (k *kubernetesOrchestrator) prepareOrchestratorContext(endpoint *v1.Endpoin
 		Engine:        engine,
 		ModelRegistry: modelRegistry,
 		ImageRegistry: imageRegistry,
-		Endpoint:      endpointForDeployment(endpoint),
+		Endpoint:      endpoint,
 		ctrClient:     ctrlClient,
 		logger:        klog.LoggerWithValues(klog.Background(), "endpoint", endpoint.Metadata.WorkspaceName()),
 	}, nil
@@ -234,22 +234,12 @@ func (k *kubernetesOrchestrator) keepDeployedOnUnreadyDependency(ctx *Orchestrat
 	return true
 }
 
-// Use the same device order for the Pod template, deployment hash and status comparison.
-func endpointForDeployment(endpoint *v1.Endpoint) *v1.Endpoint {
-	if endpoint.Spec.Placement == nil {
-		return endpoint
-	}
-
-	deployment, spec := *endpoint, *endpoint.Spec
-	spec.Placement = spec.Placement.Sorted()
-	deployment.Spec = &spec
-
-	return &deployment
-}
-
 // computeEndpointSpecHash computes a SHA256 hash of the endpoint spec.
 func computeEndpointSpecHash(endpoint *v1.Endpoint) (string, error) {
-	specJSON, err := json.Marshal(endpoint.Spec)
+	spec := *endpoint.Spec
+	spec.Placement = spec.Placement.Sorted()
+
+	specJSON, err := json.Marshal(&spec)
 	if err != nil {
 		return "", errors.Wrap(err, "failed to marshal endpoint spec for hashing")
 	}
@@ -584,7 +574,7 @@ func (k *kubernetesOrchestrator) getEndpointStats(
 	specPending := dep == nil
 
 	if dep != nil && dep.Annotations[annEndpointSpecHash] != "" {
-		current, err := computeEndpointSpecHash(endpointForDeployment(endpoint))
+		current, err := computeEndpointSpecHash(endpoint)
 		if err != nil {
 			return nil, err
 		}
