@@ -273,7 +273,7 @@ describe("routing counter errors at protocol boundaries", function()
     end
 end)
 
-describe("OpenAI request forwarding", function()
+describe("request forwarding", function()
     local previous_kong, previous_begin, previous_next, previous_cost
     local routing = package.loaded["kong.plugins.neutree-ai-gateway.routing"]
     local real = assert(loadfile(spec_dir .. "../routing.lua"))()
@@ -294,19 +294,19 @@ describe("OpenAI request forwarding", function()
         _G.kong, routing.begin, routing.next, shared.calculate_cost = previous_kong, previous_begin, previous_next, previous_cost
     end)
 
-    local function forward(raw, upstream, legacy)
+    local function forward(raw, upstream, legacy, path)
         local sent, buffered
         local function noop() end
         _G.kong = {
             ctx = { shared = {}, plugin = {} },
             request = {
-                get_path = function() return "/v1/chat/completions" end,
+                get_path = function() return path or "/v1/chat/completions" end,
                 get_method = function() return "POST" end,
                 get_header = function() return "application/json" end,
                 get_raw_body = function() return raw end,
             },
             service = { set_target = noop, request = {
-                clear_header = noop, set_path = noop, set_scheme = noop,
+                clear_header = noop, set_header = noop, set_path = noop, set_scheme = noop,
                 enable_buffering = function() buffered = true end,
                 set_raw_body = function(body) sent = body end,
             } },
@@ -362,6 +362,62 @@ describe("OpenAI request forwarding", function()
         }) do
             assert.are.equal(expected, forward(raw, "chat"))
         end
+    end)
+
+    describe("from Anthropic messages", function()
+        local schema = [=[{ "type":"object", "properties":{"z":{"type":"string","description":"a \"}\" b"},
+            "model":{"type":"integer","maximum":1234567890123456789},"a":{}}, "required":[], "additionalProperties":false }]=]
+        local input = [=[{"z":"say \"]}\" \\","model":{"y":[1,{"x":[]}],"b":null},"a":1234567890123456789}]=]
+        local raw = [=[ { "tools":[ {"input_schema":]=] .. schema .. [=[ , "name":"first","description":"d \"1\""},
+              {"name":"second","input_schema":{"type":"object","properties":{},"required":[]}},{"name":"third"}],
+            "model":"chat","max_tokens":8,"messages":[
+              {"role":"user","content":[{"type":"text","text":"\"input\": {"}]},
+              {"content":[{"type":"text","text":"ok"},{"type":"tool_use","\u0069nput": ]=] .. input .. [=[ ,"id":"c1","name":"first"},
+                {"type":"tool_use","id":"c2","name":"second","input":{}},{"type":"tool_use","id":"c3","name":"third"}],"role":"assistant"},
+              {"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"done"}]}]} ]=]
+
+        local function convert(body)
+            return forward(body, "provider/model", false, "/anthropic/v1/messages")
+        end
+
+        it("keeps tool schemas byte-for-byte in a fixed member order", function()
+            local sent = convert(raw)
+            assert.is_true(has(sent, '"tools":[{"type":"function","function":{"name":"first","description":'
+                .. cjson.encode('d "1"') .. ',"parameters":' .. schema .. '}},'
+                .. '{"type":"function","function":{"name":"second","parameters":{"type":"object","properties":{},"required":[]}}},'
+                .. '{"type":"function","function":{"name":"third"}}]'))
+            local request = cjson.decode(sent)
+            assert.are.equal("provider/model", request.model)
+            assert.are.equal(3, #request.tools)
+        end)
+
+        it("keeps tool call inputs byte-for-byte", function()
+            local calls = cjson.decode(convert(raw)).messages[2].tool_calls
+            assert.are.equal(input, calls[1]["function"].arguments)
+            assert.are.equal("{}", calls[2]["function"].arguments)
+            assert.are.equal("", calls[3]["function"].arguments)
+        end)
+
+        it("uses the last of duplicate members, as decoding does", function()
+            local sent = cjson.decode(convert([=[{"model":"chat","tools":"x","messages":7,
+                "tools":[{"name":"f","input_schema":1,"input_schema":{"b":1,"a":2}}],
+                "messages":[{"role":"assistant","content":"x","content":[{"type":"tool_use","id":"c","name":"f","input":[],"input":{"b":1,"a":2}}]}]}]=]))
+            assert.are.same({ b = 1, a = 2 }, sent.tools[1]["function"].parameters)
+            assert.are.equal('{"b":1,"a":2}', sent.messages[1].tool_calls[1]["function"].arguments)
+        end)
+
+        it("omits tools when the request has none", function()
+            for _, tools in ipairs({ "", '"tools":[],', '"tools":null,' }) do
+                local sent = convert('{' .. tools .. '"model":"chat","messages":[{"role":"user","content":"hi"}]}')
+                assert.is_nil(cjson.decode(sent).tools)
+            end
+        end)
+
+        it("passes the converted tools to the stream token estimate", function()
+            convert((raw:gsub('"max_tokens":8', '"max_tokens":8,"stream":true')))
+            assert.are.equal(3, #estimated.tools)
+            assert.are.equal(17, kong.ctx.plugin.input_tokens_estimate)
+        end)
     end)
 end)
 

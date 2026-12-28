@@ -223,11 +223,14 @@ local function target_mapping(state, model)
 end
 
 local function string_end(body, start)
-    local pos = start + 1
+    local pos = start
     while true do
-        pos = body:find('["\\]', pos)
-        if not pos or body:sub(pos, pos) == '"' then return pos end
-        pos = pos + 2
+        pos = body:find('"', pos + 1, true)
+        if not pos then return nil end
+        -- A quote after an odd run of backslashes is escaped.
+        local before = pos - 1
+        while body:byte(before) == 92 do before = before - 1 end
+        if (pos - before) % 2 == 1 then return pos end
     end
 end
 
@@ -280,6 +283,84 @@ local function rewrite_request(body, replacement, drop_tools, drop_stop)
         end
         start = delim + 1
     end
+end
+
+-- Walk the direct children of the object or array opening at body[open], which
+-- must already have decoded as JSON. visit(key, first) gets the member name or
+-- 1-based index and the position of the value; it returns the position after the
+-- value when it walked the value itself, or nil to have it skipped. Returns the
+-- position after the closing bracket, or nil when body[open] opens neither: of
+-- duplicate members only the last is decoded, so an earlier one can differ.
+local function walk_children(body, open, visit)
+    if not body:find("^[%[{]", open) then return nil end
+    local is_object = body:byte(open) == 123 -- "{"
+    local index = 0
+    local pos = body:find("%S", open + 1)
+    if body:find("^[%]}]", pos) then return pos + 1 end
+    while true do
+        local key
+        if is_object then
+            local key_end = string_end(body, pos)
+            key = cjson.decode(body:sub(pos, key_end))
+            local _, colon = body:find("^%s*:%s*", key_end + 1)
+            pos = colon + 1
+        else
+            index = index + 1
+            key = index
+        end
+        local delim = body:find("%S", visit(key, pos) or member_delimiter(body, pos))
+        if body:byte(delim) ~= 44 then return delim + 1 end -- ","
+        pos = body:find("%S", delim + 1)
+    end
+end
+
+-- Client JSON of every tool `input_schema` and tool_use `input`, keyed by the
+-- decoded tool or block table. Both reach the model as prompt text, and cjson
+-- does not encode a decoded object in a stable key order, so re-encoding them
+-- would change the prompt prefix between requests and miss the prompt cache.
+-- The body can be megabytes, so it is scanned once.
+local function raw_tool_json(body, anthropic_req)
+    local raw = {}
+
+    local function walk_owner(owner, field, first)
+        return walk_children(body, first, function(key, pos)
+            if key ~= field then return nil end
+            local delim = member_delimiter(body, pos)
+            local last = delim - 1
+            while body:find("^%s", last) do last = last - 1 end
+            raw[owner] = body:sub(pos, last)
+            return delim
+        end)
+    end
+
+    local function walk_content(content, first)
+        return walk_children(body, first, function(i, pos)
+            local block = content[i]
+            if is_table(block) and block.type == "tool_use" then
+                return walk_owner(block, "input", pos)
+            end
+        end)
+    end
+
+    walk_children(body, body:find("[%[{]"), function(field, first)
+        local list = anthropic_req[field]
+        if not is_table(list) then return nil end
+        if field == "tools" then
+            return walk_children(body, first, function(i, pos)
+                if is_table(list[i]) then return walk_owner(list[i], "input_schema", pos) end
+            end)
+        elseif field == "messages" then
+            return walk_children(body, first, function(i, pos)
+                local msg = list[i]
+                if not is_table(msg) or msg.role ~= "assistant" or not is_table(msg.content) then return nil end
+                return walk_children(body, pos, function(key, value)
+                    if key == "content" then return walk_content(msg.content, value) end
+                end)
+            end)
+        end
+    end)
+
+    return raw
 end
 
 local function target_entry(conf, state)
@@ -497,6 +578,31 @@ local function convert_tools(tools)
     return result
 end
 
+-- Encode a converted request, writing `tools` by hand so that its member order
+-- is fixed and each schema keeps the client's bytes (see raw_tool_json).
+local function encode_request(openai_req, anthropic_tools, raw_json)
+    local tools = openai_req.tools
+    if not tools then return cjson.encode(openai_req) end
+
+    local encoded = {}
+    for i, tool in ipairs(tools) do
+        local fn = tool["function"]
+        local members = {}
+        if fn.name ~= nil then members[#members + 1] = '"name":' .. cjson.encode(fn.name) end
+        if fn.description ~= nil then members[#members + 1] = '"description":' .. cjson.encode(fn.description) end
+        if fn.parameters ~= nil then
+            members[#members + 1] = '"parameters":' .. (raw_json[anthropic_tools[i]] or cjson.encode(fn.parameters))
+        end
+        encoded[i] = '{"type":"function","function":{' .. table.concat(members, ",") .. "}}"
+    end
+
+    openai_req.tools = nil
+    local body = cjson.encode(openai_req)
+    openai_req.tools = tools
+    -- convert_request always sets messages, so body has at least one member.
+    return body:sub(1, -2) .. ',"tools":[' .. table.concat(encoded, ",") .. "]}"
+end
+
 local function append_system_content(parts, content)
     if type(content) == "string" then
         if content ~= "" then
@@ -574,7 +680,7 @@ local function image_part_from_block(block)
     return { type = "image_url", image_url = { url = url } }
 end
 
-local function convert_messages(anthropic_messages)
+local function convert_messages(anthropic_messages, raw_json)
     local openai_messages = {}
     local system_parts = {}
 
@@ -708,7 +814,7 @@ local function convert_messages(anthropic_messages)
                     elseif block.type == "tool_use" then
                         local args_str = ""
                         if block.input then
-                            args_str = cjson.encode(block.input)
+                            args_str = raw_json and raw_json[block] or cjson.encode(block.input)
                         end
                         tool_calls[#tool_calls + 1] = {
                             id = block.id,
@@ -741,7 +847,7 @@ local function convert_messages(anthropic_messages)
     return openai_messages, system_parts
 end
 
-local function convert_request(anthropic_req)
+local function convert_request(anthropic_req, raw_json)
     local openai_req = {
         model = anthropic_req.model,
         max_tokens = anthropic_req.max_tokens,
@@ -756,7 +862,7 @@ local function convert_request(anthropic_req)
         append_system_content(system_parts, anthropic_req.system)
     end
 
-    local converted, inline_system_parts = convert_messages(anthropic_req.messages or {})
+    local converted, inline_system_parts = convert_messages(anthropic_req.messages or {}, raw_json)
     for _, part in ipairs(inline_system_parts) do
         system_parts[#system_parts + 1] = part
     end
@@ -1470,7 +1576,8 @@ function AIGatewayHandler:access(conf)
             return anthropic_error(400, "invalid_request_error", "Invalid JSON in request body")
         end
 
-        local openai_req = convert_request(anthropic_req)
+        local raw_json = raw_tool_json(request_body, anthropic_req)
+        local openai_req = convert_request(anthropic_req, raw_json)
         kong.ctx.plugin.anthropic_mode = true
         kong.ctx.plugin.request_model = anthropic_req.model
         -- Expose the client-facing model to later consumer plugins (e.g.
@@ -1522,8 +1629,7 @@ function AIGatewayHandler:access(conf)
             kong.service.request.set_path((upstream_uri:gsub("/anthropic/v1/messages/?$", "/v1/chat/completions")))
         end
 
-        local openai_json = cjson.encode(openai_req)
-        kong.service.request.set_raw_body(openai_json)
+        kong.service.request.set_raw_body(encode_request(openai_req, anthropic_req.tools, raw_json))
         kong.service.request.set_header("Content-Type", "application/json")
         kong.service.request.clear_header("anthropic-version")
         kong.service.request.clear_header("anthropic-beta")
