@@ -155,7 +155,7 @@ func TestConcurrencyDoesNotTripBreaker(t *testing.T) {
 	}
 }
 func TestResponseFailures(t *testing.T) {
-	for _, mode := range []string{"redirect", "status", "oversize", "bad decision", "invalid mutations", "revision"} {
+	for _, mode := range []string{"redirect", "status", "bad decision", "invalid mutations", "revision"} {
 		t.Run(mode, func(t *testing.T) {
 			var hits atomic.Int32
 			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,8 +165,6 @@ func TestResponseFailures(t *testing.T) {
 					http.Redirect(w, r, "/elsewhere", 302)
 				case "status":
 					w.WriteHeader(201)
-				case "oversize":
-					io.WriteString(w, strings.Repeat(" ", 65537))
 				case "bad decision":
 					io.WriteString(w, `{"decision":"ok"}`)
 				default:

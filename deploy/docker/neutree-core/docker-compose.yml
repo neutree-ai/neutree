@@ -187,6 +187,18 @@ services:
 {{ if .AlertWebhookAllowCIDRs }}
       - --alert-webhook-allow-cidrs={{ .AlertWebhookAllowCIDRs }}
 {{ end }}
+{{ if .CalloutAllowCIDRs }}
+      - --callout-allow-cidrs={{ .CalloutAllowCIDRs }}
+{{ end }}
+{{ if .CalloutDenyCIDRs }}
+      - --callout-deny-cidrs={{ .CalloutDenyCIDRs }}
+{{ end }}
+{{ if ne .CalloutMaxInflight "0" }}
+      - --callout-max-inflight-total={{ .CalloutMaxInflight }}
+{{ end }}
+{{ if ne .CalloutMaxStreams "0" }}
+      - --callout-max-inspected-streams={{ .CalloutMaxStreams }}
+{{ end }}
 {{ if .BuiltinPublicModelRegistries }}
       - --enable-builtin-public-model-registries
       - --hugging-face-endpoint={{ .HuggingFaceEndpoint }}

@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -144,6 +146,38 @@ func TestResponseTransforms(t *testing.T) {
 	}
 	if observed != "original" {
 		t.Errorf("native response hook observed model %q", observed)
+	}
+}
+
+func TestSameWireResponseHookPreservesRawAndRejectsChatMultipleChoices(t *testing.T) {
+	const body = `{"id":"upstream-id","created":123,"model":"m","system_fingerprint":"fp","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"},{"index":1,"message":{"role":"assistant","content":"also ok"},"finish_reason":"stop"}],"logprobs":{"custom":true}}`
+	var calls atomic.Int32
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
+		_, _ = io.WriteString(w, body)
+	}))
+	defer kong.Close()
+
+	withoutHook := appFor(t, kong.URL)
+	rec := httptest.NewRecorder()
+	withoutHook.ServeHTTP(rec, post(chatPath, `{"model":"m","n":2}`))
+	if rec.Code != http.StatusOK || rec.Body.String() != body || rec.Header().Get("Content-Length") != fmt.Sprintf("%d", len(body)) {
+		t.Fatalf("no-hook response: status=%d body=%q headers=%v", rec.Code, rec.Body.String(), rec.Header())
+	}
+
+	withHook := appFor(t, kong.URL)
+	withHook.Plugins = []Plugin{func(*IngressContext) any {
+		return responseHookFunc(func(*RequestContext, *protocol.Response) error { return nil })
+	}}
+	rec = httptest.NewRecorder()
+	withHook.ServeHTTP(rec, post(chatPath, `{"model":"m","n":2}`))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"unsupported_feature"`) {
+		t.Fatalf("hooked n=2 response: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("hooked request reached upstream, calls=%d", calls.Load())
 	}
 }
 

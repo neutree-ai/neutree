@@ -41,6 +41,9 @@ func TestPolicyValidation(t *testing.T) {
 			t.Fatalf("accepted invalid policy: %+v", p)
 		}
 	}
+	if err := (PolicyItem{ID: "p", URL: valid.URL, OnOversize: "truncate", AllowMutations: []string{"messages"}}).Validate(); err == nil {
+		t.Fatal("accepted messages mutation with truncate oversize policy")
+	}
 
 	for _, p := range []PolicyItem{
 		{ID: "p", URL: valid.URL, Credential: "   "},

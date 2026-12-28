@@ -81,6 +81,20 @@ func TestProjectConversationProjectsToolResultsAndFunctionOutputs(t *testing.T) 
 	}
 }
 
+func TestProjectConversationSkipsNullSystemRoots(t *testing.T) {
+	env, err := protocol.Inspect([]byte(`{"system":null,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := projectConversation(env, protocol.OpenAIChat, state.PolicyItem{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.messages) != 1 || view.messages[0].Role != "user" || view.messages[0].Parts[0].Text != "hi" {
+		t.Fatalf("null system created a phantom message: %+v", view.messages)
+	}
+}
+
 func containsJSONString(body []byte, want string) bool {
 	var value any
 	if json.Unmarshal(body, &value) != nil {

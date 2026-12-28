@@ -130,6 +130,7 @@ var slug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 var ErrBusy = errors.New("policy concurrency limit reached")
 var ErrOpen = errors.New("policy circuit is open")
 var ErrUnavailable = errors.New("policy service unavailable")
+var errLocalPolicy = errors.New("local policy rejection")
 
 type Runtime struct {
 	mu      sync.Mutex
@@ -298,7 +299,7 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 		return out, err
 	}
 
-	defer func() { c.gate.leave(generation, err != nil, parent.Err() != nil) }()
+	defer func() { c.gate.leave(generation, err != nil && !errors.Is(err, errLocalPolicy), parent.Err() != nil) }()
 
 	res, err := c.runtime.http.Do(req)
 	if err != nil {
@@ -349,7 +350,7 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 
 	if apply != nil {
 		if err = apply(out); err != nil {
-			return out, ErrUnavailable
+			return out, errors.Join(errLocalPolicy, err)
 		}
 	}
 

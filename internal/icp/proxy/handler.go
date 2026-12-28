@@ -241,6 +241,9 @@ func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
 	}
 
 	x.Envelope, x.Model = env, env.Model
+	if x.traceLimit > 0 {
+		x.requestBody = raw[:min(len(raw), x.traceLimit)]
+	}
 	x.Request.Header.Set(internal+"Model", x.Model)
 
 	return nil

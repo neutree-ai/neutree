@@ -402,6 +402,10 @@ func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
 
 		view, err = projectConversation(rc.Envelope, rc.Wire, p.item)
 		if err != nil {
+			if e, ok := err.(*proxy.HTTPError); ok && e.Status == 413 {
+				p.audit(&rc.IngressContext, "error_close", "", nil)
+			}
+
 			return err
 		}
 
@@ -413,7 +417,7 @@ func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
 			return nil
 		}
 
-		if rc.Wire.Path() == "" || rc.Envelope.Fields == nil {
+		if rc.Envelope.Fields == nil {
 			return ErrUnavailable
 		}
 
@@ -429,7 +433,7 @@ func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
 		}
 
 		if mut["messages"] != nil || mut["system_prompt_prefix"] != nil {
-			if view == nil || view.truncated {
+			if view == nil || view.truncated && mut["messages"] != nil {
 				return ErrUnavailable
 			}
 

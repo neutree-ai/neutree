@@ -669,6 +669,42 @@ func TestStreamCalloutCoalescesToolArguments(t *testing.T) {
 	}
 }
 
+func TestInvalidToolArgumentsFollowFailMode(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		wantErr bool
+	}{
+		{mode: state.FailOpen, wantErr: false},
+		{mode: "close", wantErr: true},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			budget := streamBudget{limit: 4096}
+			h := &policyHook{item: state.PolicyItem{ID: "tool", FailMode: tc.mode, InspectBlocks: []string{blockToolUse}}, metrics: &Metrics{}}
+			s := newStreamCallout(h, &budget, nil)
+			rc := proxy.RequestContext{IngressContext: proxy.IngressContext{Request: post(chatPath, "{}")}}
+			var emitted []protocol.Event
+			emit := func(ev protocol.Event) error {
+				emitted = append(emitted, ev)
+				return nil
+			}
+			if err := s.OnStreamEvent(&rc, &protocol.Event{Kind: eventBlock, Index: 0, Delta: protocol.Delta{Kind: blockToolUse, Arguments: "{"}}, emit); err != nil {
+				t.Fatal(err)
+			}
+			err := s.OnStreamEvent(&rc, &protocol.Event{Kind: eventBlockEnd, Index: 0}, emit)
+			if tc.wantErr {
+				var httpErr *proxy.HTTPError
+				if !errors.As(err, &httpErr) || httpErr.Status != http.StatusServiceUnavailable || httpErr.Code != "policy_service_unavailable" || len(emitted) != 0 {
+					t.Fatalf("close mode: err=%v emitted=%v", err, emitted)
+				}
+				return
+			}
+			if err != nil || len(emitted) != 2 || emitted[0].Delta.Arguments != "{" || emitted[1].Kind != eventBlockEnd || s.metrics.Errors.Load() != 1 {
+				t.Fatalf("open mode: err=%v emitted=%v errors=%d", err, emitted, s.metrics.Errors.Load())
+			}
+		})
+	}
+}
+
 func TestStreamCalloutDrainChunksApprovedUTF8Output(t *testing.T) {
 	budget := streamBudget{limit: 4096}
 	s := &streamCallout{policyHook: &policyHook{item: state.PolicyItem{}}, budget: &budget, queue: []*streamEntry{{

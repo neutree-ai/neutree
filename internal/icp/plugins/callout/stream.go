@@ -166,6 +166,7 @@ func (s *streamCallout) exceeds(delta int) bool {
 
 func (s *streamCallout) overflow(rc *proxy.RequestContext, emit func(protocol.Event) error) error {
 	rc.AuditRequired = true
+	s.metrics.Errors.Add(1)
 	if s.item.FailMode != state.FailOpen {
 		s.audit(&rc.IngressContext, "error_close", "", nil)
 		return policyFailure(502, "policy_buffer_limit", "stream window exceeds policy limits")
@@ -334,7 +335,17 @@ func (s *streamCallout) release(rc *proxy.RequestContext, index int, b *streamBl
 		}
 
 		if !json.Valid([]byte(pending)) {
-			return policyFailure(502, "policy_invalid_tool", "incomplete tool arguments")
+			rc.AuditRequired = true
+			if err := s.failure(&rc.IngressContext); err != nil {
+				return err
+			}
+
+			s.disabled = true
+			for _, e := range s.queue {
+				if !e.ready && e.event.Index == index {
+					e.ready = true
+				}
+			}
 		}
 	}
 

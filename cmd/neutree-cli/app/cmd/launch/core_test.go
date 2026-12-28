@@ -492,6 +492,7 @@ func TestPrepareNeutreeCoreDeployConfigRendersAlertFlags(t *testing.T) {
 	for _, arg := range render(t, func(*neutreeCoreInstallOptions) {}) {
 		assert.NotContains(t, arg, "console-external-url")
 		assert.NotContains(t, arg, "alert-webhook")
+		assert.NotContains(t, arg, "callout-")
 	}
 
 	command := render(t, func(o *neutreeCoreInstallOptions) {
@@ -502,6 +503,17 @@ func TestPrepareNeutreeCoreDeployConfigRendersAlertFlags(t *testing.T) {
 	assert.Contains(t, command, "--console-external-url=http://192.168.1.1:3000")
 	assert.Contains(t, command, "--alert-webhook-deny-cidrs=10.9.0.0/16,10.8.0.0/16")
 	assert.Contains(t, command, "--alert-webhook-allow-cidrs=127.0.0.0/8")
+
+	command = render(t, func(o *neutreeCoreInstallOptions) {
+		o.calloutAllowCIDRs = []string{"127.0.0.1/32"}
+		o.calloutDenyCIDRs = []string{"169.254.169.254/32"}
+		o.calloutMaxInflight = 321
+		o.calloutMaxStreams = 77
+	})
+	assert.Contains(t, command, "--callout-allow-cidrs=127.0.0.1/32")
+	assert.Contains(t, command, "--callout-deny-cidrs=169.254.169.254/32")
+	assert.Contains(t, command, "--callout-max-inflight-total=321")
+	assert.Contains(t, command, "--callout-max-inspected-streams=77")
 }
 
 func TestResolveAPIExternalURL(t *testing.T) {

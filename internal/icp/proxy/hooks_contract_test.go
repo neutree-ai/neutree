@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -94,9 +95,9 @@ func TestStreamOpenHooksDropInactiveAndRollback(t *testing.T) {
 	}
 }
 
-func TestRewriteRequestRefreshesReplayAndPrefix(t *testing.T) {
+func TestRewriteRequestRefreshesReplayAndTraceBody(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"A","messages":[{"role":"user","content":"before"}]}`))
-	x := exchange{RequestContext: RequestContext{IngressContext: IngressContext{Request: r}}}
+	x := exchange{RequestContext: RequestContext{IngressContext: IngressContext{Request: r}}, traceLimit: 4096}
 	fields := map[string]json.RawMessage{
 		"model":    json.RawMessage(`"B"`),
 		"messages": json.RawMessage(`[ {"role":"user","content":"after"} ]`),
@@ -117,6 +118,9 @@ func TestRewriteRequestRefreshesReplayAndPrefix(t *testing.T) {
 	}
 	if x.Model != "B" || x.Request.Header.Get(internal+"Model") != "B" {
 		t.Fatalf("rewrite state: model=%q header=%q", x.Model, x.Request.Header.Get(internal+"Model"))
+	}
+	if !bytes.Equal(x.Envelope.Raw, x.requestBody) || x.Envelope.Model != "B" || string(x.Envelope.Fields["messages"]) != string(fields["messages"]) {
+		t.Fatalf("rewrite trace state: envelope=%s body=%s", x.Envelope.Raw, x.requestBody)
 	}
 	if ValidModel(" B") || ValidModel("B\n") || !ValidModel("B") {
 		t.Fatal("invalid model validation")

@@ -35,6 +35,13 @@ func (s *Server) buildRequest(ctx context.Context, out *http.Request, x *exchang
 		wire = x.Wire
 	}
 
+	if wire == protocol.OpenAIChat && x.Wire == protocol.OpenAIChat &&
+		((!x.Envelope.Stream && len(x.responseHooks) > 0) || (x.Envelope.Stream && len(x.streamHooks) > 0)) {
+		if err := protocol.ValidateOpenAIChatN(x.Envelope, route.ModelDefaults[x.Model]); err != nil {
+			return nil, bad(err)
+		}
+	}
+
 	body, err := s.encodeRequest(x, wire, route)
 	if err != nil {
 		return nil, err

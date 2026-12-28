@@ -48,6 +48,10 @@ type neutreeCoreInstallOptions struct {
 	consoleExternalURL     string
 	alertWebhookDenyCIDRs  []string
 	alertWebhookAllowCIDRs []string
+	calloutAllowCIDRs      []string
+	calloutDenyCIDRs       []string
+	calloutMaxInflight     int
+	calloutMaxStreams      int
 }
 
 const (
@@ -159,6 +163,14 @@ Examples:
 		"CIDRs alert webhooks may not connect to, in addition to loopback, link-local, unspecified and multicast addresses")
 	neutreeCoreInstallCmd.PersistentFlags().StringSliceVar(&options.alertWebhookAllowCIDRs, "alert-webhook-allow-cidrs", nil,
 		"CIDRs alert webhooks may connect to although denied by default, e.g. 127.0.0.0/8 for a local test receiver")
+	neutreeCoreInstallCmd.PersistentFlags().StringSliceVar(&options.calloutAllowCIDRs, "callout-allow-cidrs", nil,
+		"CIDRs callout services may connect to although denied by default")
+	neutreeCoreInstallCmd.PersistentFlags().StringSliceVar(&options.calloutDenyCIDRs, "callout-deny-cidrs", nil,
+		"CIDRs callout services may not connect to")
+	neutreeCoreInstallCmd.PersistentFlags().IntVar(&options.calloutMaxInflight, "callout-max-inflight-total", 0,
+		"gateway-wide callout concurrency override")
+	neutreeCoreInstallCmd.PersistentFlags().IntVar(&options.calloutMaxStreams, "callout-max-inspected-streams", 0,
+		"maximum active callout streams override")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.adminPassword, "admin-password", "", "the password for the neutree admin user."+
 		"it is valid when starting neutree core for the first time. "+
 		"It is recommended to change it quickly after installation.")
@@ -366,6 +378,10 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 		"ConsoleExternalURL":           options.consoleExternalURL,
 		"AlertWebhookDenyCIDRs":        strings.Join(options.alertWebhookDenyCIDRs, ","),
 		"AlertWebhookAllowCIDRs":       strings.Join(options.alertWebhookAllowCIDRs, ","),
+		"CalloutAllowCIDRs":            strings.Join(options.calloutAllowCIDRs, ","),
+		"CalloutDenyCIDRs":             strings.Join(options.calloutDenyCIDRs, ","),
+		"CalloutMaxInflight":           fmt.Sprintf("%d", options.calloutMaxInflight),
+		"CalloutMaxStreams":            fmt.Sprintf("%d", options.calloutMaxStreams),
 	}
 
 	err = util.BatchParseTemplateFiles(tempplateFiles, templateParams)

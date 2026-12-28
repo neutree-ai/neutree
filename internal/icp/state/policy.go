@@ -197,6 +197,9 @@ func (p PolicyItem) Validate() error {
 	if p.OnOversize != "reject" && p.OnOversize != "truncate" {
 		return fmt.Errorf("invalid policy on_oversize %q", p.OnOversize)
 	}
+	if p.OnOversize == "truncate" && slices.Contains(p.AllowMutations, "messages") {
+		return errors.New("messages mutation requires on_oversize reject")
+	}
 
 	if err := p.validateLimits(); err != nil {
 		return err
