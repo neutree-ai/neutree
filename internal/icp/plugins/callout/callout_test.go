@@ -79,6 +79,33 @@ func TestBreakerProbeAndRecovery(t *testing.T) {
 		t.Fatal(err, hits.Load())
 	}
 }
+
+func TestConfirmedDenyIsNormalizedWithoutBreakerFailure(t *testing.T) {
+	message := strings.Repeat("界", 200)
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		body, _ := json.Marshal(Response{
+			Decision: DecisionDeny,
+			Deny:     &Deny{HTTPStatus: 422, Code: "bad/code", Message: message},
+		})
+		_, _ = w.Write(body)
+	}))
+	defer s.Close()
+
+	c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
+	out, err := c.Do(context.Background(), Request{}, nil)
+	if err != nil || out.Decision != DecisionDeny || out.Deny == nil {
+		t.Fatalf("Do() = %+v, %v", out, err)
+	}
+	if out.Deny.HTTPStatus != http.StatusForbidden || out.Deny.Code != "policy_denied" || len(out.Deny.Message) > 512 {
+		t.Fatalf("deny was not normalized: %+v", out.Deny)
+	}
+	c.gate.Lock()
+	defer c.gate.Unlock()
+	if c.gate.failures != 0 {
+		t.Fatalf("confirmed deny polluted breaker: %d failures", c.gate.failures)
+	}
+}
+
 func TestConcurrencyDoesNotTripBreaker(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -239,6 +266,15 @@ func TestNetworkRestrictions(t *testing.T) {
 		if _, err := rt.Client("scope/p", state.PolicyItem{URL: endpoint}); !errors.Is(err, ErrUnavailable) {
 			t.Fatal(endpoint, err)
 		}
+	}
+	for _, tc := range []struct{ cidr, address string }{{"127.0.0.1/32", "127.0.0.1:1"}, {"::1/128", "[::1]:1"}} {
+		_, err := restrictedDialer(NetworkOptions{AllowCIDRs: []string{tc.cidr}})(context.Background(), "tcp", tc.address)
+		if err != nil && strings.Contains(err.Error(), "restricted") {
+			t.Fatalf("explicit loopback allow was rejected for %s: %v", tc.address, err)
+		}
+	}
+	if _, err := restrictedDialer(NetworkOptions{AllowCIDRs: []string{"127.0.0.1/32"}, DenyCIDRs: []string{"127.0.0.1/32"}})(context.Background(), "tcp", "127.0.0.1:1"); err == nil || !strings.Contains(err.Error(), "restricted") {
+		t.Fatalf("deny CIDR did not override loopback allow: %v", err)
 	}
 }
 

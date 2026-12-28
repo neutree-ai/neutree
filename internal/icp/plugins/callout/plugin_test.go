@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
@@ -215,6 +216,73 @@ func TestCalloutAdmission(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDenyIgnoresInvalidMutationsAndFailOpen(t *testing.T) {
+	var hits atomic.Int32
+	svc := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		message, _ := json.Marshal(strings.Repeat("界", 200))
+		fmt.Fprintf(w, `{"decision":"deny","deny":{"http_status":422,"code":"bad/code","message":%s},"mutations":{"model":"ignored","audit_tags":{"rule_id":"42","bad/key":"drop"}}}`, message)
+	})
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Fatal("denied request reached upstream")
+	}))
+	defer kong.Close()
+
+	item := state.PolicyItem{ID: "guard", URL: svc.URL, FailMode: state.FailOpen, AllowMutations: []string{"audit_tags"}}
+	app := calloutApp(t, kong.URL, svc, state.PolicyChain{Request: []state.PolicyItem{item}})
+	for i := 0; i < 2; i++ {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, post(chatPath, `{"model":"m"}`))
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"policy_denied"`) {
+			t.Fatalf("request %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("confirmed deny did not reach healthy policy service twice: %d", hits.Load())
+	}
+}
+
+func TestConversationRequestPolicySkipsNonConversationalRoutes(t *testing.T) {
+	var policyHits atomic.Int32
+	svc := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		policyHits.Add(1)
+		io.WriteString(w, `{"decision":"allow"}`)
+	})
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[]}`)
+	}))
+	defer kong.Close()
+
+	item := state.PolicyItem{ID: "conversation", URL: svc.URL, Input: state.InputConversation}
+	app := calloutApp(t, kong.URL, svc, state.PolicyChain{Request: []state.PolicyItem{item}})
+	for _, tc := range []struct {
+		method, path, body string
+	}{
+		{http.MethodGet, "/workspace/ws/endpoint/ep/v1/models", ""},
+		{http.MethodPost, "/workspace/ws/endpoint/ep/v1/embeddings", `{"model":"m","input":[1]}`},
+		{http.MethodPost, "/workspace/ws/endpoint/ep/v1/completions", `{"model":"m","prompt":"hi"}`},
+		{http.MethodPost, "/workspace/ws/endpoint/ep/v1/rerank", `{"model":"m","query":"q","documents":["x"]}`},
+	} {
+		var body io.Reader
+		if tc.body != "" {
+			body = strings.NewReader(tc.body)
+		}
+		r := httptest.NewRequest(tc.method, tc.path, body)
+		if tc.method == http.MethodPost {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+	if policyHits.Load() != 0 {
+		t.Fatalf("conversation policy ran on non-conversational traffic: %d", policyHits.Load())
 	}
 }
 
@@ -514,6 +582,73 @@ func TestStreamPoliciesShareRetainedByteLimit(t *testing.T) {
 	var failure *proxy.HTTPError
 	if err := push("e"); !errors.As(err, &failure) || failure.Code != "policy_buffer_limit" || calls.Load() != 1 {
 		t.Fatal(err, calls.Load())
+	}
+}
+
+func TestStreamCalloutCoalescesPendingBlocksAndMetadata(t *testing.T) {
+	budget := streamBudget{}
+	h := &policyHook{item: state.PolicyItem{ID: "text", WindowBytes: 1024}, metrics: &Metrics{}}
+	s := newStreamCallout(h, &budget, nil)
+	rc := proxy.RequestContext{IngressContext: proxy.IngressContext{Request: post(chatPath, "{}")}}
+	var emitted []protocol.Event
+	emit := func(ev protocol.Event) error {
+		emitted = append(emitted, ev)
+		return nil
+	}
+	if err := s.OnStreamEvent(&rc, &protocol.Event{Kind: "meta", ID: "up", Model: "m"}, emit); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"a", "b"} {
+		if err := s.OnStreamEvent(&rc, &protocol.Event{Kind: eventBlock, Index: 0, Delta: protocol.Delta{Kind: blockText, Text: text}}, emit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.OnStreamEvent(&rc, &protocol.Event{Kind: "meta", ID: "up", Model: "m"}, emit); err != nil {
+		t.Fatal(err)
+	}
+	if len(emitted) != 1 || len(s.queue) != 1 || s.queue[0].pending != "ab" {
+		t.Fatalf("metadata or block was not coalesced: emitted=%v queue=%+v", emitted, s.queue)
+	}
+}
+
+func TestStreamCalloutCoalescesToolArguments(t *testing.T) {
+	budget := streamBudget{}
+	h := &policyHook{item: state.PolicyItem{ID: "tool", WindowBytes: 1024, InspectBlocks: []string{blockToolUse}}, metrics: &Metrics{}}
+	s := newStreamCallout(h, &budget, nil)
+	rc := proxy.RequestContext{IngressContext: proxy.IngressContext{Request: post(chatPath, "{}")}}
+	push := func(args string, id, name string) error {
+		return s.OnStreamEvent(&rc, &protocol.Event{Kind: eventBlock, Index: 0, Delta: protocol.Delta{Kind: blockToolUse, ID: id, Name: name, Arguments: args}}, func(protocol.Event) error { return nil })
+	}
+	if err := push("{", "call-1", "search"); err != nil {
+		t.Fatal(err)
+	}
+	if err := push(`"query":"x"}`, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.queue) != 1 || s.queue[0].event.Delta.Arguments != `{"query":"x"}` {
+		t.Fatalf("tool arguments were not coalesced: %+v", s.queue)
+	}
+}
+
+func TestStreamCalloutDrainChunksApprovedUTF8Output(t *testing.T) {
+	budget := streamBudget{limit: 4096}
+	s := &streamCallout{budget: &budget, queue: []*streamEntry{{
+		event: protocol.Event{Kind: eventBlock, Index: 0, Delta: protocol.Delta{Kind: blockText}},
+		ready: true, output: strings.Repeat("界", 300),
+	}}}
+	s.charge(s.queue[0].bytes())
+	var chunks []string
+	err := s.drain(func(ev protocol.Event) error {
+		chunks = append(chunks, ev.Delta.Text)
+		return nil
+	})
+	if err != nil || len(chunks) != 2 || strings.Join(chunks, "") != strings.Repeat("界", 300) || s.retained != 0 || budget.used != 0 {
+		t.Fatalf("drain chunks=%d bytes=%d retained=%d budget=%d err=%v", len(chunks), len(strings.Join(chunks, "")), s.retained, budget.used, err)
+	}
+	for _, chunk := range chunks {
+		if len(chunk) > drainChunkBytes || !utf8.ValidString(chunk) {
+			t.Fatalf("invalid drain chunk %q", chunk)
+		}
 	}
 }
 

@@ -43,6 +43,22 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 			parts = append(parts, MessagePart{ID: len(v.replace), Text: text})
 			v.replace = append(v.replace, write)
 		}
+		recordMedia := func(part map[string]any, index int) {
+			typ, _ := part["type"].(string)
+			media := MediaPart{MessageIndex: len(v.messages), PartIndex: index, Type: typ}
+
+			if source, ok := part["source"].(map[string]any); ok {
+				if mime, ok := source["media_type"].(string); ok && len(mime) < 128 {
+					media.MIME = mime
+				}
+
+				if data, ok := source["data"].(string); ok {
+					media.Bytes = len(strings.TrimRight(data, "=")) * 6 / 8
+				}
+			}
+
+			v.media = append(v.media, media)
+		}
 		switch value := content.(type) {
 		case string:
 			leaf(value, set)
@@ -56,20 +72,26 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 					if text, ok := part[blockText].(string); ok {
 						leaf(text, func(s string) { part[blockText] = s })
 					}
-				case "image", "image_url", "input_image", "input_audio", "input_file", "document":
-					media := MediaPart{MessageIndex: len(v.messages), PartIndex: i, Type: typ}
-
-					if source, ok := part["source"].(map[string]any); ok {
-						if mime, ok := source["media_type"].(string); ok && len(mime) < 128 {
-							media.MIME = mime
-						}
-
-						if data, ok := source["data"].(string); ok {
-							media.Bytes = len(strings.TrimRight(data, "=")) * 6 / 8
+				case "tool_result":
+					switch nested := part["content"].(type) {
+					case string:
+						leaf(nested, func(s string) { part["content"] = s })
+					case []any:
+						for _, rawNested := range nested {
+							nestedPart, _ := rawNested.(map[string]any)
+							nestedType, _ := nestedPart["type"].(string)
+							switch nestedType {
+							case blockText, "input_text", "output_text":
+								if text, ok := nestedPart[blockText].(string); ok {
+									leaf(text, func(s string) { nestedPart[blockText] = s })
+								}
+							case "image", "image_url", "input_image", "input_audio", "input_file", "document":
+								recordMedia(nestedPart, i)
+							}
 						}
 					}
-
-					v.media = append(v.media, media)
+				case "image", "image_url", "input_image", "input_audio", "input_file", "document":
+					recordMedia(part, i)
 				}
 			}
 		}
@@ -115,6 +137,11 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 
 				if ok {
 					add(role, msg["content"], func(s string) { msg["content"] = s })
+				} else if key == "input" {
+					typ, _ := msg["type"].(string)
+					if typ == "function_call_output" {
+						add("tool", msg["output"], func(s string) { msg["output"] = s })
+					}
 				}
 			}
 		}

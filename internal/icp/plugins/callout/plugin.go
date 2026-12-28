@@ -40,7 +40,9 @@ func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, ic *proxy.IngressCont
 		chain := cfg.Policies[scope]
 		for _, stage := range state.PolicyStages() {
 			for _, item := range chain.Stage(stage) {
-				if (stage == state.StageResponse || stage == state.StageResponseStream) && (ic.Wire.Path() == "" || ic.Request.Method != http.MethodPost) {
+				if (stage == state.StageResponse || stage == state.StageResponseStream ||
+					stage == state.StageRequest && item.Input == state.InputConversation) &&
+					(ic.Wire.Path() == "" || ic.Request.Method != http.MethodPost) {
 					continue
 				}
 
@@ -197,9 +199,16 @@ func (p *policyHook) decide(ic *proxy.IngressContext, data Request, stream bool,
 
 func (p *policyHook) applyDecision(ic *proxy.IngressContext, res Response, apply applyPolicy) (map[string]string, error) {
 	mut := res.Mutations
+	if res.Decision == DecisionDeny {
+		if raw := mut["audit_tags"]; raw != nil && slices.Contains(p.item.AllowMutations, "audit_tags") {
+			return p.denyAuditTags(ic, raw), nil
+		}
+
+		return nil, nil
+	}
+
 	for k := range mut {
-		if !p.item.SupportsMutation(p.stage, k) || !slices.Contains(p.item.AllowMutations, k) ||
-			res.Decision == DecisionDeny && k != "audit_tags" {
+		if !p.item.SupportsMutation(p.stage, k) || !slices.Contains(p.item.AllowMutations, k) {
 			return nil, ErrUnavailable
 		}
 	}
@@ -233,6 +242,63 @@ func (p *policyHook) applyDecision(ic *proxy.IngressContext, res Response, apply
 	}
 
 	return tags, nil
+}
+
+func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage) map[string]string {
+	var tags map[string]string
+	if json.Unmarshal(raw, &tags) != nil || tags == nil {
+		return nil
+	}
+
+	policy, _ := ic.AuditAI["policy"].(proxy.Record)
+	grouped, _ := policy["audit_tags"].(map[string]map[string]string)
+	merged := maps.Clone(grouped[p.id])
+	if merged == nil {
+		merged = map[string]string{}
+	}
+
+	size := 0
+	for id, old := range grouped {
+		if id == p.id {
+			continue
+		}
+		for k, v := range old {
+			size += len(k) + len(v)
+		}
+	}
+	for k, v := range merged {
+		size += len(k) + len(v)
+	}
+
+	kept := make(map[string]string)
+	for _, key := range slices.Sorted(maps.Keys(tags)) {
+		value := tags[key]
+		if key == "" || len(key) > 32 || len(value) > 128 ||
+			!httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(value) ||
+			p.item.AllowedAuditTagKeys != nil && !slices.Contains(p.item.AllowedAuditTagKeys, key) {
+			continue
+		}
+
+		old, exists := merged[key]
+		candidateSize := size
+		if exists {
+			candidateSize += len(key) + len(value) - len(key) - len(old)
+		} else {
+			if len(merged) >= 8 {
+				continue
+			}
+			candidateSize += len(key) + len(value)
+		}
+		if candidateSize > 8192 {
+			continue
+		}
+
+		merged[key] = value
+		size = candidateSize
+		kept[key] = value
+	}
+
+	return kept
 }
 
 func (p *policyHook) auditTags(ic *proxy.IngressContext, raw json.RawMessage) (map[string]string, error) {

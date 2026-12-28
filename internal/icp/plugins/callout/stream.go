@@ -14,6 +14,8 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
+const drainChunkBytes = 512
+
 // Each stage owns its FIFO. A later block can receive approval first but
 // cannot overtake an earlier block whose text is still held.
 type streamEntry struct {
@@ -80,6 +82,8 @@ type streamCallout struct {
 	size, limit, tailBytes int
 	wait                   time.Duration
 	guard                  *streamSlotGuard
+	metaSeen               bool
+	seenID, seenModel      string
 }
 
 func newStreamCallout(h *policyHook, budget *streamBudget, guard *streamSlotGuard) *streamCallout {
@@ -133,6 +137,28 @@ func (s *streamCallout) charge(delta int) {
 	s.budget.used += delta
 }
 
+func (s *streamCallout) rememberMeta(ev protocol.Event) {
+	s.metaSeen = true
+	if ev.ID != "" {
+		s.seenID = ev.ID
+	}
+	if ev.Model != "" {
+		s.seenModel = ev.Model
+	}
+}
+
+func (s *streamCallout) dropMeta(ev protocol.Event) bool {
+	return ev.Kind == "meta" && len(s.queue) > 0 && s.metaSeen && ev.Usage == nil && !ev.UsageFinal && ev.FinishReason == "" &&
+		(ev.ID == "" || ev.ID == s.seenID) && (ev.Model == "" || ev.Model == s.seenModel)
+}
+
+func canCoalesceBlock(last *streamEntry, ev protocol.Event) bool {
+	return last != nil && last.event.Kind == eventBlock && !last.ready && last.output == "" &&
+		last.event.Index == ev.Index && last.event.Delta.Kind == ev.Delta.Kind &&
+		ev.Delta.ID == "" && (ev.Delta.Name == "" || ev.Delta.Name == last.event.Delta.Name) &&
+		last.event.Delta.Opaque.Data == "" && ev.Delta.Opaque.Data == ""
+}
+
 func (s *streamCallout) exceeds(delta int) bool {
 	return s.retained+delta > s.limit || s.budget.used+delta > s.budget.limit
 }
@@ -167,13 +193,17 @@ func (s *streamCallout) OnStreamEvent(rc *proxy.RequestContext, ev *protocol.Eve
 		return emit(*ev)
 	}
 
+	if ev.Kind == "meta" {
+		if s.dropMeta(*ev) {
+			return nil
+		}
+		s.rememberMeta(*ev)
+	}
+
 	block := ev.Kind == eventBlock && s.inspects(ev.Delta.Kind)
 	if !block && ev.Kind != eventBlockEnd && len(s.queue) == 0 {
 		return emit(*ev)
 	}
-
-	e := &streamEntry{event: *ev, ready: !block}
-	s.queue = append(s.queue, e)
 
 	b := s.blocks[ev.Index]
 	if block {
@@ -186,16 +216,32 @@ func (s *streamCallout) OnStreamEvent(rc *proxy.RequestContext, ev *protocol.Eve
 			s.charge(len(ev.Delta.Name) - len(b.name))
 			b.name = ev.Delta.Name
 		}
-
-		e.pending = ev.Delta.Text
-		e.event.Delta.Text = ""
-
-		if b.kind != blockToolUse && e.pending == "" {
-			e.ready = true
-		}
 	}
 
-	s.charge(e.bytes())
+	if block && len(s.queue) > 0 && canCoalesceBlock(s.queue[len(s.queue)-1], *ev) {
+		last := s.queue[len(s.queue)-1]
+		if b.kind == blockToolUse {
+			last.event.Delta.Arguments += ev.Delta.Arguments
+			s.charge(len(ev.Delta.Arguments))
+		} else {
+			last.pending += ev.Delta.Text
+			s.charge(len(ev.Delta.Text))
+		}
+	} else {
+		e := &streamEntry{event: *ev, ready: !block}
+		s.queue = append(s.queue, e)
+
+		if block {
+			e.pending = ev.Delta.Text
+			e.event.Delta.Text = ""
+
+			if b.kind != blockToolUse && e.pending == "" {
+				e.ready = true
+			}
+		}
+
+		s.charge(e.bytes())
+	}
 
 	if len(s.queue) > 1024 || len(s.blocks) > 64 || s.exceeds(0) {
 		return s.overflow(rc, emit)
@@ -232,24 +278,28 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 		}
 
 		ev := e.event
+		chunk := e.output
 		if ev.Kind == eventBlock && s.inspects(ev.Delta.Kind) && ev.Delta.Kind != blockToolUse {
-			ev.Delta.Text = e.output
+			chunk = Prefix(chunk, drainChunkBytes)
+			ev.Delta.Text = chunk
 		}
 
-		if e.ready {
+		if chunk != "" {
+			s.charge(-len(chunk))
+			e.output = e.output[len(chunk):]
+		}
+
+		if e.ready && e.output == "" {
 			s.charge(-e.bytes())
 			s.queue[0] = nil
 			s.queue = s.queue[1:]
-		} else {
-			s.charge(-len(e.output))
-			e.output = ""
 		}
 
 		if err := emit(ev); err != nil {
 			return err
 		}
 
-		if !e.ready {
+		if !e.ready || e.output != "" {
 			break
 		}
 	}

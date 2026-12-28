@@ -18,6 +18,22 @@ type windowHook struct {
 	pending []protocol.Event
 }
 
+func TestStreamHeartbeatStopDisarmsFutureResets(t *testing.T) {
+	h := streamHeartbeat{
+		interval:  time.Second,
+		nextFlush: func() time.Time { return time.Now() },
+		onFlush:   func() error { return nil },
+	}
+	h.reset()
+	h.resetFlush()
+	h.stop()
+	h.reset()
+	h.resetFlush()
+	if h.interval != 0 || h.nextFlush != nil || h.onFlush != nil || h.tick != nil || h.flushTick != nil {
+		t.Fatalf("heartbeat remained armed after stop: %+v", h)
+	}
+}
+
 func (h *windowHook) OnStreamEvent(rc *RequestContext, ev *protocol.Event, emit func(protocol.Event) error) error {
 	h.pending = append(h.pending, *ev)
 	if len(h.pending) == 2 {

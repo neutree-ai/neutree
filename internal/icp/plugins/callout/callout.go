@@ -327,26 +327,20 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 		}
 
 		d := out.Deny
-		if d.HTTPStatus == 0 {
+		switch d.HTTPStatus {
+		case 400, 401, 403, 429:
+		default:
 			d.HTTPStatus = 403
 		}
 
-		if d.Code == "" {
+		if !slug.MatchString(d.Code) {
 			d.Code = "policy_denied"
 		}
 
 		if d.Message == "" {
 			d.Message = "request denied"
-		}
-
-		switch d.HTTPStatus {
-		case 400, 401, 403, 429:
-		default:
-			return out, ErrUnavailable
-		}
-
-		if !slug.MatchString(d.Code) || len(d.Message) > 512 {
-			return out, ErrUnavailable
+		} else {
+			d.Message = Prefix(d.Message, 512)
 		}
 	case "allow":
 	default:
