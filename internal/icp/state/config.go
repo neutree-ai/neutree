@@ -234,6 +234,7 @@ func (s *Store) Apply(e event.Event) error {
 			if err := ValidatePolicyScope(key, policy); err != nil {
 				return err
 			}
+
 			cfg.Policies[key] = policy
 		}
 

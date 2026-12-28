@@ -25,6 +25,9 @@ const (
 	PolicyScopeGlobal    = "global"
 	PolicyScopeWorkspace = "workspace:"
 	PolicyScopeRoute     = "route:"
+	defaultFailMode      = "close"
+	defaultOnOversize    = "reject"
+	truncateOversize     = "truncate"
 )
 
 var policyStages = []string{StageIngress, StageRequest, StageResponse, StageResponseStream}
@@ -138,6 +141,7 @@ func (p PolicyItem) validateStage(stage string) error {
 		if buffer == 0 {
 			buffer = 64 << 10
 		}
+
 		if window+p.HoldbackBytes > buffer {
 			return errors.New("stream window and holdback exceed buffer limit")
 		}
@@ -203,9 +207,10 @@ func (p PolicyItem) Validate() error {
 
 	failMode := p.FailMode
 	if failMode == "" {
-		failMode = "close"
+		failMode = defaultFailMode
 	}
-	if failMode != "close" && failMode != FailOpen {
+
+	if failMode != defaultFailMode && failMode != FailOpen {
 		return fmt.Errorf("invalid policy fail_mode %q", p.FailMode)
 	}
 
@@ -217,6 +222,14 @@ func (p PolicyItem) Validate() error {
 		return err
 	}
 
+	if err := p.validateFields(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (p PolicyItem) validateFields() error {
 	for _, v := range append(append(slices.Clone(p.AllowMutations), p.InspectBlocks...), p.AllowedAuditTagKeys...) {
 		if strings.TrimSpace(v) == "" || len(v) > 64 || strings.ContainsAny(v, "\r\n") {
 			return fmt.Errorf("invalid policy option %q", v)
@@ -252,14 +265,14 @@ func (p PolicyItem) Validate() error {
 func (p PolicyItem) validateOversize() error {
 	onOversize := p.OnOversize
 	if onOversize == "" {
-		onOversize = "reject"
+		onOversize = defaultOnOversize
 	}
 
-	if onOversize != "reject" && onOversize != "truncate" {
+	if onOversize != defaultOnOversize && onOversize != truncateOversize {
 		return fmt.Errorf("invalid policy on_oversize %q", p.OnOversize)
 	}
 
-	if onOversize == "truncate" && slices.Contains(p.AllowMutations, "messages") {
+	if onOversize == truncateOversize && slices.Contains(p.AllowMutations, "messages") {
 		return errors.New("messages mutation requires on_oversize reject")
 	}
 
@@ -292,11 +305,13 @@ func ValidateAuditTagKey(key string) error {
 
 func normalizePolicyItem(p PolicyItem) PolicyItem {
 	if p.FailMode == "" {
-		p.FailMode = "close"
+		p.FailMode = defaultFailMode
 	}
+
 	if p.OnOversize == "" {
-		p.OnOversize = "reject"
+		p.OnOversize = defaultOnOversize
 	}
+
 	return p
 }
 
@@ -305,6 +320,7 @@ func normalizePolicyChain(c PolicyChain) PolicyChain {
 	for i := range c.Ingress {
 		c.Ingress[i] = normalizePolicyItem(c.Ingress[i])
 	}
+
 	for i := range c.Request {
 		c.Request[i] = normalizePolicyItem(c.Request[i])
 	}
@@ -314,6 +330,7 @@ func normalizePolicyChain(c PolicyChain) PolicyChain {
 	for i := range c.ResponseStream {
 		c.ResponseStream[i] = normalizePolicyItem(c.ResponseStream[i])
 	}
+
 	return c
 }
 
