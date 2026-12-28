@@ -1,0 +1,10 @@
+# The Python environment of the Ray side in Dockerfile.engine-process.
+# The engine runs in another environment, so these pins never affect it.
+fastapi==0.128.0  # newer releases hold a lock that Ray 2.53 cannot serialize
+starlette<1.0.0
+starlette-context>=0.3.6
+protobuf<7  # Ray 2.53 reads a field that protobuf 7 removed
+aiohttp
+prometheus-client
+pyyaml
+huggingface-hub>=0.32.0,<1.0

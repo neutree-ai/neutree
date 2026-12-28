@@ -1,0 +1,68 @@
+# Engine image for engines that run as their own HTTP server (serve/_process).
+# The upstream image is kept as it is; Ray and the serve layer get a separate
+# Python that matches the cluster image.
+ARG RAY_COMMIT
+ARG RAY_REPO
+ARG COMMON_WORKDIR=/app
+ARG ENGINE_BASE_IMAGE=vllm/vllm-openai:v0.36.0
+ARG RAY_BUILD_BASE_IMAGE="quay.io/pypa/manylinux2014_x86_64:2024-07-02-9ac04ee"
+
+# --- Ray source fetch ---
+FROM alpine/git:v2.47.2 AS ray_fetch
+ARG RAY_REPO
+ARG RAY_COMMIT
+ARG COMMON_WORKDIR
+WORKDIR ${COMMON_WORKDIR}
+RUN git clone ${RAY_REPO} \
+	    && cd ray \
+	    && git checkout ${RAY_COMMIT}
+
+# --- Ray wheel build ---
+FROM ${RAY_BUILD_BASE_IMAGE} AS build_ray
+ARG COMMON_WORKDIR
+ARG RAY_COMMIT
+ENV BUILDKITE_COMMIT=${RAY_COMMIT}
+ENV TRAVIS_COMMIT=${BUILDKITE_COMMIT}
+ENV BUILD_ONE_PYTHON_ONLY=py312
+ENV RAY_DISABLE_EXTRA_CPP=1
+# The build script adds a user with these IDs; 0 collides with root.
+ENV HOST_UID=1000
+ENV HOST_GID=1000
+WORKDIR /ray
+COPY --from=ray_fetch ${COMMON_WORKDIR}/ray /ray
+RUN /ray/python/build-wheel-manylinux2014.sh
+
+FROM ghcr.io/astral-sh/uv:0.9.18 AS uv
+
+# --- Engine image ---
+FROM ${ENGINE_BASE_IMAGE}
+
+USER root
+ENV NEUTREE_RAY_PYTHON_BIN=/opt/neutree/ray/bin
+
+# The upstream image may set UV_* for its own packages; --no-config and env -i keep them out.
+COPY --from=uv /uv /opt/neutree/uv
+COPY requirements/process.txt /opt/neutree/process.txt
+RUN --mount=type=bind,from=build_ray,src=/ray,target=/install \
+    uv() { env -i HOME=/tmp PATH=/usr/bin:/bin UV_PYTHON_INSTALL_DIR=/opt/neutree/python UV_LINK_MODE=copy /opt/neutree/uv --no-cache "$@"; } \
+    && uv venv --python-preference only-managed --python 3.12 /opt/neutree/ray \
+    && uv pip install --python /opt/neutree/ray/bin/python "$(ls /install/.whl/*.whl)[serve,cgraph]" -r /opt/neutree/process.txt \
+    && rm /opt/neutree/uv
+
+WORKDIR /home/ray
+COPY serve/_metrics ./serve/_metrics
+COPY serve/_replica_scheduler ./serve/_replica_scheduler
+COPY serve/_utils ./serve/_utils
+COPY serve/_process ./serve/_process
+ARG ENGINE_NAME=vllm
+ARG ENGINE_VERSION_DIR=v0_36_0
+COPY serve/${ENGINE_NAME}/${ENGINE_VERSION_DIR} ./serve/${ENGINE_NAME}/${ENGINE_VERSION_DIR}
+COPY downloader ./downloader
+
+# Ray starts its workers with "python"; EngineProcess removes this entry again for the engine.
+ENV PATH=${NEUTREE_RAY_PYTHON_BIN}:${PATH}
+
+# Ray and Kubernetes probe the engine themselves.
+HEALTHCHECK NONE
+ENTRYPOINT []
+CMD ["/bin/bash"]

@@ -1403,7 +1403,8 @@ func setEngineSpecialEnv(endpoint *v1.Endpoint, deployedCluster *v1.Cluster, app
 func supportsUserCodeOnMainLoop(engineName string) bool {
 	switch engineName {
 	case v1.EngineNameVLLM,
-		v1.EngineNameSGLang:
+		v1.EngineNameSGLang,
+		v1.EngineNameStrata:
 		return true
 	default:
 		return false

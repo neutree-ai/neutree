@@ -110,6 +110,11 @@ jobs:
               image_ref="${IMAGE_PROJECT}/engine-llama-cpp:${ENGINE_VERSION}${image_patch_tag}-${RAY_SHORT_VERSION}"
               image_spec="cpu:${image_ref}"
               ;;
+            strata:nvidia)
+              supported_tasks="text-generation"
+              image_ref="${IMAGE_PROJECT}/engine-strata:${ENGINE_VERSION}${image_patch_tag}-${RAY_SHORT_VERSION}"
+              image_spec="nvidia_gpu:${image_ref}"
+              ;;
             *)
               echo "unsupported engine package target: $ENGINE:$ACCELERATOR" >&2
               exit 1

@@ -46,7 +46,7 @@ func TestGetVLLMV0_24_0EngineSchema(t *testing.T) {
 }
 
 func TestGetVLLMKubernetesEngineSchema(t *testing.T) {
-	for _, version := range []string{"vllm-v0.32.0-p1"} {
+	for _, version := range []string{"vllm-v0.32.0-p1", "vllm-v0.36.0"} {
 		t.Run(version, func(t *testing.T) {
 			schema, err := GetEngineSchema(version)
 			if err != nil {

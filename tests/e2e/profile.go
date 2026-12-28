@@ -14,6 +14,7 @@ const (
 	defaultModelVersion           = "latest"
 	maintainedVLLMVersionPrevious = "v0.24.0-p3"
 	maintainedVLLMVersionCurrent  = "v0.32.0-p1"
+	maintainedVLLMVersionNext     = "v0.36.0"
 	maintainedSGLangVersion       = "v0.5.10-p4"
 	// defaultEngineName is the engine looked up by helpers that don't take an
 	// explicit engine name (renderEndpoint default, profileEngineVersion, etc.).
@@ -23,10 +24,12 @@ const (
 
 var maintainedVLLMVersions = []string{
 	"v0.24.0-p2", "v0.32.0", maintainedVLLMVersionPrevious, maintainedVLLMVersionCurrent,
+	maintainedVLLMVersionNext,
 }
 
 func expectsVLLMUsageDefaults(version string) bool {
-	return version == maintainedVLLMVersionPrevious || version == maintainedVLLMVersionCurrent
+	return version == maintainedVLLMVersionPrevious || version == maintainedVLLMVersionCurrent ||
+		version == maintainedVLLMVersionNext
 }
 
 func expectsSGLangUsageDefaults(version string) bool {
