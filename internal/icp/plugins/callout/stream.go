@@ -166,7 +166,9 @@ func (s *streamCallout) exceeds(delta int) bool {
 
 func (s *streamCallout) overflow(rc *proxy.RequestContext, emit func(protocol.Event) error) error {
 	rc.AuditRequired = true
+
 	s.metrics.Errors.Add(1)
+
 	if s.item.FailMode != state.FailOpen {
 		s.audit(&rc.IngressContext, "error_close", "", nil)
 		return policyFailure(502, "policy_buffer_limit", "stream window exceeds policy limits")

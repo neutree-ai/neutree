@@ -165,6 +165,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 		if err := dec.Decode(&root); err != nil {
 			return nil, &proxy.HTTPError{Status: 400, Code: "invalid_request_error", Message: err.Error()}
 		}
+
 		if root == nil {
 			continue
 		}

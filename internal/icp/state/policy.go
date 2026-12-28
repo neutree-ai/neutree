@@ -190,15 +190,8 @@ func (p PolicyItem) Validate() error {
 		return fmt.Errorf("invalid policy fail_mode %q", p.FailMode)
 	}
 
-	if p.OnOversize == "" {
-		p.OnOversize = "reject"
-	}
-
-	if p.OnOversize != "reject" && p.OnOversize != "truncate" {
-		return fmt.Errorf("invalid policy on_oversize %q", p.OnOversize)
-	}
-	if p.OnOversize == "truncate" && slices.Contains(p.AllowMutations, "messages") {
-		return errors.New("messages mutation requires on_oversize reject")
+	if err := p.validateOversize(); err != nil {
+		return err
 	}
 
 	if err := p.validateLimits(); err != nil {
@@ -220,6 +213,22 @@ func (p PolicyItem) Validate() error {
 
 	if p.CredentialHeader != "" && !httpguts.ValidHeaderFieldName(p.CredentialHeader) {
 		return errors.New("invalid policy credential_header")
+	}
+
+	return nil
+}
+
+func (p PolicyItem) validateOversize() error {
+	if p.OnOversize == "" {
+		p.OnOversize = "reject"
+	}
+
+	if p.OnOversize != "reject" && p.OnOversize != "truncate" {
+		return fmt.Errorf("invalid policy on_oversize %q", p.OnOversize)
+	}
+
+	if p.OnOversize == "truncate" && slices.Contains(p.AllowMutations, "messages") {
+		return errors.New("messages mutation requires on_oversize reject")
 	}
 
 	return nil

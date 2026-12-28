@@ -92,6 +92,7 @@ func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode p
 		}
 
 		encoded, err := encode.EncodeResponse(r, protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model})
+
 		return encoded, true, err
 	}
 
