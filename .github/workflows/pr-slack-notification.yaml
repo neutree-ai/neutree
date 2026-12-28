@@ -20,7 +20,8 @@ jobs:
        github.event.comment.user.type != 'Bot') ||
       (github.event.pull_request && github.event.pull_request.head.repo.id == github.event.repository.id &&
        ((github.event_name == 'pull_request' && github.event.pull_request.merged) ||
-        (github.event_name == 'pull_request_review' && github.event.review.user.type != 'Bot') ||
+        (github.event_name == 'pull_request_review' && github.event.review.state == 'commented' &&
+         github.event.review.user.type != 'Bot') ||
         (github.event_name == 'pull_request_review_comment' && github.event.comment.user.type != 'Bot')))
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -49,16 +50,9 @@ jobs:
             let action = `New comment by ${actor} on`
             let details = ''
             if (event.review) {
-              switch (event.review.state.toLowerCase()) {
-                case 'approved': action = `${actor} approved`; break
-                case 'changes_requested': action = `${actor} requested changes on`; break
-                case 'commented':
-                  // An inline-only review also generates a submission without a summary.
-                  if (!body) return
-                  action = `New review by ${actor} on`
-                  break
-                default: return
-              }
+              // An inline-only review also generates a submission without a summary.
+              if (!body) return
+              action = `New review by ${actor} on`
             } else if (event.comment?.path) {
               details = ` (${activity.path}${activity.line ? `:${activity.line}` : ''})`
             } else if (!activity) {
