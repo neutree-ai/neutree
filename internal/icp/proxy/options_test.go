@@ -20,6 +20,19 @@ func TestParseOptionsDefaults(t *testing.T) {
 	}
 }
 
+func TestParseOptionsVersionSkipsPostgRESTValidation(t *testing.T) {
+	t.Setenv("NEUTREE_GATEWAY_POSTGREST_URL", "http://postgrest:6432")
+	t.Setenv("NEUTREE_GATEWAY_POSTGREST_TOKEN_FILE", "")
+
+	o, err := ParseOptions([]string{"--version"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !o.ShowVersion {
+		t.Fatal("--version was not recorded")
+	}
+}
+
 func TestParseOptionsOverrides(t *testing.T) {
 	o, err := ParseOptions([]string{
 		"--total-timeout-seconds=2", "--sse-keepalive-seconds=0", "--port=9000",

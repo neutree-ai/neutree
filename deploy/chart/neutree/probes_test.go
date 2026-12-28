@@ -151,7 +151,7 @@ func TestGatewayLivenessUsesTCP(t *testing.T) {
 	c := renderedContainer(t, nil, "neutree-gateway", "neutree-gateway")
 	require.NotNil(t, c.StartupProbe)
 	require.NotNil(t, c.StartupProbe.TCPSocket)
-	require.GreaterOrEqual(t, c.StartupProbe.PeriodSeconds*c.StartupProbe.FailureThreshold, int32(300))
+	require.GreaterOrEqual(t, c.StartupProbe.PeriodSeconds*c.StartupProbe.FailureThreshold, int32(900))
 	require.NotNil(t, c.LivenessProbe)
 	require.NotNil(t, c.LivenessProbe.TCPSocket)
 	require.Equal(t, intstr.FromString("http"), c.LivenessProbe.TCPSocket.Port)
