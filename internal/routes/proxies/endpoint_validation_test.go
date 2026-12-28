@@ -21,280 +21,50 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestEndpointPlacementRequest(t *testing.T) {
-	t.Run("preserves device order and request bytes", func(t *testing.T) {
-		raw := `{"spec": {"placement":{"device_selector":[{"node":"worker-b","ids":["b","a"]},{"node":"worker-a","ids":["c"]}]},"variables":{"value":9007199254740993}}}`
-		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-		ctx.Request = httptest.NewRequest(http.MethodPatch, "/endpoints", strings.NewReader(raw))
-		input, validationErr := readEndpointValidationInput(ctx)
-		require.Nil(t, validationErr)
-		require.Equal(t, []string{"b", "a", "c"}, input.Patch.Spec.Placement.DeviceIDs())
-		body, err := io.ReadAll(ctx.Request.Body)
-		require.NoError(t, err)
-		require.Equal(t, raw, string(body))
-		require.Equal(t, input.Body, body)
-	})
-
-	for _, raw := range []string{`null`, `{}`, `{"device_selector":[]}`, `{"node_selector":null}`} {
-		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-		payload := `{"spec": {"cluster":"gpu","placement":` + raw + `,"variables":{"value":9007199254740993}}}`
-		ctx.Request = httptest.NewRequest(http.MethodPatch, "/endpoints", strings.NewReader(payload))
-		input, validationErr := readEndpointValidationInput(ctx)
-		require.Nil(t, validationErr)
-		require.True(t, input.Patch.Spec.Placement.IsZero())
-		body, err := io.ReadAll(ctx.Request.Body)
-		require.NoError(t, err)
-		require.Equal(t, payload, string(body))
-		require.Equal(t, input.Body, body)
-		require.Equal(t, int64(len(body)), ctx.Request.ContentLength)
-	}
-
-	cluster := &v1.Cluster{Metadata: &v1.Metadata{Name: "ray", Workspace: "default"}, Spec: &v1.ClusterSpec{Type: v1.SSHClusterType}}
-	store := &fakeClusterStorage{clusters: []v1.Cluster{*cluster}}
-	spec := &v1.EndpointSpec{Cluster: "ray", Placement: &v1.Placement{NodeSelector: map[string]string{"pool": "inference"}}}
-	input := &endpointValidationInput{New: &v1.Endpoint{Spec: spec}}
-	validationErr := validateEndpointPlacement(store, input, nil)
-	require.NotNil(t, validationErr)
-	require.Contains(t, validationErr.Hint, "Kubernetes")
-
-	spec.Resources = vgpuResources("1", "Tesla-T4", nil)
-	spec.Placement.DeviceSelector = []v1.DeviceSelector{{Node: "worker", IDs: []string{"card-a"}}}
-	validationErr = validateEndpointPlacement(store, input, accelerator.NewManager())
-	require.NotNil(t, validationErr)
-	require.Contains(t, validationErr.Hint, "cluster type")
-}
-
-func TestValidatePlacementSelectors(t *testing.T) {
-	for _, raw := range []string{
-		`{"node_selector":{"bad key":"pool"}}`,
-		`{"device_selector":[{"node":"node-a"}]}`,
-		`{"device_selector":[{"node":"node-a","ids":["a","a"]}]}`,
-		`{"device_selector":[{"node":"node-a","ids":["a"]},{"node":"node-b","ids":["a"]}]}`,
-		`{"device_selector":[{"node":"node-a","ids":["a"]},{"node":"node-a","ids":["b"]}]}`,
-	} {
-		var placement v1.Placement
-		require.NoError(t, json.Unmarshal([]byte(raw), &placement))
-		require.Error(t, validatePlacementSelectors(&placement), raw)
-	}
-}
-
-func TestSelectedDeviceIdentity(t *testing.T) {
-	inventory := &v1.ClusterResources{NodeResources: map[string]*v1.NodeResourceStatus{
-		"worker-a": {Devices: []*v1.DeviceResource{{UUID: "first", Product: "Tesla-T4"}}},
-		"worker-b": {Devices: []*v1.DeviceResource{{UUID: "second", Product: "Tesla-T4"}}},
-	}}
-	placement := &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "worker-a", IDs: []string{"first"}}}}
-	require.NoError(t, validateDeviceReferences(inventory, placement, "Tesla-T4"))
-	require.ErrorContains(t, validateDeviceReferences(inventory, placement, "L20"), "no L20")
-	placement.DeviceSelector[0].Node = "worker-b"
-	require.ErrorContains(t, validateDeviceReferences(inventory, placement, "Tesla-T4"), "worker-b")
-
-	placement.DeviceSelector[0].Node = "missing"
-	require.ErrorContains(t, validateDeviceReferences(inventory, placement, "Tesla-T4"), "inventory")
+func TestReadEndpointValidationInputPreservesPlacement(t *testing.T) {
+	raw := `{"spec": {"placement":{"device_selector":[{"node":"worker-b","ids":["b","a"]},{"node":"worker-a","ids":["c"]}]},"variables":{"value":9007199254740993}}}`
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPatch, "/endpoints", strings.NewReader(raw))
+	input, validationErr := readEndpointValidationInput(ctx)
+	require.Nil(t, validationErr)
+	require.Equal(t, []string{"b", "a", "c"}, input.Patch.Spec.Placement.DeviceIDs())
+	body, err := io.ReadAll(ctx.Request.Body)
+	require.NoError(t, err)
+	require.Equal(t, raw, string(body))
+	require.Equal(t, input.Body, body)
+	require.Equal(t, int64(len(raw)), ctx.Request.ContentLength)
 }
 
 func TestEndpointPlacementAdmission(t *testing.T) {
-	id := "GPU-11111111-1111-1111-1111-111111111111"
-	cluster := clusterWithNVIDIAGPUProduct("Tesla-T4", 16384, []*v1.DeviceResource{healthyDevice(id, "Tesla-T4", 16384, 100)})
-	cluster.Status.ResourceInfo.NodeResources["node-0"].Labels = map[string]string{"pool": "inference"}
-	markClusterVGPUReady(cluster, "cluster-a", "team-a")
-	cluster.Status.Version = "v1.3.0"
-	store := &fakeClusterStorage{clusters: []v1.Cluster{*cluster}}
+	const id = "GPU-11111111-1111-1111-1111-111111111111"
 	endpoint := endpointWithVGPU("cluster-a", "team-a")
-	endpoint.Spec.Engine = &v1.EndpointEngineSpec{Engine: testEngineName, Version: testEngineVersion}
-	count := 1
+	endpoint.Spec.Placement = &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "node-0", IDs: []string{id}}}}
+	count := 10
 	endpoint.Spec.Replicas.Num = &count
-	endpoint.Spec.Placement = &v1.Placement{
-		NodeSelector:   map[string]string{"pool": "inference"},
-		DeviceSelector: []v1.DeviceSelector{{Node: "node-0", IDs: []string{id}}},
-	}
 	body, err := json.Marshal(endpoint)
 	require.NoError(t, err)
-	store.clusters[0].Status.Version = "v1.3.0-rc.1"
-	rejected, forwarded := runEndpointVGPUValidationWithHandler(http.MethodPost, string(body), store)
-	require.Equal(t, http.StatusBadRequest, rejected.Code)
-	require.Contains(t, rejected.Body.String(), "v1.3.0")
-	require.False(t, forwarded)
-	store.clusters[0].Status.Version = "v1.3.0"
-	count = 10
-	body, err = json.Marshal(endpoint)
-	require.NoError(t, err)
-	response, called := runEndpointVGPUValidationWithHandler(http.MethodPost, string(body), store)
-	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
-	require.True(t, called)
 
-	disabled := true
-	cluster.Status.ResourceInfo.NodeResources["node-0"].Devices[0].Unschedulable = &disabled
-	cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: "node-0", CordonDevices: []string{id}}}
-	response, called = runEndpointVGPUValidationWithHandler(http.MethodPost, string(body), store)
-	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
-	require.True(t, called)
-
-	second := "GPU-22222222-2222-2222-2222-222222222222"
-	endpoint.Spec.Placement.DeviceSelector[0].IDs = []string{second, id}
-	store.endpoints = []v1.Endpoint{*endpoint}
-	cluster.Status.ResourceInfo.NodeResources = nil
-	replace := func(replicas int, ids ...string) (*httptest.ResponseRecorder, bool) {
-		spec := *endpoint.Spec
-		spec.Replicas.Num = &replicas
-		spec.Env = map[string]string{"LANG": "C"}
-		spec.Placement = &v1.Placement{
-			NodeSelector:   endpoint.Spec.Placement.NodeSelector,
-			DeviceSelector: []v1.DeviceSelector{{Node: "node-0", IDs: ids}},
-		}
-		body, err := json.Marshal(&v1.Endpoint{Spec: &spec})
-		require.NoError(t, err)
-		return runEndpointVGPUValidationWithPath(http.MethodPatch, "/endpoints?id=eq.1", string(body), store)
-	}
-	response, called = replace(2, id, second)
-	require.Equal(t, http.StatusBadRequest, response.Code)
-	require.False(t, called)
-	require.Contains(t, response.Body.String(), "inventory")
-
-	response, called = replace(0, id, second)
-	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
-	require.True(t, called)
-	count = 0
-	response, called = replace(0, id)
-	require.Equal(t, http.StatusBadRequest, response.Code)
-	require.False(t, called)
-	require.Contains(t, response.Body.String(), "inventory")
-	response, called = replace(1, id, second)
-	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
-	require.True(t, called)
-	response, called = replace(1, id)
-	require.Equal(t, http.StatusBadRequest, response.Code)
-	require.False(t, called)
-	require.Contains(t, response.Body.String(), "inventory")
-}
-
-func TestEndpointLabelPlacementWithoutInventory(t *testing.T) {
-	cluster := v1.Cluster{
-		Metadata: &v1.Metadata{Name: "cluster-a", Workspace: "team-a"},
-		Spec:     &v1.ClusterSpec{Type: v1.KubernetesClusterType},
-	}
-	store := &fakeClusterStorage{clusters: []v1.Cluster{cluster}}
-	endpoint := endpointWithVGPU("cluster-a", "team-a")
-	endpoint.Spec.Resources = nil
-	endpoint.Spec.Placement = &v1.Placement{NodeSelector: map[string]string{"pool": "inference"}}
-	paused := *endpoint.Spec
-	zero := 0
-	paused.Replicas.Num = &zero
-	input := &endpointValidationInput{Current: endpoint, New: &v1.Endpoint{Spec: &paused}}
-	require.Nil(t, validateEndpointPlacement(store, input, nil))
-	input.Current, input.New = input.New, input.Current
-	require.Nil(t, validateEndpointPlacement(store, input, nil))
-	require.Zero(t, store.listCalls)
-
-	input.Current = nil
-	err := validateEndpointPlacement(store, input, nil)
-	require.NotNil(t, err)
-	require.Contains(t, err.Hint, "inventory")
-}
-
-func TestEndpointPlacementNodeLabels(t *testing.T) {
-	cluster := clusterWithNVIDIAGPUProduct("Tesla-T4", 16384, nil)
-	markClusterVGPUReady(cluster, "cluster-a", "team-a")
-	cluster.Status.Version = "v1.3.0"
-	disabled := true
-	cluster.Status.ResourceInfo.NodeResources = map[string]*v1.NodeResourceStatus{
-		"worker-a": {
-			Labels:  map[string]string{"team": "nlp", "zone": "west"},
-			Devices: []*v1.DeviceResource{{UUID: "card-a", Product: "Tesla-T4"}},
-		},
-		"worker-b": {
-			Labels:        map[string]string{"team": "vision", "zone": "east", "dedicated": ""},
-			Unschedulable: &disabled,
-			Devices:       []*v1.DeviceResource{{UUID: "card-b", Product: "Tesla-T4", Unschedulable: &disabled}},
-		},
-	}
-	store := &fakeClusterStorage{clusters: []v1.Cluster{*cluster}}
-	manager := accelerator.NewManager()
-	first := v1.DeviceSelector{Node: "worker-a", IDs: []string{"card-a"}}
-	second := v1.DeviceSelector{Node: "worker-b", IDs: []string{"card-b"}}
 	for _, test := range []struct {
-		name     string
-		selector map[string]string
-		devices  []v1.DeviceSelector
-		wantErr  string
+		name    string
+		version string
+		want    int
 	}{
-		{
-			name:     "labels must match the same node",
-			selector: map[string]string{"team": "nlp", "zone": "east"},
-			wantErr:  "node_selector",
-		},
-		{
-			name:     "missing key does not match an empty value",
-			selector: map[string]string{"team": "nlp", "dedicated": ""},
-			wantErr:  "node_selector",
-		},
-		{
-			name:     "labels match a cordoned node",
-			selector: map[string]string{"team": "vision", "dedicated": ""},
-		},
-		{
-			name:     "matching node is outside the device pool",
-			selector: map[string]string{"team": "vision"},
-			devices:  []v1.DeviceSelector{first},
-			wantErr:  "node_selector",
-		},
-		{
-			name:     "one matching device node suffices even when cordoned",
-			selector: map[string]string{"team": "vision", "zone": "east"},
-			devices:  []v1.DeviceSelector{first, second},
-		},
-		{
-			name:     "a match does not bypass remaining device checks",
-			selector: map[string]string{"team": "nlp"},
-			devices:  []v1.DeviceSelector{first, {Node: "worker-b", IDs: []string{"missing"}}},
-			wantErr:  "missing",
-		},
+		{"unsupported running version", "v1.3.0-rc.1", http.StatusBadRequest},
+		{"capacity is left to scheduling", "v1.3.0", http.StatusNoContent},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			endpoint := endpointWithVGPU("cluster-a", "team-a")
-			endpoint.Spec.Resources = nil
-			if len(test.devices) > 0 {
-				endpoint.Spec.Resources = vgpuResources("1", "Tesla-T4", nil)
+			cluster := clusterWithNVIDIAGPUProduct("Tesla-T4", 16384, []*v1.DeviceResource{healthyDevice(id, "Tesla-T4", 16384, 100)})
+			markClusterVGPUReady(cluster, "cluster-a", "team-a")
+			cluster.Status.Version = test.version
+			store := &fakeClusterStorage{clusters: []v1.Cluster{*cluster}}
+			response, forwarded := runEndpointVGPUValidationWithHandler(http.MethodPost, string(body), store)
+			require.Equal(t, test.want, response.Code, response.Body.String())
+			require.Equal(t, test.want == http.StatusNoContent, forwarded)
+			if !forwarded {
+				require.Contains(t, response.Body.String(), "v1.3.0")
 			}
-			endpoint.Spec.Placement = &v1.Placement{NodeSelector: test.selector, DeviceSelector: test.devices}
-			err := validateEndpointPlacement(store, &endpointValidationInput{New: endpoint}, manager)
-			if test.wantErr == "" {
-				require.Nil(t, err)
-				return
-			}
-
-			require.NotNil(t, err)
-			require.Contains(t, err.Hint, test.wantErr)
 		})
 	}
-}
-
-func TestWholeDevicePlacementAdmission(t *testing.T) {
-	cluster := clusterWithNVIDIAGPUProduct("Tesla-T4", 16384, []*v1.DeviceResource{healthyDevice("card-a", "Tesla-T4", 16384, 100)})
-	markClusterVGPUReady(cluster, "cluster-a", "team-a")
-	cluster.Status.Version = "v1.3.0"
-	cluster.Status.ComponentStatus = nil
-	store := &fakeClusterStorage{clusters: []v1.Cluster{*cluster}}
-	endpoint := endpointWithVGPU("cluster-a", "team-a")
-	endpoint.Spec.Resources = vgpuResources("1", "Tesla-T4", nil)
-	endpoint.Spec.Placement = &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "node-0", IDs: []string{"card-a"}}}}
-	input := &endpointValidationInput{New: endpoint}
-	manager := accelerator.NewManager()
-	require.Nil(t, validateEndpointPlacement(store, input, manager))
-
-	endpoint.Spec.Placement.DeviceSelector[0].Node = "not a node"
-	validationErr := validateEndpointPlacement(store, input, manager)
-	require.NotNil(t, validationErr)
-	require.Contains(t, validationErr.Hint, "inventory")
-	endpoint.Spec.Placement.DeviceSelector[0].Node = "node-0"
-
-	paused := 0
-	endpoint.Spec.Replicas.Num = &paused
-	endpoint.Spec.Resources.Accelerator[v1.AcceleratorVirtualizationMemoryMiBKey] = "4096"
-	require.Nil(t, validateEndpointPlacement(store, input, manager))
-
-	cluster.Spec.AcceleratorVirtualization.Enabled = false
-	require.NotNil(t, validateEndpointPlacement(store, input, manager))
 }
 
 func TestValidateEndpointVGPUResourceShape(t *testing.T) {

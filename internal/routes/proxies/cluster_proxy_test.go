@@ -1458,11 +1458,7 @@ func testValidateClusterAcceleratorVirtualizationDisable(t *testing.T) {
 	nonVGPUEndpoint := v1.Endpoint{
 		Spec: &v1.EndpointSpec{
 			Placement: &v1.Placement{NodeSelector: map[string]string{"pool": "blue"}},
-			Resources: &v1.ResourceSpec{
-				Accelerator: map[string]string{
-					v1.AcceleratorTypeKey: "nvidia_gpu",
-				},
-			},
+			Resources: vgpuResources("1", "Tesla-T4", nil),
 		},
 	}
 	selectedDevice := *nonVGPUEndpoint.Spec
@@ -1723,11 +1719,7 @@ func TestValidateClusterModeSwitchToTemplateAllowedWithoutVGPUEndpoints(t *testi
 		{
 			Spec: &v1.EndpointSpec{
 				Placement: &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "worker", IDs: []string{"card-a"}}}},
-				Resources: &v1.ResourceSpec{
-					Accelerator: map[string]string{
-						v1.AcceleratorTypeKey: "nvidia_gpu",
-					},
-				},
+				Resources: vgpuResources("1", "Tesla-T4", nil),
 			},
 		},
 	}, nil).Once()

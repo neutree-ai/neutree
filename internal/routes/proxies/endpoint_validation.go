@@ -260,12 +260,6 @@ func readEndpointValidationInput(c *gin.Context) (*endpointValidationInput, *val
 
 	input.Patch = *patch
 
-	if patch.Spec != nil {
-		if _, misplaced := patch.Spec.DeploymentOptions["placement"]; misplaced {
-			return nil, invalidEndpointPayloadError(errors.New("use spec.placement instead of spec.deployment_options.placement"))
-		}
-	}
-
 	return input, nil
 }
 

@@ -13,6 +13,7 @@ import (
 func TestVirtualGPUPlacementUsesParentDevice(t *testing.T) {
 	spec := &v1.ResourceSpec{GPU: pointer.String("1"), Accelerator: map[string]string{
 		v1.AcceleratorTypeKey:                    string(v1.AcceleratorTypeNVIDIAGPU),
+		v1.AcceleratorProductKey:                 "Tesla-T4",
 		v1.AcceleratorVirtualizationMemoryMiBKey: "4096",
 	}}
 	deviceID := "GPU-11111111-1111-1111-1111-111111111111"

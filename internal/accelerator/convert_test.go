@@ -196,26 +196,37 @@ func TestConverterManager_CPUOnly(t *testing.T) {
 
 func TestKubernetesPlacementNodeSelector(t *testing.T) {
 	manager := accelerator.NewManager()
-	input := accpkg.ConvertInput{
-		Spec:      &v1.ResourceSpec{},
-		Placement: &v1.Placement{NodeSelector: map[string]string{"team": "blue"}},
+	const productKey = plugin.NvidiaGPUKubernetesNodeSelectorKey
+	for _, test := range []struct {
+		name     string
+		product  string
+		selector map[string]string
+		conflict bool
+	}{
+		{"CPU labels", "", map[string]string{"team": "blue"}, false},
+		{"same product", "Tesla-T4", map[string]string{"team": "blue", productKey: "Tesla-T4"}, false},
+		{"conflicting product", "Tesla-T4", map[string]string{productKey: "L20"}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			spec := &v1.ResourceSpec{}
+			if test.product != "" {
+				count := "1"
+				spec.GPU = &count
+				spec.SetAcceleratorType(string(v1.AcceleratorTypeNVIDIAGPU))
+				spec.SetAcceleratorProduct(test.product)
+			}
+
+			input := accpkg.ConvertInput{Spec: spec, Placement: &v1.Placement{NodeSelector: test.selector}}
+			result, err := accelerator.ConvertToKubernetes(manager, input)
+			if test.conflict {
+				require.ErrorContains(t, err, productKey)
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, test.selector, result.NodeSelector)
+		})
 	}
-	cpu, err := accelerator.ConvertToKubernetes(manager, input)
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{"team": "blue"}, cpu.NodeSelector)
-
-	count := "1"
-	input.Spec.GPU = &count
-	input.Spec.SetAcceleratorType(string(v1.AcceleratorTypeNVIDIAGPU))
-	input.Spec.SetAcceleratorProduct("Tesla-T4")
-	input.Placement.NodeSelector[plugin.NvidiaGPUKubernetesNodeSelectorKey] = "Tesla-T4"
-	gpu, err := accelerator.ConvertToKubernetes(manager, input)
-	require.NoError(t, err)
-	require.Equal(t, map[string]string{"team": "blue", plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4"}, gpu.NodeSelector)
-
-	input.Placement.NodeSelector[plugin.NvidiaGPUKubernetesNodeSelectorKey] = "L20"
-	_, err = accelerator.ConvertToKubernetes(manager, input)
-	require.ErrorContains(t, err, plugin.NvidiaGPUKubernetesNodeSelectorKey)
 }
 
 func TestCPUOnly_MinimalConfig(t *testing.T) {
