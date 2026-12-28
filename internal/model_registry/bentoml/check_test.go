@@ -221,6 +221,13 @@ func TestCheckModelDir(t *testing.T) {
 			errors: []string{ProblemEmpty},
 		},
 		{
+			name: "a .strata file is complete without config and tokenizer",
+			build: func(t *testing.T, dir string) {
+				writeFile(t, filepath.Join(dir, "m-SQ-10.strata"), []byte("STRATA"))
+			},
+			format: FormatStrata,
+		},
+		{
 			name: "no known weights is a warning",
 			build: func(t *testing.T, dir string) {
 				writeFile(t, filepath.Join(dir, "README.md"), []byte("hi"))

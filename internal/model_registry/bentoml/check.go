@@ -57,6 +57,7 @@ type ModelFormat string
 const (
 	FormatSafetensors ModelFormat = "safetensors"
 	FormatGGUF        ModelFormat = "gguf"
+	FormatStrata      ModelFormat = "strata"
 	FormatBin         ModelFormat = "bin"
 	FormatUnknown     ModelFormat = "unknown"
 )
@@ -130,6 +131,7 @@ type walkResult struct {
 	bins          []string
 	topLevelFiles map[string]struct{}
 	ggufs         []string
+	stratas       []string
 }
 
 type walkedFile struct {
@@ -198,13 +200,15 @@ func CheckModelDir(ctx context.Context, dir string, opts CheckOptions) (*DirRepo
 	switch {
 	case len(walked.ggufs) > 0:
 		report.Format = FormatGGUF
+	case len(walked.stratas) > 0:
+		report.Format = FormatStrata
 	case hasSafetensors:
 		report.Format = FormatSafetensors
 	case len(walked.bins) > 0:
 		report.Format = FormatBin
 	default:
 		report.add(SeverityWarning, ProblemNoKnownWeights, "",
-			"no .safetensors, .gguf or pytorch_model*.bin weights found")
+			"no .safetensors, .gguf, .strata or pytorch_model*.bin weights found")
 	}
 
 	if len(walked.ggufs) > 0 {
@@ -301,6 +305,8 @@ func walkModelDir(ctx context.Context, dir string, report *DirReport) (*walkResu
 			walked.safetensors = append(walked.safetensors, walkedFile{rel: rel, size: info.Size()})
 		case strings.HasSuffix(name, ".gguf"):
 			walked.ggufs = append(walked.ggufs, rel)
+		case strings.HasSuffix(name, ".strata"):
+			walked.stratas = append(walked.stratas, rel)
 		case pytorchBinName.MatchString(name):
 			walked.bins = append(walked.bins, rel)
 		}
