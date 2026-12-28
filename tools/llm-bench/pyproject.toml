@@ -1,0 +1,33 @@
+[project]
+name = "llm-bench"
+version = "0.1.0"
+description = "Neutree LLM benchmark tool: build request datasets and benchmark endpoints"
+requires-python = ">=3.12"
+# Pinned: another tokenizer or zstd version can change the bytes of the builtin datasets.
+dependencies = [
+  "ijson==3.5.0",
+  "tokenizers==0.22.2",
+  "zstandard==0.25.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==8.4.2", "ruff==0.14.9"]
+
+[project.scripts]
+llm-bench = "llm_bench.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["llm_bench"]
+
+[tool.setuptools.package-data]
+llm_bench = ["selection.json"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

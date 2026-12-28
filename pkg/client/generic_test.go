@@ -200,6 +200,8 @@ func TestIsGlobalKind(t *testing.T) {
 	assert.True(t, IsGlobalKind("AlertReceiver"))
 	assert.False(t, IsGlobalKind("Endpoint"))
 	assert.False(t, IsGlobalKind("Job"))
+	assert.False(t, IsGlobalKind("Dataset"))
+	assert.False(t, IsGlobalKind("Benchmark"))
 	assert.False(t, IsGlobalKind("Role"))
 }
 
@@ -213,6 +215,8 @@ func TestGenericServiceWorkspaceFilterSkippedForGlobalKinds(t *testing.T) {
 		{kind: "Workspace", path: "/api/v1/workspaces"},
 		{kind: "Endpoint", path: "/api/v1/endpoints", wantWorkspace: true},
 		{kind: "Job", path: "/api/v1/jobs", wantWorkspace: true},
+		{kind: "Dataset", path: "/api/v1/datasets", wantWorkspace: true},
+		{kind: "Benchmark", path: "/api/v1/benchmarks", wantWorkspace: true},
 	}
 
 	for _, tt := range tests {

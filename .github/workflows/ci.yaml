@@ -21,7 +21,7 @@ jobs:
           python-version: "3.12"
       - name: Install Python test dependencies
         run: python3.12 -m pip install -r python/requirements-test.txt
-      - name: Test cluster-image-builder and Python packages
+      - name: Test cluster-image-builder, Python packages and llm-bench
         run: make python-test
 
   pr-check:

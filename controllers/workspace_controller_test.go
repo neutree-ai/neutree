@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/mock"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/dataset/builtin"
 	"github.com/neutree-ai/neutree/pkg/storage"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
@@ -17,8 +18,9 @@ import (
 // newTestWorkspaceController is a helper to create a WorkspaceController with mocked storage for testing.
 func newTestWorkspaceController(storage *storagemocks.MockStorage, engines []*v1.Engine) *WorkspaceController {
 	c, _ := NewWorkspaceController(&WorkspaceControllerOption{
-		Storage:        storage,
-		BuiltinEngines: func() ([]*v1.Engine, error) { return engines, nil },
+		Storage:         storage,
+		BuiltinEngines:  func() ([]*v1.Engine, error) { return engines, nil },
+		BuiltinDatasets: func() ([]builtin.Dataset, error) { return nil, nil },
 	})
 
 	return c
@@ -90,7 +92,9 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 				// Teardown also removes the model registries the control plane
 				// provisioned into this workspace.
 				s.On("ListModelRegistry", mock.Anything).Return(nil, nil)
+				s.On("ListBenchmark", mock.Anything).Return(nil, nil)
 				s.On("ListJob", mock.Anything).Return(nil, nil)
+				s.On("ListDataset", mock.Anything).Return(nil, nil)
 				s.On("UpdateWorkspace", workspaceIDStr, mock.MatchedBy(func(r *v1.Workspace) bool {
 					return r.Status != nil && r.Status.Phase == v1.WorkspacePhaseDELETED && r.Status.ErrorMessage == ""
 				})).Return(nil).Once()
@@ -105,7 +109,9 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 				// Teardown also removes the model registries the control plane
 				// provisioned into this workspace.
 				s.On("ListModelRegistry", mock.Anything).Return(nil, nil)
+				s.On("ListBenchmark", mock.Anything).Return(nil, nil)
 				s.On("ListJob", mock.Anything).Return(nil, nil)
+				s.On("ListDataset", mock.Anything).Return(nil, nil)
 				s.On("UpdateWorkspace", workspaceIDStr, mock.MatchedBy(func(r *v1.Workspace) bool {
 					return r.Status != nil && r.Status.Phase == v1.WorkspacePhaseDELETED
 				})).Return(assert.AnError).Once()
@@ -120,7 +126,9 @@ func TestWorkspaceController_Sync_Deletion(t *testing.T) {
 				// Teardown also removes the model registries the control plane
 				// provisioned into this workspace.
 				s.On("ListModelRegistry", mock.Anything).Return(nil, nil)
+				s.On("ListBenchmark", mock.Anything).Return(nil, nil)
 				s.On("ListJob", mock.Anything).Return(nil, nil)
+				s.On("ListDataset", mock.Anything).Return(nil, nil)
 				s.On("UpdateWorkspace", workspaceIDStr, mock.MatchedBy(func(r *v1.Workspace) bool {
 					return r.Status != nil && r.Status.Phase == v1.WorkspacePhaseDELETED && r.Status.ErrorMessage == ""
 				})).Return(nil).Once()
@@ -360,4 +368,23 @@ func TestWorkspaceController_Reconcile(t *testing.T) {
 			mockStorage.AssertExpectations(t)
 		})
 	}
+}
+
+func TestWorkspaceControllerSoftDeletesBenchmarks(t *testing.T) {
+	store := storagemocks.NewMockStorage(t)
+	c := newTestWorkspaceController(store, nil)
+
+	store.On("ListBenchmark", mock.Anything).Return([]v1.Benchmark{
+		{ID: 1, Metadata: &v1.Metadata{Name: "running"}, Status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseRUNNING}},
+		{ID: 2, Metadata: &v1.Metadata{Name: "finished"}, Status: &v1.BenchmarkStatus{Phase: v1.BenchmarkPhaseSUCCEEDED}},
+		{ID: 3, Metadata: &v1.Metadata{Name: "deleted", DeletionTimestamp: "2026-12-22T00:00:00Z"}},
+	}, nil)
+
+	for _, id := range []string{"1", "2"} {
+		store.On("UpdateBenchmark", id, mock.MatchedBy(func(b *v1.Benchmark) bool {
+			return b.Metadata.DeletionTimestamp != "" && b.Metadata.Name != "" && b.Spec == nil && b.Status == nil
+		})).Return(nil).Once()
+	}
+
+	assert.NoError(t, c.softDeleteBenchmarks(testWorkspace(1, v1.WorkspacePhaseCREATED)))
 }
