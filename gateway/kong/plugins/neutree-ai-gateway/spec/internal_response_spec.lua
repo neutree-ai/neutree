@@ -20,7 +20,7 @@ describe("internal response metadata", function()
                     if tc.tags == nil then return {} end
                     return { tags = tc.tags }
                 end },
-                response = { set_header = function(name, value) emitted[name] = value end },
+                response = { set_header = function(name, value) emitted[name:lower()] = value end },
             }
 
             response()
