@@ -56,13 +56,18 @@ func TestEndpointPlacementRequest(t *testing.T) {
 	validationErr := validateEndpointPlacement(store, input, nil)
 	require.NotNil(t, validationErr)
 	require.Contains(t, validationErr.Hint, "Kubernetes")
+
+	spec.Resources = vgpuResources("1", "Tesla-T4", nil)
+	spec.Placement.DeviceSelector = []v1.DeviceSelector{{Node: "worker", IDs: []string{"card-a"}}}
+	validationErr = validateEndpointPlacement(store, input, accelerator.NewManager())
+	require.NotNil(t, validationErr)
+	require.Contains(t, validationErr.Hint, "cluster type")
 }
 
 func TestValidatePlacementSelectors(t *testing.T) {
 	for _, raw := range []string{
 		`{"node_selector":{"bad key":"pool"}}`,
 		`{"device_selector":[{"node":"node-a"}]}`,
-		`{"device_selector":[{"node":"not a node","ids":["a"]}]}`,
 		`{"device_selector":[{"node":"node-a","ids":["a","a"]}]}`,
 		`{"device_selector":[{"node":"node-a","ids":["a"]},{"node":"node-b","ids":["a"]}]}`,
 		`{"device_selector":[{"node":"node-a","ids":["a"]},{"node":"node-a","ids":["b"]}]}`,
@@ -166,6 +171,12 @@ func TestWholeDevicePlacementAdmission(t *testing.T) {
 	input := &endpointValidationInput{New: endpoint}
 	manager := accelerator.NewManager()
 	require.Nil(t, validateEndpointPlacement(store, input, manager))
+
+	endpoint.Spec.Placement.DeviceSelector[0].Node = "not a node"
+	validationErr := validateEndpointPlacement(store, input, manager)
+	require.NotNil(t, validationErr)
+	require.Contains(t, validationErr.Hint, "inventory")
+	endpoint.Spec.Placement.DeviceSelector[0].Node = "node-0"
 
 	paused := 0
 	endpoint.Spec.Replicas.Num = &paused

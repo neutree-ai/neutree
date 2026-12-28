@@ -25,8 +25,8 @@ func validatePlacementSelectors(placement *v1.Placement) error {
 
 	for index, group := range placement.DeviceSelector {
 		field := fmt.Sprintf("spec.placement.device_selector[%d]", index)
-		if len(validation.IsDNS1123Subdomain(group.Node)) > 0 || nodes.Has(group.Node) {
-			return fmt.Errorf("%s.node must be a valid, unique node name", field)
+		if nodes.Has(group.Node) {
+			return fmt.Errorf("%s.node duplicates node %q", field, group.Node)
 		}
 
 		nodes.Insert(group.Node)
@@ -77,11 +77,11 @@ func validateEndpointPlacement(store endpointTargetReader, input *endpointValida
 		return lookupErr
 	}
 
-	if cluster.Spec == nil || cluster.Spec.Type != v1.KubernetesClusterType {
-		return invalidEndpointPayloadError(fmt.Errorf("spec.placement requires a Kubernetes cluster"))
-	}
-
 	if len(spec.Placement.DeviceSelector) == 0 {
+		if cluster.Spec == nil || cluster.Spec.Type != v1.KubernetesClusterType {
+			return invalidEndpointPayloadError(fmt.Errorf("spec.placement requires a Kubernetes cluster"))
+		}
+
 		return nil
 	}
 
@@ -104,8 +104,8 @@ func validateDeviceSelection(manager internalaccelerator.CapabilityManager, clus
 		return fmt.Errorf("%s does not support device selection", acceleratorType)
 	}
 
-	if !rule.Supports(cluster) {
-		return fmt.Errorf("%s requires cluster version >= %s with virtualization", acceleratorType, rule.MinClusterVersion)
+	if cluster.Spec == nil || !rule.Supports(cluster) {
+		return fmt.Errorf("%s requires a supported cluster type, version >= %s and virtualization", acceleratorType, rule.MinClusterVersion)
 	}
 
 	if err := validateDeviceReferences(cluster.Status.ResourceInfo, spec.Placement.DeviceSelector, spec.Resources.GetAcceleratorProduct()); err != nil {
