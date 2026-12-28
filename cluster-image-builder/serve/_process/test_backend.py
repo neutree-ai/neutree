@@ -1,11 +1,18 @@
 import asyncio
 import json
+import sys
+import types
+from unittest import mock
 
 import pytest
 from aiohttp import web
 
-from serve._process.backend import ProcessBackend, parse_body
 from serve._utils.serve_response import WIRE_RESPONSE_MARKER, open_stream
+
+# The metrics bridge imports Ray, which the test environment does not have.
+_BRIDGE = "serve._metrics.scraped_ray_bridge"
+with mock.patch.dict(sys.modules, {_BRIDGE: types.SimpleNamespace(ScrapedPromToRayBridge=mock.Mock())}):
+    from serve._process.backend import ProcessBackend, parse_body
 
 
 class Engine:
