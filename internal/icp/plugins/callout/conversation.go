@@ -10,6 +10,8 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
+const blockInputText = "input_text"
+
 type conversationView struct {
 	roots     map[string]any
 	messages  []Message
@@ -63,7 +65,7 @@ func (p *conversationProjector) addNested(parts *[]MessagePart, part map[string]
 			nestedType, _ := nestedPart["type"].(string)
 
 			switch nestedType {
-			case blockText, "input_text", "output_text":
+			case blockText, blockInputText, "output_text":
 				if text, ok := nestedPart[blockText].(string); ok {
 					p.leaf(parts, text, func(s string) { nestedPart[blockText] = s })
 				}
@@ -85,7 +87,7 @@ func (p *conversationProjector) add(role string, content any, set func(string)) 
 			typ, _ := part["type"].(string)
 
 			switch typ {
-			case blockText, "input_text", "output_text":
+			case blockText, blockInputText, "output_text":
 				if text, ok := part[blockText].(string); ok {
 					p.leaf(&parts, text, func(s string) { part[blockText] = s })
 				}
@@ -216,7 +218,7 @@ func (v *conversationView) edit(fields map[string]json.RawMessage, wire protocol
 
 			if wire == protocol.OpenAIResponses {
 				key = "instructions"
-				partType = "input_text"
+				partType = blockInputText
 			}
 
 			switch old := v.roots[key].(type) {
