@@ -55,6 +55,7 @@ func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange,
 		x.Consumer = resp.Header.Get(internal + "Consumer-Id")
 		x.Upstream = resp.Header.Get(internal + "Selected-Upstream")
 		x.UpstreamModel = resp.Header.Get(internal + "Upstream-Model")
+		x.Unmetered = resp.Header.Get(internal+"Unmetered") == "1"
 	}
 
 	cleanHop(resp.Header)

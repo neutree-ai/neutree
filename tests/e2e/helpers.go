@@ -1770,7 +1770,7 @@ func assertChatUsage(endpoint v1.Endpoint, clusterType, response string) {
 	}
 
 	if endpoint.Spec.Engine.Engine == v1.EngineNameSGLang {
-		if endpoint.Spec.Engine.Version != maintainedSGLangVersion {
+		if !expectsSGLangUsageDefaults(endpoint.Spec.Engine.Version) {
 			By("Leaving other SGLang streaming defaults unchanged")
 			return
 		}

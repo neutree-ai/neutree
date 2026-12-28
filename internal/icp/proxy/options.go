@@ -15,6 +15,7 @@ type OptionBinder interface {
 }
 
 type Options struct {
+	ShowVersion                      bool
 	MaxJSONRequestBytes              int64
 	MaxJSONResponseBytes             int64
 	MultipartPrefixLimit             int64
@@ -38,6 +39,7 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	var connect, dial, total, keepAlive, multipartTimeout, shutdownDrain, vectorTimeout, vectorDrain float64
 	f := flag.NewFlagSet("neutree-gateway", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
+	f.BoolVar(&o.ShowVersion, "version", false, "print version information and exit")
 	f.StringVar(&o.Host, "host", "0.0.0.0", "listen host")
 	f.IntVar(&o.Port, "port", 8000, "listen port")
 	f.Float64Var(&connect, "connect-timeout-seconds", 10, "pool and connection acquisition")
@@ -71,6 +73,10 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 
 	if err := f.Parse(args); err != nil {
 		return o, err
+	}
+
+	if o.ShowVersion {
+		return o, nil
 	}
 
 	if (o.PostgRESTURL == "") != (o.PostgRESTTokenFile == "") {

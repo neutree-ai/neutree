@@ -644,7 +644,7 @@ var _ = Describe("K8s Endpoint Config", Ordered, Label("endpoint", "k8s", "confi
 				Expect(argsStr).To(ContainSubstring("--tp-size"), "integer")
 				Expect(argsStr).To(ContainSubstring("--mem-fraction-static"), "number/float")
 				Expect(argsStr).To(ContainSubstring("--disable-cuda-graph"), "boolean true (flag-only)")
-				if profileEngineVersionFor(v1.EngineNameSGLang) == maintainedSGLangVersion {
+				if expectsSGLangUsageDefaults(profileEngineVersionFor(v1.EngineNameSGLang)) {
 					Expect(allArgs).To(ContainElements("--enable-metrics", "--enable-cache-report", "--stream-response-default-include-usage"))
 				} else if profileEngineVersionFor(v1.EngineNameSGLang) == "v0.5.10-p2" {
 					Expect(allArgs).To(ContainElement("--enable-metrics"))

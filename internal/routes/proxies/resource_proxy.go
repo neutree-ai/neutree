@@ -355,6 +355,8 @@ func mergeExcludedFieldsRecursive(
 			// If target doesn't have this field or it's empty, merge from source
 			if targetValue, exists := target[key]; !exists || isEmptyValue(targetValue) {
 				target[key] = sourceValue
+			} else {
+				backfillLoginPair(targetValue, sourceValue)
 			}
 
 			continue
@@ -417,45 +419,93 @@ func subtreeHasExcludedField(excludeFields map[string]struct{}, currentPath stri
 	return false
 }
 
+// backfillLoginPair keeps the stored half of a masked username/password object
+// when the PATCH sends only the other half. An explicit empty value counts as
+// sent. Other keys are never backfilled: a stored "auth" could override the
+// login the caller just changed.
+func backfillLoginPair(target, source interface{}) {
+	targetMap, targetOk := target.(map[string]interface{})
+	sourceMap, sourceOk := source.(map[string]interface{})
+
+	if !targetOk || !sourceOk || len(targetMap) != 1 {
+		return
+	}
+
+	for sent, omitted := range map[string]string{"username": "password", "password": "username"} {
+		if _, ok := targetMap[sent]; !ok {
+			continue
+		}
+
+		if stored, ok := sourceMap[omitted]; ok {
+			targetMap[omitted] = stored
+		}
+
+		return
+	}
+}
+
+// identifiedElement is an array element that has an identity to pair by.
+type identifiedElement struct {
+	fields   map[string]interface{}
+	identity string
+	paired   bool
+}
+
+func identifiedElements(arr []interface{}, identityPaths []string) []*identifiedElement {
+	elements := make([]*identifiedElement, 0, len(arr))
+
+	for _, item := range arr {
+		fields, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+
+		if identity := elementIdentity(fields, identityPaths); identity != "" {
+			elements = append(elements, &identifiedElement{fields: fields, identity: identity})
+		}
+	}
+
+	return elements
+}
+
 // mergeArrayByIdentity merges excluded fields between array elements paired by
-// identity value rather than position. Duplicate identities are paired in
-// order of occurrence; target elements without an identity or without a
-// matching source element are skipped.
+// identity value rather than position. Exact matches are paired first; what is
+// left is paired ignoring trailing slashes, which do not change where an
+// upstream URL points. Duplicate identities are paired in order of occurrence;
+// target elements without an identity or without a matching source element are
+// skipped.
 func mergeArrayByIdentity(
 	targetArr, sourceArr []interface{}, identityPaths []string,
 	excludeFields map[string]struct{}, arrayMergeKeys map[string][]string, fieldPath string,
 ) {
-	sourceByIdentity := make(map[string][]map[string]interface{})
+	targets := identifiedElements(targetArr, identityPaths)
+	sources := identifiedElements(sourceArr, identityPaths)
 
-	for _, item := range sourceArr {
-		sourceElem, ok := item.(map[string]interface{})
-		if !ok {
-			continue
+	exact := func(identity string) string { return identity }
+	ignoreTrailingSlash := func(identity string) string { return strings.TrimRight(identity, "/") }
+
+	for _, normalize := range []func(string) string{exact, ignoreTrailingSlash} {
+		candidates := make(map[string][]*identifiedElement)
+
+		for _, source := range sources {
+			if !source.paired {
+				key := normalize(source.identity)
+				candidates[key] = append(candidates[key], source)
+			}
 		}
 
-		if identity := elementIdentity(sourceElem, identityPaths); identity != "" {
-			sourceByIdentity[identity] = append(sourceByIdentity[identity], sourceElem)
-		}
-	}
+		for _, target := range targets {
+			key := normalize(target.identity)
+			if target.paired || len(candidates[key]) == 0 {
+				continue
+			}
 
-	for _, item := range targetArr {
-		targetElem, ok := item.(map[string]interface{})
-		if !ok {
-			continue
-		}
+			source := candidates[key][0]
+			candidates[key] = candidates[key][1:]
+			target.paired, source.paired = true, true
 
-		identity := elementIdentity(targetElem, identityPaths)
-		if identity == "" {
-			continue
+			mergeExcludedFieldsRecursive(target.fields, source.fields, excludeFields, arrayMergeKeys, fieldPath)
 		}
-
-		candidates := sourceByIdentity[identity]
-		if len(candidates) == 0 {
-			continue
-		}
-
-		sourceByIdentity[identity] = candidates[1:]
-		mergeExcludedFieldsRecursive(targetElem, candidates[0], excludeFields, arrayMergeKeys, fieldPath)
 	}
 }
 

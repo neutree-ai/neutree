@@ -19,6 +19,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/source"
 	"github.com/neutree-ai/neutree/internal/icp/state"
+	"github.com/neutree-ai/neutree/internal/version"
 )
 
 func run(args []string) error {
@@ -27,6 +28,11 @@ func run(args []string) error {
 	opts, err := proxy.ParseOptions(args, &calloutOpts)
 	if err != nil {
 		return err
+	}
+
+	if opts.ShowVersion {
+		fmt.Println(version.Get().String())
+		return nil
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)

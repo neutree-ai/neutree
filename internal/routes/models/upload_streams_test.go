@@ -77,7 +77,9 @@ func streamsFixture(files int) uploadFixture {
 	for i := range files {
 		p := "part-" + strconv.Itoa(i) + ".bin"
 		f.paths = append(f.paths, p)
-		f.data[p] = bytes.Repeat([]byte{byte(i + 1)}, 256<<10)
+		// A held PATCH has sent half. The rest must be over 256 KiB, or net/http
+		// waits for it when an interrupted request closes its body.
+		f.data[p] = bytes.Repeat([]byte{byte(i + 1)}, 1<<20)
 	}
 
 	return f

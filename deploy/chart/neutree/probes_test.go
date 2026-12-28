@@ -148,10 +148,19 @@ func TestKongShutdownOutlastsDrain(t *testing.T) {
 }
 
 func TestGatewayLivenessUsesTCP(t *testing.T) {
-	c := renderedContainer(t, nil, "neutree-gateway", "neutree-gateway")
+	var d appsv1.Deployment
+	renderedObject(t, renderChart(t, nil), "Deployment", "neutree-gateway", &d)
+
+	c := d.Spec.Template.Spec.Containers[0]
+	require.Equal(t, "neutree-gateway", c.Name)
 	require.NotNil(t, c.StartupProbe)
 	require.NotNil(t, c.StartupProbe.TCPSocket)
-	require.GreaterOrEqual(t, c.StartupProbe.PeriodSeconds*c.StartupProbe.FailureThreshold, int32(300))
+
+	startupBudget := c.StartupProbe.PeriodSeconds * c.StartupProbe.FailureThreshold
+	require.GreaterOrEqual(t, startupBudget, int32(900))
+	require.NotNil(t, d.Spec.ProgressDeadlineSeconds)
+	require.Greater(t, *d.Spec.ProgressDeadlineSeconds, startupBudget)
+
 	require.NotNil(t, c.LivenessProbe)
 	require.NotNil(t, c.LivenessProbe.TCPSocket)
 	require.Equal(t, intstr.FromString("http"), c.LivenessProbe.TCPSocket.Port)
