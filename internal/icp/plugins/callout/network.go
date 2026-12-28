@@ -64,6 +64,7 @@ func restrictedDialer(o NetworkOptions) func(context.Context, string, string) (n
 		}
 
 		allowed := make([]netip.Addr, 0, len(ips))
+
 		for _, ip := range ips {
 			ip = ip.Unmap()
 
@@ -73,6 +74,7 @@ func restrictedDialer(o NetworkOptions) func(context.Context, string, string) (n
 				allowed = append(allowed, ip)
 			}
 		}
+
 		if len(allowed) == 0 {
 			return nil, errors.New("restricted callout address")
 		}

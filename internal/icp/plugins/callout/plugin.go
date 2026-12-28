@@ -120,6 +120,7 @@ func (p *policyHook) audit(ic *proxy.IngressContext, outcome, revision string, t
 		}
 
 		key := p.key()
+
 		merged := maps.Clone(grouped[key])
 		if merged == nil {
 			merged = map[string]string{}
@@ -257,6 +258,7 @@ func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage
 	grouped, _ := policy["audit_tags"].(map[string]map[string]string)
 
 	key := p.key()
+
 	merged := maps.Clone(grouped[key])
 	if merged == nil {
 		merged = map[string]string{}
