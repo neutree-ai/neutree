@@ -60,6 +60,96 @@ func TestPolicyValidation(t *testing.T) {
 	}
 }
 
+func TestPolicyValidationRejectsRuntimeForbiddenHeadersAndAuditKeys(t *testing.T) {
+	valid := PolicyItem{ID: "p", URL: "https://policy.example/check"}
+	for _, header := range []string{"Authorization", "Content-Type", "X-Neutree-Internal-Test", "Connection", "X-Forwarded-For"} {
+		p := valid
+		p.ForwardHeaders = []string{header}
+		if err := p.Validate(); err == nil {
+			t.Fatalf("accepted forbidden policy header %q", header)
+		}
+	}
+	for _, key := range []string{"bad key", strings.Repeat("a", 33)} {
+		p := valid
+		p.AllowedAuditTagKeys = []string{key}
+		if err := p.Validate(); err == nil {
+			t.Fatalf("accepted invalid audit tag key %q", key)
+		}
+	}
+	if err := (func() error {
+		p := valid
+		p.ForwardHeaders = []string{"X-Team"}
+		p.WriteHeaders = []string{"X-Result"}
+		p.AllowedAuditTagKeys = []string{"rule_id"}
+		return p.Validate()
+	})(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPolicyValidationStreamAndStageParameterContracts(t *testing.T) {
+	base := PolicyItem{ID: "p", URL: "https://policy.example/check", Input: InputConversation}
+	if err := ValidatePolicyScope("global", PolicyChain{Request: []PolicyItem{{
+		ID: "p", URL: base.URL, Input: InputConversation, MaxRequestBytes: 1024,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePolicyScope("global", PolicyChain{ResponseStream: []PolicyItem{{
+		ID: "p", URL: base.URL, Input: InputConversation, OnOversize: "reject",
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		stage string
+		item  PolicyItem
+	}{
+		{"window exceeds buffer", StageResponseStream, PolicyItem{ID: "p", URL: base.URL, WindowBytes: 1024, HoldbackBytes: 16, MaxBufferBytes: 1024}},
+		{"truncate on response", StageResponse, PolicyItem{ID: "p", URL: base.URL, Input: InputConversation, OnOversize: "truncate"}},
+		{"request bytes on metadata", StageRequest, PolicyItem{ID: "p", URL: base.URL, Input: "metadata", MaxRequestBytes: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chain := PolicyChain{}
+			switch tc.stage {
+			case StageRequest:
+				chain.Request = []PolicyItem{tc.item}
+			case StageResponse:
+				chain.Response = []PolicyItem{tc.item}
+			case StageResponseStream:
+				chain.ResponseStream = []PolicyItem{tc.item}
+			}
+			if err := ValidatePolicyScope("global", chain); err == nil {
+				t.Fatal("accepted invalid policy contract")
+			}
+		})
+	}
+}
+
+func TestConfigSnapshotNormalizesPolicyDefaults(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		var store Store
+		if replace {
+			if err := store.Apply(ConfigReplaceEvent(ConfigSnapshot{Policies: map[string]PolicyChain{
+				"global": {Request: []PolicyItem{{ID: "p", URL: "https://policy.example/check"}}},
+			}})); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := store.Apply(ConfigReplaceEvent(ConfigSnapshot{})); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Apply(PolicyUpsertEvent("global", PolicyChain{Request: []PolicyItem{{ID: "p", URL: "https://policy.example/check"}}})); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		item := store.Config().Policies["global"].Request[0]
+		if item.FailMode != "close" || item.OnOversize != "reject" {
+			t.Fatalf("defaults were not persisted: %+v", item)
+		}
+	}
+}
+
 func TestPolicyParamsValidationAndClone(t *testing.T) {
 	validObject := json.RawMessage(`{"rule":"strict"}`)
 	maxObject := json.RawMessage(`{"x":"` + strings.Repeat("a", 16376) + `"}`)

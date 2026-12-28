@@ -124,6 +124,25 @@ func (p PolicyItem) validateStage(stage string) error {
 		return errors.New("stream window timeout exceeds 5s")
 	}
 
+	if (p.MaxRequestBytes > 0 || p.OnOversize == "truncate") &&
+		(stage != StageRequest || p.Input != InputConversation) {
+		return errors.New("request size limits require request conversation input")
+	}
+
+	if stage == StageResponseStream {
+		window := p.WindowBytes
+		if window == 0 {
+			window = 512
+		}
+		buffer := p.MaxBufferBytes
+		if buffer == 0 {
+			buffer = 64 << 10
+		}
+		if window+p.HoldbackBytes > buffer {
+			return errors.New("stream window and holdback exceed buffer limit")
+		}
+	}
+
 	if p.WindowBytes != 0 && p.WindowBytes < 4 || p.WindowMaxWaitMS != 0 && p.WindowMaxWaitMS < 10 {
 		return errors.New("stream window too small")
 	}
@@ -178,10 +197,6 @@ func (p PolicyItem) Validate() error {
 		return errors.New("policy URL cannot use an unspecified address")
 	}
 
-	if p.FailMode == "" {
-		p.FailMode = "close"
-	}
-
 	if p.RequiresPrincipal {
 		return errors.New("principal-dependent callouts require gateway-managed authentication")
 	}
@@ -204,6 +219,18 @@ func (p PolicyItem) Validate() error {
 		}
 	}
 
+	for _, name := range append(slices.Clone(p.ForwardHeaders), p.WriteHeaders...) {
+		if err := ValidatePolicyHeaderName(name); err != nil {
+			return err
+		}
+	}
+
+	for _, key := range p.AllowedAuditTagKeys {
+		if err := ValidateAuditTagKey(key); err != nil {
+			return err
+		}
+	}
+
 	if p.Credential != "" {
 		if len(p.Credential) > 8192 || strings.TrimSpace(p.Credential) == "" ||
 			!httpguts.ValidHeaderFieldValue(p.Credential) {
@@ -219,19 +246,71 @@ func (p PolicyItem) Validate() error {
 }
 
 func (p PolicyItem) validateOversize() error {
-	if p.OnOversize == "" {
-		p.OnOversize = "reject"
+	onOversize := p.OnOversize
+	if onOversize == "" {
+		onOversize = "reject"
 	}
 
-	if p.OnOversize != "reject" && p.OnOversize != "truncate" {
+	if onOversize != "reject" && onOversize != "truncate" {
 		return fmt.Errorf("invalid policy on_oversize %q", p.OnOversize)
 	}
 
-	if p.OnOversize == "truncate" && slices.Contains(p.AllowMutations, "messages") {
+	if onOversize == "truncate" && slices.Contains(p.AllowMutations, "messages") {
 		return errors.New("messages mutation requires on_oversize reject")
 	}
 
 	return nil
+}
+
+func ValidatePolicyHeaderName(name string) error {
+	k := strings.ToLower(strings.ReplaceAll(name, "_", "-"))
+	if !httpguts.ValidHeaderFieldName(name) || strings.HasPrefix(k, "x-neutree-internal-") ||
+		strings.HasPrefix(k, "x-consumer-") || strings.HasPrefix(k, "content-") || strings.HasPrefix(k, "x-forwarded-") {
+		return fmt.Errorf("invalid or forbidden policy header %q", name)
+	}
+
+	switch k {
+	case "authorization", "proxy-authorization", "host", "cookie", "set-cookie", "x-api-key", "api-key", "apikey", "kong-apikey",
+		"connection", "proxy-connection", "proxy-authenticate", "transfer-encoding", "te", "trailer", "upgrade", "keep-alive", "forwarded", "x-request-id":
+		return fmt.Errorf("invalid or forbidden policy header %q", name)
+	}
+
+	return nil
+}
+
+func ValidateAuditTagKey(key string) error {
+	if key == "" || len(key) > 32 || !httpguts.ValidHeaderFieldName(key) {
+		return fmt.Errorf("invalid audit tag key %q", key)
+	}
+
+	return nil
+}
+
+func normalizePolicyItem(p PolicyItem) PolicyItem {
+	if p.FailMode == "" {
+		p.FailMode = "close"
+	}
+	if p.OnOversize == "" {
+		p.OnOversize = "reject"
+	}
+	return p
+}
+
+func normalizePolicyChain(c PolicyChain) PolicyChain {
+	c = c.Clone()
+	for i := range c.Ingress {
+		c.Ingress[i] = normalizePolicyItem(c.Ingress[i])
+	}
+	for i := range c.Request {
+		c.Request[i] = normalizePolicyItem(c.Request[i])
+	}
+	for i := range c.Response {
+		c.Response[i] = normalizePolicyItem(c.Response[i])
+	}
+	for i := range c.ResponseStream {
+		c.ResponseStream[i] = normalizePolicyItem(c.ResponseStream[i])
+	}
+	return c
 }
 
 func validateParams(raw json.RawMessage) error {

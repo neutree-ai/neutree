@@ -386,15 +386,7 @@ func containsFold(xs []string, s string) bool {
 	return false
 }
 func HeaderAllowed(name string, allowed []string) bool {
-	k := strings.ToLower(strings.ReplaceAll(name, "_", "-"))
-	if !httpguts.ValidHeaderFieldName(name) || strings.HasPrefix(k, "x-neutree-internal-") ||
-		strings.HasPrefix(k, "x-consumer-") || strings.HasPrefix(k, "content-") || strings.HasPrefix(k, "x-forwarded-") {
-		return false
-	}
-
-	switch k {
-	case "authorization", "proxy-authorization", "host", "cookie", "set-cookie", "x-api-key", "api-key", "apikey", "kong-apikey",
-		"connection", "proxy-connection", "proxy-authenticate", "transfer-encoding", "te", "trailer", "upgrade", "keep-alive", "forwarded", "x-request-id":
+	if state.ValidatePolicyHeaderName(name) != nil {
 		return false
 	}
 

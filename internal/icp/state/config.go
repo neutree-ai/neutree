@@ -184,6 +184,8 @@ func (c *ConfigSnapshot) Fold(e event.Event) error {
 			return errors.New("expected policy")
 		}
 
+		policy = normalizePolicyChain(policy)
+
 		if err := ValidatePolicyScope(e.Key, policy); err != nil {
 			return err
 		}
@@ -228,9 +230,11 @@ func (s *Store) Apply(e event.Event) error {
 		}
 
 		for key, policy := range cfg.Policies {
+			policy = normalizePolicyChain(policy)
 			if err := ValidatePolicyScope(key, policy); err != nil {
 				return err
 			}
+			cfg.Policies[key] = policy
 		}
 
 		next = cfg

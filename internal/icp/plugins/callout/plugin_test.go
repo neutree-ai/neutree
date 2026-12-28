@@ -149,7 +149,7 @@ func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 		io.WriteString(w, `{"model":"B","choices":[{"message":{"role":"assistant","content":"original"},"finish_reason":"stop"}]}`)
 	}))
 	defer kong.Close()
-	p := state.PolicyItem{ID: "iam", URL: policy.URL, ForwardHeaders: []string{"X-Team", "Authorization", "x-tenant-id"}, AllowMutations: []string{"set_headers"}, WriteHeaders: []string{"X-Dept"}}
+	p := state.PolicyItem{ID: "iam", URL: policy.URL, ForwardHeaders: []string{"X-Team", "x-tenant-id"}, AllowMutations: []string{"set_headers"}, WriteHeaders: []string{"X-Dept"}}
 	q := p
 	q.ID = "route"
 	q.Input = "conversation"
