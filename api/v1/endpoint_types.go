@@ -70,7 +70,7 @@ type EndpointSpec struct {
 	DeploymentOptions map[string]any       `json:"deployment_options,omitempty"`
 	Variables         map[string]any       `json:"variables,omitempty"`
 	Env               map[string]string    `json:"env,omitempty"`
-	Placement         *Placement           `json:"placement,omitempty"`
+	Placement         *Placement           `json:"placement,omitempty,omitzero"`
 }
 
 type EndpointPhase string

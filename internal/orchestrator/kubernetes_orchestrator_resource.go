@@ -323,8 +323,17 @@ func (k *kubernetesOrchestrator) setResourceVariables(data *DeploymentManifestVa
 		maps.Copy(data.Resources, resourceSpec.Requests)
 	}
 
-	if resourceSpec.NodeSelector != nil {
-		maps.Copy(data.NodeSelector, resourceSpec.NodeSelector)
+	maps.Copy(data.NodeSelector, resourceSpec.NodeSelector)
+
+	// User labels must not override the accelerator's product or managed-node selectors.
+	if placement := endpoint.Spec.Placement; placement != nil {
+		for key, value := range placement.NodeSelector {
+			if required, exists := data.NodeSelector[key]; exists && required != value {
+				return fmt.Errorf("node selector %q conflicts with accelerator requirements", key)
+			}
+
+			data.NodeSelector[key] = value
+		}
 	}
 
 	if resourceSpec.Annotations != nil {
@@ -564,11 +573,26 @@ func (k *kubernetesOrchestrator) getDeployTemplate(endpoint *v1.Endpoint, engine
 				return "", errors.Wrapf(err, "failed to get deployment template for endpoint %s", endpoint.Metadata.WorkspaceName())
 			}
 
+			if endpoint.Spec.Placement != nil {
+				template = quotePodMetadataValues(template)
+			}
+
 			return template, nil
 		}
 	}
 
 	return "", errors.Errorf("engine version %s not found for endpoint %s", endpoint.Spec.Engine.Version, endpoint.Metadata.WorkspaceName())
+}
+
+// Previously shipped templates emitted these maps as plain YAML scalars. Quote only
+// their string keys and values, leaving resource quantities and other loops intact.
+func quotePodMetadataValues(deployTemplate string) string {
+	for _, field := range []string{"NodeSelector", "Annotations"} {
+		loop := "{{- range $key, $value := ." + field + " }}\n        "
+		deployTemplate = strings.ReplaceAll(deployTemplate, loop+"{{ $key }}: {{ $value }}", loop+"{{ $key | quote }}: {{ $value | quote }}")
+	}
+
+	return deployTemplate
 }
 
 // getImageForAccelerator retrieves the appropriate container image for a specific accelerator type

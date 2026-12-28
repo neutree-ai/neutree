@@ -22,6 +22,19 @@ import (
 )
 
 func TestEndpointPlacementRequest(t *testing.T) {
+	t.Run("preserves device order and request bytes", func(t *testing.T) {
+		raw := `{"spec": {"placement":{"device_selector":[{"node":"worker-b","ids":["b","a"]},{"node":"worker-a","ids":["c"]}]},"variables":{"value":9007199254740993}}}`
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPatch, "/endpoints", strings.NewReader(raw))
+		input, validationErr := readEndpointValidationInput(ctx)
+		require.Nil(t, validationErr)
+		require.Equal(t, []string{"b", "a", "c"}, input.Patch.Spec.Placement.DeviceIDs())
+		body, err := io.ReadAll(ctx.Request.Body)
+		require.NoError(t, err)
+		require.Equal(t, raw, string(body))
+		require.Equal(t, input.Body, body)
+	})
+
 	for _, raw := range []string{`{}`, `{"device_selector":[]}`, `{"node_selector":null}`} {
 		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 		ctx.Request = httptest.NewRequest(http.MethodPatch, "/endpoints", strings.NewReader(`{"spec":{"cluster":"gpu","placement":`+raw+`,"env":{"LANG":"C"}}}`))
@@ -31,6 +44,8 @@ func TestEndpointPlacementRequest(t *testing.T) {
 		body, err := io.ReadAll(ctx.Request.Body)
 		require.NoError(t, err)
 		require.JSONEq(t, `{"spec":{"cluster":"gpu","placement":null,"env":{"LANG":"C"}}}`, string(body))
+		require.Equal(t, input.Body, body)
+		require.Equal(t, int64(len(body)), ctx.Request.ContentLength)
 	}
 
 	cluster := &v1.Cluster{Metadata: &v1.Metadata{Name: "ray", Workspace: "default"}, Spec: &v1.ClusterSpec{Type: v1.SSHClusterType}}
@@ -109,11 +124,17 @@ func TestEndpointPlacementAdmission(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
 	require.True(t, called)
 
+	second := "GPU-22222222-2222-2222-2222-222222222222"
+	endpoint.Spec.Placement.DeviceSelector[0].IDs = []string{second, id}
 	store.endpoints = []v1.Endpoint{*endpoint}
 	cluster.Status.ResourceInfo.NodeResources = nil
 	replace := func(replicas int) (*httptest.ResponseRecorder, bool) {
 		spec := *endpoint.Spec
 		spec.Replicas.Num = &replicas
+		spec.Placement = &v1.Placement{
+			NodeSelector:   endpoint.Spec.Placement.NodeSelector,
+			DeviceSelector: []v1.DeviceSelector{{Node: "node-0", IDs: []string{id, second}}},
+		}
 		body, err := json.Marshal(&v1.Endpoint{Spec: &spec})
 		require.NoError(t, err)
 		return runEndpointVGPUValidationWithPath(http.MethodPatch, "/endpoints?id=eq.1", string(body), store)

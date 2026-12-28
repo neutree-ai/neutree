@@ -216,16 +216,18 @@ func readEndpointValidationInput(c *gin.Context) (*endpointValidationInput, *val
 		return nil, invalidEndpointPayloadError(err)
 	}
 
-	c.Request.Body = io.NopCloser(bytes.NewReader(body))
-	c.Request.ContentLength = int64(len(body))
-	c.Request.Header.Set("Content-Length", strconv.Itoa(len(body)))
-
 	input := &endpointValidationInput{
 		Method:      c.Request.Method,
 		Body:        body,
 		QueryParams: c.Request.URL.Query(),
 		Operation:   endpointValidationOperationFor(c.Request.Method),
 	}
+	defer func() {
+		c.Request.Body = io.NopCloser(bytes.NewReader(input.Body))
+		c.Request.ContentLength = int64(len(input.Body))
+		c.Request.Header.Set("Content-Length", strconv.Itoa(len(input.Body)))
+	}()
+
 	if len(bytes.TrimSpace(body)) == 0 {
 		return input, nil
 	}
@@ -264,8 +266,8 @@ func readEndpointValidationInput(c *gin.Context) (*endpointValidationInput, *val
 			return nil, invalidEndpointPayloadError(errors.New("use spec.placement instead of spec.deployment_options.placement"))
 		}
 
-		if patch.Spec.Placement != nil {
-			if err := normalizePlacementRequest(c.Request, input); err != nil {
+		if patch.Spec.Placement != nil && patch.Spec.Placement.IsZero() {
+			if err := clearEmptyPlacement(input); err != nil {
 				return nil, invalidEndpointPayloadError(err)
 			}
 		}

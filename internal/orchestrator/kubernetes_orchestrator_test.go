@@ -4842,10 +4842,19 @@ func TestKubernetesOrchestrator_EndpointReadyReplicas(t *testing.T) {
 	ep := &v1.Endpoint{Metadata: &v1.Metadata{Name: "ep"}, Spec: &v1.EndpointSpec{Replicas: v1.ReplicaSpec{Num: pointer.Int(2)}}}
 	specHash, err := computeEndpointSpecHash(ep)
 	require.NoError(t, err)
+	withDevices := func(ids ...string) *v1.Endpoint {
+		endpoint, spec := *ep, *ep.Spec
+		spec.Placement = &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "worker", IDs: ids}}}
+		endpoint.Spec = &spec
+		return &endpoint
+	}
+	deployedHash, err := computeEndpointSpecHash(endpointForDeployment(withDevices("b", "a", "c")))
+	require.NoError(t, err)
 
 	for _, tc := range []struct {
 		name      string
 		specHash  string
+		endpoint  *v1.Endpoint
 		replicas  int32
 		ready     int32
 		updated   int32
@@ -4857,6 +4866,8 @@ func TestKubernetesOrchestrator_EndpointReadyReplicas(t *testing.T) {
 		{name: "scale up 1/2 ready with spec pending", specHash: "previous", replicas: 2, ready: 1, updated: 1, available: 1, wantPhase: v1.EndpointPhaseDEPLOYING, wantReady: 1},
 		{name: "scale up 1/2 ready", specHash: specHash, replicas: 2, ready: 1, updated: 2, available: 1, wantPhase: v1.EndpointPhaseDEPLOYING, wantReady: 1},
 		{name: "running 2/2 ready", specHash: specHash, replicas: 2, ready: 2, updated: 2, available: 2, wantPhase: v1.EndpointPhaseRUNNING, wantReady: 2},
+		{name: "reordered devices", specHash: deployedHash, endpoint: withDevices("c", "b", "a"), replicas: 2, ready: 2, updated: 2, available: 2, wantPhase: v1.EndpointPhaseRUNNING, wantReady: 2},
+		{name: "changed device", specHash: deployedHash, endpoint: withDevices("c", "b", "d"), replicas: 2, ready: 2, updated: 2, available: 2, wantPhase: v1.EndpointPhaseDEPLOYING, wantReady: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dep := &appsv1.Deployment{
@@ -4881,7 +4892,11 @@ func TestKubernetesOrchestrator_EndpointReadyReplicas(t *testing.T) {
 				},
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dep).Build()
-			status, err := (&kubernetesOrchestrator{}).getEndpointStats(c, "ns", &v1.Cluster{Spec: &v1.ClusterSpec{}}, ep)
+			endpoint := tc.endpoint
+			if endpoint == nil {
+				endpoint = ep
+			}
+			status, err := (&kubernetesOrchestrator{}).getEndpointStats(c, "ns", &v1.Cluster{Spec: &v1.ClusterSpec{}}, endpoint)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantPhase, status.Phase)
 			gotReady := 0

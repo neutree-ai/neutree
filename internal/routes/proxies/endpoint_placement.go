@@ -1,14 +1,10 @@
 package proxies
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -19,42 +15,25 @@ import (
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
-func normalizePlacementRequest(request *http.Request, input *endpointValidationInput) error {
-	spec := input.Patch.Spec
-	if err := validatePlacementSelectors(spec.Placement); err != nil {
-		return err
-	}
-
-	// Signing and persistence must use the same order for an unordered device pool.
-	spec.NormalizePlacement()
-
+func clearEmptyPlacement(input *endpointValidationInput) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(input.RawPayload["spec"], &fields); err != nil {
 		return err
 	}
 
-	placement, err := json.Marshal(spec.Placement)
+	// PostgREST stores an empty JSON object as a configured placement.
+	input.Patch.Spec.Placement = nil
+	fields["placement"] = json.RawMessage("null")
+
+	spec, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}
 
-	fields["placement"] = placement
-
-	input.RawPayload["spec"], err = json.Marshal(fields)
-	if err != nil {
-		return err
-	}
-
+	input.RawPayload["spec"] = spec
 	input.Body, err = json.Marshal(input.RawPayload)
-	if err != nil {
-		return err
-	}
 
-	request.Body = io.NopCloser(bytes.NewReader(input.Body))
-	request.ContentLength = int64(len(input.Body))
-	request.Header.Set("Content-Length", strconv.Itoa(len(input.Body)))
-
-	return nil
+	return err
 }
 
 func validatePlacementSelectors(placement *v1.Placement) error {
@@ -92,12 +71,18 @@ func validatePlacementSelectors(placement *v1.Placement) error {
 
 func validateEndpointPlacement(store endpointTargetReader, input *endpointValidationInput, manager internalaccelerator.CapabilityManager) *validationError {
 	spec := input.New.Spec
+	if err := validatePlacementSelectors(spec.Placement); err != nil {
+		return invalidEndpointPayloadError(err)
+	}
+
 	// A user must still be able to pause the endpoint when device discovery is unavailable.
 	if input.Current != nil && input.Current.Spec != nil && endpointReplicaCount(spec) == 0 {
-		previous := *input.Current.Spec
-		previous.Replicas = spec.Replicas
+		previous, requested := *input.Current.Spec, *spec
+		previous.Replicas = requested.Replicas
+		previous.Placement = previous.Placement.Sorted()
+		requested.Placement = requested.Placement.Sorted()
 
-		if reflect.DeepEqual(&previous, spec) {
+		if reflect.DeepEqual(previous, requested) {
 			return nil
 		}
 	}
