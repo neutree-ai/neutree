@@ -1,4 +1,19 @@
 local prefix = "x-neutree-internal-"
+
+local function has_tag(consumer, wanted)
+    if not consumer or type(consumer.tags) ~= "table" then
+        return false
+    end
+
+    for _, tag in ipairs(consumer.tags) do
+        if tag == wanted then
+            return true
+        end
+    end
+
+    return false
+end
+
 for name in pairs(ngx.resp.get_headers(0, true)) do
     if name:lower():gsub("_", "-"):sub(1, #prefix) == prefix then
         ngx.header[name] = nil
@@ -15,5 +30,8 @@ if shared.neutree_internal_unpacked then
         if type(value) == "string" and value ~= "" then
             kong.response.set_header(prefix .. key, value)
         end
+    end
+    if has_tag(consumer, "neutree-unmetered") then
+        kong.response.set_header(prefix .. "Unmetered", "1")
     end
 end
