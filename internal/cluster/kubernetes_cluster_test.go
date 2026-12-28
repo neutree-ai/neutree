@@ -602,6 +602,14 @@ func TestManagerCleanupRestoresNodeDespiteDeviceReadFailure(t *testing.T) {
 }
 
 func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
+	cordonedCapacity := &v1.ResourceInfo{
+		AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{
+			v1.AcceleratorTypeNVIDIAGPU: {Quantity: 2, ProductGroups: map[v1.AcceleratorProduct]float64{"NVIDIA_A100": 2}},
+		},
+		CPU:    16,
+		Memory: 64,
+	}
+
 	tests := []struct {
 		name                             string
 		acceleratorVirtualizationEnabled bool
@@ -691,9 +699,9 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 			},
 		},
 		{
-			name: "Unschedulable node retains its GPUs and ignores succeeded pods",
+			name: "Single node with NVIDIA GPU, Pod is Succeeded",
 			nodes: []client.Object{
-				newNode("node-1", false, map[corev1.ResourceName]resource.Quantity{
+				newNode("node-1", true, map[corev1.ResourceName]resource.Quantity{
 					plugin.NvidiaGPUKubernetesResource: resource.MustParse("2"),
 					corev1.ResourceCPU:                 resource.MustParse("16"),
 					corev1.ResourceMemory:              resource.MustParse("64Gi"),
@@ -740,7 +748,7 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 					"node-1": {
 						Ready:         ptr.To(false),
 						ControlPlane:  ptr.To(false),
-						Unschedulable: ptr.To(true),
+						Unschedulable: ptr.To(false),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{
@@ -767,6 +775,39 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 								Memory: 64,
 							},
 						},
+					},
+				},
+			},
+		},
+		{
+			name: "Single node with NVIDIA GPU, Node is unschedulable",
+			nodes: []client.Object{
+				newNode("node-1", false, map[corev1.ResourceName]resource.Quantity{
+					plugin.NvidiaGPUKubernetesResource: resource.MustParse("2"),
+					corev1.ResourceCPU:                 resource.MustParse("16"),
+					corev1.ResourceMemory:              resource.MustParse("64Gi"),
+				}, map[string]string{
+					plugin.NvidiaGPUKubernetesNodeSelectorKey: "NVIDIA_A100",
+				}),
+			},
+			pods: []client.Object{
+				newPod("pod-1", "node-1", map[corev1.ResourceName]resource.Quantity{
+					plugin.NvidiaGPUKubernetesResource: resource.MustParse("1"),
+					corev1.ResourceCPU:                 resource.MustParse("4"),
+					corev1.ResourceMemory:              resource.MustParse("16Gi"),
+				}, corev1.PodSucceeded), // Succeeded pod should not count against used resources
+			},
+			expectedResources: v1.ClusterResources{
+				AcceleratorMetadata: map[v1.AcceleratorType]*v1.AcceleratorMetadata{
+					v1.AcceleratorTypeNVIDIAGPU: {Products: map[v1.AcceleratorProduct]*v1.AcceleratorProductMetadata{"NVIDIA_A100": {PeakFP16TFLOPS: ptr.To(312.0)}}},
+				},
+				ResourceStatus: v1.ResourceStatus{Allocatable: cordonedCapacity, Available: cordonedCapacity},
+				NodeResources: map[string]*v1.NodeResourceStatus{
+					"node-1": {
+						Ready:          ptr.To(false),
+						ControlPlane:   ptr.To(false),
+						Unschedulable:  ptr.To(true),
+						ResourceStatus: v1.ResourceStatus{Allocatable: cordonedCapacity, Available: cordonedCapacity},
 					},
 				},
 			},
@@ -1019,7 +1060,12 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cluster := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+			cluster := &NativeKubernetesClusterReconciler{}
+			acceleratorMgr := acceleratormocks.NewMockManager(t)
+			acceleratorMgr.On("GetAllParsers").Return(map[string]resourceparser.ResourceParser{
+				string(v1.AcceleratorTypeNVIDIAGPU): &plugin.GPUResourceParser{},
+			}).Maybe()
+			cluster.acceleratorMgr = acceleratorMgr
 			reconcileCtx := &ReconcileContext{
 				Ctx: context.TODO(),
 				Cluster: &v1.Cluster{

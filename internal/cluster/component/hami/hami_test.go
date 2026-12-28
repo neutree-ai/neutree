@@ -573,7 +573,9 @@ func TestHAMiComponentKubeSchedulerVersionUsesDetectedVersionWhenMinorIsUnmapped
 	t.Cleanup(func() {
 		getKubernetesServerVersion = originalGetKubernetesServerVersion
 	})
-	component := NewHAMiComponent(newTestCluster(), "neutree-system", "registry.example.com/neutree",
+	cluster := newTestCluster()
+	cluster.Spec.Version = "v1.2.0"
+	component := NewHAMiComponent(cluster, "neutree-system", "registry.example.com/neutree",
 		"image-pull-secret", v1.KubernetesClusterConfig{}, newHAMiFakeClient(t))
 
 	values := component.buildChartValues(NodeScopePlan{}, testImageProfile(t, component))
@@ -1573,13 +1575,17 @@ func TestHAMiReconcileClusterVersionUpgrade(test *testing.T) {
 	originalCA := append([]byte(nil), secret.Data["ca.crt"]...)
 
 	steps := []struct {
-		name, clusterVersion, hamiVersion, schedulerVersion, extenderImage string
+		name             string
+		clusterVersion   string
+		hamiVersion      string
+		schedulerVersion string
+		extenderImage    string
 	}{
-		{"control plane reconcile preserves legacy", "v1.2.0", "v2.9.0", "v1.35.2", "projecthami/hami:v2.9.0"},
-		{"legacy patch upgrade preserves legacy", "v1.2.1", "v2.9.0", "v1.35.2", "projecthami/hami:v2.9.0"},
-		{"explicit cluster upgrade selects new HAMi", "v1.3.0", "v2.10.0", "v1.35.9", "neutree/hami:v2.10.0-p1"},
-		{"upgrade switches only the extender", "v1.4.0", "v2.10.0", "v1.35.9", "neutree/hami:v2.10.0-p2"},
-		{"repeated reconcile preserves new HAMi", "v1.4.0", "v2.10.0", "v1.35.9", "neutree/hami:v2.10.0-p2"},
+		{name: "control plane reconcile preserves legacy", clusterVersion: "v1.2.0", hamiVersion: "v2.9.0", schedulerVersion: "v1.35.2", extenderImage: "projecthami/hami:v2.9.0"},
+		{name: "legacy patch upgrade preserves legacy", clusterVersion: "v1.2.1", hamiVersion: "v2.9.0", schedulerVersion: "v1.35.2", extenderImage: "projecthami/hami:v2.9.0"},
+		{name: "explicit cluster upgrade selects new HAMi", clusterVersion: "v1.3.0-nightly-20261020", hamiVersion: "v2.10.0", schedulerVersion: "v1.35.9", extenderImage: "neutree/hami:v2.10.0-p1"},
+		{name: "repeated reconcile preserves new HAMi", clusterVersion: "v1.3.0-nightly-20261020", hamiVersion: "v2.10.0", schedulerVersion: "v1.35.9", extenderImage: "neutree/hami:v2.10.0-p1"},
+		{name: "upgrade switches only the extender", clusterVersion: "v1.4.0", hamiVersion: "v2.10.0", schedulerVersion: "v1.35.9", extenderImage: "neutree/hami:v2.10.0-p2"},
 	}
 	for _, step := range steps {
 		test.Run(step.name, func(test *testing.T) {

@@ -50,7 +50,7 @@ func NewNativeKubernetesClusterReconciler(
 		metricsRemoteWriteURL: metricsRemoteWriteURL,
 		storage:               storage,
 		acceleratorMgr:        acceleratorMgr,
-		deviceManager:         registeredDevicePlugins(acceleratorMgr),
+		deviceManager:         newDeviceManager(acceleratorMgr),
 	}
 
 	return c
@@ -487,12 +487,12 @@ func (c *NativeKubernetesClusterReconciler) reconcileManagerCleanup(reconcileCtx
 func (c *NativeKubernetesClusterReconciler) syncNodeResources(reconcileCtx *ReconcileContext) error {
 	// Component reconciliation can advance the running version. Use the same
 	// eligible plugins for inventory and scheduling throughout this pass.
-	activePlugins := make(deviceManager)
+	activeDevices := deviceManager{plugins: make(map[string]devicePlugin)}
 	var nodeMatchers []publicaccelerator.NodeMatcher
 
-	for acceleratorType, plugin := range c.deviceManager {
+	for acceleratorType, plugin := range c.deviceManager.plugins {
 		if plugin.compatibility.Supports(reconcileCtx.Cluster) {
-			activePlugins[acceleratorType] = plugin
+			activeDevices.plugins[acceleratorType] = plugin
 			nodeMatchers = append(nodeMatchers, plugin.matcher)
 		}
 	}
@@ -512,7 +512,7 @@ func (c *NativeKubernetesClusterReconciler) syncNodeResources(reconcileCtx *Reco
 	}
 
 	// Keep scheduling writes independent after collection succeeds.
-	deviceCordons, deviceErr := activePlugins.Sync(reconcileCtx, nodes.Items, resources.NodeResources)
+	deviceCordons, deviceErr := activeDevices.Sync(reconcileCtx, nodes.Items, resources.NodeResources)
 	nodeUnschedulable, nodeErr := c.nodeManager.Sync(reconcileCtx, nodes.Items)
 
 	for nodeName, nodeResource := range resources.NodeResources {
@@ -520,7 +520,7 @@ func (c *NativeKubernetesClusterReconciler) syncNodeResources(reconcileCtx *Reco
 			nodeResource.Unschedulable = ptr.To(unschedulable)
 		}
 
-		if len(activePlugins) == 0 || len(nodeResource.Devices) == 0 {
+		if len(activeDevices.plugins) == 0 || len(nodeResource.Devices) == 0 {
 			continue
 		}
 

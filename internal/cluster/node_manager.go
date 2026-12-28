@@ -29,9 +29,6 @@ func (manager *nodeManager) Cleanup(reconcileCtx *ReconcileContext, nodes []core
 func (*nodeManager) apply(
 	reconcileCtx *ReconcileContext, nodes []corev1.Node, nodeSpecs []v1.ClusterNodeSpec,
 ) (map[string]bool, error) {
-	ctx, cancel := context.WithTimeout(reconcileCtx.Ctx, managerOperationTimeout)
-	defer cancel()
-
 	desiredUnschedulable := make(map[string]bool, len(nodeSpecs))
 	for _, nodeSpec := range nodeSpecs {
 		desiredUnschedulable[nodeSpec.Name] = nodeSpec.Disable
@@ -55,7 +52,12 @@ func (*nodeManager) apply(
 		updated := node.DeepCopy()
 		updated.Spec.Unschedulable = unschedulable
 
-		if err := reconcileCtx.ctrClient.Patch(ctx, updated, client.MergeFrom(node)); err != nil {
+		ctx, cancel := context.WithTimeout(reconcileCtx.Ctx, managerOperationTimeout)
+		err := reconcileCtx.ctrClient.Patch(ctx, updated, client.MergeFrom(node))
+
+		cancel()
+
+		if err != nil {
 			errs = append(errs, fmt.Errorf("set node %s unschedulable=%t: %w", node.Name, unschedulable, err))
 			continue
 		}

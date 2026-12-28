@@ -183,7 +183,7 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 			hasDevice,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("failed to transform resources for node %s: %w", nodeID, err)
+			return nil, fmt.Errorf("failed to collect resources for node %s: %w", nodeID, err)
 		}
 
 		node := resourceNodeFromStatus(nodeID, resourceStatus)
@@ -459,22 +459,19 @@ func transformKubernetesNodeResources(
 		input.Pods,
 	)
 	if err != nil {
-		if hasDevice {
-			return nil, nil, err
-		}
-
-		klog.Warningf("Skipping Neutree accelerator annotation enhancement for node %s: %v", input.NodeName, err)
-
-		return status, nil, nil
+		// A malformed inventory cannot establish which devices disappeared.
+		// Publishing only base capacity would discard their scheduling status.
+		return nil, nil, fmt.Errorf("invalid device inventory from Node Agent: %w", err)
 	}
 
 	if hasDevice && !hasReportedDevices {
-		return nil, nil, fmt.Errorf("waiting for Node Agent to report accelerator devices")
+		return nil, nil, fmt.Errorf("waiting for Node Agent to report accelerator devices in %s", resourceparser.NeutreeAcceleratorDevicesAnnotation)
 	}
 
 	if deviceResources == nil {
 		if hasDevice {
-			return nil, nil, fmt.Errorf("cannot identify a single accelerator product for the reported devices")
+			return nil, nil, fmt.Errorf("cannot match devices in %s to a single accelerator product in Kubernetes resources",
+				resourceparser.NeutreeAcceleratorDevicesAnnotation)
 		}
 
 		return status, nil, nil

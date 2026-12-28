@@ -1000,7 +1000,6 @@ func TestK8sResourceClientListNodesSubtractsGPURequestsWhenGPUCountLabelExists(t
 	require.NoError(t, corev1.AddToScheme(scheme))
 
 	node := &corev1.Node{
-		Spec: corev1.NodeSpec{Unschedulable: true},
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "gpu-node",
 			Labels: map[string]string{
@@ -1051,8 +1050,6 @@ func TestK8sResourceClientListNodesSubtractsGPURequestsWhenGPUCountLabelExists(t
 
 	require.NoError(t, err)
 	require.Len(t, nodes, 1)
-	require.NotNil(t, nodes[0].Status.Unschedulable)
-	require.True(t, *nodes[0].Status.Unschedulable)
 
 	allocatable := nodes[0].Status.Allocatable.AcceleratorGroups[v1.AcceleratorTypeNVIDIAGPU]
 	require.Equal(t, float64(2), allocatable.Quantity)
@@ -1079,7 +1076,7 @@ func TestParseKubernetesDeviceInventoryRejectsInvalidIdentities(t *testing.T) {
 	}
 }
 
-func TestK8sResourceClientListNodesFallsBackToBaseResourcesWhenNeutreeDeviceAnnotationMalformed(t *testing.T) {
+func TestK8sResourceClientListNodesRejectsMalformedInventoryWithoutNodeMatcher(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 
@@ -1113,15 +1110,10 @@ func TestK8sResourceClientListNodesFallsBackToBaseResourcesWhenNeutreeDeviceAnno
 
 	nodes, err := client.ListNodes(context.Background(), nil)
 
-	require.NoError(t, err)
-	require.Len(t, nodes, 1)
-	require.Empty(t, nodes[0].Status.Devices)
-
-	allocatable := nodes[0].Status.Allocatable.AcceleratorGroups[v1.AcceleratorTypeNVIDIAGPU]
-	require.Equal(t, float64(2), allocatable.Quantity)
-	require.Equal(t, float64(2), allocatable.ProductGroups["NVIDIA_A100"])
-	require.Equal(t, float64(81920),
-		nodes[0].AcceleratorMetadata[v1.AcceleratorTypeNVIDIAGPU].Products["NVIDIA_A100"].MemoryTotalMiB)
+	require.ErrorContains(t, err, node.Name)
+	require.ErrorContains(t, err, resourceparser.NeutreeAcceleratorDevicesAnnotation)
+	require.ErrorContains(t, err, "invalid character")
+	require.Nil(t, nodes)
 }
 
 type fakePodLogClient struct {

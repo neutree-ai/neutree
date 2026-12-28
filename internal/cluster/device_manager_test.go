@@ -1,12 +1,15 @@
 package cluster
 
 import (
+	"context"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	internalaccelerator "github.com/neutree-ai/neutree/internal/accelerator"
@@ -26,7 +29,7 @@ func TestDeviceManagerOutsideHAMiScope(t *testing.T) {
 	cluster := cordonTestCluster()
 	node := newNode("worker", true, nil, map[string]string{plugin.NvidiaGPUDiscoveryLabelKey: plugin.NvidiaGPUDiscoveryLabelValue})
 	rc := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: fake.NewClientBuilder().WithObjects(node).Build()}
-	manager := registeredDevicePlugins(internalaccelerator.NewManager())
+	manager := newDeviceManager(internalaccelerator.NewManager())
 	nodes := []corev1.Node{*node}
 	resources := map[string]*v1.NodeResourceStatus{node.Name: {Devices: []*v1.DeviceResource{{UUID: "GPU-a"}}}}
 
@@ -47,11 +50,43 @@ func TestDeviceManagerWaitsForInventoryAfterGPUDiscovery(t *testing.T) {
 		plugin.NvidiaGPUVirtualizationLabelKey: "true",
 	}, map[string]string{"hami.io/device-cordon": "GPU-a"})
 	rc := &ReconcileContext{Ctx: t.Context(), Cluster: cordonTestCluster(), ctrClient: fake.NewClientBuilder().WithObjects(node).Build()}
-	manager := registeredDevicePlugins(internalaccelerator.NewManager())
+	manager := newDeviceManager(internalaccelerator.NewManager())
 	resources := map[string]*v1.NodeResourceStatus{node.Name: {}}
 
 	_, err := manager.Sync(rc, []corev1.Node{*node}, resources)
 	require.ErrorContains(t, err, "waiting for device inventory on node worker")
 	require.NoError(t, rc.ctrClient.Get(rc.Ctx, client.ObjectKeyFromObject(node), node))
 	require.Equal(t, "GPU-a", node.Annotations["hami.io/device-cordon"])
+}
+
+func TestDeviceManagerSyncContinuesAfterNodeTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		labels := map[string]string{plugin.NvidiaGPUDiscoveryLabelKey: "true", plugin.NvidiaGPUVirtualizationLabelKey: "true"}
+		first := newNode("worker-1", true, nil, labels)
+		second := newNode("worker-2", true, nil, labels)
+		var slowNode string
+		writer := fake.NewClientBuilder().WithObjects(first, second).WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, reader client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if slowNode == "" {
+					slowNode = key.Name
+					<-ctx.Done()
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return reader.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+		rc := &ReconcileContext{Ctx: t.Context(), Cluster: cordonTestCluster(), ctrClient: writer}
+		manager := newDeviceManager(internalaccelerator.NewManager())
+		resources := map[string]*v1.NodeResourceStatus{
+			first.Name:  {Devices: []*v1.DeviceResource{{UUID: "GPU-a"}}},
+			second.Name: {Devices: []*v1.DeviceResource{{UUID: "GPU-b"}}},
+		}
+		observed, err := manager.Sync(rc, []corev1.Node{*first, *second}, resources)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, slowNode)
+		require.NotContains(t, observed, slowNode)
+		require.Len(t, observed, 1)
+	})
 }

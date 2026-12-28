@@ -19,10 +19,12 @@ type devicePlugin struct {
 	compatibility accelerator.FeatureCompatibility
 }
 
-type deviceManager map[string]devicePlugin
+type deviceManager struct {
+	plugins map[string]devicePlugin
+}
 
-func registeredDevicePlugins(provider accelerator.PluginProvider) deviceManager {
-	plugins := make(deviceManager)
+func newDeviceManager(provider accelerator.PluginProvider) deviceManager {
+	plugins := make(map[string]devicePlugin)
 
 	for _, acceleratorType := range provider.SupportPlugins() {
 		plugin, _ := provider.GetPlugin(acceleratorType)
@@ -39,15 +41,15 @@ func registeredDevicePlugins(provider accelerator.PluginProvider) deviceManager 
 		}
 	}
 
-	return plugins
+	return deviceManager{plugins: plugins}
 }
 
 func (manager deviceManager) matchNodes(nodes []corev1.Node, nodeResources map[string]*v1.NodeResourceStatus) (map[string]string, error) {
-	// A node may start advertising accelerators after we collected resources.
-	// Check the latest labels before deciding which plugin should control its devices.
+	// A device can be restricted by only one scheduler. Resolve ownership for
+	// every node before changing any cordons.
 	nodeAccelerators := make(map[string]string)
 
-	for acceleratorType, plugin := range manager {
+	for acceleratorType, plugin := range manager.plugins {
 		for index := range nodes {
 			node := &nodes[index]
 			if !plugin.matcher.MatchNode(node.Labels) {
@@ -58,8 +60,8 @@ func (manager deviceManager) matchNodes(nodes []corev1.Node, nodeResources map[s
 				return nil, fmt.Errorf("multiple accelerator plugins match node %s: %s and %s", node.Name, otherType, acceleratorType)
 			}
 
-			// Without device IDs, every configured device would appear to have been
-			// removed. Applying that empty list would restore scheduling on all devices.
+			// Discovery can start after resource collection. Without an inventory,
+			// treating every device as removed would clear all existing cordons.
 			nodeResource := nodeResources[node.Name]
 			if nodeResource == nil || len(nodeResource.Devices) == 0 {
 				return nil, fmt.Errorf("waiting for device inventory on node %s", node.Name)
@@ -72,8 +74,9 @@ func (manager deviceManager) matchNodes(nodes []corev1.Node, nodeResources map[s
 	return nodeAccelerators, nil
 }
 
-// A missing node entry means no observation. A nil set means the plugin
-// confirmed that it does not manage this node; an empty set allows all devices.
+// Sync reports which devices are actually cordoned. A missing node entry leaves
+// prior restrictions in effect; only a confirmed empty set means all devices
+// are schedulable. A nil set means the scheduler does not manage the node.
 func (manager deviceManager) Sync(
 	reconcileCtx *ReconcileContext, nodes []corev1.Node, nodeResources map[string]*v1.NodeResourceStatus,
 ) (map[string]sets.Set[string], error) {
@@ -87,14 +90,11 @@ func (manager deviceManager) Sync(
 		cordonDevicesByNode[nodeSpec.Name] = nodeSpec.CordonDevices
 	}
 
-	ctx, cancel := context.WithTimeout(reconcileCtx.Ctx, managerOperationTimeout)
-	defer cancel()
-
 	cordonCtx := &accelerator.DeviceCordonContext{Cluster: reconcileCtx.Cluster, Client: reconcileCtx.ctrClient}
 	observed := make(map[string]sets.Set[string], len(nodeAccelerators))
 	var errs []error
 
-	// After discovery resumes, reconcile the latest spec rather than replaying missed changes.
+	// Include nodes removed from the policy so their devices can accept new workloads again.
 	for nodeName, acceleratorType := range nodeAccelerators {
 		present := sets.New[string]()
 		for _, device := range nodeResources[nodeName].Devices {
@@ -108,28 +108,35 @@ func (manager deviceManager) Sync(
 
 		desired := configured.Intersection(present)
 
-		blocked, err := applyDeviceCordons(ctx, cordonCtx, manager[acceleratorType].cordon, nodeName, desired)
+		provider := manager.plugins[acceleratorType].cordon
+
+		actualCordons, err := applyDeviceCordons(reconcileCtx.Ctx, cordonCtx, provider, nodeName, desired)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("sync device cordons on node %s: %w", nodeName, err))
 
-			// A failed write still returns the state read before the attempt.
-			if blocked == nil {
+			// A failed read leaves the device state unknown. A failed write still
+			// gives ResourceInfo the cordons observed before the attempted change.
+			if actualCordons == nil {
 				continue
 			}
 		}
 
-		observed[nodeName] = blocked
+		observed[nodeName] = actualCordons
 	}
 
 	return observed, errors.Join(errs...)
 }
 
-// An empty target restores scheduling in both normal reconciliation and teardown.
 func applyDeviceCordons(
-	ctx context.Context, cordonCtx *accelerator.DeviceCordonContext, provider accelerator.DeviceCordon,
+	parent context.Context, cordonCtx *accelerator.DeviceCordonContext, provider accelerator.DeviceCordon,
 	nodeName string, desiredDeviceIDs sets.Set[string],
 ) (sets.Set[string], error) {
+	// A slow scheduler on one node must not consume the time available to other nodes.
+	ctx, cancel := context.WithTimeout(parent, managerOperationTimeout)
+	defer cancel()
+
 	cordonedDeviceIDs, err := provider.DeviceCordonStatus(ctx, cordonCtx, nodeName)
+	// An unmanaged node has nothing to restore, but cannot accept new restrictions.
 	if len(desiredDeviceIDs) == 0 && errors.Is(err, accelerator.ErrDeviceCordonUnavailable) {
 		return nil, nil
 	}
@@ -145,29 +152,28 @@ func applyDeviceCordons(
 
 	updatedDeviceIDs, err := provider.SetDeviceCordons(ctx, cordonCtx, nodeName, sets.List(desiredDeviceIDs))
 	if err != nil {
+		// Never report a requested cordon or release that the scheduler did not confirm.
 		return currentDeviceIDs, err
 	}
 
 	return sets.New(updatedDeviceIDs...), nil
 }
 
-// Cleanup reads the live cordons before the virtualization component removes its labels.
+// Cleanup must restore scheduling before the scheduler is removed. Discovery
+// labels may already be gone, so let the plugin check which nodes it manages.
 func (manager deviceManager) Cleanup(reconcileCtx *ReconcileContext, nodes []corev1.Node) error {
-	ctx, cancel := context.WithTimeout(reconcileCtx.Ctx, managerOperationTimeout)
-	defer cancel()
-
 	cordonCtx := &accelerator.DeviceCordonContext{Cluster: reconcileCtx.Cluster, Client: reconcileCtx.ctrClient}
 	var errs []error
 
-	for acceleratorType, plugin := range manager {
-		// The target spec may already have virtualization turned off.
+	for acceleratorType, plugin := range manager.plugins {
+		// Disabling virtualization does not remove restrictions already held by the scheduler.
 		if !plugin.compatibility.SupportsCluster(reconcileCtx.Cluster) {
 			continue
 		}
 
 		for index := range nodes {
 			nodeName := nodes[index].Name
-			if _, err := applyDeviceCordons(ctx, cordonCtx, plugin.cordon, nodeName, nil); err != nil {
+			if _, err := applyDeviceCordons(reconcileCtx.Ctx, cordonCtx, plugin.cordon, nodeName, nil); err != nil {
 				errs = append(errs, fmt.Errorf("clear %s device cordons on node %s: %w", acceleratorType, nodeName, err))
 			}
 		}
