@@ -280,6 +280,7 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 		}
 
 		ev := e.event
+
 		chunk := e.output
 		if ev.Kind == eventBlock && s.inspects(ev.Delta.Kind) && ev.Delta.Kind != blockToolUse {
 			chunk = Prefix(chunk, drainChunkBytes)

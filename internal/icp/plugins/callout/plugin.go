@@ -264,6 +264,7 @@ func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage
 		if id == p.id {
 			continue
 		}
+
 		for k, v := range old {
 			size += len(k) + len(v)
 		}
@@ -292,6 +293,7 @@ func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage
 			if len(merged) >= 8 {
 				continue
 			}
+
 			candidateSize += len(key) + len(value)
 		}
 

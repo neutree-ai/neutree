@@ -253,6 +253,7 @@ func requestRoute(path string) (rawSuffix, cleanSuffix, key, workspace, endpoint
 
 	trimmed := strings.TrimPrefix(path, "/")
 	trailing := strings.HasSuffix(trimmed, "/")
+
 	if trailing {
 		trimmed = strings.TrimSuffix(trimmed, "/")
 	}
@@ -273,6 +274,7 @@ func requestRoute(path string) (rawSuffix, cleanSuffix, key, workspace, endpoint
 		if unescapeErr != nil {
 			return path, path, "", "", "", "", bad(unescapeErr)
 		}
+
 		if decoded == "." || decoded == ".." || strings.Contains(decoded, "/") || strings.ContainsRune(decoded, 0) {
 			return path, path, "", "", "", "", bad(errors.New("invalid request path"))
 		}
@@ -284,6 +286,7 @@ func requestRoute(path string) (rawSuffix, cleanSuffix, key, workspace, endpoint
 	if trailing {
 		cleanSuffix += "/"
 	}
+
 	rawSuffix = path
 
 	if len(segs) >= 5 && segs[0] == "workspace" && (segs[2] == "endpoint" || segs[2] == "external-endpoint") {

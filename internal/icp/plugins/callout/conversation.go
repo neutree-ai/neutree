@@ -61,6 +61,7 @@ func (p *conversationProjector) addNested(parts *[]MessagePart, part map[string]
 		for _, rawNested := range nested {
 			nestedPart, _ := rawNested.(map[string]any)
 			nestedType, _ := nestedPart["type"].(string)
+
 			switch nestedType {
 			case blockText, "input_text", "output_text":
 				if text, ok := nestedPart[blockText].(string); ok {
@@ -104,6 +105,7 @@ func (p *conversationProjector) addItems(key string, root any) {
 	for _, item := range items {
 		msg, _ := item.(map[string]any)
 		role, ok := msg["role"].(string)
+
 		if ok {
 			p.add(role, msg["content"], func(s string) { msg["content"] = s })
 			continue
@@ -143,6 +145,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 	if limit == 0 {
 		limit = 64 << 10
 	}
+
 	projector := &conversationProjector{view: v, limit: limit}
 
 	keys := []string{"system", "messages"}
