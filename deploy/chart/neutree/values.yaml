@@ -395,6 +395,8 @@ gateway:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  metricsService:
+    type: ClusterIP
   callout:
     allowCIDRs: []
     denyCIDRs: []

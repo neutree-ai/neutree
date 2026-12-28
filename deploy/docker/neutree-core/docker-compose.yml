@@ -292,6 +292,7 @@ services:
     container_name: vmagent
     image: victoriametrics/vmagent:{{ .VictoriaMetricsVersion }}
     environment:
+      NEUTREE_GATEWAY_METRICS_HOST: neutree-gateway
       NEUTREE_KONG_METRICS_HOST: kong
     depends_on:
       neutree-core:
