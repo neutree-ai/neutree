@@ -35,7 +35,7 @@ const NeutreeNodeAgentV130 = "v1.3.0-rc.2"
 // NeutreeNodeAgentV140 is the image pin for the v1.4.0 cluster release cycle.
 // It can change during development and is frozen once v1.4.0 is released.
 // Later release cycles must use new versioned constants.
-const NeutreeNodeAgentV140 = "v1.4.0-alpha.3"
+const NeutreeNodeAgentV140 = "v1.4.0-rc.1"
 
 // LLMBench is the version of the llm-bench image that builds datasets. It is the
 // version of tools/llm-bench.
