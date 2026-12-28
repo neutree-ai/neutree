@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"unicode"
 
+	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/icp/event"
 )
 
@@ -112,15 +113,8 @@ func normalizeRoute(r Route) (Route, error) {
 			return r, errors.New("empty default model key")
 		}
 
-		for key, v := range params {
-			switch strings.ToLower(key) {
-			case "model", "stream", "messages", "input", "stream_options", "conversation", "previous_response_id", "background", "store", "tools":
-				return r, fmt.Errorf("reserved model default %q", key)
-			}
-
-			if !json.Valid(v) {
-				return r, fmt.Errorf("invalid default %q", key)
-			}
+		if err := v1.ValidateModelDefaultParameters(params); err != nil {
+			return r, fmt.Errorf("model %q: %w", model, err)
 		}
 	}
 

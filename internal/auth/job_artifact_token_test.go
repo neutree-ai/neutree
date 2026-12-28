@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -70,4 +72,53 @@ func TestJobArtifactToken_RejectsOtherAlgorithm(t *testing.T) {
 
 	_, err = VerifyJobArtifactToken(testJobArtifactSecret, s)
 	assert.Error(t, err)
+}
+
+func TestJobFromRequest(t *testing.T) {
+	token, err := SignJobArtifactToken("secret", 42, "ws", time.Now().Add(time.Hour))
+	require.NoError(t, err)
+
+	for header, valid := range map[string]bool{
+		"":                 false,
+		"Bearer ":          false,
+		token:              false,
+		"Bearer x" + token: false,
+		"Bearer " + token:  true,
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("Authorization", header)
+
+		claims, err := JobFromRequest(r, "secret")
+		if !valid {
+			assert.Error(t, err)
+			continue
+		}
+
+		require.NoError(t, err)
+		assert.Equal(t, 42, claims.JobID)
+		assert.Equal(t, "ws", claims.Workspace)
+	}
+}
+
+func TestOwnerJobStatus(t *testing.T) {
+	claims := &JobArtifactClaims{JobID: 42}
+
+	tests := []struct {
+		name           string
+		jobID          int
+		running, ended bool
+		want           int
+	}{
+		{"its own job", 42, true, false, http.StatusOK},
+		{"the job of another resource", 43, true, false, http.StatusForbidden},
+		{"no job recorded yet", 0, false, false, http.StatusConflict},
+		{"ended without a job", 0, false, true, http.StatusForbidden},
+		{"ended", 42, false, true, http.StatusForbidden},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, claims.OwnerJobStatus(tt.jobID, tt.running, tt.ended))
+		})
+	}
 }

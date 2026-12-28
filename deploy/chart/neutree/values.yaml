@@ -28,7 +28,7 @@ persistence:
   # Set to "" to allow Helm to delete PVCs on uninstall.
   resourcePolicy: keep
 
-# High availability for the stateless components (api, auth, postgrest, kong,
+# High availability for the stateless components (api, auth, postgrest, gateway, kong,
 # vector, core). When enabled, each of them defaults to 3 replicas, spreads one
 # pod per node through a required pod anti-affinity (used only when the
 # component's own affinity is empty), rolls with maxSurge 0 / maxUnavailable 1,

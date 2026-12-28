@@ -105,7 +105,7 @@ func TestCostExport_Query(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, client.CostQuery{
-		Workspace: "", From: "2026-06-10", To: "2026-07-10",
+		Workspace: "", From: "2026-06-11", To: "2026-07-10",
 		Dimension: "user", WithinDim: "department", WithinKey: "_app",
 		EndpointType: "endpoint", EndpointName: "ep", Model: "m1", Limit: client.CostDetailMaxLimit,
 	}, src.got, "-A reads every workspace; the window matches model-usage")
@@ -113,6 +113,7 @@ func TestCostExport_Query(t *testing.T) {
 	_, _, _, err = runCost(t, src, &costOptions{workspace: "team-ws", format: "csv"})
 	require.NoError(t, err)
 	assert.Equal(t, "team-ws", src.got.Workspace)
+	assert.Equal(t, "2026-06-17", src.got.From)
 	assert.Equal(t, "2026-07-16", src.got.To)
 }
 

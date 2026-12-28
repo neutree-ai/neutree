@@ -15,5 +15,5 @@ func NewAPIOptions() *APIOptions {
 
 func (o *APIOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.ExternalURL, "api-external-url", o.ExternalURL,
-		"neutree-api URL that jobs on clusters upload artifacts to; empty disables job artifact uploads")
+		"neutree-api URL that jobs on clusters use; empty disables job artifact uploads, access log datasets and benchmarks")
 }
