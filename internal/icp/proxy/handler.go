@@ -256,12 +256,14 @@ func requestRoute(path string) (rawSuffix, cleanSuffix, key, workspace, endpoint
 	if trailing {
 		trimmed = strings.TrimSuffix(trimmed, "/")
 	}
+
 	if trimmed == "" {
 		return path, path, "", "", "", "", bad(errors.New("invalid request path"))
 	}
 
 	rawSegs := strings.Split(trimmed, "/")
 	segs := make([]string, len(rawSegs))
+
 	for i, raw := range rawSegs {
 		if raw == "" {
 			return path, path, "", "", "", "", bad(errors.New("invalid request path"))

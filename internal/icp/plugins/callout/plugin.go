@@ -252,12 +252,14 @@ func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage
 
 	policy, _ := ic.AuditAI["policy"].(proxy.Record)
 	grouped, _ := policy["audit_tags"].(map[string]map[string]string)
+
 	merged := maps.Clone(grouped[p.id])
 	if merged == nil {
 		merged = map[string]string{}
 	}
 
 	size := 0
+
 	for id, old := range grouped {
 		if id == p.id {
 			continue
@@ -266,11 +268,13 @@ func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage
 			size += len(k) + len(v)
 		}
 	}
+
 	for k, v := range merged {
 		size += len(k) + len(v)
 	}
 
 	kept := make(map[string]string)
+
 	for _, key := range slices.Sorted(maps.Keys(tags)) {
 		value := tags[key]
 		if key == "" || len(key) > 32 || len(value) > 128 ||
@@ -281,6 +285,7 @@ func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage
 
 		old, exists := merged[key]
 		candidateSize := size
+
 		if exists {
 			candidateSize += len(key) + len(value) - len(key) - len(old)
 		} else {
@@ -289,6 +294,7 @@ func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage
 			}
 			candidateSize += len(key) + len(value)
 		}
+
 		if candidateSize > 8192 {
 			continue
 		}

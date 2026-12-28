@@ -142,6 +142,7 @@ func (s *streamCallout) rememberMeta(ev protocol.Event) {
 	if ev.ID != "" {
 		s.seenID = ev.ID
 	}
+
 	if ev.Model != "" {
 		s.seenModel = ev.Model
 	}
@@ -197,6 +198,7 @@ func (s *streamCallout) OnStreamEvent(rc *proxy.RequestContext, ev *protocol.Eve
 		if s.dropMeta(*ev) {
 			return nil
 		}
+
 		s.rememberMeta(*ev)
 	}
 

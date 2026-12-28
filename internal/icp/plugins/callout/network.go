@@ -61,6 +61,7 @@ func restrictedDialer(o NetworkOptions) func(context.Context, string, string) (n
 
 		for _, ip := range ips {
 			ip = ip.Unmap()
+
 			allowed := ip.IsGlobalUnicast() && (len(allow) == 0 || matches(ip, allow)) || ip.IsLoopback() && matches(ip, allow)
 			if ip.Zone() != "" || matches(ip, deny) || !allowed {
 				return nil, errors.New("restricted callout address")
