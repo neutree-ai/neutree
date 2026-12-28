@@ -56,6 +56,11 @@ type AITrace struct {
 	RequestBody      string `json:"request_body,omitempty"`
 	ResponseBody     string `json:"response_body,omitempty"`
 
+	// Prompt tokens read from and written to the upstream's prompt cache. Nil
+	// when the upstream did not report them, which is not the same as 0.
+	CacheReadTokens     *int `json:"cache_read_tokens,omitempty"`
+	CacheCreationTokens *int `json:"cache_creation_tokens,omitempty"`
+
 	// BodyTruncated marks a record whose bodies exceeded the server's storage
 	// cap and were cut off at ingestion; BodyIncomplete marks one for which
 	// part of the stored body could not be read back. In both cases the bodies

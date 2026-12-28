@@ -291,5 +291,8 @@ func toClientTrace(t AITrace) client.AITrace {
 		ResponseBody:     t.ResponseBody,
 		BodyTruncated:    t.BodyTruncated,
 		BodyIncomplete:   t.BodyIncomplete,
+
+		CacheReadTokens:     t.CacheReadTokens,
+		CacheCreationTokens: t.CacheCreationTokens,
 	}
 }
