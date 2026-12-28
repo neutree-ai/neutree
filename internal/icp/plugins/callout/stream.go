@@ -299,7 +299,7 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 			return err
 		}
 
-		if !e.ready || e.output != "" {
+		if !e.ready {
 			break
 		}
 	}
