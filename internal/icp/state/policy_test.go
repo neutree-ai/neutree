@@ -36,7 +36,7 @@ func TestPolicyValidation(t *testing.T) {
 	if err := ValidatePolicyScope("route:/workspace/ws/endpoint/e", PolicyChain{Response: []PolicyItem{valid}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []PolicyItem{{ID: "", URL: valid.URL}, {ID: "p", URL: "https://example/check?x=1"}, {ID: "p", URL: "ftp://example/check"}} {
+	for _, p := range []PolicyItem{{ID: "", URL: valid.URL}, {ID: "p", URL: "https://example/check?x=1"}, {ID: "p", URL: "ftp://example/check"}, {ID: "p", URL: "https://:8443/check"}} {
 		if err := p.Validate(); err == nil {
 			t.Fatalf("accepted invalid policy: %+v", p)
 		}

@@ -278,6 +278,25 @@ func TestNetworkRestrictions(t *testing.T) {
 	}
 }
 
+func TestNetworkFiltersMixedDNSCandidates(t *testing.T) {
+	_, err := restrictedDialer(NetworkOptions{AllowCIDRs: []string{"127.0.0.1/32"}})(context.Background(), "tcp", "localhost:1")
+	if err == nil || strings.Contains(err.Error(), "restricted") {
+		t.Fatalf("allowed localhost candidate was filtered incorrectly: %v", err)
+	}
+	_, err = restrictedDialer(NetworkOptions{AllowCIDRs: []string{"192.0.2.1/32"}})(context.Background(), "tcp", "localhost:1")
+	if err == nil || !strings.Contains(err.Error(), "restricted") {
+		t.Fatalf("fully restricted localhost candidates were allowed: %v", err)
+	}
+}
+
+func TestHeaderAllowedRejectsAPIKey(t *testing.T) {
+	for _, name := range []string{"api-key", "API-KEY"} {
+		if HeaderAllowed(name, []string{name}) {
+			t.Fatalf("sensitive header %q was allowed", name)
+		}
+	}
+}
+
 func TestHTTPWithCredential(t *testing.T) {
 	for _, tc := range []struct{ header, want string }{
 		{"", "Authorization"}, {"X-API-Key", "X-API-Key"},

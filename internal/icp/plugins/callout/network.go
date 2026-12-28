@@ -46,7 +46,7 @@ func restrictedDialer(o NetworkOptions) func(context.Context, string, string) (n
 
 		return false
 	}
-	dialer := net.Dialer{Timeout: 500 * time.Millisecond}
+	dialer := net.Dialer{Timeout: 2 * time.Second}
 
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
@@ -59,19 +59,28 @@ func restrictedDialer(o NetworkOptions) func(context.Context, string, string) (n
 			return nil, err
 		}
 
+		if len(ips) == 0 {
+			return nil, errors.New("empty DNS answer")
+		}
+
+		allowed := make([]netip.Addr, 0, len(ips))
 		for _, ip := range ips {
 			ip = ip.Unmap()
 
-			allowed := ip.IsGlobalUnicast() && (len(allow) == 0 || matches(ip, allow)) || ip.IsLoopback() && matches(ip, allow)
-			if ip.Zone() != "" || matches(ip, deny) || !allowed {
-				return nil, errors.New("restricted callout address")
+			permitted := ip.Zone() == "" && !matches(ip, deny) &&
+				(ip.IsGlobalUnicast() && (len(allow) == 0 || matches(ip, allow)) || ip.IsLoopback() && matches(ip, allow))
+			if permitted {
+				allowed = append(allowed, ip)
 			}
 		}
+		if len(allowed) == 0 {
+			return nil, errors.New("restricted callout address")
+		}
 
-		for _, ip := range ips {
+		for _, ip := range allowed {
 			var conn net.Conn
 
-			conn, err = dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			conn, err = dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 			if err == nil {
 				return conn, nil
 			}

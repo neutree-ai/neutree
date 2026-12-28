@@ -118,7 +118,7 @@ func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if req.Principal != nil || req.Headers.Get("Authorization") != "" || r.Header.Get("Authorization") != "" || req.Headers.Get("X-Team") != "platform" {
+		if req.Principal != nil || req.Headers.Get("Authorization") != "" || r.Header.Get("Authorization") != "" || req.Headers.Get("X-Team") != "platform" || req.Headers.Get("X-Tenant-Id") != "tenant" {
 			t.Error("incorrect callout header projection")
 		}
 		switch req.Stage {
@@ -149,7 +149,7 @@ func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 		io.WriteString(w, `{"model":"B","choices":[{"message":{"role":"assistant","content":"original"},"finish_reason":"stop"}]}`)
 	}))
 	defer kong.Close()
-	p := state.PolicyItem{ID: "iam", URL: policy.URL, ForwardHeaders: []string{"X-Team", "Authorization"}, AllowMutations: []string{"set_headers"}, WriteHeaders: []string{"X-Dept"}}
+	p := state.PolicyItem{ID: "iam", URL: policy.URL, ForwardHeaders: []string{"X-Team", "Authorization", "x-tenant-id"}, AllowMutations: []string{"set_headers"}, WriteHeaders: []string{"X-Dept"}}
 	q := p
 	q.ID = "route"
 	q.Input = "conversation"
@@ -161,6 +161,7 @@ func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 	r := post(chatPath, orig)
 	r.Header.Set("Authorization", "Bearer secret")
 	r.Header.Set("X-Team", "platform")
+	r.Header.Set("X-Tenant-Id", "tenant")
 	rec := httptest.NewRecorder()
 	app.ServeHTTP(rec, r)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "edited") || strings.Contains(rec.Body.String(), "original") {
@@ -443,10 +444,48 @@ func TestStreamAuditTagsAccumulate(t *testing.T) {
 	}
 	audit := (<-sink)["ai"].(proxy.Record)["policy"].(proxy.Record)
 	grouped := audit["audit_tags"].(map[string]map[string]string)
-	got := grouped["global/guard"]
+	got := grouped["global/guard#response_stream"]
 	want := map[string]string{"pii_match": "true", "pii_action": "mask", "guardrail_checked": "true"}
 	if !maps.Equal(got, want) {
 		t.Fatalf("audit tags = %#v, want %#v", got, want)
+	}
+}
+
+func TestPolicyStagesIsolateGatesAndAuditTags(t *testing.T) {
+	runtime := NewRuntime(NetworkOptions{})
+	item := state.PolicyItem{ID: "guard", URL: "http://policy.example/check"}
+	requestClient, err := runtime.Client("global/guard#request", item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responseClient, err := runtime.Client("global/guard#response", item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requestClient.gate == responseClient.gate {
+		t.Fatal("request and response stages share a breaker")
+	}
+	for i := 0; i < 5; i++ {
+		generation, err := requestClient.gate.enter(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requestClient.gate.leave(generation, true, false)
+	}
+	generation, err := responseClient.gate.enter(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responseClient.gate.leave(generation, false, false)
+
+	ic := &proxy.IngressContext{}
+	requestHook := &policyHook{id: "global/guard", stage: state.StageRequest}
+	responseHook := &policyHook{id: "global/guard", stage: state.StageResponse}
+	requestHook.audit(ic, "allow", "r1", map[string]string{"request": "ok"})
+	responseHook.audit(ic, "allow", "r2", map[string]string{"response": "ok"})
+	grouped := ic.AuditAI["policy"].(proxy.Record)["audit_tags"].(map[string]map[string]string)
+	if !maps.Equal(grouped["global/guard#request"], map[string]string{"request": "ok"}) || !maps.Equal(grouped["global/guard#response"], map[string]string{"response": "ok"}) {
+		t.Fatalf("stage audit tags=%v", grouped)
 	}
 }
 

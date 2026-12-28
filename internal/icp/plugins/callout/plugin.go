@@ -49,7 +49,7 @@ func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, ic *proxy.IngressCont
 				id := scope + "/" + item.ID
 				// Keep a stage adapter on invalid deployment configuration so fail_mode is
 				// applied and audited at that stage. An absent client can never dial.
-				client, initErr := runtime.Client(id, item)
+				client, initErr := runtime.Client(id+"#"+stage, item)
 				h := &policyHook{client: client, initErr: initErr, id: id, stage: stage, item: item, metrics: m}
 				var hook any
 
@@ -71,6 +71,8 @@ func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, ic *proxy.IngressCont
 
 	return plugins
 }
+func (p *policyHook) key() string { return p.id + "#" + p.stage }
+
 func (p *policyHook) policyAudit(ic *proxy.IngressContext) proxy.Record {
 	if ic.AuditAI == nil {
 		ic.AuditAI = proxy.Record{}
@@ -87,7 +89,7 @@ func (p *policyHook) policyAudit(ic *proxy.IngressContext) proxy.Record {
 
 func (p *policyHook) audit(ic *proxy.IngressContext, outcome, revision string, tags map[string]string) {
 	policy := p.policyAudit(ic)
-	key := p.id + "#" + p.stage
+	key := p.key()
 
 	rec, _ := policy[key].(proxy.Record)
 	if rec == nil {
@@ -117,7 +119,8 @@ func (p *policyHook) audit(ic *proxy.IngressContext, outcome, revision string, t
 			policy["audit_tags"] = grouped
 		}
 
-		merged := maps.Clone(grouped[p.id])
+		key := p.key()
+		merged := maps.Clone(grouped[key])
 		if merged == nil {
 			merged = map[string]string{}
 		}
@@ -126,7 +129,7 @@ func (p *policyHook) audit(ic *proxy.IngressContext, outcome, revision string, t
 			merged[key] = value
 		}
 
-		grouped[p.id] = merged
+		grouped[key] = merged
 	}
 }
 func (p *policyHook) failure(ic *proxy.IngressContext) error {
@@ -160,7 +163,7 @@ func (p *policyHook) decide(ic *proxy.IngressContext, data Request, stream bool,
 	for _, k := range p.item.ForwardHeaders {
 		if HeaderAllowed(k, p.item.ForwardHeaders) {
 			if vs := ic.Request.Header.Values(k); len(vs) > 0 {
-				headers[k] = vs
+				headers[http.CanonicalHeaderKey(k)] = vs
 			}
 		}
 	}
@@ -253,7 +256,8 @@ func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage
 	policy, _ := ic.AuditAI["policy"].(proxy.Record)
 	grouped, _ := policy["audit_tags"].(map[string]map[string]string)
 
-	merged := maps.Clone(grouped[p.id])
+	key := p.key()
+	merged := maps.Clone(grouped[key])
 	if merged == nil {
 		merged = map[string]string{}
 	}
@@ -261,7 +265,7 @@ func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage
 	size := 0
 
 	for id, old := range grouped {
-		if id == p.id {
+		if id == key {
 			continue
 		}
 
@@ -334,7 +338,8 @@ func (p *policyHook) auditTags(ic *proxy.IngressContext, raw json.RawMessage) (m
 
 		policy, _ := ic.AuditAI["policy"].(proxy.Record)
 		grouped, _ := policy["audit_tags"].(map[string]map[string]string)
-		merged := maps.Clone(grouped[p.id])
+		key := p.key()
+		merged := maps.Clone(grouped[key])
 
 		if merged == nil {
 			merged = map[string]string{}
@@ -349,7 +354,7 @@ func (p *policyHook) auditTags(ic *proxy.IngressContext, raw json.RawMessage) (m
 		}
 
 		for id, old := range grouped {
-			if id == p.id {
+			if id == key {
 				continue
 			}
 

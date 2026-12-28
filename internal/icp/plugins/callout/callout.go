@@ -392,7 +392,7 @@ func HeaderAllowed(name string, allowed []string) bool {
 	}
 
 	switch k {
-	case "authorization", "proxy-authorization", "host", "cookie", "set-cookie", "x-api-key", "apikey", "kong-apikey",
+	case "authorization", "proxy-authorization", "host", "cookie", "set-cookie", "x-api-key", "api-key", "apikey", "kong-apikey",
 		"connection", "proxy-connection", "proxy-authenticate", "transfer-encoding", "te", "trailer", "upgrade", "keep-alive", "forwarded", "x-request-id":
 		return false
 	}
