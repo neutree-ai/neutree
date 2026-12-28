@@ -45,6 +45,7 @@ jobs:
 
             const activity = event.review || event.comment
             const actor = activity?.user.login || event.sender.login
+            let body = activity?.body?.trim()
             let action = `New comment by ${actor} on`
             let details = ''
             if (event.review) {
@@ -53,7 +54,7 @@ jobs:
                 case 'changes_requested': action = `${actor} requested changes on`; break
                 case 'commented':
                   // An inline-only review also generates a submission without a summary.
-                  if (!activity.body?.trim()) return
+                  if (!body) return
                   action = `New review by ${actor} on`
                   break
                 default: return
@@ -67,10 +68,9 @@ jobs:
 
             const prefix = `[${event.repository.full_name}] ${action} pull request `
             const title = `#${pr.number}: ${pr.title}`
-            const body = activity?.body?.trim()
-            if (body) details += `\n${body}`
-            const available = 2900 - prefix.length - title.length
-            if (details.length > available) details = details.slice(0, available - 1).toWellFormed() + '…'
+            const header = prefix + title + details
+            const available = Math.max(1, 2900 - header.length - 1)
+            if (body && body.length > available) body = body.slice(0, available - 1).toWellFormed() + '…'
 
             // Keep the GitHub link separate so user text cannot inject Slack links or mentions.
             const elements = [
@@ -78,18 +78,27 @@ jobs:
               { type: 'link', url: activity?.html_url || pr.html_url, text: title }
             ]
             if (details) elements.push({ type: 'text', text: details })
-            const fallback = (prefix + title + details).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+            const fallback = [header, body].filter(Boolean).join('\n')
+              .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+            const message = {
+              text: fallback,
+              unfurl_links: false,
+              unfurl_media: false,
+              blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements }] }]
+            }
+            // Slack applies the colored left border to the entire attachment, so only include the body.
+            if (body) {
+              message.attachments = [{
+                color: '#C5E8B5',
+                blocks: [{ type: 'section', text: { type: 'plain_text', text: body } }]
+              }]
+            }
             const response = await fetch(webhook, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               redirect: 'error',
               signal: AbortSignal.timeout(15000),
-              body: JSON.stringify({
-                text: fallback,
-                unfurl_links: false,
-                unfurl_media: false,
-                blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements }] }]
-              })
+              body: JSON.stringify(message)
             })
             if (!response.ok || (await response.text()).trim() !== 'ok') {
               core.setFailed(`Slack rejected the notification (HTTP ${response.status})`)
