@@ -5,9 +5,10 @@ on:
     types: [closed]
   issue_comment:
     types: [created]
-  workflow_run:
-    workflows: [PR review event]
-    types: [completed]
+  pull_request_review:
+    types: [submitted]
+  pull_request_review_comment:
+    types: [created]
 
 permissions:
   pull-requests: read
@@ -15,13 +16,12 @@ permissions:
 jobs:
   notify:
     if: >-
-      (github.event_name == 'pull_request_target' && github.event.pull_request.merged) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
        github.event.comment.user.type != 'Bot') ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.path == '.github/workflows/pr-review-event.yaml' &&
-       (github.event.workflow_run.event == 'pull_request_review' ||
-        github.event.workflow_run.event == 'pull_request_review_comment'))
+      (github.event.pull_request && github.event.pull_request.head.repo.id == github.event.repository.id &&
+       ((github.event_name == 'pull_request_target' && github.event.pull_request.merged) ||
+        (github.event_name == 'pull_request_review' && github.event.review.user.type != 'Bot') ||
+        (github.event_name == 'pull_request_review_comment' && github.event.comment.user.type != 'Bot')))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -35,37 +35,30 @@ jobs:
             if (!webhook) return core.notice('PR notifications are not configured')
 
             const event = context.payload
-            let pr = event.pull_request || event.issue
-            let activity = event.comment
+            let pr = event.pull_request
+            if (event.issue) {
+              // Issue comments only link to the PR, so fetch its head repository to exclude forks.
+              const { data } = await github.rest.pulls.get({ ...context.repo, pull_number: event.issue.number })
+              if (data.head.repo?.id !== event.repository.id) return
+              pr = data
+            }
+
+            const activity = event.review || event.comment
             let action = 'commented on'
             let location = ''
-            if (event.workflow_run) {
-              // Never check out PR code or trust review text from the triggering workflow.
-              const run = event.workflow_run
-              const ids = /^PR (\d+) event (\d+)$/.exec(run.display_title)
-              if (!ids) return core.setFailed('Invalid PR review event identifiers')
-              const pull = { ...context.repo, pull_number: Number(ids[1]) }
-              const { pulls } = github.rest
-              pr = (await pulls.get(pull)).data
-              if (run.event === 'pull_request_review_comment') {
-                activity = (await pulls.getReviewComment({ ...context.repo, comment_id: Number(ids[2]) })).data
-                location = activity.path + (activity.line ? `:${activity.line}` : '')
-              } else {
-                activity = (await pulls.getReview({ ...pull, review_id: Number(ids[2]) })).data
-                switch (activity.state) {
-                  case 'APPROVED': action = 'approved'; break
-                  case 'CHANGES_REQUESTED': action = 'requested changes on'; break
-                  case 'COMMENTED':
-                    // An inline-only review also generates a submission without a summary.
-                    if (!activity.body?.trim()) return
-                    action = 'reviewed'
-                    break
-                  default: return
-                }
+            if (event.review) {
+              switch (event.review.state.toLowerCase()) {
+                case 'approved': action = 'approved'; break
+                case 'changes_requested': action = 'requested changes on'; break
+                case 'commented':
+                  // An inline-only review also generates a submission without a summary.
+                  if (!activity.body?.trim()) return
+                  action = 'reviewed'
+                  break
+                default: return
               }
-              if (activity.user.type === 'Bot') return
-              if (activity.pull_request_url !== pr.url) return core.setFailed('Review belongs to another PR')
-              if (activity.user.id !== run.actor.id) return core.setFailed('Review author does not match the event')
+            } else if (event.comment?.path) {
+              location = activity.path + (activity.line ? `:${activity.line}` : '')
             }
 
             const summary = activity
