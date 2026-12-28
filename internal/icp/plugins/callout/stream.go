@@ -287,6 +287,7 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 			if chunk == "" && e.output != "" {
 				chunk = e.output[:min(len(e.output), drainChunkBytes)]
 			}
+
 			ev.Delta.Text = chunk
 		}
 
@@ -304,7 +305,6 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 		if err := emit(ev); err != nil {
 			return err
 		}
-
 	}
 
 	return nil
