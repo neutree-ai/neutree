@@ -961,7 +961,10 @@ func TestBuildVllmDeploymentWithPodAnnotations(t *testing.T) {
 			"nvidia.com/gpumem":   "10240",
 			"nvidia.com/gpucores": "30",
 		},
-		Annotations: map[string]string{
+		DeploymentAnnotations: map[string]string{
+			"neutree.ai/test-annotation": "deployment",
+		},
+		podTemplateAnnotations: map[string]string{
 			"neutree.ai/test-annotation": "enabled",
 		},
 		NodeSelector: map[string]string{
@@ -977,6 +980,7 @@ func TestBuildVllmDeploymentWithPodAnnotations(t *testing.T) {
 
 	var deployment appsv1.Deployment
 	require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(objs.Items[0].Object, &deployment))
+	assert.Equal(t, "deployment", deployment.Annotations["neutree.ai/test-annotation"])
 	assert.Equal(t, "enabled", deployment.Spec.Template.Annotations["neutree.ai/test-annotation"])
 	assert.Equal(t, "Tesla-T4", deployment.Spec.Template.Spec.NodeSelector["nvidia.com/gpu.product"])
 }

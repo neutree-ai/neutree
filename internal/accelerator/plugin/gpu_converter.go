@@ -71,7 +71,6 @@ func (c *GPUConverter) ConvertToKubernetes(input accelerator.ConvertInput) (*v1.
 		Requests:     make(map[string]string),
 		Limits:       make(map[string]string),
 		NodeSelector: make(map[string]string),
-		Annotations:  make(map[string]string),
 		Env:          make(map[string]string),
 	}
 
@@ -93,7 +92,9 @@ func (c *GPUConverter) ConvertToKubernetes(input accelerator.ConvertInput) (*v1.
 	// HAMi selects physical GPUs from the same allowlist for whole and virtual requests.
 	if input.Placement != nil && len(input.Placement.DeviceSelector) > 0 {
 		k8s.NodeSelector[NvidiaGPUVirtualizationLabelKey] = nvidiaVirtualizationEnabled
-		k8s.Annotations["nvidia.com/use-gpuuuid"] = strings.Join(input.Placement.DeviceIDs(), ",")
+		k8s.PodTemplateAnnotations = map[string]string{
+			"nvidia.com/use-gpuuuid": strings.Join(input.Placement.DeviceIDs(), ","),
+		}
 	}
 
 	if spec.HasAcceleratorVirtualization() {

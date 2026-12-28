@@ -109,11 +109,12 @@ func ConvertToKubernetes(acceleratorMgr Manager, input accpkg.ConvertInput) (*v1
 	}
 
 	result := &v1.KubernetesResourceSpec{
-		Requests:     make(map[string]string),
-		Limits:       make(map[string]string),
-		NodeSelector: make(map[string]string),
-		Annotations:  make(map[string]string),
-		Env:          make(map[string]string),
+		Requests:               make(map[string]string),
+		Limits:                 make(map[string]string),
+		NodeSelector:           make(map[string]string),
+		DeploymentAnnotations:  make(map[string]string),
+		PodTemplateAnnotations: make(map[string]string),
+		Env:                    make(map[string]string),
 	}
 
 	appendResource := []*v1.KubernetesResourceSpec{}
@@ -178,9 +179,8 @@ func ConvertToKubernetes(acceleratorMgr Manager, input accpkg.ConvertInput) (*v1
 			maps.Copy(result.NodeSelector, res.NodeSelector)
 		}
 
-		if res.Annotations != nil {
-			maps.Copy(result.Annotations, res.Annotations)
-		}
+		maps.Copy(result.DeploymentAnnotations, res.DeploymentAnnotations)
+		maps.Copy(result.PodTemplateAnnotations, res.PodTemplateAnnotations)
 
 		if res.Env != nil {
 			maps.Copy(result.Env, res.Env)
@@ -217,7 +217,6 @@ func convertCPUToKubernetes(spec *v1.ResourceSpec) *v1.KubernetesResourceSpec {
 		Requests:     make(map[string]string),
 		Limits:       make(map[string]string),
 		NodeSelector: make(map[string]string),
-		Annotations:  make(map[string]string),
 	}
 
 	if spec.GetCPUCount() > 0 {

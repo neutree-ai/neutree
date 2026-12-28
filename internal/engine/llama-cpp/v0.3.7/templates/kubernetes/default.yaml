@@ -1,6 +1,12 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  {{- if .DeploymentAnnotations }}
+  annotations:
+    {{- range $key, $value := .DeploymentAnnotations }}
+    {{ $key | quote }}: {{ $value | quote }}
+    {{- end }}
+  {{- end }}
   name: "{{ .EndpointName }}"
   namespace: {{ .Namespace }}
   labels:
@@ -24,12 +30,6 @@ spec:
       app: inference
   template:
     metadata:
-      {{- if .Annotations }}
-      annotations:
-        {{- range $key, $value := .Annotations }}
-        {{ $key | quote }}: {{ $value | quote }}
-        {{- end }}
-      {{- end }}
       labels:
         engine: {{ .EngineName }}
         engine_version: {{ .EngineVersion }}

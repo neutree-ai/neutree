@@ -52,7 +52,7 @@ type DeploymentManifestVariables struct {
 	EngineArgs      map[string]interface{}
 	Resources       map[string]string
 	Env             map[string]string
-	Annotations     map[string]string
+	Annotations     map[string]string // Kept empty for stored templates that reference .Annotations.
 	Volumes         []corev1.Volume
 	VolumeMounts    []corev1.VolumeMount
 	RoutingLogic    string
@@ -67,10 +67,72 @@ type DeploymentManifestVariables struct {
 	// startup_timeout_seconds (default 1200s).
 	ProgressDeadlineSeconds      int
 	StartupProbeFailureThreshold int
+
+	DeploymentAnnotations map[string]string
+	// These fields are merged after rendering, not exposed to the YAML template.
+	podTemplateAnnotations map[string]string
+	placementNodeSelector  map[string]string
 }
 
 func buildDeploymentObjects(deployTemplate string, renderVars DeploymentManifestVariables) (*unstructured.UnstructuredList, error) {
-	return util.RenderKubernetesManifest(deployTemplate, renderVars)
+	objects, err := util.RenderKubernetesManifest(deployTemplate, renderVars)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(renderVars.placementNodeSelector) == 0 && len(renderVars.podTemplateAnnotations) == 0 {
+		return objects, nil
+	}
+
+	// Apply compares the rendered spec before running its mutation callbacks.
+	// Device-only changes must already be present in the desired Pod template.
+	deployment, err := findEndpointDeployment(objects, renderVars.Namespace, renderVars.EndpointName)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := mergePodTemplateFields(deployment, renderVars.placementNodeSelector, "spec", "nodeSelector"); err != nil {
+		return nil, err
+	}
+
+	if err := mergePodTemplateFields(deployment, renderVars.podTemplateAnnotations, "metadata", "annotations"); err != nil {
+		return nil, err
+	}
+
+	return objects, nil
+}
+
+func mergePodTemplateFields(deployment *unstructured.Unstructured, values map[string]string, section, field string) error {
+	if len(values) == 0 {
+		return nil
+	}
+
+	fields := []string{"spec", "template", section, field}
+
+	raw, _, err := unstructured.NestedFieldNoCopy(deployment.Object, fields...)
+	if err != nil {
+		return errors.Wrapf(err, "read %s in deployment %s", field, deployment.GetName())
+	}
+
+	// A stored template with an empty range can render a null map.
+	if raw == nil {
+		return unstructured.SetNestedStringMap(deployment.Object, values, fields...)
+	}
+
+	existing, _, err := unstructured.NestedStringMap(deployment.Object, fields...)
+	if err != nil {
+		return errors.Wrapf(err, "read %s in deployment %s", field, deployment.GetName())
+	}
+
+	for key, value := range values {
+		if current, found := existing[key]; found && current != value {
+			return fmt.Errorf("pod template %s key %q conflicts with deployment %s", field, key, deployment.GetName())
+		}
+
+		existing[key] = value
+	}
+
+	return unstructured.SetNestedStringMap(deployment.Object, existing, fields...)
 }
 
 // setBasicVariables initializes the basic deployment variables
@@ -323,21 +385,22 @@ func (k *kubernetesOrchestrator) setResourceVariables(data *DeploymentManifestVa
 		maps.Copy(data.Resources, resourceSpec.Requests)
 	}
 
-	maps.Copy(data.NodeSelector, resourceSpec.NodeSelector)
+	data.DeploymentAnnotations = resourceSpec.DeploymentAnnotations
+	data.podTemplateAnnotations = resourceSpec.PodTemplateAnnotations
 
-	// User labels must not override the accelerator's product or managed-node selectors.
-	if placement := endpoint.Spec.Placement; placement != nil {
+	// Legacy templates can interpret unquoted selectors as YAML numbers or booleans.
+	// With placement, merge both sources as strings after rendering instead.
+	if placement := endpoint.Spec.Placement; !placement.IsZero() {
+		data.placementNodeSelector = resourceSpec.NodeSelector
 		for key, value := range placement.NodeSelector {
-			if required, exists := data.NodeSelector[key]; exists && required != value {
+			if required, exists := data.placementNodeSelector[key]; exists && required != value {
 				return fmt.Errorf("node selector %q conflicts with accelerator requirements", key)
 			}
 
-			data.NodeSelector[key] = value
+			data.placementNodeSelector[key] = value
 		}
-	}
-
-	if resourceSpec.Annotations != nil {
-		maps.Copy(data.Annotations, resourceSpec.Annotations)
+	} else {
+		data.NodeSelector = resourceSpec.NodeSelector
 	}
 
 	if resourceSpec.Env != nil {
@@ -573,26 +636,11 @@ func (k *kubernetesOrchestrator) getDeployTemplate(endpoint *v1.Endpoint, engine
 				return "", errors.Wrapf(err, "failed to get deployment template for endpoint %s", endpoint.Metadata.WorkspaceName())
 			}
 
-			if endpoint.Spec.Placement != nil {
-				template = quotePodMetadataValues(template)
-			}
-
 			return template, nil
 		}
 	}
 
 	return "", errors.Errorf("engine version %s not found for endpoint %s", endpoint.Spec.Engine.Version, endpoint.Metadata.WorkspaceName())
-}
-
-// Previously shipped templates emitted these maps as plain YAML scalars. Quote only
-// their string keys and values, leaving resource quantities and other loops intact.
-func quotePodMetadataValues(deployTemplate string) string {
-	for _, field := range []string{"NodeSelector", "Annotations"} {
-		loop := "{{- range $key, $value := ." + field + " }}\n        "
-		deployTemplate = strings.ReplaceAll(deployTemplate, loop+"{{ $key }}: {{ $value }}", loop+"{{ $key | quote }}: {{ $value | quote }}")
-	}
-
-	return deployTemplate
 }
 
 // getImageForAccelerator retrieves the appropriate container image for a specific accelerator type
@@ -722,8 +770,6 @@ func generateModelCacheConfig(modelCaches []v1.ModelCache) ([]corev1.Volume, []c
 func newDeploymentManifestVariables() DeploymentManifestVariables {
 	return DeploymentManifestVariables{
 		Resources:                    make(map[string]string),
-		NodeSelector:                 make(map[string]string),
-		Annotations:                  make(map[string]string),
 		Env:                          make(map[string]string),
 		ModelArgs:                    make(map[string]interface{}),
 		EngineArgs:                   make(map[string]interface{}),

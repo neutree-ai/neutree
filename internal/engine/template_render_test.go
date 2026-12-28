@@ -192,7 +192,7 @@ func TestBuiltInKubernetesTemplatesPreserveStringMetadata(t *testing.T) {
 			vars["ClusterName"] = "123"
 			vars["Workspace"] = "456"
 			vars["NodeSelector"] = map[string]string{"neutree.ai/enabled": "true", "rack": "001", "pool": ""}
-			vars["Annotations"] = map[string]string{"example.com/devices": "001,002"}
+			vars["DeploymentAnnotations"] = map[string]string{"example.com/code": "001"}
 
 			objs, err := util.RenderKubernetesManifest(tc.template, vars)
 			require.NoError(t, err)
@@ -201,7 +201,7 @@ func TestBuiltInKubernetesTemplatesPreserveStringMetadata(t *testing.T) {
 			assertNestedString(t, deployment.Object, "true", "spec", "template", "spec", "nodeSelector", "neutree.ai/enabled")
 			assertNestedString(t, deployment.Object, "001", "spec", "template", "spec", "nodeSelector", "rack")
 			assertNestedString(t, deployment.Object, "", "spec", "template", "spec", "nodeSelector", "pool")
-			assertNestedString(t, deployment.Object, "001,002", "spec", "template", "metadata", "annotations", "example.com/devices")
+			assertNestedString(t, deployment.Object, "001", "metadata", "annotations", "example.com/code")
 			assertNestedString(t, deployment.Object, "123", "spec", "selector", "matchLabels", "cluster")
 			assertNestedString(t, deployment.Object, "456", "spec", "selector", "matchLabels", "workspace")
 			assertNestedString(t, deployment.Object, "123", "spec", "template", "metadata", "labels", "cluster")

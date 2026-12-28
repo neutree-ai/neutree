@@ -12,11 +12,12 @@ type RayResourceSpec struct {
 
 // KubernetesResourceSpec represents Kubernetes resource specification
 type KubernetesResourceSpec struct {
-	Requests     map[string]string `json:"requests,omitempty" yaml:"requests,omitempty"`
-	Limits       map[string]string `json:"limits,omitempty" yaml:"limits,omitempty"`
-	NodeSelector map[string]string `json:"nodeSelector,omitempty" yaml:"nodeSelector,omitempty"`
-	Annotations  map[string]string `json:"annotations,omitempty" yaml:"annotations,omitempty"`
-	Env          map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
+	Requests               map[string]string `json:"requests,omitempty" yaml:"requests,omitempty"`
+	Limits                 map[string]string `json:"limits,omitempty" yaml:"limits,omitempty"`
+	NodeSelector           map[string]string `json:"nodeSelector,omitempty" yaml:"nodeSelector,omitempty"`
+	DeploymentAnnotations  map[string]string `json:"deploymentAnnotations,omitempty" yaml:"deploymentAnnotations,omitempty"`
+	PodTemplateAnnotations map[string]string `json:"podTemplateAnnotations,omitempty" yaml:"podTemplateAnnotations,omitempty"`
+	Env                    map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
 }
 
 // Accelerator map reserved key constants

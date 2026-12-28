@@ -37,7 +37,6 @@ func TestRenderDevicePlacementWithoutInventory(t *testing.T) {
 	variables.ModelArgs["task"] = "text-generation"
 	variables.ModelArgs["path"] = "/models/chat"
 	variables.ModelArgs["serve_name"] = "chat"
-	variables.Annotations["other"] = "unchanged"
 	require.NoError(t, runtime.setResourceVariables(&variables, ctx.Endpoint, ctx.Cluster))
 	objects, err := buildDeploymentObjects(realEmbeddedTemplate(t, "vllm-v0.32.0-p1"), variables)
 	require.NoError(t, err)
@@ -45,7 +44,8 @@ func TestRenderDevicePlacementWithoutInventory(t *testing.T) {
 	require.NoError(t, err)
 	annotations, _, err := unstructured.NestedStringMap(template, "metadata", "annotations")
 	require.NoError(t, err)
-	require.Equal(t, map[string]string{"other": "unchanged", "nvidia.com/use-gpuuuid": first + "," + second}, annotations)
+	require.Equal(t, map[string]string{"nvidia.com/use-gpuuuid": first + "," + second}, annotations)
+	require.NotContains(t, objects.Items[0].GetAnnotations(), "nvidia.com/use-gpuuuid")
 	selector, _, err := unstructured.NestedStringMap(template, "spec", "nodeSelector")
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{
@@ -72,6 +72,7 @@ func TestPlacementWithStoredEngineTemplate(t *testing.T) {
 	version := &v1.EngineVersion{Version: ctx.Endpoint.Spec.Engine.Version}
 	const stored = `apiVersion: apps/v1
 kind: Deployment
+metadata: {name: chat, namespace: ns}
 spec:
   template:
     metadata:
@@ -81,6 +82,7 @@ spec:
         {{- end }}
     spec:
       nodeSelector:
+        region: east
         {{- range $key, $value := .NodeSelector }}
         {{ $key }}: {{ $value }}
         {{- end }}
@@ -93,30 +95,85 @@ spec:
 	engine := &v1.Engine{Spec: &v1.EngineSpec{Versions: []*v1.EngineVersion{version}}}
 	renderer := &kubernetesOrchestrator{}
 	variables := newDeploymentManifestVariables()
-	variables.Annotations["example.com/code"] = "001"
+	variables.Namespace, variables.EndpointName = "ns", "chat"
 	require.NoError(t, renderer.setResourceVariables(&variables, ctx.Endpoint, ctx.Cluster))
+	variables.podTemplateAnnotations = map[string]string{"example.com/code": "001"}
 	template, err := renderer.getDeployTemplate(ctx.Endpoint, engine)
 	require.NoError(t, err)
+	require.Equal(t, stored, template)
 	objects, err := buildDeploymentObjects(template, variables)
 	require.NoError(t, err)
 	pod, _, err := unstructured.NestedMap(objects.Items[0].Object, "spec", "template")
 	require.NoError(t, err)
 	labels, _, err := unstructured.NestedStringMap(pod, "spec", "nodeSelector")
 	require.NoError(t, err)
-	require.Equal(t, ctx.Endpoint.Spec.Placement.NodeSelector, labels)
+	require.Equal(t, map[string]string{"region": "east", "on": "true", "rack": "001", "team": ""}, labels)
 	annotations, _, err := unstructured.NestedStringMap(pod, "metadata", "annotations")
 	require.NoError(t, err)
-	require.Equal(t, variables.Annotations, annotations)
+	require.Equal(t, map[string]string{"example.com/code": "001"}, annotations)
 	terms, _, err := unstructured.NestedSlice(pod, "spec", "affinity", "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms")
 	require.NoError(t, err)
 	require.Equal(t, []any{map[string]any{"matchExpressions": []any{map[string]any{
 		"key": "zone", "operator": "In", "values": []any{"west"},
 	}}}}, terms)
 
+	variables = newDeploymentManifestVariables()
+	variables.Namespace, variables.EndpointName = "ns", "chat"
 	ctx.Endpoint.Spec.Placement = nil
-	unchanged, err := renderer.getDeployTemplate(ctx.Endpoint, engine)
+	require.NoError(t, renderer.setResourceVariables(&variables, ctx.Endpoint, ctx.Cluster))
+	objects, err = buildDeploymentObjects(template, variables)
 	require.NoError(t, err)
-	require.Equal(t, stored, unchanged)
+	labels, _, err = unstructured.NestedStringMap(objects.Items[0].Object, "spec", "template", "spec", "nodeSelector")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"region": "east"}, labels)
+	rawAnnotations, _, err := unstructured.NestedFieldNoCopy(objects.Items[0].Object, "spec", "template", "metadata", "annotations")
+	require.NoError(t, err)
+	require.Nil(t, rawAnnotations)
+}
+
+func TestPlacementWithoutTemplateVariables(t *testing.T) {
+	const manifest = `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: other, namespace: ns}
+spec:
+  template:
+    spec: {containers: []}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: chat, namespace: ns}
+spec:
+  template:
+    metadata:
+      annotations: {example.com/mode: shared, example.com/static: keep}
+    spec:
+      nodeSelector: {pool: blue}`
+	variables := DeploymentManifestVariables{
+		Namespace: "ns", EndpointName: "chat",
+		placementNodeSelector:  map[string]string{"pool": "blue", "rack": "001"},
+		podTemplateAnnotations: map[string]string{"example.com/mode": "shared", "example.com/device": "first"},
+	}
+	objects, err := buildDeploymentObjects(manifest, variables)
+	require.NoError(t, err)
+	other, _, err := unstructured.NestedMap(objects.Items[0].Object, "spec", "template")
+	require.NoError(t, err)
+	require.NotContains(t, other, "metadata")
+	require.NotContains(t, other["spec"], "nodeSelector")
+	target := objects.Items[1].Object
+	selector, _, err := unstructured.NestedStringMap(target, "spec", "template", "spec", "nodeSelector")
+	require.NoError(t, err)
+	require.Equal(t, variables.placementNodeSelector, selector)
+	annotations, _, err := unstructured.NestedStringMap(target, "spec", "template", "metadata", "annotations")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"example.com/mode": "shared", "example.com/static": "keep", "example.com/device": "first"}, annotations)
+
+	variables.placementNodeSelector["pool"] = "red"
+	_, err = buildDeploymentObjects(manifest, variables)
+	require.ErrorContains(t, err, "pool")
+	variables.placementNodeSelector = nil
+	variables.podTemplateAnnotations["example.com/mode"] = "exclusive"
+	_, err = buildDeploymentObjects(manifest, variables)
+	require.ErrorContains(t, err, "example.com/mode")
 }
 
 func TestFindEndpointDeployment(t *testing.T) {

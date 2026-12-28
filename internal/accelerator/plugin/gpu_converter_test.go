@@ -21,7 +21,8 @@ func TestVirtualGPUPlacementUsesParentDevice(t *testing.T) {
 		Placement: &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "worker", IDs: []string{deviceID}}}},
 	})
 	require.NoError(t, err)
-	require.Equal(t, deviceID, resources.Annotations["nvidia.com/use-gpuuuid"])
+	require.Equal(t, deviceID, resources.PodTemplateAnnotations["nvidia.com/use-gpuuuid"])
+	require.Empty(t, resources.DeploymentAnnotations)
 	require.Equal(t, "true", resources.NodeSelector[NvidiaGPUVirtualizationLabelKey])
 	require.Equal(t, "4096", resources.Limits[NvidiaGPUMemoryResource.String()])
 }
@@ -193,7 +194,6 @@ func TestNVIDIAGPU_ConvertToKubernetesWithHAMiMemoryMiB(t *testing.T) {
 		NodeSelector: map[string]string{
 			NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4",
 		},
-		Annotations: map[string]string{},
 	}
 
 	equal, diff, err := util.JsonEqual(k8sResource, expectedResource)
@@ -236,7 +236,6 @@ func TestNVIDIAGPU_ConvertToKubernetesWithHAMiMemoryPercent(t *testing.T) {
 		NodeSelector: map[string]string{
 			NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4",
 		},
-		Annotations: map[string]string{},
 	}
 
 	equal, diff, err := util.JsonEqual(k8sResource, expectedResource)

@@ -131,7 +131,7 @@ func (k *kubernetesRunner) render(job *v1.Job, platformEnv map[string]string) (*
 			BackoffLimit:            &backoffLimit,
 			TTLSecondsAfterFinished: &ttl,
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: res.Annotations},
+				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: res.PodTemplateAnnotations},
 				Spec: corev1.PodSpec{
 					RestartPolicy: corev1.RestartPolicyNever,
 					NodeSelector:  res.NodeSelector,
