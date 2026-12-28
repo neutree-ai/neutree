@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -86,7 +87,8 @@ func TestDeviceManagerSyncContinuesAfterNodeTimeout(t *testing.T) {
 		observed, err := manager.Sync(rc, []corev1.Node{*first, *second}, resources)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.ErrorContains(t, err, slowNode)
-		require.NotContains(t, observed, slowNode)
-		require.Len(t, observed, 1)
+		expected := map[string]sets.Set[string]{first.Name: {}, second.Name: {}}
+		delete(expected, slowNode)
+		require.Equal(t, expected, observed)
 	})
 }

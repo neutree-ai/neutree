@@ -1587,29 +1587,29 @@ func TestHAMiReconcileClusterVersionUpgrade(test *testing.T) {
 		{name: "repeated reconcile preserves new HAMi", clusterVersion: "v1.3.0-nightly-20261020", hamiVersion: "v2.10.0", schedulerVersion: "v1.35.9", extenderImage: "neutree/hami:v2.10.0-p1"},
 		{name: "upgrade switches only the extender", clusterVersion: "v1.4.0", hamiVersion: "v2.10.0", schedulerVersion: "v1.35.9", extenderImage: "neutree/hami:v2.10.0-p2"},
 	}
+	// The P2 upgrade must start from a reconciled P1 deployment with the same chart.
 	for _, step := range steps {
-		test.Run(step.name, func(test *testing.T) {
-			cluster.Spec.Version = step.clusterVersion
-			require.NoError(test, component.Reconcile())
-			require.NoError(test, component.UpdateStatus(ctx))
-			status := cluster.Status.ComponentStatus[v1.ComponentStatusAcceleratorVirtualizationKey]
-			assert.Equal(test, v1.ComponentPhaseReady, status.Phase)
-			assert.Equal(test, step.hamiVersion, status.Version)
-			require.NoError(test, fakeClient.Get(ctx, deploymentKey, deployment))
-			assert.Equal(test, "hami-"+strings.TrimPrefix(step.hamiVersion, "v"), deployment.Labels["helm.sh/chart"])
-			containerImages := make(map[string]string, len(deployment.Spec.Template.Spec.Containers))
-			for _, container := range deployment.Spec.Template.Spec.Containers {
-				containerImages[container.Name] = container.Image
-			}
-			assert.Equal(test, "docker.io/"+step.extenderImage, containerImages["vgpu-scheduler-extender"])
-			assert.Equal(test, "registry.k8s.io/kube-scheduler:"+step.schedulerVersion, containerImages["kube-scheduler"])
-			require.NoError(test, fakeClient.Get(ctx, secretKey, secret))
-			assert.Equal(test, originalCA, secret.Data["ca.crt"])
-			webhook := &admissionregistrationv1.MutatingWebhookConfiguration{}
-			require.NoError(test, fakeClient.Get(ctx, client.ObjectKey{Name: WebhookName}, webhook))
-			require.NotEmpty(test, webhook.Webhooks)
-			assert.Equal(test, originalCA, webhook.Webhooks[0].ClientConfig.CABundle)
-		})
+		test.Logf("%s (%s)", step.name, step.clusterVersion)
+		cluster.Spec.Version = step.clusterVersion
+		require.NoError(test, component.Reconcile())
+		require.NoError(test, component.UpdateStatus(ctx))
+		status := cluster.Status.ComponentStatus[v1.ComponentStatusAcceleratorVirtualizationKey]
+		require.Equal(test, v1.ComponentPhaseReady, status.Phase)
+		require.Equal(test, step.hamiVersion, status.Version)
+		require.NoError(test, fakeClient.Get(ctx, deploymentKey, deployment))
+		require.Equal(test, "hami-"+strings.TrimPrefix(step.hamiVersion, "v"), deployment.Labels["helm.sh/chart"])
+		containerImages := make(map[string]string, len(deployment.Spec.Template.Spec.Containers))
+		for _, container := range deployment.Spec.Template.Spec.Containers {
+			containerImages[container.Name] = container.Image
+		}
+		require.Equal(test, "docker.io/"+step.extenderImage, containerImages["vgpu-scheduler-extender"])
+		require.Equal(test, "registry.k8s.io/kube-scheduler:"+step.schedulerVersion, containerImages["kube-scheduler"])
+		require.NoError(test, fakeClient.Get(ctx, secretKey, secret))
+		require.Equal(test, originalCA, secret.Data["ca.crt"])
+		webhook := &admissionregistrationv1.MutatingWebhookConfiguration{}
+		require.NoError(test, fakeClient.Get(ctx, client.ObjectKey{Name: WebhookName}, webhook))
+		require.NotEmpty(test, webhook.Webhooks)
+		require.Equal(test, originalCA, webhook.Webhooks[0].ClientConfig.CABundle)
 	}
 }
 
