@@ -1,6 +1,7 @@
 package proxies
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/pkg/storage"
@@ -154,6 +156,65 @@ func TestRegisterImageRegistryRoutesForwardsValidURLOnPatch(t *testing.T) {
 
 	assert.Equal(t, http.StatusNoContent, recorder.ResponseRecorder.Code)
 	assert.True(t, upstreamCalled.Load(), "valid image registry patch should be forwarded to PostgREST")
+}
+
+func TestImageRegistryPatchBackfillsPartialCredentials(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const login = `{"username":"old-user","password":"old-password"}`
+
+	tests := []struct {
+		name, stored, patch, want string
+	}{
+		{"password only keeps the username", login, `{"password":"new"}`, `{"username":"old-user","password":"new"}`},
+		{"username only keeps the password", login, `{"username":"new"}`, `{"username":"new","password":"old-password"}`},
+		{"both replace the pair", login, `{"username":"u","password":"p"}`, `{"username":"u","password":"p"}`},
+		{"explicit empty values clear the pair", login, `{"username":"","password":""}`, `{"username":"","password":""}`},
+		{"empty object keeps everything", login, `{}`, login},
+		{"auth replaces the pair", login, `{"auth":"dTpw"}`, `{"auth":"dTpw"}`},
+		{
+			"stored auth is not carried along",
+			`{"username":"old-user","password":"old-password","auth":"b2xk"}`,
+			`{"password":"new"}`,
+			`{"username":"old-user","password":"new"}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stored map[string]interface{}
+			require.NoError(t, json.Unmarshal([]byte(`{"spec":{"authconfig":`+tt.stored+`}}`), &stored))
+
+			var forwarded struct {
+				Spec struct {
+					AuthConfig json.RawMessage `json:"authconfig"`
+				} `json:"spec"`
+			}
+
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveBackfillLookup(w, r, stored) {
+					return
+				}
+
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&forwarded))
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer upstream.Close()
+
+			router := gin.New()
+			RegisterImageRegistryRoutes(router.Group("/api/v1"), nil, &Dependencies{StorageAccessURL: upstream.URL})
+
+			body := strings.NewReader(`{"spec":{"url":"https://registry.example.com","authconfig":` + tt.patch + `}}`)
+			req := httptest.NewRequest(http.MethodPatch, "/api/v1/image_registries?id=eq.118", body)
+			req.Header.Set("Content-Type", "application/json")
+
+			recorder := newCloseNotifyRecorder()
+			router.ServeHTTP(recorder, req)
+
+			require.Equal(t, http.StatusNoContent, recorder.ResponseRecorder.Code)
+			assert.JSONEq(t, tt.want, string(forwarded.Spec.AuthConfig))
+		})
+	}
 }
 
 func TestValidateImageRegistryDeletion(t *testing.T) {
