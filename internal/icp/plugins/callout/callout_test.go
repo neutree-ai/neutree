@@ -228,9 +228,16 @@ func TestCalloutCapacityLimitsFollowStageBudgets(t *testing.T) {
 		t.Fatalf("transport limits = %d/%d/%d", tr.MaxIdleConns, tr.MaxIdleConnsPerHost, tr.MaxConnsPerHost)
 	}
 
+	large := strings.Repeat("x", 600<<10)
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/response" {
-			io.WriteString(w, `{"decision":"allow","padding":"`+strings.Repeat("x", 600<<10)+`"}`)
+			var payload ResponsePayload
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || len(payload.Blocks) != 1 || payload.Blocks[0].Text != large {
+				t.Errorf("incomplete response sent for review: blocks=%d err=%v", len(payload.Blocks), err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			io.WriteString(w, `{"decision":"allow","padding":"`+large+`"}`)
 			return
 		}
 		io.WriteString(w, `{"decision":"allow"}`)
@@ -242,7 +249,6 @@ func TestCalloutCapacityLimitsFollowStageBudgets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	large := strings.Repeat("x", 600<<10)
 	request := Request{Stage: state.StageRequest, RequestPayload: &RequestPayload{Messages: []Message{{Role: "user", Parts: []MessagePart{{Text: large}}}}}}
 	if _, err := c.Do(context.Background(), request, nil); err != nil {
 		t.Fatalf("conversation request over old 512 KiB limit failed: %v", err)
@@ -251,7 +257,8 @@ func TestCalloutCapacityLimitsFollowStageBudgets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := responseClient.Do(context.Background(), Request{Stage: state.StageResponse}, nil); err != nil {
+	response := Request{Stage: state.StageResponse, ResponsePayload: &ResponsePayload{Blocks: []Block{{Type: blockText, Text: large}}}}
+	if _, err := responseClient.Do(context.Background(), response, nil); err != nil {
 		t.Fatalf("response over old 512 KiB limit failed: %v", err)
 	}
 }

@@ -229,6 +229,8 @@ func calloutRequestLimit(p state.PolicyItem, stage string) int {
 		}
 
 		return max(calloutBaseLimit, 2*effectiveRequestBytes(p)+calloutPacketSlack)
+	case state.StageResponse:
+		return calloutResponsePacketLimit
 	case state.StageResponseStream:
 		return max(calloutBaseLimit, 2*effectiveBufferBytes(p)+calloutPacketSlack)
 	default:

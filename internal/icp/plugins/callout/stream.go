@@ -357,10 +357,6 @@ func (s *streamCallout) release(rc *proxy.RequestContext, index int, b *streamBl
 	pending := s.pendingFor(index, b.kind)
 
 	if b.kind == blockToolUse {
-		if !final {
-			return nil
-		}
-
 		if pending == "" {
 			pending = "{}"
 		}
