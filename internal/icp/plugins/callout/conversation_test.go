@@ -95,6 +95,41 @@ func TestProjectConversationSkipsNullSystemRoots(t *testing.T) {
 	}
 }
 
+func TestProjectConversationPrefixUsesProtocolBlockType(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		wire     protocol.ID
+		key      string
+		raw      string
+		wantType string
+	}{
+		{"responses instructions array", protocol.OpenAIResponses, "instructions", `{"instructions":[{"type":"input_text","text":"existing"}],"input":"hi"}`, "input_text"},
+		{"anthropic system array", protocol.AnthropicMessages, "system", `{"system":[{"type":"text","text":"existing"}],"messages":[{"role":"user","content":"hi"}]}`, "text"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, err := protocol.Inspect([]byte(tc.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := projectConversation(env, tc.wire, state.PolicyItem{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := map[string]json.RawMessage{}
+			if err := view.edit(fields, tc.wire, map[string]json.RawMessage{"system_prompt_prefix": json.RawMessage(`"prefix"`)}); err != nil {
+				t.Fatal(err)
+			}
+			var parts []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal(fields[tc.key], &parts); err != nil || len(parts) != 2 || parts[0].Type != tc.wantType || parts[0].Text != "prefix" {
+				t.Fatalf("parts=%+v err=%v", parts, err)
+			}
+		})
+	}
+}
+
 func containsJSONString(body []byte, want string) bool {
 	var value any
 	if json.Unmarshal(body, &value) != nil {

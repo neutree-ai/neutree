@@ -212,8 +212,11 @@ func (v *conversationView) edit(fields map[string]json.RawMessage, wire protocol
 			v.roots["messages"] = append([]any{proxy.Record{"role": "system", "content": *prefix}}, old...)
 		default:
 			key := "system"
+			partType := blockText
+
 			if wire == protocol.OpenAIResponses {
 				key = "instructions"
+				partType = "input_text"
 			}
 
 			switch old := v.roots[key].(type) {
@@ -222,7 +225,7 @@ func (v *conversationView) edit(fields map[string]json.RawMessage, wire protocol
 			case string:
 				v.roots[key] = *prefix + old
 			case []any:
-				v.roots[key] = append([]any{proxy.Record{"type": blockText, blockText: *prefix}}, old...)
+				v.roots[key] = append([]any{proxy.Record{"type": partType, blockText: *prefix}}, old...)
 			default:
 				return ErrUnavailable
 			}
