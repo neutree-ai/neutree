@@ -139,7 +139,8 @@ func ValidateModelDefaultParameters(params map[string]json.RawMessage) error {
 		}
 
 		switch strings.ToLower(key) {
-		case "model", "stream", "messages", "input", "stream_options", "conversation", "previous_response_id", "background", "store", "tools":
+		case "model", "stream", "messages", "input", "stream_options", "n", "tools",
+			"conversation", "previous_response_id", "item_reference", "background", "store":
 			return fmt.Errorf("reserved default parameter %q", key)
 		}
 
@@ -152,12 +153,7 @@ func ValidateModelDefaultParameters(params map[string]json.RawMessage) error {
 }
 
 func validateModelDefaultJSONValue(key string, raw json.RawMessage) error {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || !json.Valid(trimmed) {
-		return fmt.Errorf("invalid JSON value for default parameter %q", key)
-	}
-
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 
 	var value any
@@ -165,8 +161,7 @@ func validateModelDefaultJSONValue(key string, raw json.RawMessage) error {
 		return fmt.Errorf("invalid JSON value for default parameter %q: %w", key, err)
 	}
 
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
+	if _, err := dec.Token(); err != io.EOF {
 		return fmt.Errorf("invalid JSON value for default parameter %q", key)
 	}
 

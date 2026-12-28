@@ -152,6 +152,11 @@ func applyScalarDefaults(wire ID, fields, defaults map[string]json.RawMessage) e
 			continue
 		}
 
+		// Responses cannot express stop sequences. Only an explicit client request should fail conversion.
+		if wire == OpenAIResponses && (k == paramStop || k == stopSequences) {
+			continue
+		}
+
 		if wire == OpenAIChat && (k == maxTokens || k == completionMaxTokens || k == responsesMaxTokens) {
 			if !isNull(fields[maxTokens]) || !isNull(fields[completionMaxTokens]) {
 				continue

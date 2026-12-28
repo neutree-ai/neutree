@@ -634,7 +634,7 @@ func TestValidateExternalEndpointModelRouteDefaultParameters(t *testing.T) {
 			valid:  true,
 		},
 		{
-			name:   "empty object clears defaults",
+			name:   "accepts empty defaults",
 			method: http.MethodPost,
 			body:   `{"metadata":{"name":"ee"},"spec":{"model_routes":[{"model":"gpt-4","targets":[{"upstream":"p1","upstream_model":"gpt-4"}],"default_parameters":{}}]}}`,
 			valid:  true,
