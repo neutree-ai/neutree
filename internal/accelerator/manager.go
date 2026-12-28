@@ -58,17 +58,17 @@ type registerPlugin struct {
 }
 
 type CapabilityManager interface {
-	publicaccelerator.PluginProvider
+	GetReservedNodeLabelKeys() sets.Set[string]
 	GetCapabilities() map[string]publicaccelerator.Capabilities
 }
 
-func ReservedNodeLabels(registry publicaccelerator.PluginProvider) sets.Set[string] {
+func CollectReservedNodeLabelKeys(plugins publicaccelerator.PluginProvider) sets.Set[string] {
 	keys := sets.New[string]()
 
-	for _, name := range registry.SupportPlugins() {
-		registered, _ := registry.GetPlugin(name)
-		if provider, ok := registered.(publicaccelerator.NodeLabelProvider); ok {
-			keys.Insert(provider.ReservedNodeLabels()...)
+	for _, acceleratorType := range plugins.SupportPlugins() {
+		plugin, _ := plugins.GetPlugin(acceleratorType)
+		if provider, ok := plugin.(publicaccelerator.ReservedNodeLabelProvider); ok {
+			keys.Insert(provider.ReservedNodeLabelKeys()...)
 		}
 	}
 
@@ -145,6 +145,10 @@ func (a *manager) AddInternalPlugins(plugins ...publicaccelerator.Plugin) error 
 	}
 
 	return nil
+}
+
+func (a *manager) GetReservedNodeLabelKeys() sets.Set[string] {
+	return CollectReservedNodeLabelKeys(a)
 }
 
 func (a *manager) GetCapabilities() map[string]publicaccelerator.Capabilities {

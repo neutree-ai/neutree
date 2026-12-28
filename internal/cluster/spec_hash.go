@@ -27,16 +27,11 @@ func ComputeClusterSpecHash(spec *v1.ClusterSpec) string {
 		return ""
 	}
 
-	specCopy.Nodes = slices.DeleteFunc(specCopy.Nodes, func(node v1.ClusterNodeSpec) bool {
-		return !node.Disable && len(node.CordonDevices) == 0
-	})
 	slices.SortFunc(specCopy.Nodes, func(left, right v1.ClusterNodeSpec) int {
 		return strings.Compare(left.Name, right.Name)
 	})
 
-	for index := range specCopy.Nodes {
-		node := &specCopy.Nodes[index]
-		node.Labels = nil
+	for _, node := range specCopy.Nodes {
 		slices.Sort(node.CordonDevices)
 	}
 

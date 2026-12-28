@@ -13,7 +13,7 @@ import (
 	publicaccelerator "github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
-func validateClusterCordons(manager accelerator.CapabilityManager, currentCluster *v1.Cluster, newSpec *v1.ClusterSpec) error {
+func validateClusterCordons(manager accelerator.CapabilityManager, currentCluster *v1.Cluster, requestedSpec *v1.ClusterSpec) error {
 	currentCordons := make(map[string]sets.Set[string])
 
 	if currentCluster != nil {
@@ -24,7 +24,7 @@ func validateClusterCordons(manager accelerator.CapabilityManager, currentCluste
 
 	var nodesWithNewCordons []string
 
-	for _, nodeSpec := range newSpec.Nodes {
+	for _, nodeSpec := range requestedSpec.Nodes {
 		nodeName := nodeSpec.Name
 
 		deviceIDs := sets.New[string]()
@@ -50,7 +50,7 @@ func validateClusterCordons(manager accelerator.CapabilityManager, currentCluste
 		return errors.New("wait for node discovery before disabling device scheduling")
 	}
 
-	targetCluster := &v1.Cluster{Spec: newSpec, Status: currentCluster.Status}
+	targetCluster := &v1.Cluster{Spec: requestedSpec, Status: currentCluster.Status}
 
 	return validateDeviceCordonSupport(manager, targetCluster, nodesWithNewCordons)
 }

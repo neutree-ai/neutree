@@ -22,7 +22,7 @@ const (
 )
 
 type nodeManager struct {
-	reservedLabels sets.Set[string]
+	reservedLabelKeys sets.Set[string]
 }
 
 func (manager *nodeManager) Sync(reconcileCtx *ReconcileContext, nodes []corev1.Node) error {
@@ -61,7 +61,9 @@ func (manager *nodeManager) apply(
 			delete(updated.Annotations, nodeSchedulerManagedAnnotation)
 		}
 
-		if node.Spec.Unschedulable == updated.Spec.Unschedulable && maps.Equal(node.Annotations, updated.Annotations) && maps.Equal(node.Labels, updated.Labels) {
+		if node.Spec.Unschedulable == updated.Spec.Unschedulable &&
+			node.Annotations[nodeSchedulerManagedAnnotation] == updated.Annotations[nodeSchedulerManagedAnnotation] &&
+			maps.Equal(node.Labels, updated.Labels) {
 			continue
 		}
 
@@ -84,7 +86,7 @@ func (manager *nodeManager) apply(
 
 func (manager *nodeManager) syncNodeLabels(node *corev1.Node, configuredLabels map[string]string) {
 	maps.DeleteFunc(node.Labels, func(key, _ string) bool {
-		return strings.HasPrefix(key, v1.NodeLabelPrefix) && !manager.reservedLabels.Has(key)
+		return strings.HasPrefix(key, v1.ManagedNodeLabelPrefix) && !manager.reservedLabelKeys.Has(key)
 	})
 
 	if node.Labels == nil && len(configuredLabels) > 0 {

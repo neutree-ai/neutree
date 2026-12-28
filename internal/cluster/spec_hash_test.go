@@ -21,13 +21,27 @@ func TestComputeClusterSpecHashIncludesSchedulingPolicies(t *testing.T) {
 	spec.Nodes[0].CordonDevices = []string{"a"}
 	assert.NotEqual(t, changed, ComputeClusterSpecHash(spec))
 	spec.Nodes[0].CordonDevices = []string{"a", "b"}
-	spec.Nodes[0].Labels = map[string]string{"neutree.ai/team": "blue"}
-	spec.Nodes = append(spec.Nodes, v1.ClusterNodeSpec{Name: "third", Labels: spec.Nodes[0].Labels})
-	assert.Equal(t, changed, ComputeClusterSpecHash(spec))
 	spec.Nodes[1].Disable = false
 	assert.NotEqual(t, changed, ComputeClusterSpecHash(spec))
 	spec.Nodes = []v1.ClusterNodeSpec{}
 	assert.Equal(t, original, ComputeClusterSpecHash(spec))
+}
+
+func TestComputeClusterSpecHashIncludesNodeLabels(t *testing.T) {
+	spec := &v1.ClusterSpec{Type: v1.KubernetesClusterType}
+	original := ComputeClusterSpecHash(spec)
+	spec.Nodes = []v1.ClusterNodeSpec{{Name: "worker", Labels: map[string]string{"neutree.ai/team": "blue"}}}
+	labeled := ComputeClusterSpecHash(spec)
+	require.NotEqual(t, original, labeled)
+	require.Equal(t, "blue", spec.Nodes[0].Labels["neutree.ai/team"])
+
+	spec.Nodes[0].Labels["neutree.ai/team"] = "green"
+	require.NotEqual(t, labeled, ComputeClusterSpecHash(spec))
+
+	spec.Nodes[0].Disable = true
+	disabled := ComputeClusterSpecHash(spec)
+	spec.Nodes[0].Labels = nil
+	require.NotEqual(t, disabled, ComputeClusterSpecHash(spec))
 }
 
 func TestComputeClusterSpecHash_Deterministic(t *testing.T) {

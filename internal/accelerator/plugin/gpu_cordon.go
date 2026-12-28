@@ -13,9 +13,10 @@ import (
 )
 
 var (
-	_ accelerator.DeviceCordon       = (*GPUAcceleratorPlugin)(nil)
-	_ accelerator.NodeMatcher        = (*GPUAcceleratorPlugin)(nil)
-	_ accelerator.CapabilityProvider = (*GPUAcceleratorPlugin)(nil)
+	_ accelerator.ReservedNodeLabelProvider = (*GPUAcceleratorPlugin)(nil)
+	_ accelerator.DeviceCordon              = (*GPUAcceleratorPlugin)(nil)
+	_ accelerator.NodeMatcher               = (*GPUAcceleratorPlugin)(nil)
+	_ accelerator.CapabilityProvider        = (*GPUAcceleratorPlugin)(nil)
 )
 
 // HAMi excludes these GPU UUIDs from new allocations without evicting running workloads.
@@ -31,7 +32,7 @@ func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
 	}
 }
 
-func (*GPUAcceleratorPlugin) ReservedNodeLabels() []string {
+func (*GPUAcceleratorPlugin) ReservedNodeLabelKeys() []string {
 	return []string{NvidiaGPUVirtualizationLabelKey}
 }
 

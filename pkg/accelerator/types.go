@@ -30,8 +30,8 @@ type NodeMatcher interface {
 	MatchNode(labels map[string]string) bool
 }
 
-type NodeLabelProvider interface {
-	ReservedNodeLabels() []string
+type ReservedNodeLabelProvider interface {
+	ReservedNodeLabelKeys() []string
 }
 
 type DeviceCordonContext struct {

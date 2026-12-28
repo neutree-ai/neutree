@@ -13,7 +13,7 @@ import (
 // Dependencies defines the dependencies for system handlers
 type Dependencies struct {
 	AcceleratorCapabilities map[string]accelerator.Capabilities
-	ReservedNodeLabels      []string
+	ReservedNodeLabelKeys   []string
 	ClusterCacheProviders   *clustercache.Providers
 	GrafanaURL              string
 	// Version is the application version
@@ -51,7 +51,7 @@ func handleSystemInfo(deps *Dependencies) gin.HandlerFunc {
 		info := SystemInfo{
 			Capabilities: Capabilities{
 				Accelerators:          deps.AcceleratorCapabilities,
-				ReservedNodeLabels:    deps.ReservedNodeLabels,
+				ReservedNodeLabels:    deps.ReservedNodeLabelKeys,
 				ClusterCacheProviders: deps.ClusterCacheProviders.Names(),
 			},
 			GrafanaURL: deps.GrafanaURL,

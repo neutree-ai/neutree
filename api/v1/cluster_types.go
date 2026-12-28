@@ -42,7 +42,7 @@ type ClusterSpec struct {
 	Version string `json:"version"`
 }
 
-const NodeLabelPrefix = "neutree.ai/"
+const ManagedNodeLabelPrefix = "neutree.ai/"
 
 type ClusterNodeSpec struct {
 	Name          string            `json:"name" yaml:"name"`

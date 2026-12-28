@@ -109,7 +109,7 @@ func SystemRouteFactory(register SystemRegisterFunc) RouteFactory {
 
 		systemDeps := &system.Dependencies{
 			AcceleratorCapabilities: deps.AcceleratorManager.GetCapabilities(),
-			ReservedNodeLabels:      sets.List(accelerator.ReservedNodeLabels(deps.AcceleratorManager)),
+			ReservedNodeLabelKeys:   sets.List(deps.AcceleratorManager.GetReservedNodeLabelKeys()),
 			ClusterCacheProviders:   deps.Config.ClusterCacheProviders,
 			Version:                 deps.Config.Version,
 			AuthConfig:              deps.Config.AuthConfig,
