@@ -25,13 +25,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Post to the PR notification channel
+      - name: Post PR activity to Slack
         uses: actions/github-script@v8
         env:
-          PR_SLACK_WEBHOOK_URL: ${{ secrets.PR_SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         with:
           script: |
-            const webhook = process.env.PR_SLACK_WEBHOOK_URL
+            const webhook = process.env.SLACK_WEBHOOK_URL
             if (!webhook) return core.notice('PR notifications are not configured')
 
             const event = context.payload
