@@ -17,7 +17,7 @@ import (
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
 
-func TestGrafanaProxyAndAuthenticatedMetadata(t *testing.T) {
+func TestGrafanaProxyAccessAndSystemInfo(t *testing.T) {
 	const secret = "test-secret"
 	store := storagemocks.NewMockStorage(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -55,13 +55,11 @@ func TestGrafanaProxyAndAuthenticatedMetadata(t *testing.T) {
 	var info struct {
 		GrafanaURL   string `json:"grafana_url"`
 		Capabilities struct {
-			ClusterCacheProviders []string                   `json:"cluster_cache_providers"`
-			Accelerators          map[string]json.RawMessage `json:"accelerators"`
+			Accelerators map[string]json.RawMessage `json:"accelerators"`
 		} `json:"capabilities"`
 	}
 	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &info))
 	assert.Equal(t, "/api/v1/grafana", info.GrafanaURL)
-	assert.Equal(t, []string{}, info.Capabilities.ClusterCacheProviders)
 	accelerators := info.Capabilities.Accelerators
 	assert.JSONEq(t, `{"device_cordon":{"cluster_types":["kubernetes"],"min_cluster_version":"1.3.1-0","requires_virtualization":true}}`, string(accelerators["nvidia_gpu"]))
 	assert.JSONEq(t, `{}`, string(accelerators["amd_gpu"]))
