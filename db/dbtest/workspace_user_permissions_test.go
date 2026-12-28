@@ -52,6 +52,14 @@ func TestWorkspaceUserPermissions_HasExpectedPermissions(t *testing.T) {
 		"job:create",
 		"job:update",
 		"job:delete",
+		"dataset:read",
+		"dataset:create",
+		"dataset:update",
+		"dataset:delete",
+		"benchmark:read",
+		"benchmark:create",
+		"benchmark:update",
+		"benchmark:delete",
 	}
 
 	var permissions []string

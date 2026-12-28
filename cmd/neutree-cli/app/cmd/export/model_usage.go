@@ -24,9 +24,13 @@ type usageLister interface {
 // --since/--until flags.
 const dateLayout = "2006-01-02"
 
-// defaultWindowDays is how far back --since defaults when unset. It mirrors the
-// UI's default usage window so the CLI and UI show the same range out of the box.
+// defaultWindowDays is the length of the default window, both ends included. It
+// mirrors the UI's default usage window so the CLI and UI show the same range
+// out of the box.
 const defaultWindowDays = 30
+
+// sinceHelp is the --since help text of the commands that use resolveWindow.
+var sinceHelp = fmt.Sprintf("Start date, inclusive (YYYY-MM-DD; default: a %d-day window ending at --until)", defaultWindowDays)
 
 // modelUsageOptions holds the flags for `export model-usage`.
 type modelUsageOptions struct {
@@ -86,7 +90,7 @@ Examples:
 	f.BoolVarP(&opts.allWorkspaces, "all-workspaces", "A", false, "Aggregate across every workspace you may read (mutually exclusive with --workspace)")
 	f.StringVar(&opts.format, "format", "csv", "Output format: csv, json, jsonl")
 	f.StringVarP(&opts.file, "file", "f", "", "Output file path (default: stdout)")
-	f.StringVar(&opts.since, "since", "", "Start date, inclusive (YYYY-MM-DD; default: 30 days ago)")
+	f.StringVar(&opts.since, "since", "", sinceHelp)
 	f.StringVar(&opts.until, "until", "", "End date, inclusive (YYYY-MM-DD; default: today)")
 	f.StringVar(&opts.apiKeyID, "api-key-id", "", "Filter by API key ID (UUID)")
 	f.StringVar(&opts.endpoint, "endpoint", "", "Filter by endpoint name")
@@ -205,13 +209,9 @@ func runUsageExport(req usageExportRequest) (int, error) {
 	return total, nil
 }
 
-// resolveWindow resolves the inclusive [start, end] date window. An unset
-// --until defaults to today (UTC); an unset --since defaults to
-// defaultWindowDays before the *resolved end* (not before "now"), so an
-// explicit past --until still yields a full trailing window rather than a
-// start that runs ahead of the end. Explicit bounds are validated, and a window
-// with start after end is rejected. Both bounds are inclusive, matching the
-// RPC's BETWEEN semantics.
+// resolveWindow returns the date window, both ends inclusive to match the RPC's
+// BETWEEN. An unset --since counts back from the resolved end, not from now, so
+// a past --until still yields a full window.
 func resolveWindow(since, until string, now time.Time) (string, string, error) {
 	end := now.UTC()
 
@@ -224,7 +224,7 @@ func resolveWindow(since, until string, now time.Time) (string, string, error) {
 		end = t
 	}
 
-	start := end.AddDate(0, 0, -defaultWindowDays)
+	start := end.AddDate(0, 0, -(defaultWindowDays - 1))
 
 	if since != "" {
 		t, err := time.Parse(dateLayout, since)

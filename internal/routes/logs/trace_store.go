@@ -50,7 +50,8 @@ func newTraceStore(deps *Dependencies) *traceStore {
 const listProjection = "_time, request_id, workspace, endpoint_type, " +
 	"endpoint_name, api_key_id, request_uri, request_model, response_model, " +
 	"response_status, prompt_tokens, completion_tokens, total_tokens, " +
-	"finish_reason, stream, user_agent, duration_ms, body_truncated, upstream, upstream_model, policy"
+	"finish_reason, stream, user_agent, duration_ms, body_truncated, upstream, upstream_model, " +
+	"cache_read_tokens, cache_creation_tokens, policy"
 
 // fullProjection extends listProjection with the large request/response body
 // columns plus the chunked-body metadata needed to reassemble oversized
@@ -59,6 +60,11 @@ const listProjection = "_time, request_id, workspace, endpoint_type, " +
 // detail lookup.
 const fullProjection = listProjection + ", request_body, response_body, " +
 	"body_chunked, request_chunks, response_chunks"
+
+// requestProjection is what a dataset is built from. It leaves out the response
+// body, which is as large as the request body and not needed.
+const requestProjection = "_time, request_id, prompt_tokens, completion_tokens, " +
+	"user_agent, body_truncated, request_body, body_chunked, request_chunks"
 
 // Chunked-body storage schema. Oversized request/response bodies would exceed
 // VictoriaLogs' hard-coded 2MiB per-record cap, so Vector splits them into
@@ -92,7 +98,15 @@ type traceFilters struct {
 	APIKeyID     string
 	FinishReason string
 	Model        string
+
+	// GenerationOnly keeps text generation requests only, which leaves out
+	// embeddings, rerank and audio.
+	GenerationOnly bool
 }
+
+// generationURIPattern matches the request URI of the text generation APIs:
+// chat and text completions, Anthropic messages and OpenAI responses.
+const generationURIPattern = `/(completions|messages|responses)/?([?]|$)`
 
 // clauses renders the filters as LogsQL AND-clauses, in a fixed order.
 func (f traceFilters) clauses() []string {
@@ -140,6 +154,10 @@ func (f traceFilters) clauses() []string {
 
 	if f.UpstreamModel != "" {
 		out = append(out, fmt.Sprintf("upstream_model:=%s", logsQLQuoteValue(f.UpstreamModel)))
+	}
+
+	if f.GenerationOnly {
+		out = append(out, "request_uri:~"+logsQLQuoteValue(generationURIPattern))
 	}
 
 	return out
@@ -207,12 +225,51 @@ func (s *traceStore) List(scope string, f traceFilters, limit int, includeBody b
 			}
 		}
 
-		if err := s.reassembleBodies(scope, chunked); err != nil {
+		if err := s.reassembleBodies(scope, chunked, ""); err != nil {
 			return nil, err
 		}
 	}
 
 	return items, nil
+}
+
+// maxListedRequestChunks bounds the memory of one ListRequests call. A chunk
+// holds up to about 1 MiB.
+const maxListedRequestChunks = 32
+
+// ListRequests returns up to limit traces with their request bodies and without
+// their response bodies, newest first, after skipping the first skip ones. The
+// order is total, so a caller can page through traces with the same time. It
+// returns fewer when their bodies are large, and whether there may be more.
+func (s *traceStore) ListRequests(scope string, f traceFilters, skip, limit int, w timeWindow) ([]AITrace, bool, error) {
+	query := strings.Join(append([]string{s.baseQuery(scope)}, f.clauses()...), " ") +
+		fmt.Sprintf(" | sort by (_time, request_id) desc offset %d limit %d | fields %s", skip, limit, requestProjection)
+
+	items, err := s.queryTraces(query, w.params())
+	if err != nil {
+		return nil, false, err
+	}
+
+	more := len(items) == limit
+	traces := make([]*AITrace, 0, len(items))
+	chunks := 0
+
+	for i := range items {
+		chunks += items[i].requestChunks
+		if i > 0 && chunks > maxListedRequestChunks {
+			items, more = items[:i], true
+
+			break
+		}
+
+		traces = append(traces, &items[i])
+	}
+
+	if err := s.reassembleBodies(scope, traces, chunkKindRequest); err != nil {
+		return nil, false, err
+	}
+
+	return items, more, nil
 }
 
 // Get returns the single trace with the given request id — including the full
@@ -233,7 +290,7 @@ func (s *traceStore) Get(scope, requestID string) (*AITrace, error) {
 		return nil, nil
 	}
 
-	if err := s.reassembleBodies(scope, []*AITrace{&items[0]}); err != nil {
+	if err := s.reassembleBodies(scope, []*AITrace{&items[0]}, ""); err != nil {
 		return nil, err
 	}
 
@@ -252,8 +309,9 @@ type traceChunk struct {
 // place. Traces not flagged as chunked are left untouched. Chunk records have
 // no transactional tie to their parent, so a partially ingested trace is
 // degraded — bodies hold the longest decodable prefix and BodyIncomplete is
-// set — rather than failing the whole read.
-func (s *traceStore) reassembleBodies(scope string, traces []*AITrace) error {
+// set — rather than failing the whole read. A kind limits the read to chunks of
+// that body; empty reads both.
+func (s *traceStore) reassembleBodies(scope string, traces []*AITrace, kind string) error {
 	chunked := make([]*AITrace, 0, len(traces))
 
 	for _, t := range traces {
@@ -285,7 +343,7 @@ func (s *traceStore) reassembleBodies(scope string, traces []*AITrace) error {
 	if expected > 0 {
 		var err error
 
-		byID, err = s.fetchChunks(scope, ids, expected)
+		byID, err = s.fetchChunks(scope, ids, kind, expected)
 		if err != nil {
 			return err
 		}
@@ -322,15 +380,20 @@ func (s *traceStore) reassembleBodies(scope string, traces []*AITrace) error {
 // degradation. The query is scoped like any trace query — a caller who may
 // not read a trace can never read its chunks — but deliberately bypasses
 // baseQuery, which exists to exclude exactly these records.
-func (s *traceStore) fetchChunks(scope string, requestIDs []string, expected int) (map[string][]traceChunk, error) {
+func (s *traceStore) fetchChunks(scope string, requestIDs []string, kind string, expected int) (map[string][]traceChunk, error) {
 	quoted := make([]string, 0, len(requestIDs))
 	for _, id := range requestIDs {
 		quoted = append(quoted, logsQLQuoteValue(id))
 	}
 
+	kindClause := ""
+	if kind != "" {
+		kindClause = " chunk_kind:=" + logsQLQuoteValue(kind)
+	}
+
 	query := fmt.Sprintf(
-		"%s record_type:=%s request_id:in(%s) | fields request_id, chunk_kind, chunk_seq, chunk_data | limit %d",
-		scope, logsQLQuoteValue(chunkRecordType), strings.Join(quoted, ","),
+		"%s record_type:=%s%s request_id:in(%s) | fields request_id, chunk_kind, chunk_seq, chunk_data | limit %d",
+		scope, logsQLQuoteValue(chunkRecordType), kindClause, strings.Join(quoted, ","),
 		expected,
 	)
 
@@ -771,6 +834,9 @@ type vlRecord struct {
 	RequestChunks    string `json:"request_chunks"`
 	ResponseChunks   string `json:"response_chunks"`
 	Policy           string `json:"policy"`
+
+	CacheReadTokens     string `json:"cache_read_tokens"`
+	CacheCreationTokens string `json:"cache_creation_tokens"`
 }
 
 func decodeVLRecord(line []byte) (AITrace, bool) {
@@ -837,6 +903,14 @@ func decodeVLRecord(line []byte) (AITrace, bool) {
 		if n, err := strconv.Atoi(r.TotalTokens); err == nil {
 			t.TotalTokens = &n
 		}
+	}
+
+	if n, err := strconv.Atoi(r.CacheReadTokens); err == nil {
+		t.CacheReadTokens = &n
+	}
+
+	if n, err := strconv.Atoi(r.CacheCreationTokens); err == nil {
+		t.CacheCreationTokens = &n
 	}
 
 	if r.DurationMs != "" {

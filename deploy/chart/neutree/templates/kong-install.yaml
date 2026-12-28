@@ -281,11 +281,16 @@ spec:
     protocol: TCP
   selector:
     app.kubernetes.io/component: {{ include "neutree.fullname" . }}-kong
+{{- $fullname := include "neutree.fullname" . }}
+{{- $proxy := printf "%s-kong-proxy" $fullname }}
+{{- $live := lookup "v1" "Service" .Release.Namespace $proxy }}
+{{- $kong := printf "%s-kong" $fullname }}
+{{- $cutover := eq (dig "spec" "selector" "app.kubernetes.io/component" "" $live) $kong }}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "neutree.fullname" . }}-kong-proxy
+  name: {{ $proxy }}
   labels:
     {{- include "neutree.labels" . | nindent 4 }}
 spec:
@@ -293,10 +298,49 @@ spec:
   ports:
   - name: kong-proxy
     port: 80
-    targetPort: http
+    targetPort: 8000
     protocol: TCP
   selector:
-    app.kubernetes.io/component: neutree-gateway
+    app.kubernetes.io/component: {{ ternary $kong "neutree-gateway" $cutover }}
+{{- if $cutover }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}-gateway-cutover
+  labels:
+    {{- include "neutree.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-upgrade,post-rollback
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: neutree-gateway-cutover
+    spec:
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with (include "neutree.podScheduling" .Values.migration) }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      serviceAccountName: {{ $fullname }}-sa
+      restartPolicy: Never
+      containers:
+        - name: cutover
+          image: {{ include "neutree.image" (dict "global" .Values.global "componentRegistry" .Values.k8sWaitFor.image.registry "repository" .Values.k8sWaitFor.image.repository "tag" .Values.k8sWaitFor.image.tag "defaultTag" .Values.k8sWaitFor.image.tag) }}
+          imagePullPolicy: {{ .Values.k8sWaitFor.image.pullPolicy }}
+          command:
+            - sh
+            - -ec
+            - |
+              kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ $fullname }}-gateway --timeout=15m
+              kubectl -n {{ .Release.Namespace }} patch service {{ $proxy }} --field-manager=helm --type=merge \
+                -p '{"spec":{"selector":{"app.kubernetes.io/component":"neutree-gateway"}}}'
+{{- end }}
 ---
 apiVersion: v1
 kind: Service

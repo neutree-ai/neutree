@@ -150,9 +150,10 @@ func TestUsageUnsupportedFormat(t *testing.T) {
 
 func TestCSVDestination(t *testing.T) {
 	var buf bytes.Buffer
+	cached := 8
 	w, err := newTraceWriter("csv", &buf)
 	require.NoError(t, err)
-	require.NoError(t, w.Write(client.AITrace{RequestID: "a", Upstream: "provider", UpstreamModel: "model"}))
+	require.NoError(t, w.Write(client.AITrace{RequestID: "a", Upstream: "provider", UpstreamModel: "model", CacheReadTokens: &cached}))
 	require.NoError(t, w.Close())
 	rows, err := csv.NewReader(&buf).ReadAll()
 	require.NoError(t, err)
@@ -162,8 +163,14 @@ func TestCSVDestination(t *testing.T) {
 			require.Equal(t, "provider", rows[1][i])
 		case "upstream_model":
 			require.Equal(t, "model", rows[1][i])
+		case "cache_read_tokens":
+			require.Equal(t, "8", rows[1][i])
+		case "cache_creation_tokens":
+			require.Empty(t, rows[1][i])
 		}
 	}
 	require.Contains(t, rows[0], "upstream")
 	require.Contains(t, rows[0], "upstream_model")
+	require.Contains(t, rows[0], "cache_read_tokens")
+	require.Contains(t, rows[0], "cache_creation_tokens")
 }
