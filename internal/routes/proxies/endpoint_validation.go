@@ -121,6 +121,7 @@ var endpointValidationConfigs = map[endpointValidationOperation]endpointValidati
 			validateEndpointCreateModelSource,
 			validateEndpointCreateResourceShape,
 			validateEndpointCreateDeployTarget,
+			validateEndpointStartupTimeout,
 		},
 	},
 	endpointValidationPatch: {
@@ -129,6 +130,7 @@ var endpointValidationConfigs = map[endpointValidationOperation]endpointValidati
 			validateEndpointPatchModelSource,
 			validateEndpointPatchResourceShape,
 			validateEndpointPatchEngine,
+			validateEndpointStartupTimeout,
 		},
 	},
 	endpointValidationSoftDelete: {},
@@ -327,6 +329,28 @@ func validateEndpointPatchEngine(store endpointTargetReader, input *endpointVali
 	}
 
 	return validateEndpointEngineRef(store, input.New)
+}
+
+// validateEndpointStartupTimeout refuses an invalid value only when the request
+// introduces it. The UI resends the whole spec without a control for this field,
+// so refusing a stored one would make the endpoint impossible to pause or edit.
+func validateEndpointStartupTimeout(_ endpointTargetReader, input *endpointValidationInput) *validationError {
+	if input == nil || input.New == nil || input.New.Spec == nil || input.Patch.GetDeletionTimestamp() != "" {
+		return nil
+	}
+
+	if input.Current != nil && input.Current.Spec != nil {
+		current, configured := input.Current.Spec.DeploymentOptions[v1.StartupTimeoutSecondsKey]
+		if configured && reflect.DeepEqual(current, input.New.Spec.DeploymentOptions[v1.StartupTimeoutSecondsKey]) {
+			return nil
+		}
+	}
+
+	if _, err := input.New.Spec.StartupTimeoutSeconds(); err != nil {
+		return endpointDeploymentOptionsError(err.Error())
+	}
+
+	return nil
 }
 
 // validateEndpointDeployTarget rejects an endpoint that names no engine, or
@@ -1225,6 +1249,14 @@ func endpointDeployTargetNotFoundError(hint string) *validationError {
 	return &validationError{
 		Code:    "10233",
 		Message: "endpoint deploy target not found",
+		Hint:    hint,
+	}
+}
+
+func endpointDeploymentOptionsError(hint string) *validationError {
+	return &validationError{
+		Code:    "10379",
+		Message: "invalid endpoint deployment options",
 		Hint:    hint,
 	}
 }

@@ -1,8 +1,6 @@
 package orchestrator
 
 import (
-	"math"
-
 	"github.com/pkg/errors"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -15,27 +13,23 @@ import (
 
 // applyDeploymentOptions configures desired objects before diffing and saving them.
 func applyDeploymentOptions(objects *unstructured.UnstructuredList, endpoint *v1.Endpoint, namespace, engineName string) error {
-	if _, configured := endpoint.Spec.DeploymentOptions[startupTimeoutSecondsKey]; !configured {
+	timeout, err := endpoint.Spec.StartupTimeoutSeconds()
+	if err != nil {
+		return errors.Wrapf(err, "endpoint %s", endpoint.Metadata.WorkspaceName())
+	}
+
+	if timeout == 0 {
 		return nil
 	}
 
-	timeout, err := resolveStartupTimeoutSeconds(endpoint)
-	if err != nil {
-		return err
-	}
-
 	if err := applyStartupTimeout(objects, namespace, endpoint.Metadata.Name, engineName, int64(timeout)); err != nil {
-		return errors.Wrapf(err, "endpoint %s deployment_options.%s cannot be applied", endpoint.Metadata.WorkspaceName(), startupTimeoutSecondsKey)
+		return errors.Wrapf(err, "endpoint %s deployment_options.%s cannot be applied", endpoint.Metadata.WorkspaceName(), v1.StartupTimeoutSecondsKey)
 	}
 
 	return nil
 }
 
 func applyStartupTimeout(objects *unstructured.UnstructuredList, namespace, endpointName, engineName string, timeout int64) error {
-	if timeout > math.MaxInt32 {
-		return errors.Errorf("timeout must not exceed %d seconds", math.MaxInt32)
-	}
-
 	deploymentIndex := -1
 
 	for i := range objects.Items {
@@ -69,7 +63,7 @@ func applyStartupTimeout(objects *unstructured.UnstructuredList, namespace, endp
 
 	if container := engineContainer(deployment.Spec.Template.Spec.Containers, engineName); container == nil {
 		klog.Warningf("Deployment %s/%s has no container named %q, only progressDeadlineSeconds is configured from %s",
-			namespace, endpointName, engineName, startupTimeoutSecondsKey)
+			namespace, endpointName, engineName, v1.StartupTimeoutSecondsKey)
 	} else if probe := container.StartupProbe; probe != nil {
 		period := probe.PeriodSeconds
 		if period == 0 {
@@ -84,7 +78,7 @@ func applyStartupTimeout(objects *unstructured.UnstructuredList, namespace, endp
 		probe.FailureThreshold = (deadline-1)/period + 1
 	} else {
 		klog.Warningf("Deployment %s/%s container %q has no startupProbe, only progressDeadlineSeconds is configured from %s",
-			namespace, endpointName, container.Name, startupTimeoutSecondsKey)
+			namespace, endpointName, container.Name, v1.StartupTimeoutSecondsKey)
 	}
 
 	converted, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&deployment)

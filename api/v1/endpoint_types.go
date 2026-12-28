@@ -2,6 +2,8 @@ package v1
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/neutree-ai/neutree/pkg/scheme"
@@ -60,6 +62,38 @@ type EndpointSpec struct {
 	DeploymentOptions map[string]any       `json:"deployment_options,omitempty"`
 	Variables         map[string]any       `json:"variables,omitempty"`
 	Env               map[string]string    `json:"env,omitempty"`
+}
+
+// StartupTimeoutSecondsKey is the deployment_options key carrying the
+// per-endpoint Kubernetes startup window.
+const StartupTimeoutSecondsKey = "startup_timeout_seconds"
+
+// StartupTimeoutSeconds returns the configured startup window, or 0 when unset.
+// The API and the orchestrator share this rule, so the API does not store a
+// value the deployment always refuses.
+func (s *EndpointSpec) StartupTimeoutSeconds() (int, error) {
+	raw, ok := s.DeploymentOptions[StartupTimeoutSecondsKey]
+	if !ok {
+		return 0, nil
+	}
+
+	text := fmt.Sprintf("%v", raw)
+	// JSON numbers decode to float64, which %v prints as 1e+06 from a million up.
+	if number, isFloat := raw.(float64); isFloat {
+		text = strconv.FormatFloat(number, 'f', -1, 64)
+	}
+
+	seconds, err := strconv.Atoi(text)
+	if err != nil || seconds <= 0 {
+		return 0, fmt.Errorf("deployment_options.%s must be a positive integer, got %s", StartupTimeoutSecondsKey, text)
+	}
+
+	// Kubernetes stores the progress deadline as an int32.
+	if seconds > math.MaxInt32 {
+		return 0, fmt.Errorf("deployment_options.%s must not exceed %d, got %s", StartupTimeoutSecondsKey, math.MaxInt32, text)
+	}
+
+	return seconds, nil
 }
 
 type EndpointPhase string

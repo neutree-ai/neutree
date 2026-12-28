@@ -2,7 +2,6 @@ package orchestrator
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"math"
 	"net/url"
@@ -32,10 +31,6 @@ const (
 	// engine K8s templates. failureThreshold = timeout / periodSeconds.
 	startupProbePeriodSeconds = 10
 )
-
-// startupTimeoutSecondsKey is the deployment_options key carrying the
-// per-endpoint K8s startup window.
-const startupTimeoutSecondsKey = "startup_timeout_seconds"
 
 type DeploymentManifestVariables struct {
 	EndpointName    string
@@ -709,28 +704,20 @@ func newDeploymentManifestVariables() DeploymentManifestVariables {
 	}
 }
 
-// resolveStartupTimeoutSeconds reads deployment_options.startup_timeout_seconds
-// and returns the K8s startup window in seconds. Only a positive integer or a
-// string that parses to a positive integer is accepted; anything else
-// (non-numeric, zero, negative, sub-second fractional) is an error so the user
-// learns the value did not take effect instead of silently falling back.
-// Unset uses defaultStartupTimeoutSeconds (1200) so the rendered manifest
-// stays byte-identical to the historical hard-coded template. Kubernetes
-// clusters only; the SSH/Ray path never reads this key.
+// resolveStartupTimeoutSeconds returns the K8s startup window in seconds. An
+// invalid value is an error rather than a silent fallback: the API refuses new
+// ones, but older rows may hold them.
 func resolveStartupTimeoutSeconds(endpoint *v1.Endpoint) (int, error) {
-	if endpoint.Spec.DeploymentOptions != nil {
-		if raw, ok := endpoint.Spec.DeploymentOptions[startupTimeoutSecondsKey]; ok {
-			v, err := strconv.Atoi(fmt.Sprintf("%v", raw))
-			if err != nil || v <= 0 {
-				return 0, errors.Errorf("endpoint %s deployment_options.startup_timeout_seconds must be a positive integer, got %v",
-					endpoint.Metadata.WorkspaceName(), raw)
-			}
-
-			return v, nil
-		}
+	timeout, err := endpoint.Spec.StartupTimeoutSeconds()
+	if err != nil {
+		return 0, errors.Wrapf(err, "endpoint %s", endpoint.Metadata.WorkspaceName())
 	}
 
-	return defaultStartupTimeoutSeconds, nil
+	if timeout == 0 {
+		return defaultStartupTimeoutSeconds, nil
+	}
+
+	return timeout, nil
 }
 
 // setStartupTimeoutVariables derives the Deployment progress deadline and
