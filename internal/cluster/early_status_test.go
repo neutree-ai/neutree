@@ -28,15 +28,12 @@ func TestWriteEarlyStatus_Initializing(t *testing.T) {
 
 func TestWriteEarlyStatus_Updating(t *testing.T) {
 	spec := &v1.ClusterSpec{
-		Type:          "ssh",
-		Version:       "v2.0.0",
+		Type:          v1.KubernetesClusterType,
+		Version:       "v1.4.0",
 		ImageRegistry: "reg",
 	}
-	oldHash := ComputeClusterSpecHash(&v1.ClusterSpec{
-		Type:          "ssh",
-		Version:       "v1.0.0",
-		ImageRegistry: "reg",
-	})
+	oldHash := ComputeClusterSpecHash(spec)
+	spec.Nodes = []v1.ClusterNodeSpec{{Name: "worker", Disable: true}}
 
 	s := storagemocks.NewMockStorage(t)
 	cluster := &v1.Cluster{
@@ -44,6 +41,7 @@ func TestWriteEarlyStatus_Updating(t *testing.T) {
 		Metadata: &v1.Metadata{Workspace: "ws", Name: "c2"},
 		Spec:     spec,
 		Status: &v1.ClusterStatus{
+			Version:          spec.Version,
 			Initialized:      true,
 			ObservedSpecHash: oldHash,
 			Phase:            v1.ClusterPhaseRunning,
@@ -51,7 +49,7 @@ func TestWriteEarlyStatus_Updating(t *testing.T) {
 	}
 
 	s.EXPECT().UpdateCluster("2", mock.MatchedBy(func(c *v1.Cluster) bool {
-		return c.Status != nil && c.Status.Phase == v1.ClusterPhaseUpdating
+		return c.Status != nil && c.Status.Phase == v1.ClusterPhaseUpdating && c.Status.ObservedSpecHash == oldHash
 	})).Return(nil)
 
 	WriteEarlyStatus(cluster, s)

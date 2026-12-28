@@ -368,11 +368,14 @@ func TestClusterController_UpdateClusterStatus(t *testing.T) {
 	}
 	specV2Hash := cluster.ComputeClusterSpecHash(specV2)
 
-	specV3 := &v1.ClusterSpec{
-		ImageRegistry: "test-v2",
-		Type:          "ssh",
-		Version:       "v1.0.1",
+	gpuSpec := &v1.ClusterSpec{
+		ImageRegistry:             "test",
+		Type:                      v1.KubernetesClusterType,
+		Version:                   "v1.4.0",
+		AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: true},
 	}
+	beforeCordon := cluster.ComputeClusterSpecHash(gpuSpec)
+	gpuSpec.Nodes = []v1.ClusterNodeSpec{{Name: "worker", CordonDevices: []string{"GPU-a"}}}
 
 	tests := []struct {
 		name      string
@@ -381,15 +384,17 @@ func TestClusterController_UpdateClusterStatus(t *testing.T) {
 		wantErr   bool
 	}{
 		{
-			name: "Running: reconcile succeeds -> Running with ObservedSpecHash",
+			name: "Running: successful GPU cordon retry advances the observed hash",
 			input: &v1.Cluster{
 				ID:       1,
 				Metadata: &v1.Metadata{Name: "test"},
-				Spec:     specV2,
+				Spec:     gpuSpec,
 				Status: &v1.ClusterStatus{
-					Phase:            v1.ClusterPhaseRunning,
+					Phase:            v1.ClusterPhaseUpdating,
+					Version:          gpuSpec.Version,
+					ErrorMessage:     "device update denied",
 					Initialized:      true,
-					ObservedSpecHash: specV2Hash,
+					ObservedSpecHash: beforeCordon,
 				},
 			},
 			mockSetup: func(s *storagemocks.MockStorage, o *clustermocks.MockClusterReconcile) {
@@ -397,22 +402,23 @@ func TestClusterController_UpdateClusterStatus(t *testing.T) {
 				s.On("UpdateCluster", "1", mock.Anything).Run(func(args mock.Arguments) {
 					obj := args.Get(1).(*v1.Cluster)
 					assert.Equal(t, v1.ClusterPhaseRunning, obj.Status.Phase)
-					assert.Equal(t, specV2Hash, obj.Status.ObservedSpecHash)
+					assert.Equal(t, cluster.ComputeClusterSpecHash(gpuSpec), obj.Status.ObservedSpecHash)
 					assert.Empty(t, obj.Status.ErrorMessage)
 				}).Return(nil)
 			},
 			wantErr: false,
 		},
 		{
-			name: "Updating: reconcile fails with spec change -> Updating",
+			name: "Updating: failed GPU cordon keeps the last applied hash",
 			input: &v1.Cluster{
 				ID:       1,
 				Metadata: &v1.Metadata{Name: "test"},
-				Spec:     specV3,
+				Spec:     gpuSpec,
 				Status: &v1.ClusterStatus{
-					Phase:            v1.ClusterPhaseRunning,
+					Phase:            v1.ClusterPhaseUpdating,
+					Version:          gpuSpec.Version,
 					Initialized:      true,
-					ObservedSpecHash: specV2Hash,
+					ObservedSpecHash: beforeCordon,
 				},
 			},
 			mockSetup: func(s *storagemocks.MockStorage, o *clustermocks.MockClusterReconcile) {
@@ -421,8 +427,8 @@ func TestClusterController_UpdateClusterStatus(t *testing.T) {
 					obj := args.Get(1).(*v1.Cluster)
 					assert.Equal(t, v1.ClusterPhaseUpdating, obj.Status.Phase)
 					// Hash preserved from existing status
-					assert.Equal(t, specV2Hash, obj.Status.ObservedSpecHash)
-					assert.NotEmpty(t, obj.Status.ErrorMessage)
+					assert.Equal(t, beforeCordon, obj.Status.ObservedSpecHash)
+					assert.Contains(t, obj.Status.ErrorMessage, assert.AnError.Error())
 				}).Return(nil)
 			},
 			wantErr: true,
