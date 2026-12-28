@@ -107,6 +107,22 @@ func filterObject(obj map[string]interface{}, excludeFields map[string]struct{},
 	return result
 }
 
+// Masking and backfill must preserve numbers when re-encoding arbitrary JSON fields.
+func decodeResourceJSON(body []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected trailing input")
+	}
+
+	return nil
+}
+
 // filterResponseBody reads the response body, filters fields, and returns the modified body
 func filterResponseBody(body io.ReadCloser, excludeFields map[string]struct{}) ([]byte, error) {
 	defer body.Close()
@@ -121,7 +137,7 @@ func filterResponseBody(body io.ReadCloser, excludeFields map[string]struct{}) (
 	}
 
 	var data interface{}
-	if err := json.Unmarshal(bodyBytes, &data); err != nil {
+	if err := decodeResourceJSON(bodyBytes, &data); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal response body: %w", err)
 	}
 
@@ -740,9 +756,8 @@ func handlePatchWithBackfill(c *gin.Context, deps *Dependencies, r *maskedResour
 
 	c.Request.Body.Close()
 
-	// Parse request body
 	var requestBody map[string]interface{}
-	if err := json.Unmarshal(bodyBytes, &requestBody); err != nil {
+	if err := decodeResourceJSON(bodyBytes, &requestBody); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": fmt.Sprintf("Failed to parse request body: %v", err),
 		})

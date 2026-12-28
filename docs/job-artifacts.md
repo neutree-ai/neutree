@@ -11,7 +11,7 @@ The control plane sets two variables in the job container:
 | Variable | Value |
 |---|---|
 | `CONTROL_PLANE_ARTIFACT_URL` | `<api-external-url>/api/v1/jobs/<workspace>/<name>/artifacts` |
-| `CONTROL_PLANE_ARTIFACT_TOKEN` | A token that can only upload artifacts of this job |
+| `CONTROL_PLANE_ARTIFACT_TOKEN` | A token that identifies this job. It can upload artifacts of this job, and a job that builds a Dataset can also read the source records of that Dataset |
 
 The job uploads a file with `PUT $CONTROL_PLANE_ARTIFACT_URL/<file>` before it exits:
 

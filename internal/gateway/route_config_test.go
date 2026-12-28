@@ -56,14 +56,21 @@ func TestKongPublishesRouteModelDefaults(t *testing.T) {
 	var pushed kong.Configuration
 	server := fakeKongForExternalEndpoint(t, &pushed)
 	defer server.Close()
-	var got struct {
-		Key   string      `json:"p_key"`
-		Route state.Route `json:"p_payload"`
-	}
+	var payloads []json.RawMessage
+	ee := testExternalEndpoint(externalUpstream("https://api.example.com/v1", map[string]string{"alias": "engine"}))
+	key := getExternalEndpointRoutePath(ee)
 	rpc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+		var update struct {
+			Key     string          `json:"p_key"`
+			Payload json.RawMessage `json:"p_payload"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
 			t.Error(err)
 		}
+		if update.Key != key || r.URL.Path != "/rpc/upsert_gateway_config_entry" {
+			t.Errorf("unexpected route update: %s %q", r.URL.Path, update.Key)
+		}
+		payloads = append(payloads, update.Payload)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer rpc.Close()
@@ -71,7 +78,6 @@ func TestKongPublishesRouteModelDefaults(t *testing.T) {
 	require.NoError(t, err)
 	k, err := newKong(GatewayOptions{AdminUrl: server.URL, Storage: store})
 	require.NoError(t, err)
-	ee := testExternalEndpoint(externalUpstream("https://api.example.com/v1", map[string]string{"alias": "engine"}))
 	ee.Spec.Upstreams[0].Name = "provider-1"
 	ee.Spec.ModelRoutes = []v1.ExternalEndpointModelRoute{{
 		Model:   "alias",
@@ -84,7 +90,18 @@ func TestKongPublishesRouteModelDefaults(t *testing.T) {
 
 	_, err = k.SyncExternalEndpoint(ee)
 	require.NoError(t, err)
-	require.Equal(t, getExternalEndpointRoutePath(ee), got.Key)
-	require.Equal(t, []string{v1.ProtocolOpenAIChat}, got.Route.ProtocolsFor("alias"))
-	require.Equal(t, ee.Spec.ModelRoutes[0].DefaultParameters, got.Route.ModelDefaults["alias"])
+	require.Len(t, payloads, 1)
+	var route state.Route
+	require.NoError(t, json.Unmarshal(payloads[0], &route))
+	require.Equal(t, []string{v1.ProtocolOpenAIChat}, route.ProtocolsFor("alias"))
+	require.Equal(t, ee.Spec.ModelRoutes[0].DefaultParameters, route.ModelDefaults["alias"])
+
+	ee.Spec.ModelRoutes[0].DefaultParameters = nil
+	_, err = k.SyncExternalEndpoint(ee)
+	require.NoError(t, err)
+	require.Len(t, payloads, 2)
+	var cleared map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(payloads[1], &cleared))
+	require.Contains(t, cleared, "model_protocols")
+	require.NotContains(t, cleared, "model_defaults")
 }

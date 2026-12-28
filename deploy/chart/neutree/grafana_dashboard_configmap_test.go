@@ -69,6 +69,10 @@ func renderChartForRelease(overrides map[string]interface{}, release chartutil.R
 // renderChartWithAPIs renders the chart; withCNPG controls whether the
 // CloudNativePG API is reported as installed.
 func renderChartWithAPIs(overrides map[string]interface{}, release chartutil.ReleaseOptions, withCNPG bool) (*unstructured.UnstructuredList, error) {
+	return renderChartWithLookup(overrides, release, withCNPG, nil)
+}
+
+func renderChartWithLookup(overrides map[string]interface{}, release chartutil.ReleaseOptions, withCNPG bool, provider engine.ClientProvider) (*unstructured.UnstructuredList, error) {
 	valuesOverrides := map[string]interface{}{
 		"jwtSecret":     "render-test-secret",
 		"adminPassword": "render-test-password",
@@ -103,7 +107,12 @@ func renderChartWithAPIs(overrides map[string]interface{}, release chartutil.Rel
 		return nil, err
 	}
 
-	renderedFiles, err := engine.Engine{}.Render(chart, values)
+	var renderedFiles map[string]string
+	if provider == nil {
+		renderedFiles, err = engine.Render(chart, values)
+	} else {
+		renderedFiles, err = engine.RenderWithClientProvider(chart, values, provider)
+	}
 	if err != nil {
 		return nil, err
 	}

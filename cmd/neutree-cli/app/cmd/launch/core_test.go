@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -338,18 +339,16 @@ func TestPrepareNeutreeCoreDeployConfigRendersControlPlaneStopGracePeriod(t *tes
 	})
 	require.NoError(t, err)
 
-	for _, serviceName := range []string{"neutree-core", "neutree-api"} {
-		found := false
-		for _, service := range project.Services {
-			if service.Name == serviceName {
-				found = true
-				require.NotNil(t, service.StopGracePeriod, "missing stop grace period for %s", serviceName)
-				assert.Equal(t, time.Minute, time.Duration(*service.StopGracePeriod), serviceName)
-				break
-			}
+	for _, name := range []string{"neutree-core", "neutree-api", "postgres", "vector", "victorialogs", "kong", "neutree-gateway"} {
+		service, err := project.GetService(name)
+		require.NoError(t, err)
+		want := time.Minute
+		if name == "neutree-gateway" {
+			want = 135 * time.Second
+			assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(options.jwtSecret))), service.Labels["neutree.ai/gateway-jwt-checksum"])
 		}
-
-		require.True(t, found, "missing service %s", serviceName)
+		require.NotNil(t, service.StopGracePeriod, name)
+		assert.Equal(t, want, time.Duration(*service.StopGracePeriod), name)
 	}
 }
 
@@ -436,11 +435,13 @@ func TestPrepareNeutreeCoreDeployConfigRendersGatewayExternalURL(t *testing.T) {
 			service, err := project.GetService("neutree-core")
 			require.NoError(t, err)
 			assert.Contains(t, []string(service.Command), tt.want)
-			assert.Contains(t, []string(service.Command), "--gateway-internal-proxy-url=http://neutree-gateway:8080")
+			assert.Contains(t, []string(service.Command), "--gateway-internal-proxy-url=http://neutree-gateway:8000")
 
 			gateway, err := project.GetService("neutree-gateway")
 			require.NoError(t, err)
-			assert.NotEmpty(t, gateway.Ports)
+			require.Len(t, gateway.Ports, 1)
+			assert.EqualValues(t, 8000, gateway.Ports[0].Target)
+			assert.Contains(t, []string(gateway.Command), "--port=8000")
 			require.Len(t, gateway.Volumes, 1)
 			mount := gateway.Volumes[0]
 			require.True(t, mount.ReadOnly)
@@ -1152,7 +1153,7 @@ func TestInstallNeutreeCoreSingleNodeByDockerAllowsCurrentReleaseVersion(t *test
 	mockExecutor.AssertExpectations(t)
 }
 
-func TestInstallNeutreeCoreSingleNodeByDockerUsesStopTimeout(t *testing.T) {
+func TestInstallNeutreeCoreSingleNodeByDockerUsesServiceGracePeriods(t *testing.T) {
 	workDir := t.TempDir()
 	options := neutreeCoreInstallOptions{
 		commonOptions: &commonOptions{
@@ -1167,7 +1168,7 @@ func TestInstallNeutreeCoreSingleNodeByDockerUsesStopTimeout(t *testing.T) {
 	wantArgs := []string{
 		"compose", "-p", "neutree-core", "-f",
 		filepath.Join(workDir, "neutree-core", "docker-compose.yml"),
-		"up", "-d", "--timeout", "60",
+		"up", "-d",
 	}
 
 	mockExecutor := &mocks.MockExecutor{}

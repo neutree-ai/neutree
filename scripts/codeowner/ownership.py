@@ -12,8 +12,8 @@ Patterns are root-anchored, a subset of CODEOWNERS syntax:
   ?   one char except '/'       trailing '/' = the whole directory
 
 Commands:
-  check            fail on unowned files, conflicts, dead patterns, or a
-                   stale .github/CODEOWNERS (CI runs this)
+  check            fail on unowned files, conflicts, dead patterns, unknown
+                   keys, or a stale .github/CODEOWNERS (CI runs this)
   codeowners       print CODEOWNERS; --write updates .github/CODEOWNERS
   explain PATH...  show which rules match a file and why it resolves
   report           coverage per unit; --matrix, --unowned, --dead
@@ -57,6 +57,10 @@ def compile_glob(pat):
     return re.compile("".join(out) + r"\Z")
 
 
+TOP_KEYS = {"ignore", "aliases", "layers", "unit"}
+UNIT_KEYS = {"id", "kind", "title", "owners", "paths", "exclude"}
+
+
 class Rules:
     def __init__(self, path):
         data = tomllib.loads(Path(path).read_text())
@@ -65,8 +69,13 @@ class Rules:
         self.ignore = [compile_glob(p) for p in self.ignore_paths]
         self.layers = [(lid, [compile_glob(p) for p in paths])
                        for lid, paths in data.get("layers", {}).items()]
+        # Reported by check only: pr-comment must still read the base branch's
+        # rules when they contain a key that this version does not know.
+        self.unknown = [f"unknown key {k!r}" for k in data if k not in TOP_KEYS]
         self.units = []
         for u in data.get("unit", []):
+            self.unknown += [f"unit {u['id']}: unknown key {k!r}"
+                             for k in u if k not in UNIT_KEYS]
             if u["kind"] not in ("framework", "domain"):
                 sys.exit(f"unit {u['id']}: kind must be framework or domain")
             u["_re"] = [(p, compile_glob(p)) for p in u["paths"]]
@@ -177,6 +186,7 @@ def cmd_check(args, rules):
             gh = rules.github_resolve(f)
             errors.append(f"{f}: resolves to {r['unit']['id']}, but GitHub "
                           f"would pick {gh['id'] if gh else 'nobody'}")
+    errors += [f"{RULES.name}: {m}" for m in rules.unknown]
     for uid, p in dead_patterns(rules, [r["file"] for r in rows]):
         errors.append(f"{RULES.name}: unit {uid}: pattern {p!r} matches no file")
     current = CODEOWNERS.read_text() if CODEOWNERS.exists() else ""
@@ -209,34 +219,50 @@ MARKER = "<!-- code-ownership -->"
 
 def cmd_pr_comment(args, rules):
     """Markdown comment naming the units and owners of changed files.
-    Paths come from stdin, one per line."""
-    by_unit = defaultdict(list)
-    unowned = []
+    Paths come from stdin, one per line. --rules are the base branch's rules,
+    which GitHub uses; --head-rules cover the files that those do not."""
+    head = Rules(args.head_rules) if args.head_rules else None
+    by_unit, by_new, unowned = defaultdict(list), defaultdict(list), []
     for f in sorted({l.strip() for l in sys.stdin if l.strip()}):
-        unit, conflict = rules.resolve(f)
+        unit, _ = rules.resolve(f)
+        new, _ = head.resolve(f) if head else (None, None)
         if unit:
             by_unit[unit["id"]].append(f)
-        elif not rules.ignored(f):
+        elif rules.ignored(f) or (head and head.ignored(f)):
+            continue
+        elif new:
+            by_new[new["id"]].append(f)
+        else:
             unowned.append(f)
 
     def files(fs, limit=5):
         shown = ", ".join(f"`{f.replace('`', chr(39))}`" for f in fs[:limit])
         return shown + (f" and {len(fs) - limit} more" if len(fs) > limit else "")
 
-    out = [MARKER, "**Code owners** for this PR, from `.github/ownership.toml` "
-           "(see `contributing/code-ownership.md`).", ""]
-    if by_unit:
-        out += ["| Unit | Owners | Files |", "|---|---|---|"]
-        for u in rules.units:  # rules order: domains and framework stay grouped
-            fs = by_unit.get(u["id"])
+    def table(units, found):
+        rows = ["| Unit | Owners | Files |", "|---|---|---|"]
+        for u in units:  # rules order: domains and framework stay grouped
+            fs = found.get(u["id"])
             if fs:
                 owners = " ".join(f"`{o}`" for o in u.get("owners", [])) or "-"
-                out.append(f"| {u['id']} ({u['kind']}) | {owners} | {files(fs)} |")
-    else:
-        out.append("No owned files changed.")
+                rows.append(f"| {u['id']} ({u['kind']}) | {owners} | {files(fs)} |")
+        return rows
+
+    out = [MARKER, "**Code owners** for this PR, from `.github/ownership.toml` "
+           "(see `contributing/code-ownership.md`).", ""]
+    out += table(rules.units, by_unit) if by_unit else ["No owned files changed."]
+    if by_new:
+        out += ["", "**Covered only by rules that this PR adds.** GitHub reads "
+                "the rules of the base branch, so it does not request these "
+                "owners.", ""] + table(head.units, by_new)
     if unowned:
         out += ["", f"Unowned: {files(unowned)}. `make check-ownership` fails "
                 "until a rule covers them."]
+    requested = {o for u in rules.units if u["id"] in by_unit
+                 for o in u.get("owners", [])}
+    if args.author and (by_unit or by_new) and not requested - {args.author}:
+        out += ["", "GitHub requests no code owner for this PR. "
+                "Request a reviewer by hand."]
     print("\n".join(out))
     return 0
 
@@ -435,7 +461,9 @@ def main():
     r.add_argument("--unowned", action="store_true")
     r.add_argument("--matrix", action="store_true")
     r.add_argument("--dead", action="store_true")
-    sub.add_parser("pr-comment")
+    p = sub.add_parser("pr-comment")
+    p.add_argument("--head-rules", help="rules of the PR branch")
+    p.add_argument("--author", help="GitHub handle of the PR author")
     h = sub.add_parser("html")
     h.add_argument("--since", default="6 months ago")
     h.add_argument("--out", default=str(ROOT / "tmp" / "ownership.html"))

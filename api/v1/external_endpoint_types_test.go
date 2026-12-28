@@ -220,6 +220,16 @@ func TestValidateModelDefaultParameters(t *testing.T) {
 			wantErr: "reserved default parameter",
 		},
 		{
+			name:    "reserved choice count",
+			params:  map[string]json.RawMessage{"n": json.RawMessage(`2`)},
+			wantErr: "reserved default parameter",
+		},
+		{
+			name:    "reserved item reference key",
+			params:  map[string]json.RawMessage{"item_reference": json.RawMessage(`"item-1"`)},
+			wantErr: "reserved default parameter",
+		},
+		{
 			name:    "unsafe positive integer",
 			params:  map[string]json.RawMessage{"seed": json.RawMessage(`9007199254740992`)},
 			wantErr: "safe integer range",

@@ -22,6 +22,8 @@ func TestRequestOptionsOnTargetWire(t *testing.T) {
 		from, to              ID
 		input, defaults, want string
 	}{
+		{"native responses skips default stop", OpenAIResponses, OpenAIResponses, `"model":"m"`, `{"stop":["END"],"temperature":0.5}`, `{"temperature":0.5}`},
+		{"chat to responses skips default stop sequences", OpenAIChat, OpenAIResponses, `"model":"m"`, `{"stop_sequences":["END"],"temperature":0.5}`, `{"temperature":0.5}`},
 		{"schema chat to responses", OpenAIChat, OpenAIResponses, chat, "", "{" + responses + "}"},
 		{"schema responses to chat", OpenAIResponses, OpenAIChat, responses, "", "{" + chat + "}"},
 		{"schema to anthropic with outer description", OpenAIChat, AnthropicMessages, chat, "", `{"max_tokens":4096,"output_config":{"format":{"type":"json_schema","schema":{"description":"in cents","type":"object","properties":{"total":{"minimum":9007199254740993}}}}}}`},

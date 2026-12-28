@@ -51,7 +51,10 @@ spec:
           imagePullPolicy: {{ .Values.gateway.image.pullPolicy }}
           args:
             - --host=0.0.0.0
-            - --port=8080
+            - --port=8000
+            {{- if not (include "neutree.aiTraceStoreUrl" .) }}
+            - --trace-body-limit-bytes=0
+            {{- end }}
             - --kong-url=http://{{ include "neutree.fullname" . }}-kong-internal:8000
             - --vector-url=http://{{ include "neutree.fullname" . }}-vector:30122
             {{- with .Values.gateway.callout.allowCIDRs }}
@@ -82,7 +85,7 @@ spec:
           {{- end }}
           ports:
             - name: http
-              containerPort: 8080
+              containerPort: 8000
               protocol: TCP
           {{- with .Values.gateway.lifecycle }}
           lifecycle:
