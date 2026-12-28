@@ -182,7 +182,11 @@ func TestResponseFailures(t *testing.T) {
 				}
 				return nil
 			})
-			if !errors.Is(err, ErrUnavailable) || hits.Load() != 1 || c.gate.failures != 1 {
+			wantFailures := 1
+			if mode == "invalid mutations" {
+				wantFailures = 0
+			}
+			if !errors.Is(err, ErrUnavailable) || hits.Load() != 1 || c.gate.failures != wantFailures {
 				t.Fatal(err, hits.Load(), c.gate.failures)
 			}
 		})

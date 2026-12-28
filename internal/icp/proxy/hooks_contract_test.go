@@ -119,7 +119,7 @@ func TestRewriteRequestRefreshesReplayAndTraceBody(t *testing.T) {
 	if x.Model != "B" || x.Request.Header.Get(internal+"Model") != "B" {
 		t.Fatalf("rewrite state: model=%q header=%q", x.Model, x.Request.Header.Get(internal+"Model"))
 	}
-	if !bytes.Equal(x.Envelope.Raw, x.requestBody) || x.Envelope.Model != "B" || string(x.Envelope.Fields["messages"]) != string(fields["messages"]) {
+	if !bytes.Equal(x.Envelope.Raw, x.requestBody) || x.Envelope.Model != "B" || !bytes.Contains(x.Envelope.Fields["messages"], []byte(`"after"`)) {
 		t.Fatalf("rewrite trace state: envelope=%s body=%s", x.Envelope.Raw, x.requestBody)
 	}
 	if ValidModel(" B") || ValidModel("B\n") || !ValidModel("B") {

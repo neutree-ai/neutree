@@ -346,6 +346,8 @@ func (s *streamCallout) release(rc *proxy.RequestContext, index int, b *streamBl
 					e.ready = true
 				}
 			}
+
+			return nil
 		}
 	}
 
