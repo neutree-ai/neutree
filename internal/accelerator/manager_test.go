@@ -241,23 +241,25 @@ func TestAcceleratorCompatibility(t *testing.T) {
 	capabilities := manager.GetCapabilities()
 	require.Equal(t, publicaccelerator.Capabilities{}, capabilities["custom_gpu"])
 	require.Equal(t, publicaccelerator.Capabilities{}, capabilities["amd_gpu"])
+
 	for _, test := range []struct {
-		version, kind      string
-		enabled, supported bool
+		acceleratorType, version, kind string
+		enabled, supported             bool
 	}{
-		{"v1.3.0+build.1", "kubernetes", true, false},
-		{"v1.3.1-0", "kubernetes", true, true},
-		{"v1.3.1-rc.1", "kubernetes", true, true},
-		{"v1.4.0", "kubernetes", false, false},
-		{"v1.4.0", "ssh", true, false},
-		{"invalid", "kubernetes", true, false},
-		{"", "kubernetes", true, false},
+		{"custom_gpu", "v1.3.1-0", "kubernetes", true, false},
+		{"nvidia_gpu", "v1.3.0+build.1", "kubernetes", true, false},
+		{"nvidia_gpu", "v1.3.1-0", "kubernetes", true, true},
+		{"nvidia_gpu", "v1.3.1-rc.1", "kubernetes", true, true},
+		{"nvidia_gpu", "v1.4.0", "kubernetes", false, false},
+		{"nvidia_gpu", "v1.4.0", "ssh", true, false},
+		{"nvidia_gpu", "invalid", "kubernetes", true, false},
+		{"nvidia_gpu", "", "kubernetes", true, false},
 	} {
 		cluster := &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.4.0", Type: test.kind,
 			AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: test.enabled}},
 			Status: &v1.ClusterStatus{Version: test.version}}
-		assert.Equal(t, test.supported, capabilities["nvidia_gpu"][publicaccelerator.FeatureDeviceCordon].Supports(cluster), test)
-		assert.False(t, capabilities["custom_gpu"][publicaccelerator.FeatureDeviceCordon].Supports(cluster))
+		rule := capabilities[test.acceleratorType][publicaccelerator.FeatureDeviceCordon]
+		assert.Equal(t, test.supported, rule.Supports(cluster), test)
 	}
 }
 
