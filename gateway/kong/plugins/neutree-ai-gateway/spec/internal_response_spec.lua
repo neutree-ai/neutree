@@ -1,6 +1,6 @@
 describe("internal response metadata", function()
     local spec_dir = (debug.getinfo(1, "S").source:sub(2)):match("(.*/)" ) or "./"
-    local response = assert(loadfile(spec_dir .. "../../../../internal/gateway/internal_response.lua"))
+    local response = assert(loadfile(spec_dir .. "../../../../../internal/gateway/internal_response.lua"))
 
     for _, tc in ipairs({
         { name = "marks unmetered consumers", tags = { "neutree-unmetered" }, want = "1" },
