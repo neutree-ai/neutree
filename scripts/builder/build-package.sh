@@ -284,9 +284,12 @@ done < "$MERGED_IMAGE_LIST"
 log_info "Saving all images to single archive..."
 ALL_IMAGES_FILE="${PACKAGE_DIR}/images/all-images.tar"
 
-if [[ "$PACKAGE_TYPE" == cluster && "$ACCELERATOR" == nvidia_gpu ]]; then
-    python3 "$(dirname "${BASH_SOURCE[0]}")/save_images.py" "$ALL_IMAGES_FILE" "linux/$ARCH" "${IMAGES_TO_PULL[@]}"
-elif ! docker save -o "$ALL_IMAGES_FILE" "${IMAGES_TO_PULL[@]}"; then
+# A local tag can hold both platforms, but older builders only support filtering on pull.
+SAVE_ARGS=(-o "$ALL_IMAGES_FILE")
+if [[ "$PACKAGE_TYPE" == cluster && "$ACCELERATOR" == nvidia_gpu ]] && docker save --help | grep -q -- '--platform'; then
+    SAVE_ARGS+=(--platform "linux/$ARCH")
+fi
+if ! docker save "${SAVE_ARGS[@]}" "${IMAGES_TO_PULL[@]}"; then
     log_error "Failed to save images"
     exit 1
 fi

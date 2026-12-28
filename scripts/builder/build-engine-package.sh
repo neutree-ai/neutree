@@ -497,9 +497,12 @@ if [ -z "$MANIFEST_ONLY" ]; then
     COMBINED_TAR_BASENAME=$(basename "$COMBINED_TAR")
     print_info "Saving ${#ALL_IMAGES[@]} image(s) into $COMBINED_TAR_BASENAME..."
 
-    if [[ "$ENGINE_NAME" == vllm && ",$IMAGES" == *,nvidia_gpu:* ]]; then
-        python3 "$(dirname "${BASH_SOURCE[0]}")/save_images.py" "$COMBINED_TAR" "$PLATFORM" "${ALL_IMAGES[@]}"
-    elif ! docker save "${ALL_IMAGES[@]}" -o "$COMBINED_TAR"; then
+    # A local tag can hold both platforms, but older builders only support filtering on pull.
+    SAVE_ARGS=(-o "$COMBINED_TAR")
+    if [[ "$ENGINE_NAME" == vllm && ",$IMAGES" == *,nvidia_gpu:* ]] && docker save --help | grep -q -- '--platform'; then
+        SAVE_ARGS+=(--platform "$PLATFORM")
+    fi
+    if ! docker save "${SAVE_ARGS[@]}" "${ALL_IMAGES[@]}"; then
         print_error "Failed to export images"
         exit 1
     fi
