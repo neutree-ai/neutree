@@ -66,7 +66,7 @@ func TestProjectConversationProjectsToolResultsAndFunctionOutputs(t *testing.T) 
 			if err := view.edit(fields, protocol.ID(tt.wire), map[string]json.RawMessage{"messages": json.RawMessage(`[{"id":0,"text":"edited"}]`), "system_prompt_prefix": json.RawMessage(`"prefix"`)}); err != nil {
 				t.Fatal(err)
 			}
-			var projected map[string]any
+			var projected any
 			if err := json.Unmarshal(fields[tt.field], &projected); err != nil {
 				t.Fatal(err)
 			}

@@ -632,7 +632,7 @@ func TestStreamCalloutCoalescesToolArguments(t *testing.T) {
 
 func TestStreamCalloutDrainChunksApprovedUTF8Output(t *testing.T) {
 	budget := streamBudget{limit: 4096}
-	s := &streamCallout{budget: &budget, queue: []*streamEntry{{
+	s := &streamCallout{policyHook: &policyHook{item: state.PolicyItem{}}, budget: &budget, queue: []*streamEntry{{
 		event: protocol.Event{Kind: eventBlock, Index: 0, Delta: protocol.Delta{Kind: blockText}},
 		ready: true, output: strings.Repeat("界", 300),
 	}}}
