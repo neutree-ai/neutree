@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -55,18 +54,6 @@ func (c *GPUConverter) ConvertToRay(input accelerator.ConvertInput) (*v1.RayReso
 	}
 
 	return res, nil
-}
-
-var physicalGPUUUID = regexp.MustCompile(`^GPU-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
-
-func (*GPUAcceleratorPlugin) ValidateDevicePlacement(_ *v1.Cluster, _ *v1.ResourceSpec, deviceIDs []string) error {
-	for _, id := range deviceIDs {
-		if !physicalGPUUUID.MatchString(id) {
-			return fmt.Errorf("expected a physical NVIDIA GPU UUID, got %q", id)
-		}
-	}
-
-	return nil
 }
 
 // ConvertToKubernetes converts to Kubernetes resource configuration

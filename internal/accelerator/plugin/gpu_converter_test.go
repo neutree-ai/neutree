@@ -10,16 +10,6 @@ import (
 	"k8s.io/utils/pointer"
 )
 
-func TestGPUDeviceSelection(t *testing.T) {
-	cluster := &v1.Cluster{Spec: &v1.ClusterSpec{AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: true}}}
-	resources := &v1.ResourceSpec{Accelerator: map[string]string{"type": "nvidia_gpu"}}
-	plugin := &GPUAcceleratorPlugin{}
-	require.NoError(t, plugin.ValidateDevicePlacement(cluster, resources, []string{"GPU-aabbccdd-1111-2222-3333-444444444444"}))
-	for _, id := range []string{"GPU-1", "MIG-GPU-aabbccdd-1111-2222-3333-444444444444/1/1", "0"} {
-		require.Error(t, plugin.ValidateDevicePlacement(cluster, resources, []string{id}))
-	}
-}
-
 func TestVirtualGPUPlacementUsesParentDevice(t *testing.T) {
 	spec := &v1.ResourceSpec{GPU: pointer.String("1"), Accelerator: map[string]string{
 		v1.AcceleratorTypeKey:                    string(v1.AcceleratorTypeNVIDIAGPU),

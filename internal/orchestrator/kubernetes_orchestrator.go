@@ -143,14 +143,7 @@ func (k *kubernetesOrchestrator) validateDependencies(ctx *OrchestratorContext) 
 }
 
 func validateAcceleratorVirtualizationDependencies(ctx *OrchestratorContext) error {
-	if ctx.Endpoint == nil || ctx.Endpoint.Spec == nil {
-		return nil
-	}
-
-	spec := ctx.Endpoint.Spec
-
-	selectDevices := spec.Placement != nil && len(spec.Placement.DeviceSelector) > 0
-	if !selectDevices && (spec.Resources == nil || !spec.Resources.HasAcceleratorVirtualization()) {
+	if !ctx.Endpoint.RequiresAcceleratorVirtualization() {
 		return nil
 	}
 
@@ -163,8 +156,7 @@ func validateAcceleratorVirtualizationDependencies(ctx *OrchestratorContext) err
 	}
 
 	acceleratorVirtualizationStatus := acceleratorVirtualizationComponentStatus(ctx.Cluster)
-	if acceleratorVirtualizationStatus == nil || acceleratorVirtualizationStatus.Phase != v1.ComponentPhaseReady ||
-		(selectDevices && !acceleratorVirtualizationStatus.Managed) {
+	if acceleratorVirtualizationStatus == nil || acceleratorVirtualizationStatus.Phase != v1.ComponentPhaseReady {
 		statusDetails := ""
 		if acceleratorVirtualizationStatus != nil {
 			statusDetails = fmt.Sprintf(": %s %s", acceleratorVirtualizationStatus.Reason, acceleratorVirtualizationStatus.Message)

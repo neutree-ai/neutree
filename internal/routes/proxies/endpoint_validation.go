@@ -170,7 +170,7 @@ func validateEndpoint(deps *Dependencies) gin.HandlerFunc {
 			}
 		}
 
-		if input.Operation != endpointValidationSoftDelete && input.Patch.Spec != nil && input.New.Spec.Placement != nil {
+		if input.Operation != endpointValidationSoftDelete && input.Patch.Spec != nil && !input.New.Spec.Placement.IsZero() {
 			if validationErr := validateEndpointPlacement(store, input, deps.AcceleratorManager); validationErr != nil {
 				c.AbortWithStatusJSON(validationErrStatus(validationErr), validationErr)
 				return
@@ -216,17 +216,16 @@ func readEndpointValidationInput(c *gin.Context) (*endpointValidationInput, *val
 		return nil, invalidEndpointPayloadError(err)
 	}
 
+	c.Request.Body = io.NopCloser(bytes.NewReader(body))
+	c.Request.ContentLength = int64(len(body))
+	c.Request.Header.Set("Content-Length", strconv.Itoa(len(body)))
+
 	input := &endpointValidationInput{
 		Method:      c.Request.Method,
 		Body:        body,
 		QueryParams: c.Request.URL.Query(),
 		Operation:   endpointValidationOperationFor(c.Request.Method),
 	}
-	defer func() {
-		c.Request.Body = io.NopCloser(bytes.NewReader(input.Body))
-		c.Request.ContentLength = int64(len(input.Body))
-		c.Request.Header.Set("Content-Length", strconv.Itoa(len(input.Body)))
-	}()
 
 	if len(bytes.TrimSpace(body)) == 0 {
 		return input, nil
@@ -264,12 +263,6 @@ func readEndpointValidationInput(c *gin.Context) (*endpointValidationInput, *val
 	if patch.Spec != nil {
 		if _, misplaced := patch.Spec.DeploymentOptions["placement"]; misplaced {
 			return nil, invalidEndpointPayloadError(errors.New("use spec.placement instead of spec.deployment_options.placement"))
-		}
-
-		if patch.Spec.Placement != nil && patch.Spec.Placement.IsZero() {
-			if err := clearEmptyPlacement(input); err != nil {
-				return nil, invalidEndpointPayloadError(err)
-			}
 		}
 	}
 
@@ -629,8 +622,7 @@ func endpointPatchMayAffectResourceValidation(endpoint *v1.Endpoint) bool {
 		return false
 	}
 
-	return endpoint.Spec.Placement != nil ||
-		endpoint.Spec.Resources != nil ||
+	return endpoint.Spec.Resources != nil ||
 		endpoint.Spec.Cluster != "" ||
 		endpoint.Spec.Replicas.Num != nil
 }
@@ -665,12 +657,6 @@ func validateEndpointResourceShape(store endpointTargetReader, endpoint *v1.Endp
 	if endpointReplicaCount(endpoint.Spec) == 0 {
 		return nil
 	}
-
-	return validateAcceleratorResources(store, endpoint)
-}
-
-func validateAcceleratorResources(store endpointTargetReader, endpoint *v1.Endpoint) *validationError {
-	resources := endpoint.Spec.Resources
 
 	// Shared accelerator declaration checks, common to every resource shape.
 	if validationErr := validateAcceleratorDeclaration(resources); validationErr != nil {

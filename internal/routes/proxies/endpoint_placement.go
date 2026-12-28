@@ -1,11 +1,10 @@
 package proxies
 
 import (
-	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -14,27 +13,6 @@ import (
 	internalaccelerator "github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
-
-func clearEmptyPlacement(input *endpointValidationInput) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(input.RawPayload["spec"], &fields); err != nil {
-		return err
-	}
-
-	// PostgREST stores an empty JSON object as a configured placement.
-	input.Patch.Spec.Placement = nil
-	fields["placement"] = json.RawMessage("null")
-
-	spec, err := json.Marshal(fields)
-	if err != nil {
-		return err
-	}
-
-	input.RawPayload["spec"] = spec
-	input.Body, err = json.Marshal(input.RawPayload)
-
-	return err
-}
 
 func validatePlacementSelectors(placement *v1.Placement) error {
 	for key, value := range placement.NodeSelector {
@@ -57,16 +35,30 @@ func validatePlacementSelectors(placement *v1.Placement) error {
 			return fmt.Errorf("%s.ids must contain at least one device ID", field)
 		}
 
-		for position, id := range group.IDs {
-			if id == "" || strings.ContainsAny(id, ", \t\r\n") || ids.Has(id) {
-				return fmt.Errorf("%s.ids[%d] must be a single non-empty, unique device ID", field, position)
+		for position, deviceID := range group.IDs {
+			if ids.Has(deviceID) {
+				return fmt.Errorf("%s.ids[%d] duplicates device %q", field, position, deviceID)
 			}
 
-			ids.Insert(id)
+			ids.Insert(deviceID)
 		}
 	}
 
 	return nil
+}
+
+func samePlacementRequirements(current, requested *v1.EndpointSpec) bool {
+	if current == nil || !reflect.DeepEqual(current.Placement.Sorted(), requested.Placement.Sorted()) {
+		return false
+	}
+
+	if len(requested.Placement.DeviceSelector) == 0 {
+		return true
+	}
+
+	return current.Resources != nil && requested.Resources != nil &&
+		current.Resources.GetGPUCount() == requested.Resources.GetGPUCount() &&
+		maps.Equal(current.Resources.Accelerator, requested.Resources.Accelerator)
 }
 
 func validateEndpointPlacement(store endpointTargetReader, input *endpointValidationInput, manager internalaccelerator.CapabilityManager) *validationError {
@@ -76,15 +68,8 @@ func validateEndpointPlacement(store endpointTargetReader, input *endpointValida
 	}
 
 	// A user must still be able to pause the endpoint when device discovery is unavailable.
-	if input.Current != nil && input.Current.Spec != nil && endpointReplicaCount(spec) == 0 {
-		previous, requested := *input.Current.Spec, *spec
-		previous.Replicas = requested.Replicas
-		previous.Placement = previous.Placement.Sorted()
-		requested.Placement = requested.Placement.Sorted()
-
-		if reflect.DeepEqual(previous, requested) {
-			return nil
-		}
+	if input.Current != nil && endpointReplicaCount(spec) == 0 && samePlacementRequirements(input.Current.Spec, spec) {
+		return nil
 	}
 
 	cluster, lookupErr := resolveEndpointCluster(store, input.New)
@@ -100,14 +85,8 @@ func validateEndpointPlacement(store endpointTargetReader, input *endpointValida
 		return nil
 	}
 
-	if spec.Resources == nil || spec.Resources.Accelerator == nil {
+	if spec.Resources == nil || spec.Resources.GetAcceleratorType() == "" || spec.Resources.GetAcceleratorProduct() == "" {
 		return invalidEndpointPayloadError(fmt.Errorf("spec.placement.device_selector requires an accelerator type and product"))
-	}
-
-	if endpointReplicaCount(spec) == 0 {
-		if validationErr := validateAcceleratorResources(store, input.New); validationErr != nil {
-			return validationErr
-		}
 	}
 
 	if err := validateDeviceSelection(manager, cluster, spec); err != nil {
@@ -129,18 +108,13 @@ func validateDeviceSelection(manager internalaccelerator.CapabilityManager, clus
 		return fmt.Errorf("%s requires cluster version >= %s with virtualization", acceleratorType, rule.MinClusterVersion)
 	}
 
-	component := cluster.Status.ComponentStatus[v1.ComponentStatusAcceleratorVirtualizationKey]
-	if component == nil || !component.Managed {
-		return fmt.Errorf("device selection requires a managed HAMi component")
-	}
-
 	if err := validateDeviceReferences(cluster.Status.ResourceInfo, spec.Placement.DeviceSelector, spec.Resources.GetAcceleratorProduct()); err != nil {
 		return err
 	}
 
 	registered, _ := manager.GetPlugin(acceleratorType)
 	if validator, ok := registered.(accelerator.DevicePlacementValidator); ok {
-		return validator.ValidateDevicePlacement(cluster, spec.Resources, spec.Placement.DeviceIDs())
+		return validator.ValidateDevicePlacement(cluster, spec.Resources)
 	}
 
 	return nil

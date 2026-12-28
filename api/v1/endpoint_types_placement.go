@@ -22,6 +22,18 @@ func (placement *Placement) IsZero() bool {
 	return placement == nil || len(placement.NodeSelector)+len(placement.DeviceSelector) == 0
 }
 
+// Selecting physical devices also depends on the virtualization scheduler, even for whole cards.
+func (endpoint *Endpoint) RequiresAcceleratorVirtualization() bool {
+	if endpoint == nil || endpoint.Spec == nil {
+		return false
+	}
+
+	spec := endpoint.Spec
+
+	return (spec.Placement != nil && len(spec.Placement.DeviceSelector) > 0) ||
+		(spec.Resources != nil && spec.Resources.HasAcceleratorVirtualization())
+}
+
 // Device selection is unordered. Rendering and comparison must not reorder the stored spec.
 func (placement *Placement) Sorted() *Placement {
 	if placement.IsZero() {

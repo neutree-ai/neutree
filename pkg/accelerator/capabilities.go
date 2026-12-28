@@ -34,9 +34,9 @@ type CapabilityProvider interface {
 	Capabilities() Capabilities
 }
 
-// Plugins with product or device-specific restrictions can narrow the advertised cluster support.
+// Plugins can narrow cluster support by product or resource configuration.
 type DevicePlacementValidator interface {
-	ValidateDevicePlacement(cluster *v1.Cluster, resources *v1.ResourceSpec, deviceIDs []string) error
+	ValidateDevicePlacement(cluster *v1.Cluster, resources *v1.ResourceSpec) error
 }
 
 // Cleanup still needs to reach the running scheduler after a prerequisite is disabled.
