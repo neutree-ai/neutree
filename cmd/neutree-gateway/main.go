@@ -26,6 +26,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+
 	if opts.ShowVersion {
 		fmt.Println(version.Get().String())
 		return nil

@@ -28,6 +28,7 @@ func TestParseOptionsVersionSkipsPostgRESTValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if !o.ShowVersion {
 		t.Fatal("--version was not recorded")
 	}

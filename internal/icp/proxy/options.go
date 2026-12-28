@@ -63,6 +63,7 @@ func ParseOptions(args []string) (Options, error) {
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
+
 	if o.ShowVersion {
 		return o, nil
 	}
