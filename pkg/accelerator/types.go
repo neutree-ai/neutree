@@ -3,6 +3,7 @@ package accelerator
 
 import (
 	"context"
+	"errors"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -24,6 +25,23 @@ type Plugin interface {
 type PluginProvider interface {
 	SupportPlugins() []string
 	GetPlugin(string) (Plugin, bool)
+}
+
+type NodeMatcher interface {
+	MatchNode(labels map[string]string) bool
+}
+
+type DeviceCordonContext struct {
+	Cluster *v1.Cluster
+	// Client is available for Kubernetes clusters. Other backends may leave it nil.
+	Client client.Client
+}
+
+var ErrDeviceCordonUnavailable = errors.New("device scheduling is not enabled on this node")
+
+type DeviceCordon interface {
+	DeviceCordonStatus(ctx context.Context, cordonCtx *DeviceCordonContext, nodeName string) ([]string, error)
+	SetDeviceCordons(ctx context.Context, cordonCtx *DeviceCordonContext, nodeName string, deviceIDs []string) ([]string, error)
 }
 
 type Matcher interface {

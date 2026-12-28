@@ -585,6 +585,8 @@ func TestK8sResourceClientListNodesReportsNodeFacts(t *testing.T) {
 			require.NotNil(t, nodes[0].Status.ControlPlane)
 			assert.Equal(t, testCase.wantReady, *nodes[0].Status.Ready)
 			assert.Equal(t, testCase.wantControl, *nodes[0].Status.ControlPlane)
+			require.NotNil(t, nodes[0].Status.Unschedulable)
+			assert.False(t, *nodes[0].Status.Unschedulable)
 		})
 	}
 }
@@ -998,6 +1000,7 @@ func TestK8sResourceClientListNodesSubtractsGPURequestsWhenGPUCountLabelExists(t
 	require.NoError(t, corev1.AddToScheme(scheme))
 
 	node := &corev1.Node{
+		Spec: corev1.NodeSpec{Unschedulable: true},
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "gpu-node",
 			Labels: map[string]string{
@@ -1048,6 +1051,8 @@ func TestK8sResourceClientListNodesSubtractsGPURequestsWhenGPUCountLabelExists(t
 
 	require.NoError(t, err)
 	require.Len(t, nodes, 1)
+	require.NotNil(t, nodes[0].Status.Unschedulable)
+	require.True(t, *nodes[0].Status.Unschedulable)
 
 	allocatable := nodes[0].Status.Allocatable.AcceleratorGroups[v1.AcceleratorTypeNVIDIAGPU]
 	require.Equal(t, float64(2), allocatable.Quantity)
@@ -1056,6 +1061,22 @@ func TestK8sResourceClientListNodesSubtractsGPURequestsWhenGPUCountLabelExists(t
 	available := nodes[0].Status.Available.AcceleratorGroups[v1.AcceleratorTypeNVIDIAGPU]
 	require.Equal(t, float64(1), available.Quantity)
 	require.Equal(t, float64(1), available.ProductGroups["NVIDIA-L20"])
+}
+
+func TestParseKubernetesDeviceInventoryRejectsInvalidIdentities(t *testing.T) {
+	for _, test := range []struct{ name, value, failure string }{
+		{"invalid JSON", "{", "failed to parse"},
+		{"missing identity", `[{"uuid":"GPU-a"},{"id":" "}]`, "missing device identity at index 1"},
+		{"duplicate identity", `[{"uuid":"GPU-a"},{"id":" GPU-a "}]`, "duplicate device identity GPU-a"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			devices, err := parseKubernetesNeutreeDeviceResources(map[string]string{
+				resourceparser.NeutreeAcceleratorDevicesAnnotation: test.value,
+			})
+			require.ErrorContains(t, err, test.failure)
+			require.Empty(t, devices)
+		})
+	}
 }
 
 func TestK8sResourceClientListNodesFallsBackToBaseResourcesWhenNeutreeDeviceAnnotationMalformed(t *testing.T) {

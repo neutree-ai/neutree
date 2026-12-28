@@ -16,12 +16,12 @@ import (
 )
 
 func (h *HAMiComponent) CheckResourcesStatus(ctx context.Context) (*HAMiStatus, error) {
-	hamiVersion, err := clusterversion.HAMiVersionForCluster(h.cluster.GetVersion())
+	profile, err := clusterversion.SelectHAMiImageProfile(h.cluster.GetVersion())
 	if err != nil {
 		return nil, err
 	}
 
-	status := &HAMiStatus{Version: hamiVersion}
+	status := &HAMiStatus{Version: profile.ChartVersion}
 
 	nodeList := &corev1.NodeList{}
 	if err := h.ctrlClient.List(ctx, nodeList); err != nil {

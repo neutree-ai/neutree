@@ -87,8 +87,8 @@ var getKubernetesServerVersion = func(cluster *v1.Cluster) (*kubeversion.Info, e
 	return clientSet.Discovery().ServerVersion()
 }
 
-func (h *HAMiComponent) buildChartValues(scopePlan NodeScopePlan, hamiVersion string) map[string]interface{} {
-	values := defaultChartValues(h.normalizedImagePrefix(), hamiVersion)
+func (h *HAMiComponent) buildChartValues(scopePlan NodeScopePlan, profile clusterversion.HAMiImageProfile) map[string]interface{} {
+	values := defaultChartValues(h.normalizedImagePrefix(), profile.ChartVersion)
 	// Merge order is intentional: chart defaults < plugin discovery patch <
 	// supported user config_patch < Neutree protected values. Protected values
 	// keep shared lifecycle, TLS, service, and image settings under Neutree control.
@@ -106,7 +106,7 @@ func (h *HAMiComponent) buildChartValues(scopePlan NodeScopePlan, hamiVersion st
 		values = mergeChartValues(values, userVirtualizationConfigPatch(configPatch))
 	}
 
-	return mergeChartValues(values, h.protectedChartValues(hamiVersion))
+	return mergeChartValues(values, h.protectedChartValues(profile))
 }
 
 func userVirtualizationConfigPatch(configPatch map[string]interface{}) map[string]interface{} {
@@ -165,8 +165,7 @@ func chartValuesFromYAML(valuesYAML string) map[string]interface{} {
 	return values
 }
 
-func (h *HAMiComponent) protectedChartValues(hamiVersion string) map[string]interface{} {
-	profile := clusterversion.HAMiImageProfileForVersion(hamiVersion)
+func (h *HAMiComponent) protectedChartValues(profile clusterversion.HAMiImageProfile) map[string]interface{} {
 	extenderRegistry, extenderRepository := h.imageRegistryAndRepository(profile.ExtenderRepository)
 	deviceRegistry, deviceRepository := h.imageRegistryAndRepository(profile.DevicePluginRepository)
 	values := mergeChartValues(chartValuesFromYAML(protectedChartValuesYAML), map[string]interface{}{
@@ -191,7 +190,7 @@ func (h *HAMiComponent) protectedChartValues(hamiVersion string) map[string]inte
 		},
 	})
 
-	if hamiVersion == componentversion.HAMi {
+	if profile.ChartVersion == componentversion.HAMi {
 		values = mergeChartValues(values, map[string]interface{}{
 			"dra": map[string]interface{}{"enabled": false},
 		})
@@ -283,12 +282,12 @@ func (h *HAMiComponent) resolveChartKubeVersion() chartutil.KubeVersion {
 }
 
 func (h *HAMiComponent) renderResources(scopePlan NodeScopePlan) (*unstructured.UnstructuredList, error) {
-	hamiVersion, err := clusterversion.HAMiVersionForCluster(h.cluster.GetVersion())
+	profile, err := clusterversion.SelectHAMiImageProfile(h.cluster.GetVersion())
 	if err != nil {
 		return nil, err
 	}
 
-	resources, err := renderEmbeddedHAMiChart(hamiVersion, h.buildChartValues(scopePlan, hamiVersion), h.namespace, h.resolveChartKubeVersion())
+	resources, err := renderEmbeddedHAMiChart(profile.ChartVersion, h.buildChartValues(scopePlan, profile), h.namespace, h.resolveChartKubeVersion())
 	if err != nil {
 		return resources, err
 	}

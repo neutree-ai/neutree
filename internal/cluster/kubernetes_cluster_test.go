@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -28,6 +29,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/deploy"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
+	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -99,6 +101,506 @@ func newPodWithAnnotations(
 	}
 }
 
+func TestNodeCordonReconcileAndCleanup(t *testing.T) {
+	cluster := cordonTestCluster()
+	cluster.Spec.AcceleratorVirtualization.Enabled = false
+	cpu := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}
+	manual := newNode("manual", false, cpu, map[string]string{corev1.LabelHostname: "manual"})
+	worker := newNode("worker", true, cpu, map[string]string{corev1.LabelHostname: "worker"})
+	worker.Annotations = map[string]string{"example.com/owner": "operator"}
+	cluster.Spec.Nodes = []v1.ClusterNodeSpec{
+		{Name: "worker", Disable: true},
+		{Name: "missing", Disable: true},
+	}
+	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(manual, worker).Build()
+	state := &ReconcileContext{Ctx: context.Background(), Cluster: cluster, ctrClient: writer}
+	reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.NotContains(t, cluster.Status.ResourceInfo.NodeResources, "missing")
+	for _, node := range []*corev1.Node{manual, worker} {
+		require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(node), node))
+	}
+	require.False(t, manual.Spec.Unschedulable)
+	require.True(t, worker.Spec.Unschedulable)
+	require.NoError(t, reconciler.reconcileManagerCleanup(state))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.False(t, worker.Spec.Unschedulable)
+	require.Equal(t, "operator", worker.Annotations["example.com/owner"])
+}
+
+func TestNodeCordonSupportsOldVersions(t *testing.T) {
+	cluster := cordonTestCluster()
+	cluster.Status.Version = "v1.3.0"
+	cluster.Spec.Version = cluster.Status.Version
+	worker := newNode("worker", true, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}, map[string]string{plugin.NvidiaGPUDiscoveryLabelKey: "true"})
+	cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: worker.Name, Disable: true}}
+	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker).Build()
+	state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
+	reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.True(t, *cluster.Status.ResourceInfo.NodeResources[worker.Name].Unschedulable)
+	cluster.Spec.Nodes = nil
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.False(t, *cluster.Status.ResourceInfo.NodeResources[worker.Name].Unschedulable)
+}
+
+func TestNodeAndDeviceSchedulingAreIndependent(t *testing.T) {
+	nodeConflict := errors.New("node update conflict")
+	deviceDenied := errors.New("device update denied")
+	for _, test := range []struct {
+		name               string
+		disableNode        bool
+		nodeErr, deviceErr error
+	}{
+		{name: "restore node and disable device in one pass"},
+		{name: "restore node despite device error", deviceErr: deviceDenied},
+		{name: "restore device despite node error", disableNode: true, nodeErr: nodeConflict},
+		{name: "report both failures", disableNode: true, nodeErr: nodeConflict, deviceErr: deviceDenied},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cluster := cordonTestCluster()
+			worker := newNodeWithAnnotations("worker", test.disableNode, corev1.ResourceList{
+				plugin.NvidiaGPUKubernetesResource: resource.MustParse("1"),
+			}, map[string]string{
+				plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4",
+				plugin.NvidiaGPUDiscoveryLabelKey:         plugin.NvidiaGPUDiscoveryLabelValue,
+				plugin.NvidiaGPUVirtualizationLabelKey:    "true",
+			}, map[string]string{
+				resourceparser.NeutreeAcceleratorDevicesAnnotation: `[{"uuid":"GPU-a","memory_mib":15360,"healthy":true}]`,
+			})
+			nodeSpec := v1.ClusterNodeSpec{Name: worker.Name, Disable: test.disableNode}
+			if test.disableNode {
+				worker.Annotations["hami.io/device-cordon"] = "GPU-a"
+			} else {
+				nodeSpec.CordonDevices = []string{"GPU-a"}
+			}
+			cluster.Spec.Nodes = []v1.ClusterNodeSpec{nodeSpec}
+			builder := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker)
+			builder.WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(ctx context.Context, writer client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					updated, ok := obj.(*corev1.Node)
+					require.True(t, ok)
+					if updated.Spec.Unschedulable != worker.Spec.Unschedulable && test.nodeErr != nil {
+						return test.nodeErr
+					}
+					if updated.Annotations["hami.io/device-cordon"] != worker.Annotations["hami.io/device-cordon"] && test.deviceErr != nil {
+						return test.deviceErr
+					}
+					return writer.Patch(ctx, obj, patch, opts...)
+				},
+			})
+			state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: builder.Build()}
+			reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+			err := reconciler.syncNodeResources(state)
+			require.Equal(t, test.nodeErr != nil, errors.Is(err, nodeConflict))
+			require.Equal(t, test.deviceErr != nil, errors.Is(err, deviceDenied))
+			require.NoError(t, state.ctrClient.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+			require.Equal(t, test.disableNode && test.nodeErr == nil, worker.Spec.Unschedulable)
+			status := cluster.Status.ResourceInfo.NodeResources[worker.Name]
+			require.Equal(t, ptr.To(worker.Spec.Unschedulable), status.Unschedulable)
+			require.Equal(t, ptr.To(worker.Annotations["hami.io/device-cordon"] == "GPU-a"), status.Devices[0].Unschedulable)
+			if test.nodeErr == nil && test.deviceErr == nil {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestNodeManagerDeviceCordonObservation(t *testing.T) {
+	cluster := cordonTestCluster()
+	worker := newNodeWithAnnotations("worker", true, corev1.ResourceList{
+		plugin.NvidiaGPUKubernetesResource: resource.MustParse("2"),
+	}, map[string]string{
+		plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4",
+		plugin.NvidiaGPUDiscoveryLabelKey:         plugin.NvidiaGPUDiscoveryLabelValue,
+		plugin.NvidiaGPUVirtualizationLabelKey:    "true",
+	}, map[string]string{
+		resourceparser.NeutreeAcceleratorDevicesAnnotation: `[{"id":"GPU-a","memory_mib":15360,"healthy":true},{"id":"GPU-b","memory_mib":15360,"healthy":true}]`,
+	})
+	cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: worker.Name, Disable: true, CordonDevices: []string{"GPU-a", "GPU-missing"}}}
+	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker).Build()
+	state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
+	reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+	status := cluster.Status
+	requireDeviceCordons := func(gpuABlocked, gpuBBlocked bool) {
+		t.Helper()
+		devices := status.ResourceInfo.NodeResources[worker.Name].Devices
+		require.Len(t, devices, 2)
+		actual := make(map[string]*bool, len(devices))
+		for _, device := range devices {
+			actual[device.UUID] = device.Unschedulable
+		}
+		require.Equal(t, map[string]*bool{"GPU-a": ptr.To(gpuABlocked), "GPU-b": ptr.To(gpuBBlocked)}, actual)
+	}
+
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.Same(t, status, cluster.Status)
+	requireDeviceCordons(true, false)
+
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.True(t, worker.Spec.Unschedulable)
+	require.Equal(t, "GPU-a", worker.Annotations["hami.io/device-cordon"])
+	version := worker.ResourceVersion
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.Equal(t, version, worker.ResourceVersion)
+	cluster.Spec.Nodes = nil
+	require.NoError(t, reconciler.syncNodeResources(state))
+	requireDeviceCordons(false, false)
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.False(t, worker.Spec.Unschedulable)
+	require.NotContains(t, worker.Annotations, "hami.io/device-cordon")
+
+	cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: worker.Name, CordonDevices: []string{"GPU-a", "GPU-b"}}}
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.Equal(t, "GPU-a,GPU-b", worker.Annotations["hami.io/device-cordon"])
+	delete(worker.Labels, plugin.NvidiaGPUDiscoveryLabelKey)
+	require.NoError(t, writer.Update(state.Ctx, worker))
+	version = worker.ResourceVersion
+	cluster.Spec.Nodes[0].CordonDevices = []string{"GPU-a"}
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.Equal(t, version, worker.ResourceVersion)
+	requireDeviceCordons(true, true)
+
+	cluster.Spec.Nodes = nil
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.Equal(t, version, worker.ResourceVersion)
+	require.Equal(t, "GPU-a,GPU-b", worker.Annotations["hami.io/device-cordon"])
+	requireDeviceCordons(true, true)
+
+	worker.Labels[plugin.NvidiaGPUDiscoveryLabelKey] = plugin.NvidiaGPUDiscoveryLabelValue
+	require.NoError(t, writer.Update(state.Ctx, worker))
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.NotContains(t, worker.Annotations, "hami.io/device-cordon")
+	requireDeviceCordons(false, false)
+}
+
+func TestNodeManagerResourceReadFailure(t *testing.T) {
+	cluster := cordonTestCluster()
+	previous := &v1.ClusterResources{NodeResources: map[string]*v1.NodeResourceStatus{
+		"worker": {Unschedulable: ptr.To(false), Devices: []*v1.DeviceResource{{UUID: "GPU-a", Unschedulable: ptr.To(false)}}},
+		"gone":   {Unschedulable: ptr.To(true)},
+	}}
+	cluster.Status.ResourceInfo = previous
+	cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: "worker", Disable: true, CordonDevices: []string{"GPU-a"}}}
+	worker := newNode("worker", true, nil, map[string]string{
+		plugin.NvidiaGPUDiscoveryLabelKey:      plugin.NvidiaGPUDiscoveryLabelValue,
+		plugin.NvidiaGPUVirtualizationLabelKey: "true",
+	})
+	nodeErr := errors.New("node list denied")
+	denied := errors.New("pod list denied")
+	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, reader client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*corev1.NodeList); ok && nodeErr != nil {
+				return nodeErr
+			}
+			if _, ok := list.(*corev1.PodList); ok {
+				return denied
+			}
+
+			return reader.List(ctx, list, opts...)
+		},
+	}).Build()
+	state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
+	reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+	require.ErrorIs(t, reconciler.syncNodeResources(state), nodeErr)
+	require.Same(t, previous, cluster.Status.ResourceInfo)
+	require.Contains(t, previous.NodeResources, "gone")
+	require.False(t, *previous.NodeResources["worker"].Unschedulable)
+
+	nodeErr = nil
+	err := reconciler.syncNodeResources(state)
+	require.ErrorIs(t, err, denied)
+	require.NotContains(t, err.Error(), "missing")
+	require.Same(t, previous, cluster.Status.ResourceInfo)
+	require.Contains(t, previous.NodeResources, "gone")
+	require.False(t, *previous.NodeResources["worker"].Unschedulable)
+	require.Equal(t, "GPU-a", previous.NodeResources["worker"].Devices[0].UUID)
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.False(t, worker.Spec.Unschedulable)
+	require.NotContains(t, worker.Annotations, "hami.io/device-cordon")
+}
+
+func TestDeviceInventoryUsesNodeMatcher(t *testing.T) {
+	for _, test := range []struct {
+		name                  string
+		version               string
+		labels                map[string]string
+		disableVirtualization bool
+		wait                  bool
+	}{
+		{name: "CPU", version: "v1.4.0", labels: map[string]string{"kubernetes.io/hostname": "worker"}},
+		{name: "physical GPU without virtualization", version: "v1.4.0", labels: map[string]string{plugin.NvidiaGPUDiscoveryLabelKey: "true"}, disableVirtualization: true},
+		{name: "before cordon support", version: "v1.3.0", labels: map[string]string{plugin.NvidiaGPUDiscoveryLabelKey: "true"}},
+		{name: "first supported release candidate", version: "v1.3.1-rc.1", labels: map[string]string{plugin.NvidiaGPUDiscoveryLabelKey: "true"}, wait: true},
+		{name: "driver not ready", version: "v1.4.0", labels: map[string]string{
+			plugin.NvidiaGPUDiscoveryLabelKey: "true", accelerator.NvidiaGPUClientLabel: "false",
+		}, wait: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cluster := cordonTestCluster()
+			cluster.Spec.Version = test.version
+			cluster.Status.Version = test.version
+			cluster.Spec.AcceleratorVirtualization.Enabled = !test.disableVirtualization
+			worker := newNode("worker", true, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}, test.labels)
+			writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker).Build()
+			state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
+			reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+			err := reconciler.syncNodeResources(state)
+			if test.wait {
+				require.ErrorContains(t, err, "waiting for Node Agent to report accelerator devices")
+				require.ErrorContains(t, err, "worker")
+				require.Nil(t, cluster.Status.ResourceInfo)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, float64(4), cluster.Status.ResourceInfo.NodeResources[worker.Name].Allocatable.CPU)
+		})
+	}
+}
+
+func TestClusterDeviceInventory(t *testing.T) {
+	const name = "gpu-node"
+	for _, test := range []struct{ name, annotation, failure string }{
+		{"not collected", "", "waiting for Node Agent"},
+		{"invalid inventory", "{", "failed to parse neutree.ai/accelerator-devices"},
+		{"current inventory", `[{"uuid":"same","memory_mib":15360,"healthy":true},{"uuid":"new"}]`, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			node := newNodeWithAnnotations(name, true, corev1.ResourceList{
+				corev1.ResourceCPU:                 resource.MustParse("8"),
+				plugin.NvidiaGPUKubernetesResource: resource.MustParse("2"),
+			}, map[string]string{
+				plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4",
+				plugin.NvidiaGPUDiscoveryLabelKey:         plugin.NvidiaGPUDiscoveryLabelValue,
+			}, map[string]string{resourceparser.NeutreeAcceleratorDevicesAnnotation: test.annotation})
+			cluster := cordonTestCluster()
+			previous := &v1.ClusterResources{NodeResources: map[string]*v1.NodeResourceStatus{
+				name: {
+					ResourceStatus: v1.ResourceStatus{Allocatable: &v1.ResourceInfo{CPU: 4}},
+					Devices:        []*v1.DeviceResource{{UUID: "removed", Unschedulable: ptr.To(false)}, {UUID: "same", Unschedulable: ptr.To(true)}},
+				},
+				"other": {Devices: []*v1.DeviceResource{{UUID: "new", Unschedulable: ptr.To(true)}}},
+			}}
+			cluster.Status.ResourceInfo = previous
+			writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(node).Build()
+			state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
+			reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+			err := reconciler.syncNodeResources(state)
+			info := cluster.Status.ResourceInfo
+			status := info.NodeResources[name]
+			if test.failure != "" {
+				require.ErrorContains(t, err, test.failure)
+				require.ErrorContains(t, err, name)
+				require.Same(t, previous, info)
+				require.Equal(t, float64(4), status.Allocatable.CPU)
+				require.Len(t, status.Devices, 2)
+				require.Equal(t, "removed", status.Devices[0].UUID)
+				require.Equal(t, "same", status.Devices[1].UUID)
+				return
+			}
+			require.NoError(t, err)
+			require.NotContains(t, info.NodeResources, "other")
+			require.Equal(t, float64(8), status.Allocatable.CPU)
+			require.Len(t, status.Devices, 2)
+			require.Equal(t, "same", status.Devices[0].UUID)
+			require.Nil(t, status.Devices[0].Unschedulable)
+			require.True(t, status.Devices[0].Health)
+			require.Equal(t, int64(15360), status.Devices[0].Allocatable.MemoryMiB)
+			require.Equal(t, "new", status.Devices[1].UUID)
+			require.Nil(t, status.Devices[1].Unschedulable)
+		})
+	}
+}
+
+func TestDeviceReadFailureRetainsOnlyConfirmedRestrictionsOnPresentDevices(t *testing.T) {
+	cluster := cordonTestCluster()
+	cluster.Status.ResourceInfo = &v1.ClusterResources{NodeResources: map[string]*v1.NodeResourceStatus{
+		"worker": {Devices: []*v1.DeviceResource{
+			{UUID: "GPU-removed", Unschedulable: ptr.To(true)},
+			{UUID: "GPU-a", Unschedulable: ptr.To(true)},
+			{UUID: "GPU-b", Unschedulable: ptr.To(false)},
+		}},
+	}}
+	cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: "worker", Disable: true}, {Name: "other", CordonDevices: []string{"GPU-c"}}}
+	readErr := errors.New("read device cordons")
+	worker := newNodeWithAnnotations("worker", true, corev1.ResourceList{
+		plugin.NvidiaGPUKubernetesResource: resource.MustParse("2"),
+	}, map[string]string{plugin.NvidiaGPUDiscoveryLabelKey: "true", plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4", plugin.NvidiaGPUVirtualizationLabelKey: "true"},
+		map[string]string{resourceparser.NeutreeAcceleratorDevicesAnnotation: `[{"uuid":"GPU-a","healthy":true},{"uuid":"GPU-b"}]`, "hami.io/device-cordon": "GPU-a"})
+	other := newNodeWithAnnotations("other", true, corev1.ResourceList{
+		plugin.NvidiaGPUKubernetesResource: resource.MustParse("1"),
+	}, worker.Labels, map[string]string{resourceparser.NeutreeAcceleratorDevicesAnnotation: `[{"uuid":"GPU-c"}]`})
+	writer := fake.NewClientBuilder().WithObjects(worker, other).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, reader client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if key.Name == worker.Name && readErr != nil {
+				return readErr
+			}
+			return reader.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
+	state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
+	reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+	require.ErrorIs(t, reconciler.syncNodeResources(state), readErr)
+	actual := cluster.Status.ResourceInfo.NodeResources[worker.Name]
+	require.Equal(t, ptr.To(true), actual.Unschedulable)
+	require.Len(t, actual.Devices, 2)
+	require.Equal(t, "GPU-a", actual.Devices[0].UUID)
+	require.Equal(t, ptr.To(true), actual.Devices[0].Unschedulable)
+	require.True(t, actual.Devices[0].Health)
+	require.Equal(t, "GPU-b", actual.Devices[1].UUID)
+	require.Nil(t, actual.Devices[1].Unschedulable)
+	require.Equal(t, ptr.To(true), cluster.Status.ResourceInfo.NodeResources[other.Name].Devices[0].Unschedulable)
+
+	readErr = nil
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.Equal(t, ptr.To(false), cluster.Status.ResourceInfo.NodeResources[worker.Name].Devices[0].Unschedulable)
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.NotContains(t, worker.Annotations, "hami.io/device-cordon")
+}
+
+func TestDeviceInventoryRefreshAndRecovery(t *testing.T) {
+	cluster := cordonTestCluster()
+	cluster.Spec.Nodes = []v1.ClusterNodeSpec{
+		{Name: "ready", CordonDevices: []string{"GPU-a", "GPU-b", "GPU-c"}},
+		{Name: "waiting", Disable: true, CordonDevices: []string{"GPU-d"}},
+	}
+	previous := &v1.ClusterResources{NodeResources: map[string]*v1.NodeResourceStatus{
+		"gone":  {Unschedulable: ptr.To(true)},
+		"ready": {Devices: []*v1.DeviceResource{{UUID: "GPU-a", Unschedulable: ptr.To(false)}, {UUID: "GPU-b", Unschedulable: ptr.To(true)}}},
+		"waiting": {
+			ResourceStatus: v1.ResourceStatus{
+				Allocatable: &v1.ResourceInfo{AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{v1.AcceleratorTypeNVIDIAGPU: {Quantity: 1}}},
+				Available:   &v1.ResourceInfo{AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{v1.AcceleratorTypeNVIDIAGPU: {Quantity: 0.5}}},
+			},
+			Devices: []*v1.DeviceResource{{UUID: "GPU-d", Unschedulable: ptr.To(false)}},
+		},
+	}}
+	gpu := v1.AcceleratorTypeNVIDIAGPU
+	previous.Available = &v1.ResourceInfo{AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{gpu: {Quantity: 0.5}}}
+	cluster.Status.ResourceInfo = previous
+	newWorker := func(name string) *corev1.Node {
+		return newNodeWithAnnotations(name, true, corev1.ResourceList{
+			plugin.NvidiaGPUKubernetesResource: resource.MustParse("1"),
+		}, map[string]string{
+			plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4",
+			plugin.NvidiaGPUDiscoveryLabelKey:         plugin.NvidiaGPUDiscoveryLabelValue,
+			plugin.NvidiaGPUVirtualizationLabelKey:    "true",
+		}, map[string]string{})
+	}
+	ready := newWorker("ready")
+	ready.Annotations[resourceparser.NeutreeAcceleratorDevicesAnnotation] = `[{"uuid":"GPU-a"},{"uuid":"GPU-c"}]`
+	ready.Annotations["hami.io/device-cordon"] = "GPU-a,GPU-b"
+	waiting := newWorker("waiting")
+	var writes int
+	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(ready, waiting).WithInterceptorFuncs(interceptor.Funcs{
+		Patch: func(ctx context.Context, writer client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			writes++
+			return writer.Patch(ctx, obj, patch, opts...)
+		},
+	}).Build()
+	state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
+	reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+	err := reconciler.syncNodeResources(state)
+	require.ErrorContains(t, err, "waiting for Node Agent to report accelerator devices")
+	require.ErrorContains(t, err, "node waiting")
+	require.Zero(t, writes)
+	require.Same(t, previous, cluster.Status.ResourceInfo)
+	observed := cluster.Status.ResourceInfo.NodeResources
+	require.Contains(t, observed, "gone")
+	require.Len(t, observed["ready"].Devices, 2)
+	require.Equal(t, "GPU-b", observed["ready"].Devices[1].UUID)
+	require.Equal(t, ptr.To(false), observed["ready"].Devices[0].Unschedulable)
+	require.Equal(t, ptr.To(true), observed["ready"].Devices[1].Unschedulable)
+	require.Equal(t, ptr.To(false), observed["waiting"].Devices[0].Unschedulable)
+	require.Equal(t, 0.5, observed["waiting"].Available.AcceleratorGroups[gpu].Quantity)
+	require.Equal(t, 0.5, cluster.Status.ResourceInfo.Available.AcceleratorGroups[gpu].Quantity)
+	require.Nil(t, observed["waiting"].Unschedulable)
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(ready), ready))
+	require.Equal(t, "GPU-a,GPU-b", ready.Annotations["hami.io/device-cordon"])
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(waiting), waiting))
+	require.False(t, waiting.Spec.Unschedulable)
+	require.NotContains(t, waiting.Annotations, "hami.io/device-cordon")
+
+	ready.Annotations[resourceparser.NeutreeAcceleratorDevicesAnnotation] = `[{"uuid":"GPU-a"},{"uuid":"GPU-b"},{"uuid":"GPU-c"}]`
+	require.NoError(t, writer.Update(state.Ctx, ready))
+	waiting.Annotations = map[string]string{resourceparser.NeutreeAcceleratorDevicesAnnotation: `[{"uuid":"GPU-d"}]`}
+	require.NoError(t, writer.Update(state.Ctx, waiting))
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.NotContains(t, cluster.Status.ResourceInfo.NodeResources, "gone")
+	require.Len(t, cluster.Status.ResourceInfo.NodeResources["ready"].Devices, 3)
+	require.Equal(t, float64(4), cluster.Status.ResourceInfo.Allocatable.AcceleratorGroups[gpu].Quantity)
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(ready), ready))
+	require.Equal(t, "GPU-a,GPU-b,GPU-c", ready.Annotations["hami.io/device-cordon"])
+	require.Equal(t, ptr.To(true), cluster.Status.ResourceInfo.NodeResources["waiting"].Devices[0].Unschedulable)
+	require.Equal(t, ptr.To(true), cluster.Status.ResourceInfo.NodeResources["waiting"].Unschedulable)
+}
+
+func TestResourceErrorsWithComponentFailure(t *testing.T) {
+	cluster := cordonTestCluster()
+	cluster.Metadata = &v1.Metadata{Name: "cluster"}
+	cluster.Status.ObservedSpecHash = ComputeClusterSpecHash(cluster.Spec)
+	worker := newNodeWithAnnotations("worker", true, corev1.ResourceList{
+		plugin.NvidiaGPUKubernetesResource: resource.MustParse("1"),
+	}, map[string]string{plugin.NvidiaGPUDiscoveryLabelKey: "true"}, map[string]string{
+		resourceparser.NeutreeAcceleratorDevicesAnnotation: "{",
+	})
+	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker).Build()
+	state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
+	store := storagemocks.NewMockStorage(t)
+	registryErr := errors.New("registry unavailable")
+	store.On("ListImageRegistry", mock.Anything).Return(nil, registryErr)
+	reconciler := NewNativeKubernetesClusterReconciler(store, internalaccelerator.NewManager(), "")
+	err := reconciler.reconcile(state)
+	require.ErrorIs(t, err, registryErr)
+	require.ErrorContains(t, err, "failed to parse neutree.ai/accelerator-devices")
+	require.ErrorContains(t, err, "worker")
+	require.Nil(t, cluster.Status.ResourceInfo)
+	require.Equal(t, v1.ClusterPhaseFailed, DetermineClusterPhase(err == nil, cluster))
+}
+
+func TestManagerCleanupRestoresBothPoliciesWithVirtualizationOff(t *testing.T) {
+	cluster := cordonTestCluster()
+	cluster.Spec.AcceleratorVirtualization.Enabled = false
+	worker := newNodeWithAnnotations("worker", false, nil,
+		map[string]string{plugin.NvidiaGPUVirtualizationLabelKey: "true"},
+		map[string]string{"hami.io/device-cordon": "GPU-a", "other": "unchanged"})
+	unmanaged := newNodeWithAnnotations("unmanaged", true, nil,
+		map[string]string{plugin.NvidiaGPUDiscoveryLabelKey: plugin.NvidiaGPUDiscoveryLabelValue, plugin.NvidiaGPUVirtualizationLabelKey: "false"},
+		map[string]string{"hami.io/device-cordon": "GPU-b"})
+	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker, unmanaged).Build()
+	state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
+	reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+	require.NoError(t, reconciler.reconcileManagerCleanup(state))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.False(t, worker.Spec.Unschedulable)
+	require.NotContains(t, worker.Annotations, "hami.io/device-cordon")
+	require.Equal(t, "unchanged", worker.Annotations["other"])
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(unmanaged), unmanaged))
+	require.Equal(t, "GPU-b", unmanaged.Annotations["hami.io/device-cordon"])
+}
+
+func TestManagerCleanupRestoresNodeDespiteDeviceReadFailure(t *testing.T) {
+	cluster := cordonTestCluster()
+	worker := newNode("worker", false, nil, map[string]string{plugin.NvidiaGPUVirtualizationLabelKey: "true"})
+	readErr := errors.New("device status denied")
+	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return readErr
+		},
+	}).Build()
+	state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
+	reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+	require.ErrorIs(t, reconciler.reconcileManagerCleanup(state), readErr)
+	nodes := &corev1.NodeList{}
+	require.NoError(t, writer.List(state.Ctx, nodes))
+	require.False(t, nodes.Items[0].Spec.Unschedulable)
+}
+
 func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 	tests := []struct {
 		name                             string
@@ -155,8 +657,9 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 				},
 				NodeResources: map[string]*v1.NodeResourceStatus{
 					"node-1": {
-						Ready:        ptr.To(false),
-						ControlPlane: ptr.To(false),
+						Ready:         ptr.To(false),
+						ControlPlane:  ptr.To(false),
+						Unschedulable: ptr.To(false),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{
@@ -188,9 +691,9 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 			},
 		},
 		{
-			name: "Single node with NVIDIA GPU, Pod is Succeeded",
+			name: "Unschedulable node retains its GPUs and ignores succeeded pods",
 			nodes: []client.Object{
-				newNode("node-1", true, map[corev1.ResourceName]resource.Quantity{
+				newNode("node-1", false, map[corev1.ResourceName]resource.Quantity{
 					plugin.NvidiaGPUKubernetesResource: resource.MustParse("2"),
 					corev1.ResourceCPU:                 resource.MustParse("16"),
 					corev1.ResourceMemory:              resource.MustParse("64Gi"),
@@ -235,8 +738,9 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 				},
 				NodeResources: map[string]*v1.NodeResourceStatus{
 					"node-1": {
-						Ready:        ptr.To(false),
-						ControlPlane: ptr.To(false),
+						Ready:         ptr.To(false),
+						ControlPlane:  ptr.To(false),
+						Unschedulable: ptr.To(true),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{
@@ -263,39 +767,6 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 								Memory: 64,
 							},
 						},
-					},
-				},
-			},
-		},
-		{
-			name: "Single node with NVIDIA GPU, Node is unschedulable",
-			nodes: []client.Object{
-				newNode("node-1", false, map[corev1.ResourceName]resource.Quantity{
-					plugin.NvidiaGPUKubernetesResource: resource.MustParse("2"),
-					corev1.ResourceCPU:                 resource.MustParse("16"),
-					corev1.ResourceMemory:              resource.MustParse("64Gi"),
-				}, map[string]string{
-					plugin.NvidiaGPUKubernetesNodeSelectorKey: "NVIDIA_A100",
-				}),
-			},
-			pods: []client.Object{
-				newPod("pod-1", "node-1", map[corev1.ResourceName]resource.Quantity{
-					plugin.NvidiaGPUKubernetesResource: resource.MustParse("1"),
-					corev1.ResourceCPU:                 resource.MustParse("4"),
-					corev1.ResourceMemory:              resource.MustParse("16Gi"),
-				}, corev1.PodSucceeded), // Succeeded pod should not count against used resources
-			},
-			expectedResources: v1.ClusterResources{
-				ResourceStatus: v1.ResourceStatus{
-					Allocatable: &v1.ResourceInfo{
-						AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{},
-						CPU:               0,
-						Memory:            0,
-					},
-					Available: &v1.ResourceInfo{
-						AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{},
-						CPU:               0,
-						Memory:            0,
 					},
 				},
 			},
@@ -389,8 +860,9 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 				},
 				NodeResources: map[string]*v1.NodeResourceStatus{
 					"node-1": {
-						Ready:        ptr.To(false),
-						ControlPlane: ptr.To(false),
+						Ready:         ptr.To(false),
+						ControlPlane:  ptr.To(false),
+						Unschedulable: ptr.To(false),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{
@@ -510,8 +982,9 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 				},
 				NodeResources: map[string]*v1.NodeResourceStatus{
 					"node-1": {
-						Ready:        ptr.To(false),
-						ControlPlane: ptr.To(false),
+						Ready:         ptr.To(false),
+						ControlPlane:  ptr.To(false),
+						Unschedulable: ptr.To(false),
 						ResourceStatus: v1.ResourceStatus{
 							Allocatable: &v1.ResourceInfo{
 								AcceleratorGroups: map[v1.AcceleratorType]*v1.AcceleratorGroup{
@@ -546,12 +1019,7 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cluster := &NativeKubernetesClusterReconciler{}
-			acceleratorMgr := acceleratormocks.NewMockManager(t)
-			acceleratorMgr.On("GetAllParsers").Return(map[string]resourceparser.ResourceParser{
-				string(v1.AcceleratorTypeNVIDIAGPU): &plugin.GPUResourceParser{},
-			}).Maybe()
-			cluster.acceleratorMgr = acceleratorMgr
+			cluster := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
 			reconcileCtx := &ReconcileContext{
 				Ctx: context.TODO(),
 				Cluster: &v1.Cluster{
@@ -669,6 +1137,7 @@ func TestComputeAdditionalComponents_HAMi(t *testing.T) {
 func TestKubernetesReconcileDeleteCleansAcceleratorVirtualizationNodeScope(t *testing.T) {
 	cluster := &v1.Cluster{
 		Metadata: &v1.Metadata{Name: "test-cluster", Workspace: "default"},
+		Status:   &v1.ClusterStatus{Phase: v1.ClusterPhaseDeleting},
 		Spec: &v1.ClusterSpec{
 			Type: v1.KubernetesClusterType,
 			AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{
