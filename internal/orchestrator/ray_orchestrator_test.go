@@ -4583,13 +4583,34 @@ func TestEndpointToApplication_HuggingFaceUnchangedByModelScopeSupport(t *testin
 	assert.NotContains(t, env, v1.ModelScopeTokenEnv)
 }
 
-func TestRayOrchestratorValidateDependenciesDuringClusterUpdate(t *testing.T) {
-	endpoint := &v1.Endpoint{Metadata: &v1.Metadata{Name: "endpoint", Workspace: "workspace"}}
-	o, ctx := newTestRayOrchestratorCtx(nil, nil, endpoint, nil)
-	ctx.ImageRegistry = &v1.ImageRegistry{Status: &v1.ImageRegistryStatus{Phase: v1.ImageRegistryPhaseCONNECTED}}
-	ctx.Cluster.Status.Phase = v1.ClusterPhaseUpdating
+func TestRayOrchestratorValidateDependenciesByClusterPhase(t *testing.T) {
+	cases := []struct {
+		phase        v1.ClusterPhase
+		wantNotReady bool
+	}{
+		{phase: v1.ClusterPhaseRunning},
+		{phase: v1.ClusterPhaseUpdating},
+		{phase: v1.ClusterPhaseUpgrading, wantNotReady: true},
+		{phase: v1.ClusterPhaseFailed, wantNotReady: true},
+	}
 
-	require.NoError(t, o.validateDependencies(ctx))
+	for _, tc := range cases {
+		t.Run(string(tc.phase), func(t *testing.T) {
+			endpoint := &v1.Endpoint{Metadata: &v1.Metadata{Name: "endpoint", Workspace: "workspace"}}
+			o, ctx := newTestRayOrchestratorCtx(nil, nil, endpoint, nil)
+			ctx.ImageRegistry = &v1.ImageRegistry{Status: &v1.ImageRegistryStatus{Phase: v1.ImageRegistryPhaseCONNECTED}}
+			ctx.Cluster.Status.Phase = tc.phase
+
+			err := o.validateDependencies(ctx)
+			if tc.wantNotReady {
+				require.Error(t, err)
+				assert.True(t, isDependencyNotReady(err))
+				return
+			}
+
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestRayOrchestratorKeepDeployedOnUnreadyDependency(t *testing.T) {
