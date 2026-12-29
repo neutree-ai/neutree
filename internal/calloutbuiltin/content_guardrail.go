@@ -242,6 +242,7 @@ func inspectText(text string, params guardrailParams, activeStart, activeEnd int
 			}
 		}
 	}
+	matches = selectMatches(matches)
 	for _, item := range matches {
 		if item.start >= activeStart && item.start < activeEnd {
 			tags["pii_match"] = trueValue
@@ -257,12 +258,6 @@ func inspectText(text string, params guardrailParams, activeStart, activeEnd int
 
 //nolint:wsl
 func boundedPII(text string, start, end int, typ string) bool {
-	if typ == piiEmail {
-		return emailBoundary(text, start, end)
-	}
-	if typ == piiCreditCard {
-		return cardBoundary(text, start, end, strings.Contains(text[start:end], "-"))
-	}
 	if start > 0 && piiBoundary(text[start-1], typ) || end < len(text) && piiBoundary(text[end], typ) {
 		return false
 	}
@@ -377,9 +372,6 @@ func emailBoundary(text string, start, end int) bool {
 	if start > 0 && (emailLocalByte(text[start-1]) || text[start-1] == '@') {
 		return false
 	}
-	if start >= 2 && text[start-1] == '.' && asciiAlphaNum(text[start-2]) {
-		return false
-	}
 	if end < len(text) && (asciiAlphaNum(text[end]) || text[end] == '_') {
 		return false
 	}
@@ -411,8 +403,10 @@ func findCreditCardMatches(text string) []match {
 			continue
 		}
 
-		if spaceMatches := scanSpaceCards(text, i); len(spaceMatches) > 0 {
-			matches = append(matches, spaceMatches...)
+		if end, ok := scanSpaceCards(text, i); ok {
+			matches = append(matches, match{start: i, end: end, text: text[i:end], typ: piiCreditCard})
+			i = end
+			continue
 		}
 		i++
 	}
@@ -464,7 +458,7 @@ func scanHyphenCard(text string, start int) (int, bool) {
 }
 
 //nolint:wsl
-func scanSpaceCards(text string, start int) []match {
+func scanSpaceCards(text string, start int) (int, bool) {
 	groups := make([]string, 0, 6)
 	ends := make([]int, 0, 6)
 	position := start
@@ -485,7 +479,7 @@ func scanSpaceCards(text string, start int) []match {
 	}
 
 	if len(groups) < 3 || len(groups[0]) != 4 {
-		return nil
+		return 0, false
 	}
 
 	for count := min(len(groups), 5); count >= 3; count-- {
@@ -496,10 +490,10 @@ func scanSpaceCards(text string, start int) []match {
 		if len(digits) < 13 || len(digits) > 19 || !luhnValid(digits) || !cardBoundary(text, start, ends[count-1], false) {
 			continue
 		}
-		return []match{{start: start, end: ends[count-1], text: text[start:ends[count-1]], typ: piiCreditCard}}
+		return ends[count-1], true
 	}
 
-	return nil
+	return 0, false
 }
 
 func validCardGroups(groups []string) bool {
@@ -556,10 +550,9 @@ func asciiAlphaNum(b byte) bool { return asciiDigit(b) || asciiLetter(b) }
 
 //nolint:wsl
 func rewrite(text string, matches []match, start, end int) string {
-	selected := selectMatches(matches)
 	var builder strings.Builder
 	cursor := start
-	for _, item := range selected {
+	for _, item := range matches {
 		if item.end <= start || item.start >= end {
 			continue
 		}

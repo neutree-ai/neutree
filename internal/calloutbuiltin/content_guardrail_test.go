@@ -92,6 +92,35 @@ func TestContentGuardrailStreamCrossWindow(t *testing.T) {
 	}
 }
 
+func TestContentGuardrailStreamDropsOverlappingCardAuditMatch(t *testing.T) {
+	handler := Handler()
+	response := postJSON(t, handler, pathContentGuardrail, callout.Request{
+		APIVersion: "v1", Stage: "response_stream",
+		Params: json.RawMessage(`{"pii_types":["credit_card"],"pii_action":"mask"}`),
+		StreamPayload: &callout.StreamPayload{Window: &callout.StreamWindow{
+			ContextTail: "4111 ", Text: "1111 1111 1111 2024", IsFinal: true,
+		}},
+	})
+	var got callout.Response
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	if err := json.Unmarshal(got.Mutations["text"], &text); err != nil {
+		t.Fatal(err)
+	}
+	if text != " 2024" {
+		t.Fatalf("text mutation = %q, want %q", text, " 2024")
+	}
+	var tags map[string]string
+	if err := json.Unmarshal(got.Mutations["audit_tags"], &tags); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := tags["pii_match"]; found {
+		t.Fatalf("unexpected pii_match tag: %+v", tags)
+	}
+}
+
 func TestContentGuardrailGlobalPII(t *testing.T) {
 	handler := Handler()
 	local := strings.Repeat("a", 64)
