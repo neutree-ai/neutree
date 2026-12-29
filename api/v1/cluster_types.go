@@ -31,6 +31,7 @@ type Cluster struct {
 }
 
 type ClusterSpec struct {
+	Nodes []ClusterNodeSpec `json:"nodes,omitempty" yaml:"nodes,omitempty"`
 	Cache *ClusterCacheSpec `json:"cache,omitempty" yaml:"cache,omitempty"`
 	// currently supports "ssh" and "kubernetes" cluster types
 	Type                      string                         `json:"type"`
@@ -39,6 +40,12 @@ type ClusterSpec struct {
 	AcceleratorVirtualization *AcceleratorVirtualizationSpec `json:"accelerator_virtualization,omitempty" yaml:"accelerator_virtualization,omitempty"`
 	// the neutree serving version, if not specified, the default version will be used
 	Version string `json:"version"`
+}
+
+type ClusterNodeSpec struct {
+	Name          string   `json:"name" yaml:"name"`
+	Disable       bool     `json:"disable,omitempty" yaml:"disable,omitempty"`
+	CordonDevices []string `json:"cordon_devices,omitempty" yaml:"cordon_devices,omitempty"`
 }
 
 type ClusterUpgradeStrategy struct {

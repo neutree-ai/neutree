@@ -8,6 +8,7 @@ import (
 	"k8s.io/klog"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
+	"github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/routes/alerts"
 	"github.com/neutree-ai/neutree/internal/routes/auth"
@@ -24,6 +25,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/routes/observations"
 	"github.com/neutree-ai/neutree/internal/routes/proxies"
 	"github.com/neutree-ai/neutree/internal/routes/system"
+	publicaccelerator "github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 // Builder is the API application builder
@@ -33,6 +35,7 @@ type Builder struct {
 	routesToMiddlewares    map[string][]string
 	config                 *config.APIConfig
 	globalMiddlewaresInits []MiddlewareFactory
+	acceleratorPlugins     []publicaccelerator.Plugin
 }
 
 // NewBuilder creates a new API builder
@@ -239,10 +242,21 @@ func (b *Builder) WithGlobalMiddleware(middlewareInit MiddlewareFactory) *Builde
 	return b
 }
 
+func (b *Builder) WithAcceleratorPlugins(plugins ...publicaccelerator.Plugin) *Builder {
+	b.acceleratorPlugins = append(b.acceleratorPlugins, plugins...)
+
+	return b
+}
+
 // Build creates and initializes all components
 func (b *Builder) Build() (*App, error) {
 	if b.config == nil {
 		return nil, fmt.Errorf("config is required")
+	}
+
+	acceleratorManager, err := accelerator.NewManagerWithPlugins(b.acceleratorPlugins...)
+	if err != nil {
+		return nil, fmt.Errorf("initialize accelerator manager: %w", err)
 	}
 
 	middlewareOptions := &MiddlewareOptions{
@@ -286,9 +300,10 @@ func (b *Builder) Build() (*App, error) {
 		}
 
 		opts := &RouteOptions{
-			Config:      b.config,
-			Group:       apiV1,
-			Middlewares: middlewares,
+			AcceleratorManager: acceleratorManager,
+			Config:             b.config,
+			Group:              apiV1,
+			Middlewares:        middlewares,
 		}
 
 		klog.Info("Initializing route:", name)

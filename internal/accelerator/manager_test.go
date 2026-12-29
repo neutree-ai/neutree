@@ -235,6 +235,34 @@ func TestNewManagerWithPluginsRegistersInjectedPlugin(t *testing.T) {
 	assert.Contains(t, manager.SupportPlugins(), v1.AcceleratorTypeNVIDIAGPU.String())
 }
 
+func TestAcceleratorCompatibility(t *testing.T) {
+	manager, err := NewManagerWithPlugins(&fakeStaticNodeAcceleratorPlugin{})
+	require.NoError(t, err)
+	capabilities := manager.GetCapabilities()
+	require.Equal(t, publicaccelerator.Capabilities{}, capabilities["custom_gpu"])
+	require.Equal(t, publicaccelerator.Capabilities{}, capabilities["amd_gpu"])
+
+	for _, test := range []struct {
+		acceleratorType, version, kind string
+		enabled, supported             bool
+	}{
+		{"custom_gpu", "v1.3.1-0", "kubernetes", true, false},
+		{"nvidia_gpu", "v1.3.0+build.1", "kubernetes", true, false},
+		{"nvidia_gpu", "v1.3.1-0", "kubernetes", true, true},
+		{"nvidia_gpu", "v1.3.1-rc.1", "kubernetes", true, true},
+		{"nvidia_gpu", "v1.4.0", "kubernetes", false, false},
+		{"nvidia_gpu", "v1.4.0", "ssh", true, false},
+		{"nvidia_gpu", "invalid", "kubernetes", true, false},
+		{"nvidia_gpu", "", "kubernetes", true, false},
+	} {
+		cluster := &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.4.0", Type: test.kind,
+			AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: test.enabled}},
+			Status: &v1.ClusterStatus{Version: test.version}}
+		requirements := capabilities[test.acceleratorType][publicaccelerator.CapabilityDeviceCordon]
+		assert.Equal(t, test.supported, requirements.Supports(cluster), test)
+	}
+}
+
 func TestNewManagerWithPluginsRejectsInvalidPlugins(t *testing.T) {
 	var typedNil *fakeStaticNodeAcceleratorPlugin
 	emptyResource := &fakeStaticNodeAcceleratorPlugin{resourceSet: true}
