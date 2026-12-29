@@ -9,61 +9,53 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
-type Feature string
+type Capability string
 
 const (
-	FeatureDeviceCordon              Feature = "device_cordon"
-	FeatureAcceleratorVirtualization Feature = "accelerator_virtualization"
+	CapabilityDeviceCordon   Capability = "device_cordon"
+	CapabilityVirtualization Capability = "accelerator_virtualization"
 )
 
-var explicitClusterFeatures = map[Feature]func(*v1.ClusterSpec) bool{
-	FeatureAcceleratorVirtualization: (*v1.ClusterSpec).AcceleratorVirtualizationEnabled,
+// Capabilities without a cluster switch need no opt-in. Plugin support is separate.
+func (capability Capability) Enabled(cluster *v1.Cluster) bool {
+	return capability != CapabilityVirtualization || cluster.Spec.AcceleratorVirtualizationEnabled()
 }
 
-// Enabled checks only the cluster setting. Features without an explicit switch
-// still require plugin support and a compatible cluster.
-func (feature Feature) Enabled(cluster *v1.Cluster) bool {
-	enabled, explicit := explicitClusterFeatures[feature]
-	return !explicit || enabled(cluster.Spec)
+type CapabilityRequirements struct {
+	ClusterTypes      []string     `json:"cluster_types"`
+	MinClusterVersion string       `json:"min_cluster_version"`
+	Requires          []Capability `json:"requires,omitempty"`
 }
 
-type FeatureCompatibility struct {
-	ClusterTypes      []string  `json:"cluster_types"`
-	MinClusterVersion string    `json:"min_cluster_version"`
-	RequireFeatures   []Feature `json:"require_features,omitempty"`
-}
-
-type Capabilities map[Feature]FeatureCompatibility
+type Capabilities map[Capability]CapabilityRequirements
 
 type CapabilityProvider interface {
 	Capabilities() Capabilities
 }
 
-func (rule FeatureCompatibility) SupportsVersion(clusterVersion string) bool {
-	floor, err := semver.NewVersion(rule.MinClusterVersion)
+// Cleanup still needs to reach the running scheduler after a prerequisite is disabled.
+func (requirements CapabilityRequirements) SupportsCluster(cluster *v1.Cluster) bool {
+	if cluster.Status == nil || !slices.Contains(requirements.ClusterTypes, cluster.Spec.Type) {
+		return false
+	}
+
+	minimum, err := semver.NewVersion(requirements.MinClusterVersion)
 	if err != nil {
 		return false
 	}
 
-	version, err := semver.NewVersion(strings.TrimSpace(clusterVersion))
-	if err != nil {
+	running, err := semver.NewVersion(strings.TrimSpace(cluster.Status.Version))
+
+	return err == nil && !running.LessThan(minimum)
+}
+
+func (requirements CapabilityRequirements) Supports(cluster *v1.Cluster) bool {
+	if !requirements.SupportsCluster(cluster) {
 		return false
 	}
 
-	return !version.LessThan(floor)
-}
-
-func (rule FeatureCompatibility) SupportsCluster(cluster *v1.Cluster) bool {
-	return cluster.Status != nil && slices.Contains(rule.ClusterTypes, cluster.Spec.Type) && rule.SupportsVersion(cluster.Status.Version)
-}
-
-func (rule FeatureCompatibility) Supports(cluster *v1.Cluster) bool {
-	if !rule.SupportsCluster(cluster) {
-		return false
-	}
-
-	for _, feature := range rule.RequireFeatures {
-		if !feature.Enabled(cluster) {
+	for _, dependency := range requirements.Requires {
+		if !dependency.Enabled(cluster) {
 			return false
 		}
 	}

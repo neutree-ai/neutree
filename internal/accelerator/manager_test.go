@@ -258,8 +258,8 @@ func TestAcceleratorCompatibility(t *testing.T) {
 		cluster := &v1.Cluster{Spec: &v1.ClusterSpec{Version: "v1.4.0", Type: test.kind,
 			AcceleratorVirtualization: &v1.AcceleratorVirtualizationSpec{Enabled: test.enabled}},
 			Status: &v1.ClusterStatus{Version: test.version}}
-		rule := capabilities[test.acceleratorType][publicaccelerator.FeatureDeviceCordon]
-		assert.Equal(t, test.supported, rule.Supports(cluster), test)
+		requirements := capabilities[test.acceleratorType][publicaccelerator.CapabilityDeviceCordon]
+		assert.Equal(t, test.supported, requirements.Supports(cluster), test)
 	}
 }
 

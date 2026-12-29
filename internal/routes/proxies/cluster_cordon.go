@@ -80,7 +80,7 @@ func validateDeviceCordonSupport(manager accelerator.CapabilityManager, targetCl
 		}
 
 		for acceleratorType := range nodeResource.Allocatable.AcceleratorGroups {
-			if !capabilities[string(acceleratorType)][publicaccelerator.FeatureDeviceCordon].Supports(targetCluster) {
+			if !capabilities[string(acceleratorType)][publicaccelerator.CapabilityDeviceCordon].Supports(targetCluster) {
 				return fmt.Errorf("device scheduling is not supported for %s on node %s with the current cluster version and virtualization settings", acceleratorType, nodeName)
 			}
 		}

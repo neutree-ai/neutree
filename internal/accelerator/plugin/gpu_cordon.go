@@ -9,10 +9,10 @@ var _ accelerator.CapabilityProvider = (*GPUAcceleratorPlugin)(nil)
 
 func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
 	return accelerator.Capabilities{
-		accelerator.FeatureDeviceCordon: {
+		accelerator.CapabilityDeviceCordon: {
 			ClusterTypes:      []string{v1.KubernetesClusterType},
 			MinClusterVersion: "1.3.1-0",
-			RequireFeatures:   []accelerator.Feature{accelerator.FeatureAcceleratorVirtualization},
+			Requires:          []accelerator.Capability{accelerator.CapabilityVirtualization},
 		},
 	}
 }

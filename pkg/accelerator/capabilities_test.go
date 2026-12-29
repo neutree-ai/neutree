@@ -8,17 +8,18 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
-func TestClusterFeatureRequirements(t *testing.T) {
+func TestCapabilityRequirements(t *testing.T) {
 	cluster := &v1.Cluster{
 		Spec:   &v1.ClusterSpec{Type: v1.KubernetesClusterType},
 		Status: &v1.ClusterStatus{Version: "v1.4.0"},
 	}
-	rule := FeatureCompatibility{ClusterTypes: []string{v1.KubernetesClusterType}, MinClusterVersion: "1.3.1-0"}
-	require.True(t, FeatureDeviceCordon.Enabled(cluster))
-	require.True(t, rule.Supports(cluster))
+	requirements := CapabilityRequirements{ClusterTypes: []string{v1.KubernetesClusterType}, MinClusterVersion: "1.3.1-0"}
+	require.True(t, CapabilityDeviceCordon.Enabled(cluster))
+	require.True(t, requirements.Supports(cluster))
 
-	rule.RequireFeatures = []Feature{FeatureAcceleratorVirtualization}
-	require.False(t, rule.Supports(cluster))
+	requirements.Requires = []Capability{CapabilityVirtualization}
+	require.True(t, requirements.SupportsCluster(cluster))
+	require.False(t, requirements.Supports(cluster))
 	cluster.Spec.AcceleratorVirtualization = &v1.AcceleratorVirtualizationSpec{Enabled: true}
-	require.True(t, rule.Supports(cluster))
+	require.True(t, requirements.Supports(cluster))
 }
