@@ -10,9 +10,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/neutree-ai/neutree/internal/calloutbuiltin"
 	"golang.org/x/net/http/httpguts"
 
+	"github.com/neutree-ai/neutree/internal/calloutbuiltin"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 

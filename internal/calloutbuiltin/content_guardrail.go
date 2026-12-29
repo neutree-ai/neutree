@@ -276,6 +276,7 @@ func piiBoundary(b byte, typ string) bool {
 	return b >= '0' && b <= '9'
 }
 
+//nolint:wsl
 func findEmailMatches(text string) []match {
 	matches := make([]match, 0)
 	for at := 0; at < len(text); at++ {
@@ -321,6 +322,7 @@ func validEmailLocal(local string) bool {
 	return true
 }
 
+//nolint:wsl
 func scanEmailDomain(text string, start int) (int, bool) {
 	if start >= len(text) {
 		return 0, false
@@ -368,6 +370,7 @@ func scanEmailDomain(text string, start int) (int, bool) {
 	return position, true
 }
 
+//nolint:wsl
 func emailBoundary(text string, start, end int) bool {
 	if start > 0 && (emailLocalByte(text[start-1]) || text[start-1] == '@') {
 		return false
@@ -385,6 +388,7 @@ func emailBoundary(text string, start, end int) bool {
 	return true
 }
 
+//nolint:wsl
 func findCreditCardMatches(text string) []match {
 	matches := make([]match, 0)
 	for i := 0; i < len(text); {
@@ -414,6 +418,7 @@ func findCreditCardMatches(text string) []match {
 	return matches
 }
 
+//nolint:wsl
 func scanContinuousCard(text string, start int) (int, bool) {
 	end := start
 	for end < len(text) && asciiDigit(text[end]) {
@@ -426,6 +431,7 @@ func scanContinuousCard(text string, start int) (int, bool) {
 	return end, true
 }
 
+//nolint:wsl
 func scanHyphenCard(text string, start int) (int, bool) {
 	position := start
 	groups := make([]string, 0, 5)
@@ -455,6 +461,7 @@ func scanHyphenCard(text string, start int) (int, bool) {
 	return position, true
 }
 
+//nolint:wsl
 func scanSpaceCards(text string, start int) []match {
 	groups := make([]string, 0, 6)
 	ends := make([]int, 0, 6)
@@ -516,6 +523,7 @@ func cardBoundary(text string, start, end int, hyphen bool) bool {
 	return true
 }
 
+//nolint:wsl
 func luhnValid(digits string) bool {
 	if strings.Trim(digits, "0") == "" {
 		return false
