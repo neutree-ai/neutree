@@ -9,6 +9,7 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/dataset/builtin"
 	"github.com/neutree-ai/neutree/internal/engine"
+	"github.com/neutree-ai/neutree/internal/gatewaypolicy"
 	"github.com/neutree-ai/neutree/internal/model_registry"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/storage"
@@ -78,6 +79,10 @@ func (c *WorkspaceController) sync(obj *v1.Workspace) error {
 
 		if obj.Status != nil && obj.Status.Phase == v1.WorkspacePhaseDELETED {
 			klog.Infof("Workspace %s already marked as deleted, removing from DB", obj.Metadata.Name)
+
+			if err := gatewaypolicy.DeleteWorkspace(c.storage, obj.Metadata.Name); err != nil {
+				return errors.Wrapf(err, "failed to delete gateway policies for workspace %s", obj.Metadata.Name)
+			}
 
 			err = c.storage.DeleteWorkspace(workspaceIDStr)
 			if err != nil {

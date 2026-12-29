@@ -18,6 +18,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/routes/clusters"
 	"github.com/neutree-ai/neutree/internal/routes/credentials"
 	"github.com/neutree-ai/neutree/internal/routes/datasets"
+	"github.com/neutree-ai/neutree/internal/routes/gatewaypolicies"
 	"github.com/neutree-ai/neutree/internal/routes/grafana"
 	"github.com/neutree-ai/neutree/internal/routes/images"
 	"github.com/neutree-ai/neutree/internal/routes/jobs"
@@ -30,6 +31,21 @@ import (
 )
 
 type Middleware gin.HandlerFunc
+
+func registerGatewayPolicies(opts *RouteOptions) error {
+	gatewayStore, err := storage.New(storage.Options{
+		AccessURL: opts.Config.StorageAccessURL,
+		Scheme:    "neutree_gateway",
+		JwtSecret: opts.Config.AuthConfig.JwtSecret,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to init gateway policy projection storage: %w", err)
+	}
+
+	gatewaypolicies.Register(opts.Group, opts.Middlewares, opts.Config.Storage, gatewayStore, opts.Config.StorageAccessURL)
+
+	return nil
+}
 
 type RouteFactory func(deps *RouteOptions) error
 

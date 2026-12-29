@@ -9,6 +9,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/gateway"
+	"github.com/neutree-ai/neutree/internal/gatewaypolicy"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
@@ -55,6 +56,14 @@ func (c *ExternalEndpointController) sync(obj *v1.ExternalEndpoint) error {
 
 		if obj.Status != nil && obj.Status.Phase == v1.ExternalEndpointPhaseDELETED {
 			klog.Infof("ExternalEndpoint %s already marked as deleted, removing from DB", obj.Metadata.Name)
+
+			scope := gatewaypolicy.Scope{
+				ScopeType: gatewaypolicy.Route, Workspace: obj.Metadata.Workspace,
+				TargetKind: gatewaypolicy.ExternalEndpoint, TargetName: obj.Metadata.Name,
+			}
+			if err := scope.Delete(c.storage); err != nil {
+				return errors.Wrapf(err, "failed to delete gateway policy %s", scope.Key())
+			}
 
 			err = c.storage.DeleteExternalEndpoint(obj.GetID())
 			if err != nil {

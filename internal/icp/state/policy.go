@@ -359,13 +359,22 @@ func validateParams(raw json.RawMessage) error {
 		return nil
 	}
 
-	if len(raw) > 16<<10 {
-		return errors.New("policy params exceed 16 KiB")
+	if len(raw) > 64<<10 {
+		return errors.New("policy params exceed 64 KiB raw limit")
 	}
 
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &object); err != nil || object == nil {
 		return errors.New("policy params must be a JSON object")
+	}
+
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return errors.New("policy params must be valid JSON")
+	}
+
+	if compact.Len() > 16<<10 {
+		return errors.New("policy params exceed 16 KiB")
 	}
 
 	return nil
@@ -374,6 +383,10 @@ func validateParams(raw json.RawMessage) error {
 func (p PolicyItem) validateLimits() error {
 	if err := validateParams(p.Params); err != nil {
 		return err
+	}
+
+	if len(p.RequiredRevision) > 128 {
+		return errors.New("policy required_revision exceeds 128 bytes")
 	}
 
 	if p.TimeoutMS < 0 || p.TimeoutMS > 10000 || p.MaxInflight < 0 || p.MaxInflight > MaxPolicyInflight || p.MaxRequestBytes < 0 || p.MaxRequestBytes > MaxMaxRequestBytes {
