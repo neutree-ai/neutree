@@ -91,6 +91,10 @@ func (manager deviceManager) Sync(reconcileCtx *ReconcileContext, nodes []corev1
 
 		acceleratorType, matched := nodeAccelerators[nodeName]
 		if !matched {
+			if len(cordonDevicesByNode[nodeName]) > 0 {
+				klog.Warningf("Leaving device cordons unchanged on node %s in cluster %s: no accelerator plugin matches the node", nodeName, reconcileCtx.Cluster.Key())
+			}
+
 			continue
 		}
 

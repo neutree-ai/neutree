@@ -1448,16 +1448,17 @@ func TestHAMiClusterVersionCompatibility(test *testing.T) {
 		kubernetesVersion string
 		hamiVersion       string
 		schedulerVersion  string
+		extenderImage     string
 	}{
-		{clusterVersion: "v1.1.0", kubernetesVersion: "v1.35.2+k3s1", hamiVersion: "v2.9.0", schedulerVersion: "v1.35.2"},
-		{clusterVersion: "v1.2.0", kubernetesVersion: "v1.35.2+k3s1", hamiVersion: "v2.9.0", schedulerVersion: "v1.35.2"},
-		{clusterVersion: "v1.2.1", kubernetesVersion: "v1.35.2+k3s1", hamiVersion: "v2.9.0", schedulerVersion: "v1.35.2"},
-		{clusterVersion: "v1.3.0-nightly-20261020", kubernetesVersion: "v1.35.2+k3s1", hamiVersion: "v2.10.0", schedulerVersion: "v1.35.9"},
-		{clusterVersion: "v1.2.1", kubernetesVersion: "v1.32.1", hamiVersion: "v2.9.0", schedulerVersion: "v1.32.13"},
-		{clusterVersion: "v1.3.0", kubernetesVersion: "v1.32.1", hamiVersion: "v2.10.0", schedulerVersion: "v1.32.13"},
-		{clusterVersion: "v1.2.1", kubernetesVersion: "v1.33.1", hamiVersion: "v2.9.0", schedulerVersion: "v1.33.1"},
-		{clusterVersion: "v1.3.0-rc.1", kubernetesVersion: "v1.33.1", hamiVersion: "v2.10.0", schedulerVersion: "v1.33.13"},
-		{clusterVersion: "v1.3.1-rc.1", kubernetesVersion: "v1.33.1", hamiVersion: "v2.10.0", schedulerVersion: "v1.33.13"},
+		{"v1.1.0", "v1.35.2+k3s1", "v2.9.0", "v1.35.2", "projecthami/hami:v2.9.0"},
+		{"v1.2.0", "v1.35.2+k3s1", "v2.9.0", "v1.35.2", "projecthami/hami:v2.9.0"},
+		{"v1.2.1", "v1.35.2+k3s1", "v2.9.0", "v1.35.2", "projecthami/hami:v2.9.0"},
+		{"v1.3.0-nightly-20261020", "v1.35.2+k3s1", "v2.10.0", "v1.35.9", "neutree/hami:v2.10.0-p1"},
+		{"v1.2.1", "v1.32.1", "v2.9.0", "v1.32.13", "projecthami/hami:v2.9.0"},
+		{"v1.3.0", "v1.32.1", "v2.10.0", "v1.32.13", "neutree/hami:v2.10.0-p1"},
+		{"v1.2.1", "v1.33.1", "v2.9.0", "v1.33.1", "projecthami/hami:v2.9.0"},
+		{"v1.3.0-rc.1", "v1.33.1", "v2.10.0", "v1.33.13", "neutree/hami:v2.10.0-p1"},
+		{"v1.3.1-rc.1", "v1.33.1", "v2.10.0", "v1.33.13", "neutree/hami:v2.10.0-p2"},
 	}
 	for _, testCase := range cases {
 		test.Run(testCase.clusterVersion+"/"+testCase.kubernetesVersion, func(test *testing.T) {
@@ -1478,13 +1479,7 @@ func TestHAMiClusterVersionCompatibility(test *testing.T) {
 			assert.Equal(test, "hami-"+strings.TrimPrefix(testCase.hamiVersion, "v"), deployment.GetLabels()["helm.sh/chart"])
 			extender := findContainer(test, resources.Items, "Deployment", SchedulerName, "vgpu-scheduler-extender")
 			wantDeviceImage := "registry.example.com/neutree/projecthami/hami:" + testCase.hamiVersion
-			wantExtenderImage := wantDeviceImage
-			if testCase.clusterVersion == "v1.3.1-rc.1" {
-				wantExtenderImage = "registry.example.com/neutree/neutree/hami:v2.10.0-p2"
-			} else if testCase.hamiVersion == "v2.10.0" {
-				wantExtenderImage = "registry.example.com/neutree/neutree/hami:v2.10.0-p1"
-			}
-			assert.Equal(test, wantExtenderImage, extender["image"])
+			assert.Equal(test, "registry.example.com/neutree/"+testCase.extenderImage, extender["image"])
 			devicePlugin := findContainer(test, resources.Items, "DaemonSet", DevicePluginDaemonSetName, "device-plugin")
 			assert.Equal(test, wantDeviceImage, devicePlugin["image"])
 			monitor := findContainer(test, resources.Items, "DaemonSet", DevicePluginDaemonSetName, "vgpu-monitor")

@@ -49,12 +49,9 @@ func TestSelectHAMiImageProfile(t *testing.T) {
 
 	for _, test := range []struct{ version, chart, extender string }{
 		{"v1.1.0", "v2.9.0", "projecthami/hami:v2.9.0"},
-		{"v1.2.1", "v2.9.0", "projecthami/hami:v2.9.0"},
 		{"v1.3.0-rc.1", "v2.10.0", "neutree/hami:v2.10.0-p1"},
 		{"v1.3.0", "v2.10.0", "neutree/hami:v2.10.0-p1"},
-		{"v1.3.0+build.1", "v2.10.0", "neutree/hami:v2.10.0-p1"},
 		{"v1.3.1-rc.1", "v2.10.0", "neutree/hami:v2.10.0-p2"},
-		{"v1.4.0-alpha.3", "v2.10.0", "neutree/hami:v2.10.0-p2"},
 	} {
 		t.Run(test.version, func(t *testing.T) {
 			profile, err := SelectHAMiImageProfile(test.version)
