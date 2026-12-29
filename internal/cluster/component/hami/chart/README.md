@@ -35,48 +35,19 @@ definition; `component.V130HAMI` is the HAMi version for Neutree 1.3+ clusters.
 Both archives are loaded in-process with `loader.LoadArchive` in
 `internal/cluster/component/hami/chart.go`.
 
-## GPU scheduling controls
+### Scheduler Extender Images
 
-For cluster versions starting at `1.3.1-0`, the 2.10.0 profile selects
-`neutree/hami:v2.10.0-p2` for the extender. Older profiles retain their pins.
-P2 adds only the live cordon cache refresh from Project-HAMi/HAMi#3332
-to P1. The device plugin and monitor stay on upstream 2.10.0.
-The 1.4 offline package ships P2. Keep P1 in offline registries serving 1.3.0 clusters.
+The target Neutree cluster version selects the extender image for HAMi 2.10.0:
 
-`GET /api/v1/system/info` lists compatibility rules for registered accelerator
-types under `capabilities.accelerators`. A signed-in client can check `device_cordon`
-against the cluster type, running version and virtualization setting.
-`min_cluster_version` is an inclusive SemVer lower bound.
-An absent feature does not permit new restrictions.
+- `1.3.0` (including prereleases): `neutree/hami:v2.10.0-p1`.
+- `1.3.1` and later (including prereleases): `neutree/hami:v2.10.0-p2`.
 
-The cluster's optional `spec.nodes` list pairs each Kubernetes node `name`
-with `disable` for node scheduling and `cordon_devices` for NVIDIA GPU UUIDs.
-Node scheduling works on all Kubernetes cluster versions and is independent of HAMi.
-Add device cordons by PATCH after the cluster reports a supported accelerator
-type and device scheduling state for the target node. Cluster creation and
-updates before discovery can still set node scheduling policies.
-PATCH replaces the complete `spec` when supplied. Omitting `nodes` from a new
-spec or sending `null` or `[]` clears all policies. A metadata-only PATCH
-preserves them. A timestamp filter can guard a read-modify-write operation.
-Neutree is the sole writer of `hami.io/device-cordon` on nodes with
-`neutree.ai/nvidia-vgpu-enabled=true`. It reconciles the entire UUID list
-and removes the annotation when the list is empty. Manual edits on these
-nodes can be overwritten. Restoring a device only affects future allocations.
-The NVIDIA plugin reports `unschedulable` from the node annotation. Only
-`true` blocks new scheduling. If a write fails, the cluster reports the state
-read before the write. If a read fails, previously confirmed restrictions stay
-in effect for GPUs still present on that node. Other nodes report their own
-results. If the GPU discovery label disappears, normal reconciliation leaves
-the node's device restrictions unchanged and retains confirmed restrictions
-for GPUs still in inventory. Once discovery resumes, the latest policy applies.
-Cluster deletion clears restrictions on HAMi-managed nodes even without the
-discovery label. HAMi processes
-annotation changes asynchronously, so configuration and scheduling may briefly
-differ. Running replicas keep their allocations.
+P2 retains P1's init-container fix and backports Project-HAMi/HAMi#3332
+to refresh the scheduler cache when only the `hami.io/device-cordon` annotation
+changes. Both profiles use the same chart, device plugin, and monitor.
 
-Before disabling virtualization, clear cordons on present GPUs in a separate
-cluster update and wait for scheduling to resume. A combined update is rejected.
-Removed devices and node-level restrictions do not block this operation.
+The offline Kubernetes image list includes P2, not P1. Keep P1 in offline
+registries that serve Neutree 1.3.0 clusters.
 
 ## Legacy 2.9.0 Chart
 
