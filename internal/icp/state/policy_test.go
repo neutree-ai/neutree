@@ -58,6 +58,10 @@ func TestPolicyValidation(t *testing.T) {
 	if err := (PolicyItem{ID: "p", URL: valid.URL, Credential: strings.Repeat("a", 8192)}).Validate(); err != nil {
 		t.Fatal(err)
 	}
+	raw, err := json.Marshal(PolicyChain{Invalid: true})
+	if err != nil || string(raw) != `{}` {
+		t.Fatalf("invalid marker leaked into JSON: %s, %v", raw, err)
+	}
 }
 
 func TestPolicyValidationRejectsRuntimeForbiddenHeadersAndAuditKeys(t *testing.T) {

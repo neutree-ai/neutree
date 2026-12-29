@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -504,16 +505,43 @@ func TestPrepareNeutreeCoreDeployConfigRendersAlertFlags(t *testing.T) {
 	assert.Contains(t, command, "--alert-webhook-deny-cidrs=10.9.0.0/16,10.8.0.0/16")
 	assert.Contains(t, command, "--alert-webhook-allow-cidrs=127.0.0.0/8")
 
-	command = render(t, func(o *neutreeCoreInstallOptions) {
-		o.calloutAllowCIDRs = []string{"127.0.0.1/32"}
-		o.calloutDenyCIDRs = []string{"169.254.169.254/32"}
-		o.calloutMaxInflight = 321
-		o.calloutMaxStreams = 77
-	})
-	assert.Contains(t, command, "--callout-allow-cidrs=127.0.0.1/32")
-	assert.Contains(t, command, "--callout-deny-cidrs=169.254.169.254/32")
-	assert.Contains(t, command, "--callout-max-inflight-total=321")
-	assert.Contains(t, command, "--callout-max-inspected-streams=77")
+}
+
+func TestPrepareNeutreeCoreDeployConfigPlacesCalloutFlagsOnGateway(t *testing.T) {
+	render := func(t *testing.T, configure bool) (string, string) {
+		workDir := t.TempDir()
+		opts := neutreeCoreInstallOptions{commonOptions: &commonOptions{
+			workDir: workDir, nodeIP: "192.168.1.1", deployType: constants.DeployTypeLocal,
+			deployMode: constants.DeployModeSingle,
+		}, jwtSecret: "test-secret", version: "v1.0.0"}
+		if configure {
+			opts.calloutAllowCIDRs = []string{"10.0.0.0/8"}
+			opts.calloutDenyCIDRs = []string{"169.254.169.254/32"}
+			opts.calloutMaxInflight = 321
+			opts.calloutMaxStreams = 654
+		}
+		require.NoError(t, prepareNeutreeCoreDeployConfig(opts))
+		project, err := cli.ProjectFromOptions(&cli.ProjectOptions{ConfigPaths: []string{filepath.Join(workDir, "neutree-core", "docker-compose.yml")}})
+		require.NoError(t, err)
+		core, err := project.GetService("neutree-core")
+		require.NoError(t, err)
+		gateway, err := project.GetService("neutree-gateway")
+		require.NoError(t, err)
+		return strings.Join(core.Command, "\n"), strings.Join(gateway.Command, "\n")
+	}
+
+	core, gateway := render(t, true)
+	for _, arg := range []string{
+		"--callout-allow-cidrs=10.0.0.0/8", "--callout-deny-cidrs=169.254.169.254/32",
+		"--callout-max-inflight-total=321", "--callout-max-inspected-streams=654",
+	} {
+		assert.Contains(t, gateway, arg)
+	}
+	assert.NotContains(t, core, "callout-")
+
+	core, gateway = render(t, false)
+	assert.NotContains(t, core, "callout-")
+	assert.NotContains(t, gateway, "callout-")
 }
 
 func TestResolveAPIExternalURL(t *testing.T) {

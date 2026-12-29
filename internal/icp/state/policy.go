@@ -45,6 +45,7 @@ type PolicyChain struct {
 	Request        []PolicyItem `json:"request,omitempty"`
 	Response       []PolicyItem `json:"response,omitempty"`
 	ResponseStream []PolicyItem `json:"response_stream,omitempty"`
+	Invalid        bool         `json:"-"`
 }
 
 type PolicyItem struct {
@@ -76,6 +77,14 @@ type PolicyItem struct {
 func ValidatePolicyScope(scope string, chain PolicyChain) error {
 	if !validScope(scope) {
 		return fmt.Errorf("invalid policy scope %q", scope)
+	}
+
+	if chain.Invalid {
+		if len(chain.Ingress) > 0 || len(chain.Request) > 0 || len(chain.Response) > 0 || len(chain.ResponseStream) > 0 {
+			return errors.New("invalid policy sentinel cannot contain items")
+		}
+
+		return nil
 	}
 
 	for _, stage := range policyStages {
@@ -193,6 +202,8 @@ func validScope(scope string) bool {
 		return false
 	}
 }
+
+func ValidPolicyScope(scope string) bool { return validScope(scope) }
 
 func (p PolicyItem) Validate() error {
 	if !validName(p.ID) || len(p.ID) > 64 {

@@ -31,12 +31,48 @@ type policyHook struct {
 	metrics   *Metrics
 }
 
+type invalidPolicyHook struct {
+	scope   string
+	metrics *Metrics
+}
+
+func (p invalidPolicyHook) OnIngress(ic *proxy.IngressContext) error {
+	ic.AuditRequired = true
+	p.metrics.Errors.Add(1)
+
+	if ic.AuditAI == nil {
+		ic.AuditAI = proxy.Record{}
+	}
+
+	policy, _ := ic.AuditAI["policy"].(proxy.Record)
+	if policy == nil {
+		policy = proxy.Record{}
+		ic.AuditAI["policy"] = policy
+	}
+
+	policy[p.scope+"#ingress"] = proxy.Record{
+		"policy_id":  p.scope + "/@invalid",
+		"stage":      state.StageIngress,
+		"outcome":    "error_close",
+		"error_code": "policy_config_invalid",
+	}
+
+	return policyFailure(http.StatusServiceUnavailable, "policy_config_invalid", "policy configuration unavailable")
+}
+
 func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, ic *proxy.IngressContext, m *Metrics) []any {
+	scopes := []string{"global", "workspace:" + ic.Workspace, "route:" + ic.RouteKey}
+	for _, scope := range scopes {
+		if cfg.Policies[scope].Invalid {
+			return []any{invalidPolicyHook{scope: scope, metrics: m}}
+		}
+	}
+
 	var plugins []any
 	var budget streamBudget
 	guard := newStreamSlotGuard(runtime)
 
-	for _, scope := range []string{"global", "workspace:" + ic.Workspace, "route:" + ic.RouteKey} {
+	for _, scope := range scopes {
 		chain := cfg.Policies[scope]
 		for _, stage := range state.PolicyStages() {
 			for _, item := range chain.Stage(stage) {

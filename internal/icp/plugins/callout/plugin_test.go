@@ -10,14 +10,17 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/neutree-ai/neutree/internal/icp/event"
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
+	"github.com/neutree-ai/neutree/internal/icp/source"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
@@ -218,6 +221,176 @@ func TestCalloutAdmission(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestPostgRESTInvalidPolicyColdStartAndLifecycle(t *testing.T) {
+	const (
+		pathA = "/workspace/a/endpoint/ep/v1/chat/completions"
+		pathB = "/workspace/b/endpoint/ep/v1/chat/completions"
+	)
+
+	var calloutHits, upstreamHits atomic.Int32
+	var seenGuardHeader atomic.Value
+	svc := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		calloutHits.Add(1)
+		io.WriteString(w, `{"decision":"allow","mutations":{"set_headers":{"X-Guard":"active"}}}`)
+	})
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		seenGuardHeader.Store(r.Header.Get("X-Guard"))
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[]}`)
+	}))
+	defer kong.Close()
+
+	validPayload := fmt.Sprintf(`{"ingress":[{"id":"g","url":%q,"write_headers":["X-Guard"],"allow_mutations":["set_headers"]}]}`, svc.URL)
+	const invalidPayload = `{"ingress":[{"id":"g","url":"not-a-valid-url"}]}`
+
+	runGatewayWithPolls := func(t *testing.T, initialRows string) (*proxy.Server, recordSink, func(rows string)) {
+		t.Helper()
+		type pollPayload struct {
+			raw   string
+			count int
+		}
+		makePayload := func(raw string) pollPayload {
+			var arr []json.RawMessage
+			if err := json.Unmarshal([]byte(raw), &arr); err != nil {
+				t.Fatal(err)
+			}
+			return pollPayload{raw: raw, count: len(arr)}
+		}
+		var stateVal atomic.Value
+		stateVal.Store(makePayload(initialRows))
+
+		applied := make(chan struct{}, 16)
+		postgrest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			cur := stateVal.Load().(pollPayload)
+			if cur.count == 0 {
+				w.Header().Set("Content-Range", "*/0")
+			} else {
+				w.Header().Set("Content-Range", fmt.Sprintf("0-%d/%d", cur.count-1, cur.count))
+			}
+			io.WriteString(w, cur.raw)
+		}))
+		t.Cleanup(postgrest.Close)
+
+		tokenFile := t.TempDir() + "/reader.jwt"
+		if err := os.WriteFile(tokenFile, []byte("test-jwt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		host, _, err := net.SplitHostPort(svc.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var opts Options
+		o, err := proxy.ParseOptions([]string{"--sse-keepalive-seconds=0", "--callout-allow-cidrs=" + host + "/32"}, &opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := &state.Store{}
+		app := proxy.NewServer(o, store)
+		plugin := New(opts)
+		app.Plugins = append(app.Plugins, plugin.Factory())
+		sink := make(recordSink, 8)
+		app.Sink = sink
+
+		src := source.PostgRESTConfigSource{
+			URL:          postgrest.URL,
+			TokenFile:    tokenFile,
+			Base:         source.StaticConfigSource{Config: state.ConfigSnapshot{Kong: kong.URL}},
+			PollInterval: 10 * time.Millisecond,
+			OnReject:     plugin.RecordConfigRejected,
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		go func() {
+			_ = src.Run(ctx, func(_ context.Context, e event.Event) error {
+				if applyErr := store.Apply(e); applyErr != nil {
+					return applyErr
+				}
+				select {
+				case applied <- struct{}{}:
+				default:
+				}
+				return nil
+			})
+		}()
+
+		waitApply := func() {
+			select {
+			case <-applied:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for PostgREST config poll apply")
+			}
+		}
+		waitApply()
+
+		return app, sink, func(nextRows string) {
+			stateVal.Store(makePayload(nextRows))
+			waitApply()
+		}
+	}
+
+	// Case 1: First poll returns an invalid global policy -> 503, upstream untouched.
+	t.Run("cold_start_invalid_global", func(t *testing.T) {
+		calloutHits.Store(0)
+		upstreamHits.Store(0)
+		app, sink, _ := runGatewayWithPolls(t, fmt.Sprintf(`[{"resource":"policy","key":"global","payload":%s}]`, invalidPayload))
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, post(pathA, `{"model":"m"}`))
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "policy_config_invalid") {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if calloutHits.Load() != 0 || upstreamHits.Load() != 0 {
+			t.Fatalf("callout=%d upstream=%d", calloutHits.Load(), upstreamHits.Load())
+		}
+		if audit := (<-sink)["ai"].(proxy.Record)["policy"].(proxy.Record); audit["global#ingress"].(proxy.Record)["outcome"] != "error_close" {
+			t.Fatalf("audit=%v", audit)
+		}
+	})
+
+	// Cases 2, 3, 4: Invalid workspace:a isolated from workspace:b -> fixed -> broken while running retains last valid -> deleted restores direct passthrough.
+	t.Run("workspace_isolation_recovery_and_hot_reload", func(t *testing.T) {
+		calloutHits.Store(0)
+		upstreamHits.Store(0)
+		app, _, updatePoll := runGatewayWithPolls(t, fmt.Sprintf(`[{"resource":"policy","key":"workspace:a","payload":%s}]`, invalidPayload))
+
+		recA := httptest.NewRecorder()
+		app.ServeHTTP(recA, post(pathA, `{"model":"m"}`))
+		recB := httptest.NewRecorder()
+		app.ServeHTTP(recB, post(pathB, `{"model":"m"}`))
+		if recA.Code != http.StatusServiceUnavailable || recB.Code != http.StatusOK || upstreamHits.Load() != 1 || calloutHits.Load() != 0 {
+			t.Fatalf("a=%d b=%d upstream=%d callout=%d", recA.Code, recB.Code, upstreamHits.Load(), calloutHits.Load())
+		}
+
+		// Fix workspace:a -> requests work again and run the active policy.
+		updatePoll(fmt.Sprintf(`[{"resource":"policy","key":"workspace:a","payload":%s}]`, validPayload))
+		seenGuardHeader.Store("")
+		recFixed := httptest.NewRecorder()
+		app.ServeHTTP(recFixed, post(pathA, `{"model":"m"}`))
+		if recFixed.Code != http.StatusOK || calloutHits.Load() != 1 || upstreamHits.Load() != 2 || seenGuardHeader.Load() != "active" {
+			t.Fatalf("fixed: status=%d callout=%d upstream=%d guard=%v", recFixed.Code, calloutHits.Load(), upstreamHits.Load(), seenGuardHeader.Load())
+		}
+
+		// Break workspace:a while running -> last valid policy stays active.
+		updatePoll(fmt.Sprintf(`[{"resource":"policy","key":"workspace:a","payload":%s}]`, invalidPayload))
+		seenGuardHeader.Store("")
+		recKept := httptest.NewRecorder()
+		app.ServeHTTP(recKept, post(pathA, `{"model":"m"}`))
+		if recKept.Code != http.StatusOK || calloutHits.Load() != 2 || upstreamHits.Load() != 3 || seenGuardHeader.Load() != "active" {
+			t.Fatalf("kept: status=%d callout=%d upstream=%d guard=%v", recKept.Code, calloutHits.Load(), upstreamHits.Load(), seenGuardHeader.Load())
+		}
+
+		// Delete workspace:a -> requests pass directly to upstream without callout.
+		updatePoll(`[]`)
+		seenGuardHeader.Store("")
+		recDeleted := httptest.NewRecorder()
+		app.ServeHTTP(recDeleted, post(pathA, `{"model":"m"}`))
+		if recDeleted.Code != http.StatusOK || calloutHits.Load() != 2 || upstreamHits.Load() != 4 || seenGuardHeader.Load() != "" {
+			t.Fatalf("deleted: status=%d callout=%d upstream=%d guard=%v", recDeleted.Code, calloutHits.Load(), upstreamHits.Load(), seenGuardHeader.Load())
+		}
+	})
 }
 
 func TestDenyIgnoresInvalidMutationsAndFailOpen(t *testing.T) {
