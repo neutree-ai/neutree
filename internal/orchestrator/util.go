@@ -298,15 +298,10 @@ func getEndpointDeployCluster(s storage.Storage, endpoint *v1.Endpoint) (*v1.Clu
 	return &clusterList[0], nil
 }
 
-// Cluster configuration updates can proceed alongside endpoint deployments.
-// Version upgrades still block deployment until the cluster is running again.
-func validateEndpointClusterStatus(cluster *v1.Cluster) error {
+// Endpoint deployments can proceed during configuration updates but must wait for version upgrades.
+func isClusterUsable(cluster *v1.Cluster) bool {
 	status := cluster.Status
-	if status != nil && (status.Phase == v1.ClusterPhaseRunning || status.Phase == v1.ClusterPhaseUpdating) {
-		return nil
-	}
-
-	return dependencyNotReadyf("deploy cluster %s is not running", cluster.Metadata.WorkspaceName())
+	return status != nil && (status.Phase == v1.ClusterPhaseRunning || status.Phase == v1.ClusterPhaseUpdating)
 }
 
 func getUsedEngine(s storage.Storage, endpoint *v1.Endpoint) (*v1.Engine, error) {

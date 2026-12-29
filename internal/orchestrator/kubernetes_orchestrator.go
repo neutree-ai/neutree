@@ -113,8 +113,8 @@ func (k *kubernetesOrchestrator) validateDependencies(ctx *OrchestratorContext) 
 		return errors.Errorf("deploy cluster %s is not kubernetes type", ctx.Cluster.Metadata.WorkspaceName())
 	}
 
-	if err := validateEndpointClusterStatus(ctx.Cluster); err != nil {
-		return err
+	if !isClusterUsable(ctx.Cluster) {
+		return dependencyNotReadyf("deploy cluster %s is not running", ctx.Cluster.Metadata.WorkspaceName())
 	}
 
 	if err := validateAcceleratorVirtualizationDependencies(ctx); err != nil {

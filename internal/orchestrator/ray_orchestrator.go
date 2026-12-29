@@ -148,8 +148,8 @@ func (o *RayOrchestrator) validateDependencies(ctx *OrchestratorContext) error {
 		return errors.Errorf("deploy cluster %s is not ssh type", ctx.Cluster.Metadata.WorkspaceName())
 	}
 
-	if err := validateEndpointClusterStatus(ctx.Cluster); err != nil {
-		return err
+	if !isClusterUsable(ctx.Cluster) {
+		return dependencyNotReadyf("deploy cluster %s is not running", ctx.Cluster.Metadata.WorkspaceName())
 	}
 
 	// validate engine status
