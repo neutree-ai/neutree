@@ -2,6 +2,8 @@ package util
 
 import (
 	"encoding/json"
+	"reflect"
+	"sort"
 
 	jsonpatchv5 "github.com/evanphx/json-patch/v5"
 	jd "github.com/josephburnett/jd/lib"
@@ -32,6 +34,59 @@ func JsonEqual(obj1, obj2 interface{}) (bool, string, error) {
 	}
 
 	return false, diff, nil
+}
+
+// ChangedJSONPaths returns the sorted paths at which two objects differ, without
+// the values, so the result can be logged when the objects hold secrets.
+func ChangedJSONPaths(obj1, obj2 interface{}) []string {
+	var values [2]interface{}
+
+	for i, obj := range []interface{}{obj1, obj2} {
+		data, err := json.Marshal(obj)
+		if err != nil {
+			return nil
+		}
+
+		if err := json.Unmarshal(data, &values[i]); err != nil {
+			return nil
+		}
+	}
+
+	paths := appendChangedPaths(nil, "", values[0], values[1])
+	sort.Strings(paths)
+
+	return paths
+}
+
+func appendChangedPaths(paths []string, path string, a, b interface{}) []string {
+	mapA, okA := a.(map[string]interface{})
+	mapB, okB := b.(map[string]interface{})
+
+	if !okA || !okB {
+		if reflect.DeepEqual(a, b) {
+			return paths
+		}
+
+		return append(paths, path)
+	}
+
+	for key, valueA := range mapA {
+		valueB, ok := mapB[key]
+		if !ok {
+			paths = append(paths, path+"/"+key)
+			continue
+		}
+
+		paths = appendChangedPaths(paths, path+"/"+key, valueA, valueB)
+	}
+
+	for key := range mapB {
+		if _, ok := mapA[key]; !ok {
+			paths = append(paths, path+"/"+key)
+		}
+	}
+
+	return paths
 }
 
 // NormalizeJSON normalizes a value for stable comparison by JSON round-tripping

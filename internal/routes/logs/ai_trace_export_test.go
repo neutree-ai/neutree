@@ -182,6 +182,14 @@ func TestHandleExportAITraces_CSV(t *testing.T) {
 	assert.True(t, strings.HasPrefix(lines[1], "req-0,2026-10-01T12:00:00Z,ws1,endpoint,e1,,,模型,,200,,,7,"), lines[1])
 }
 
+func TestTraceCSVIncludesPolicy(t *testing.T) {
+	policy := json.RawMessage(`{"global/guard#request":{"outcome":"allow"}}`)
+	row := tracecsv.Row(toClientTrace(AITrace{Policy: policy}))
+	if tracecsv.Header[len(tracecsv.Header)-1] != "policy" || row[len(row)-1] != string(policy) {
+		t.Fatalf("policy CSV column missing: header=%v row=%v", tracecsv.Header, row)
+	}
+}
+
 func TestHandleExportAITraces_JSONLShape(t *testing.T) {
 	stub := newExportStub(t, 1, 0)
 

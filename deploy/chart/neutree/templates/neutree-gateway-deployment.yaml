@@ -5,6 +5,7 @@ metadata:
   labels:
     {{- include "neutree.labels" . | nindent 4 }}
 spec:
+  progressDeadlineSeconds: 1200
   replicas: {{ include "neutree.replicaCount" (dict "root" $ "values" .Values.gateway) }}
   {{- if include "neutree.ha.enabled" . }}
   {{- include "neutree.ha.strategy" . | nindent 2 }}

@@ -19,10 +19,6 @@ import (
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
-const (
-	ImagePullSecretName = "image-pull-secret" //nolint:gosec
-)
-
 var (
 	ErrorRayNodeNotFound = errors.New("ray node not found")
 )

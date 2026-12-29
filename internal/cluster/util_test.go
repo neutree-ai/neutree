@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/constants"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -50,8 +51,8 @@ func TestGenerateImagePullSecret(t *testing.T) {
 		t.Errorf("generateImagePullSecret() error = %v", err)
 		return
 	}
-	if secret.ObjectMeta.Name != ImagePullSecretName {
-		t.Errorf("generateImagePullSecret() = %v, want %v", secret.ObjectMeta.Name, ImagePullSecretName)
+	if secret.ObjectMeta.Name != constants.ImagePullSecretName {
+		t.Errorf("generateImagePullSecret() = %v, want %v", secret.ObjectMeta.Name, constants.ImagePullSecretName)
 	}
 }
 

@@ -151,11 +151,10 @@ func TestNormalizeRejectsOversizedRevisionAndBuffer(t *testing.T) {
 	for i := range longRevision {
 		longRevision[i] = 'x'
 	}
-	for _, item := range []intentItem{
-		{ID: "p", URL: "http://policy", RequiredRevision: string(longRevision)},
-		{ID: "p", URL: "http://policy", HoldbackBytes: 8, MaxBufferBytes: 8},
+	for _, chain := range []apiChain[intentItem]{
+		{Request: []intentItem{{ID: "p", URL: "http://policy", RequiredRevision: string(longRevision)}}},
+		{ResponseStream: []intentItem{{ID: "p", URL: "http://policy", HoldbackBytes: 8, MaxBufferBytes: 8}}},
 	} {
-		chain := apiChain[intentItem]{Request: []intentItem{item}}
 		if _, _, err := NormalizeAndCompile("http://neutree-callout:8090", "global", chain); err == nil {
 			t.Fatal("accepted invalid limits")
 		}

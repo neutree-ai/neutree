@@ -56,6 +56,10 @@ const (
 	legacyModelDownloadDoneMarker = "Model download completed."
 )
 
+// userCodeThreadEnv tells Ray Serve whether a replica runs user code in a
+// separate thread. "0" removes a thread switch per streamed chunk.
+const userCodeThreadEnv = "RAY_SERVE_RUN_USER_CODE_IN_SEPARATE_THREAD"
+
 type modelDownloadMarkerState int
 
 const (
@@ -302,15 +306,23 @@ func (o *RayOrchestrator) createOrUpdate(ctx *OrchestratorContext) error {
 			if appStatus.DeployedAppConfig.Name == newApp.Name {
 				needAppend = false
 
-				equal, diff, err := util.JsonEqual(appStatus.DeployedAppConfig, newApp)
+				equal, _, err := util.JsonEqual(appStatus.DeployedAppConfig, newApp)
 				if err != nil {
 					return errors.Wrapf(err, "failed to compare serve application for endpoint %s", ctx.Endpoint.Metadata.WorkspaceName())
+				}
+
+				if !equal {
+					equal, err = lacksOnlyUserCodeThreadDefault(ctx.Endpoint, appStatus.DeployedAppConfig, newApp)
+					if err != nil {
+						return errors.Wrapf(err, "failed to compare serve application for endpoint %s", ctx.Endpoint.Metadata.WorkspaceName())
+					}
 				}
 
 				if equal {
 					needUpdate = false
 				} else {
-					ctx.logger.Info("Serve application need to update", "diff", diff)
+					// The values hold secrets, such as tokens in env_vars.
+					ctx.logger.Info("Serve application need to update", "changed", util.ChangedJSONPaths(appStatus.DeployedAppConfig, newApp))
 
 					updatedAppsList[len(updatedAppsList)-1] = newApp
 				}
@@ -334,6 +346,30 @@ func (o *RayOrchestrator) createOrUpdate(ctx *OrchestratorContext) error {
 	}
 
 	return nil
+}
+
+// lacksOnlyUserCodeThreadDefault reports whether the deployed app differs from
+// the desired one only because it predates the userCodeThreadEnv default. Such
+// an app stays as deployed: a changed runtime_env restarts every replica.
+func lacksOnlyUserCodeThreadDefault(endpoint *v1.Endpoint, deployed *dashboard.RayServeApplication, desired dashboard.RayServeApplication) (bool, error) {
+	if _, setByUser := endpoint.Spec.Env[userCodeThreadEnv]; setByUser {
+		return false, nil
+	}
+
+	env, _ := desired.RuntimeEnv["env_vars"].(map[string]string)
+	if _, hasDefault := env[userCodeThreadEnv]; !hasDefault {
+		return false, nil
+	}
+
+	env = maps.Clone(env)
+	delete(env, userCodeThreadEnv)
+
+	desired.RuntimeEnv = maps.Clone(desired.RuntimeEnv)
+	desired.RuntimeEnv["env_vars"] = env
+
+	equal, _, err := util.JsonEqual(deployed, desired)
+
+	return equal, err
 }
 
 // DeleteEndpoint removes an endpoint from Ray Serve.
@@ -1353,6 +1389,24 @@ func setEngineSpecialEnv(endpoint *v1.Endpoint, deployedCluster *v1.Cluster, app
 				applicationEnv["VLLM_SKIP_P2P_CHECK"] = "1"
 			}
 		}
+	}
+
+	if endpoint.Spec != nil && endpoint.Spec.Engine != nil && supportsUserCodeOnMainLoop(endpoint.Spec.Engine.Engine) {
+		if _, setByUser := applicationEnv[userCodeThreadEnv]; !setByUser {
+			applicationEnv[userCodeThreadEnv] = "0"
+		}
+	}
+}
+
+// supportsUserCodeOnMainLoop lists the engines whose serve app never blocks
+// while it generates. A blocking call, as in llama-cpp, would stop Ray's health checks.
+func supportsUserCodeOnMainLoop(engineName string) bool {
+	switch engineName {
+	case v1.EngineNameVLLM,
+		v1.EngineNameSGLang:
+		return true
+	default:
+		return false
 	}
 }
 

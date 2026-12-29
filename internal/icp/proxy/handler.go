@@ -168,14 +168,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cleanInternal(out.Header)
 
 	path := r.URL.EscapedPath()
-	suffix, key, pathErr := requestRoute(path)
+	rawSuffix, suffix, key, workspace, endpointType, endpointName, pathErr := requestRoute(path)
 	x.Wire = protocol.Detect(suffix)
 	x.RouteKey = key
 	x.PathSuffix = suffix
-
-	if parts := strings.Split(key, "/"); len(parts) >= 5 {
-		x.Workspace, x.EndpointType, x.EndpointName = parts[2], parts[3], parts[4]
-	}
+	x.Workspace, x.EndpointType, x.EndpointName = workspace, endpointType, endpointName
 
 	media, params, _ := mime.ParseMediaType(out.Header.Get("Content-Type"))
 
@@ -213,7 +210,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.forward(w, out, &x, path, suffix, key, media, params["boundary"])
+	s.forward(w, out, &x, path, rawSuffix, key, media, params["boundary"])
 }
 
 func ValidModel(s string) bool {
@@ -244,31 +241,71 @@ func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
 	}
 
 	x.Envelope, x.Model = env, env.Model
+	if x.traceLimit > 0 {
+		x.requestBody = raw[:min(len(raw), x.traceLimit)]
+	}
+
 	x.Request.Header.Set(internal+"Model", x.Model)
 
 	return nil
 }
 
-func requestRoute(path string) (suffix, key string, err error) {
-	suffix = path
-	p := strings.SplitN(strings.TrimPrefix(path, "/"), "/", 5)
+func requestRoute(path string) (rawSuffix, cleanSuffix, key, workspace, endpointType, endpointName string, err error) {
+	if path == "" || path == "/" {
+		return "/", "/", "", "", "", "", nil
+	}
 
-	if len(p) == 5 && p[0] == "workspace" && (p[2] == "endpoint" || p[2] == "external-endpoint") {
-		suffix = "/" + p[4]
-		p[1], err = url.PathUnescape(p[1])
+	trimmed := strings.TrimPrefix(path, "/")
+	trailing := strings.HasSuffix(trimmed, "/")
 
-		if err == nil {
-			p[3], err = url.PathUnescape(p[3])
+	if trailing {
+		trimmed = strings.TrimSuffix(trimmed, "/")
+	}
+
+	if trimmed == "" {
+		return path, path, "", "", "", "", bad(errors.New("invalid request path"))
+	}
+
+	rawSegs := strings.Split(trimmed, "/")
+	segs := make([]string, len(rawSegs))
+
+	for i, raw := range rawSegs {
+		if raw == "" {
+			return path, path, "", "", "", "", bad(errors.New("invalid request path"))
 		}
 
-		key = "/" + strings.Join(p[:4], "/")
+		decoded, unescapeErr := url.PathUnescape(raw)
+		if unescapeErr != nil {
+			return path, path, "", "", "", "", bad(unescapeErr)
+		}
+
+		if decoded == "." || decoded == ".." || strings.Contains(decoded, "/") || strings.ContainsRune(decoded, 0) {
+			return path, path, "", "", "", "", bad(errors.New("invalid request path"))
+		}
+
+		segs[i] = decoded
 	}
 
-	if err != nil {
-		return suffix, "", bad(err)
+	cleanSuffix = "/" + strings.Join(segs, "/")
+	if trailing {
+		cleanSuffix += "/"
 	}
 
-	return suffix, key, nil
+	rawSuffix = path
+
+	if len(segs) >= 5 && segs[0] == "workspace" && (segs[2] == "endpoint" || segs[2] == "external-endpoint") {
+		workspace, endpointType, endpointName = segs[1], segs[2], segs[3]
+		key = "/workspace/" + workspace + "/" + endpointType + "/" + endpointName
+		rawPrefix := "/" + strings.Join(rawSegs[:4], "/")
+		rawSuffix = strings.TrimPrefix(path, rawPrefix)
+		cleanSuffix = "/" + strings.Join(segs[4:], "/")
+
+		if trailing {
+			cleanSuffix += "/"
+		}
+	}
+
+	return rawSuffix, cleanSuffix, key, workspace, endpointType, endpointName, nil
 }
 
 func (s *Server) forward(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix, routeKey, media, boundary string) {

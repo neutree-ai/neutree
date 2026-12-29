@@ -24,11 +24,13 @@ func TestConfigSnapshot(t *testing.T) {
 	src := PostgRESTConfigSource{OnReject: func() { rejected++ }}
 	raw := map[configKey]string{live: good, guard: bad, {"route", "removed"}: good}
 	first := src.snapshot("", raw, nil, state.ConfigSnapshot{})
-	require.Empty(t, first.Policies)
+	require.True(t, first.Policies["global"].Invalid)
 	require.Equal(t, 1, rejected)
 
 	changed := map[configKey]string{live: invalid, guard: bad, {"route", "new"}: good}
 	next := src.snapshot("", changed, raw, first)
+	require.True(t, next.Policies["global"].Invalid)
+	require.Empty(t, src.snapshot("", nil, raw, first).Policies)
 	require.Equal(t, 1, rejected)
 	require.NotContains(t, next.Routes, "removed")
 	for _, key := range []string{"live", "new"} {
@@ -37,11 +39,21 @@ func TestConfigSnapshot(t *testing.T) {
 
 	fixed := map[configKey]string{guard: policy}
 	restored := src.snapshot("", fixed, changed, next)
+	require.False(t, restored.Policies["global"].Invalid)
 	require.Len(t, restored.Policies["global"].Request, 1)
 	kept := src.snapshot("", raw, fixed, restored)
 	require.Equal(t, 2, rejected)
 	require.Equal(t, restored.Policies, kept.Policies)
 	require.Empty(t, src.snapshot("", nil, raw, kept).Policies)
+}
+
+func TestInvalidPolicyScopeDoesNotBecomeGlobalFailure(t *testing.T) {
+	rejected := 0
+	src := PostgRESTConfigSource{OnReject: func() { rejected++ }}
+	badKey := configKey{policyResource, "workspcae:a"}
+	next := src.snapshot("", map[configKey]string{badKey: `{"request":[]}`}, nil, state.ConfigSnapshot{})
+	require.Empty(t, next.Policies)
+	require.Equal(t, 1, rejected)
 }
 
 func TestIncompleteRouteRead(t *testing.T) {

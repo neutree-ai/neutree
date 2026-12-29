@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/neutree-ai/neutree/internal/icp/proxy"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 type Options struct {
@@ -28,7 +29,7 @@ func (o *Options) Validate() error {
 		return err
 	}
 
-	if o.MaxInflightTotal <= 0 || o.MaxInflightTotal > 4096 {
+	if o.MaxInflightTotal <= 0 || o.MaxInflightTotal > state.MaxPolicyInflight {
 		return fmt.Errorf("invalid callout concurrency")
 	}
 

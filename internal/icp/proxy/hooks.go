@@ -118,6 +118,7 @@ type exchange struct {
 	ResponseModel, MessageID, FinishReason string
 	Usage                                  *protocol.Usage
 	Status                                 int
+	Unmetered                              bool
 
 	downstream                   context.Context
 	streamHooks                  []StreamHook
@@ -282,7 +283,7 @@ func (x *exchange) complete(sink UsageSink) {
 
 	runCleanup(x.cleanup)
 
-	if (x.managed || x.AuditRequired) && sink != nil {
+	if (x.managed || x.AuditRequired) && !x.Unmetered && sink != nil {
 		sink.Enqueue(x.record())
 	}
 }

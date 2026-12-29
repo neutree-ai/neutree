@@ -13,7 +13,6 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
-	"github.com/neutree-ai/neutree/internal/icp/plugins/callout"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
@@ -196,7 +195,7 @@ func normalizeItem(stage string, item intentItem) (intentItem, error) {
 			item.FailMode = defaultFailModeClose
 		}
 		for _, header := range append(slices.Clone(item.ForwardHeaders), item.WriteHeaders...) {
-			if !httpguts.ValidHeaderFieldName(header) || !callout.HeaderAllowed(header, []string{header}) {
+			if err := state.ValidatePolicyHeaderName(header); err != nil {
 				return item, fmt.Errorf("invalid custom callout header %q", header)
 			}
 		}
@@ -459,8 +458,7 @@ func normalizeHeaderConfig(raw json.RawMessage) (json.RawMessage, []string, erro
 	for _, header := range config.Headers {
 		validName := len(header.Name) > 0 && len(header.Name) <= 128 && strings.TrimSpace(header.Name) == header.Name &&
 			httpguts.ValidHeaderFieldName(header.Name)
-		allowed := callout.HeaderAllowed(header.Name, []string{header.Name})
-		if !validName || !allowed {
+		if !validName || state.ValidatePolicyHeaderName(header.Name) != nil {
 			return nil, nil, fmt.Errorf("invalid header name %q", header.Name)
 		}
 		key := strings.ToLower(header.Name)

@@ -55,6 +55,7 @@ func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange,
 		x.Consumer = resp.Header.Get(internal + "Consumer-Id")
 		x.Upstream = resp.Header.Get(internal + "Selected-Upstream")
 		x.UpstreamModel = resp.Header.Get(internal + "Upstream-Model")
+		x.Unmetered = resp.Header.Get(internal+"Unmetered") == "1"
 	}
 
 	cleanHop(resp.Header)
@@ -162,10 +163,10 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, resp *http.Re
 		return deliver(protocol.UpstreamErrorEnvelope(x.Wire, resp.StatusCode, b, x.clientCodec == nil), false)
 	case x.managed && (x.Wire != "" || jsonBody) && resp.StatusCode == 200:
 		decode, encode := x.responseCodecs(len(x.responseHooks) > 0, s.Codecs[x.Wire])
-		b, err := x.jsonResponse(resp.Body, s.Options.MaxJSONResponseBytes, decode, encode)
+		b, rewritten, err := x.jsonResponse(resp.Body, s.Options.MaxJSONResponseBytes, decode, encode)
 
 		if err == nil {
-			if encode != nil {
+			if rewritten {
 				resp.Header.Del("Content-Length")
 			}
 

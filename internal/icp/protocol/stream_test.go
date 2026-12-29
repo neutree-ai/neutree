@@ -152,6 +152,34 @@ func TestStreamConversionMatrix(t *testing.T) {
 	}
 }
 
+func TestChatDecoderClosesTransitionBlocks(t *testing.T) {
+	fixture := []string{
+		`{"choices":[{"delta":{"reasoning_content":"think"}}]}`,
+		`{"choices":[{"delta":{"content":"answer"}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"f","arguments":"{"}},{"index":1,"id":"call-2","function":{"name":"g","arguments":"{"}}]}}]}`,
+		`{"choices":[{"delta":{"refusal":"blocked"}}]}`,
+	}
+	decoder := wireCodec(OpenAIChat).NewStreamDecoder()
+	var ends []int
+	var blocks []int
+	for _, data := range fixture {
+		if err := decoder.Push(Frame{Data: []byte(data), HasData: true}, func(ev Event) error {
+			switch ev.Kind {
+			case evBlockEnd:
+				ends = append(ends, ev.Index)
+			case evBlock:
+				blocks = append(blocks, ev.Index)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(ends, []int{0, 1}) || !slices.Equal(blocks, []int{0, 1, 2, 3, 4}) {
+		t.Fatalf("block transitions ends=%v blocks=%v", ends, blocks)
+	}
+}
+
 func TestStreamRequiresProtocolTerminal(t *testing.T) {
 	for id, fixture := range streamFixtures {
 		d := wireCodec(id).NewStreamDecoder()

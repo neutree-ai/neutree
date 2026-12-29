@@ -98,8 +98,8 @@ func TestGetBuiltinEngines(t *testing.T) {
 		}
 
 		v := e.Spec.Versions[0]
-		if v.Version != "v0.5.10-p3" {
-			t.Errorf("sglang version: got %q, want %q", v.Version, "v0.5.10-p3")
+		if v.Version != "v0.5.10-p4" {
+			t.Errorf("sglang version: got %q, want %q", v.Version, "v0.5.10-p4")
 		}
 		nvidiaImg, ok := v.Images["nvidia_gpu"]
 		if !ok {
