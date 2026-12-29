@@ -29,6 +29,8 @@ func TestConfigSnapshot(t *testing.T) {
 
 	changed := map[configKey]string{live: invalid, guard: bad, {"route", "new"}: good}
 	next := src.snapshot("", changed, raw, first)
+	require.True(t, next.Policies["global"].Invalid)
+	require.Empty(t, src.snapshot("", nil, raw, first).Policies)
 	require.Equal(t, 1, rejected)
 	require.NotContains(t, next.Routes, "removed")
 	for _, key := range []string{"live", "new"} {
@@ -37,11 +39,8 @@ func TestConfigSnapshot(t *testing.T) {
 
 	fixed := map[configKey]string{guard: policy}
 	restored := src.snapshot("", fixed, changed, next)
+	require.False(t, restored.Policies["global"].Invalid)
 	require.Len(t, restored.Policies["global"].Request, 1)
-	invalidAgain := src.snapshot("", map[configKey]string{guard: bad}, fixed, restored)
-	require.Len(t, invalidAgain.Policies["global"].Request, 1)
-	deleted := src.snapshot("", nil, map[configKey]string{guard: bad}, invalidAgain)
-	require.Empty(t, deleted.Policies)
 	kept := src.snapshot("", raw, fixed, restored)
 	require.Equal(t, 2, rejected)
 	require.Equal(t, restored.Policies, kept.Policies)
