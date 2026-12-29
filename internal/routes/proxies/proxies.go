@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"k8s.io/klog/v2"
 
+	"github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/registry"
 	"github.com/neutree-ai/neutree/internal/util"
@@ -25,6 +26,7 @@ import (
 )
 
 type Dependencies struct {
+	AcceleratorManager    accelerator.CapabilityManager
 	ClusterCacheProviders *clustercache.Providers
 	KVCacheProviders      kvcache.Providers
 	Storage               storage.Storage

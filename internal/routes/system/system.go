@@ -6,13 +6,15 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/neutree-ai/neutree/internal/middleware"
+	"github.com/neutree-ai/neutree/pkg/accelerator"
 	"github.com/neutree-ai/neutree/pkg/clustercache"
 )
 
 // Dependencies defines the dependencies for system handlers
 type Dependencies struct {
-	ClusterCacheProviders *clustercache.Providers
-	GrafanaURL            string
+	AcceleratorCapabilities map[string]accelerator.Capabilities
+	ClusterCacheProviders   *clustercache.Providers
+	GrafanaURL              string
 	// Version is the application version
 	Version string
 	// AuthConfig is the JWT authentication configuration (required)
@@ -30,7 +32,8 @@ type SystemInfo struct {
 
 // Capabilities describes optional integrations present in this distribution.
 type Capabilities struct {
-	ClusterCacheProviders []string `json:"cluster_cache_providers"`
+	Accelerators          map[string]accelerator.Capabilities `json:"accelerators"`
+	ClusterCacheProviders []string                            `json:"cluster_cache_providers"`
 }
 
 func RegisterSystemRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *Dependencies) {
@@ -44,9 +47,12 @@ func RegisterSystemRoutes(group *gin.RouterGroup, middlewares []gin.HandlerFunc,
 func handleSystemInfo(deps *Dependencies) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		info := SystemInfo{
-			Capabilities: Capabilities{ClusterCacheProviders: deps.ClusterCacheProviders.Names()},
-			GrafanaURL:   deps.GrafanaURL,
-			Version:      deps.Version,
+			Capabilities: Capabilities{
+				Accelerators:          deps.AcceleratorCapabilities,
+				ClusterCacheProviders: deps.ClusterCacheProviders.Names(),
+			},
+			GrafanaURL: deps.GrafanaURL,
+			Version:    deps.Version,
 		}
 
 		c.JSON(http.StatusOK, info)
