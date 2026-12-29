@@ -90,6 +90,11 @@ func (i *intentItem) UnmarshalJSON(data []byte) error {
 	if fields["has_credential"] != nil {
 		return errors.New("has_credential is read-only")
 	}
+	for key := range fields {
+		if strings.ToLower(key) != key || !isASCII(key) {
+			return errors.New("policy item field names must be lowercase ASCII")
+		}
+	}
 
 	*i = intentItem(value)
 	if bytes.Equal(bytes.TrimSpace(i.Params), []byte("null")) {
@@ -183,6 +188,7 @@ func setStage(chain *apiChain[intentItem], stage string, index int, item intentI
 //nolint:wsl
 func normalizeItem(stage string, item intentItem) (intentItem, error) {
 	if item.Builtin == "" {
+		item.HasCredential = false
 		if item.fields != nil && item.fields["config"] {
 			return item, errors.New("custom callout cannot specify config")
 		}
@@ -307,9 +313,13 @@ func NormalizeAndCompile(baseURL, scopeKey string, chain apiChain[intentItem]) (
 	if err != nil {
 		return apiChain[intentItem]{}, state.PolicyChain{}, err
 	}
-	base, err := parseBuiltinBaseURL(baseURL)
-	if err != nil {
-		return apiChain[intentItem]{}, state.PolicyChain{}, err
+
+	var base *url.URL
+	if baseURL != "" {
+		base, err = parseBuiltinBaseURL(baseURL)
+		if err != nil {
+			return apiChain[intentItem]{}, state.PolicyChain{}, err
+		}
 	}
 
 	compiled := state.PolicyChain{
@@ -318,6 +328,9 @@ func NormalizeAndCompile(baseURL, scopeKey string, chain apiChain[intentItem]) (
 	}
 	for _, stage := range state.PolicyStages() {
 		for index, item := range normalized.Stage(stage) {
+			if item.Builtin != "" && base == nil {
+				return apiChain[intentItem]{}, state.PolicyChain{}, errors.New("built-in callout service is not configured")
+			}
 			compiledItem := compileItem(base, stage, item)
 			setCompiledStage(&compiled, stage, index, compiledItem)
 		}
@@ -338,8 +351,22 @@ func parseBuiltinBaseURL(raw string) (*url.URL, error) {
 }
 
 func ValidateBuiltinBaseURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+
 	_, err := parseBuiltinBaseURL(raw)
 	return err
+}
+
+func isASCII(value string) bool {
+	for index := 0; index < len(value); index++ {
+		if value[index] >= utf8.RuneSelf {
+			return false
+		}
+	}
+
+	return true
 }
 
 //nolint:wsl

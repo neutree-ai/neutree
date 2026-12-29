@@ -35,6 +35,33 @@ func (p storedGatewayPolicy) decode() (GatewayPolicy, error) {
 
 type inputItem = intentItem
 
+type credentialItem struct {
+	Builtin    string `json:"builtin,omitempty"`
+	ID         string `json:"id"`
+	URL        string `json:"url,omitempty"`
+	Credential string `json:"credential,omitempty"`
+}
+
+func (p storedGatewayPolicy) decodeCredentials() (apiChain[intentItem], bool) {
+	var stored apiChain[credentialItem]
+	if err := json.Unmarshal(p.Chain, &stored); err != nil {
+		return apiChain[intentItem]{}, false
+	}
+
+	convert := func(items []credentialItem) []intentItem {
+		out := make([]intentItem, len(items))
+		for index, item := range items {
+			out[index] = intentItem{Builtin: item.Builtin, ID: item.ID, URL: item.URL, Credential: item.Credential}
+		}
+		return out
+	}
+
+	return apiChain[intentItem]{
+		Ingress: convert(stored.Ingress), Request: convert(stored.Request),
+		Response: convert(stored.Response), ResponseStream: convert(stored.ResponseStream),
+	}, true
+}
+
 type policyResponse struct {
 	policyMetadata
 	Chain apiChain[outputItem] `json:"chain"`

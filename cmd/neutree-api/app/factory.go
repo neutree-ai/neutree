@@ -32,7 +32,17 @@ import (
 type Middleware gin.HandlerFunc
 
 func registerGatewayPolicies(opts *RouteOptions) error {
-	gatewaypolicies.Register(opts.Group, opts.Middlewares, opts.Config.Storage, opts.Config.StorageAccessURL, opts.Config.CalloutBuiltinBaseURL)
+	gatewayStore, err := storage.New(storage.Options{
+		AccessURL: opts.Config.StorageAccessURL,
+		Scheme:    "neutree_gateway",
+		JwtSecret: opts.Config.AuthConfig.JwtSecret,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to init gateway policy projection storage: %w", err)
+	}
+
+	gatewaypolicies.RegisterWithProjectionStore(opts.Group, opts.Middlewares, opts.Config.Storage, gatewayStore,
+		opts.Config.StorageAccessURL, opts.Config.CalloutBuiltinBaseURL)
 
 	return nil
 }

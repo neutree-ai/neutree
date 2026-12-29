@@ -23,13 +23,18 @@ const (
 )
 
 type handler struct {
-	store          storage.Storage
-	storageURL     string
-	builtinBaseURL string
+	store           storage.Storage
+	projectionStore storage.Storage
+	storageURL      string
+	builtinBaseURL  string
 }
 
 func Register(group *gin.RouterGroup, middlewares []gin.HandlerFunc, store storage.Storage, storageURL, builtinBaseURL string) {
-	h := handler{store: store, storageURL: storageURL, builtinBaseURL: builtinBaseURL}
+	RegisterWithProjectionStore(group, middlewares, store, store, storageURL, builtinBaseURL)
+}
+
+func RegisterWithProjectionStore(group *gin.RouterGroup, middlewares []gin.HandlerFunc, store, projectionStore storage.Storage, storageURL, builtinBaseURL string) {
+	h := handler{store: store, projectionStore: projectionStore, storageURL: storageURL, builtinBaseURL: builtinBaseURL}
 	routes := group.Group("/gateway_policies", middlewares...)
 	routes.GET("", h.list)
 	routes.GET("/effective", h.effective)
@@ -192,6 +197,8 @@ func (h handler) put(c *gin.Context) {
 	if len(existing) > 0 {
 		if stored, decodeErr := existing[0].decode(); decodeErr == nil {
 			previous = stored.Chain
+		} else if recovered, ok := existing[0].decodeCredentials(); ok {
+			previous = recovered
 		}
 	}
 

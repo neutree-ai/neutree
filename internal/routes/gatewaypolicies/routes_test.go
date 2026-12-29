@@ -27,13 +27,15 @@ func api(t *testing.T, upstream http.HandlerFunc) func(string, string, string, b
 	t.Cleanup(db.Close)
 	store, err := storage.New(storage.Options{AccessURL: db.URL, Scheme: "api", JwtSecret: "test-secret"})
 	require.NoError(t, err)
+	projectionStore, err := storage.New(storage.Options{AccessURL: db.URL, Scheme: "neutree_gateway", JwtSecret: "test-secret"})
+	require.NoError(t, err)
 	router := gin.New()
-	Register(router.Group("/api/v1"), []gin.HandlerFunc{func(c *gin.Context) {
+	RegisterWithProjectionStore(router.Group("/api/v1"), []gin.HandlerFunc{func(c *gin.Context) {
 		c.Set("user_id", "caller")
 		if c.GetHeader("Authorization") == "sk_test" {
 			c.Set("postgrest_token", "key-jwt")
 		}
-	}}, store, db.URL, "http://neutree-callout:8090")
+	}}, store, projectionStore, db.URL, "http://neutree-callout:8090")
 	return func(method, path, body string, key bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, "/api/v1/gateway_policies"+path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer user-jwt")
@@ -81,8 +83,13 @@ func TestBrokenStoredPolicyCanBeReadAndRepaired(t *testing.T) {
 		case "/rpc/has_permission":
 			fmt.Fprint(w, "true")
 		case "/gateway_policies":
-			fmt.Fprint(w, `[{"id":42,"scope_type":"global","chain":{"request":[{"unknown_field":true}]}}]`)
+			fmt.Fprint(w, `[{"id":42,"scope_type":"global","chain":{"request":[{"id":"keep","url":"http://keep","credential":"secret","unknown_field":true}]}}]`)
 		case "/rpc/upsert_gateway_policy":
+			var params struct {
+				Chain map[string][]map[string]any `json:"p_chain"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&params))
+			assert.Equal(t, "secret", params.Chain["request"][0]["credential"])
 			fmt.Fprint(w, `{"id":42,"scope_type":"global","chain":{"request":[{"id":"fixed","url":"http://policy","fail_mode":"close"}]}}`)
 		default:
 			http.NotFound(w, r)
@@ -93,7 +100,7 @@ func TestBrokenStoredPolicyCanBeReadAndRepaired(t *testing.T) {
 	require.Equal(t, 200, list.Code)
 	assert.JSONEq(t, `[]`, list.Body.String())
 
-	put := call("PUT", "", `{"scope_type":"global","chain":{"request":[{"id":"fixed","url":"http://policy"}]}}`, false)
+	put := call("PUT", "", `{"scope_type":"global","chain":{"request":[{"id":"keep","url":"http://keep"}]}}`, false)
 	require.Equal(t, 200, put.Code, put.Body.String())
 	assert.Contains(t, put.Body.String(), `"id":"fixed"`)
 }
@@ -317,13 +324,11 @@ func TestEffectivePolicy(t *testing.T) {
 				fmt.Fprint(w, "true")
 			case "/endpoints", "/external_endpoints":
 				fmt.Fprint(w, `[{"count":1}]`)
-			case "/gateway_policies":
-				q := r.URL.Query()
-				if q.Get("scope_type") == "eq.route" {
-					assert.Equal(t, "eq."+kind, q.Get("target_kind"))
-					assert.Equal(t, "eq.chat", q.Get("target_name"))
-				}
-				fmt.Fprint(w, "["+routeBody+"]")
+			case "/config_entries":
+				assert.Equal(t, "neutree_gateway", r.Header.Get("Accept-Profile"))
+				assert.Equal(t, "eq.policy", r.URL.Query().Get("resource"))
+				assert.Contains(t, r.URL.Query().Get("key"), "global")
+				fmt.Fprint(w, `[{"key":"global","payload":{"request":[{"id":"global","url":"http://global"}]}},{"key":"workspace:prod","payload":{"request":[{"id":"workspace","url":"http://workspace"}]}},{"key":"route:/workspace/prod/`+kind+`/chat","payload":{"request":[{"id":"route","url":"http://route"}]}}]`)
 			default:
 				t.Errorf("unexpected %s", r.URL)
 			}

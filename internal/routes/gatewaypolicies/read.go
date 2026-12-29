@@ -1,8 +1,10 @@
 package gatewaypolicies
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"k8s.io/klog/v2"
@@ -104,6 +106,11 @@ type scopeCount struct {
 	Count int    `json:"count"`
 }
 
+type compiledPolicyEntry struct {
+	Key     string          `json:"key"`
+	Payload json.RawMessage `json:"payload"`
+}
+
 //nolint:wsl
 func (h handler) effective(c *gin.Context) {
 	if err := validateQueryKeys(c, "workspace", "kind", "name"); err != nil {
@@ -129,31 +136,43 @@ func (h handler) effective(c *gin.Context) {
 		stages[stage] = []scopeCount{}
 	}
 
-	for _, scope := range []gatewaypolicy.Scope{
+	scopes := []gatewaypolicy.Scope{
 		{ScopeType: gatewaypolicy.Global},
 		{ScopeType: gatewaypolicy.Workspace, Workspace: route.Workspace},
 		route,
-	} {
-		rows, err := h.query(scope)
-		if err != nil {
-			storageError(c, err)
-			return
-		}
+	}
 
-		for _, stored := range rows {
-			row, err := stored.decode()
-			if err != nil {
-				klog.Errorf("Skipping gateway policy %d: cannot decode intent", stored.ID)
-				continue
-			}
-			if _, _, err := NormalizeAndCompile(h.builtinBaseURL, scope.Key(), row.Chain); err != nil {
-				klog.Errorf("Skipping gateway policy %d: cannot compile intent", stored.ID)
-				continue
-			}
-			for stage := range stages {
-				if n := len(row.Chain.Stage(stage)); n > 0 {
-					stages[stage] = append(stages[stage], scopeCount{Scope: scope.ScopeType, Count: n})
-				}
+	keys := make([]string, len(scopes))
+	for index, scope := range scopes {
+		keys[index] = scope.Key()
+	}
+	filters := []storage.Filter{
+		{Column: "resource", Operator: "eq", Value: "policy"},
+		{Column: "key", Operator: "in", Value: "(" + strings.Join(keys, ",") + ")"},
+	}
+	var entries []compiledPolicyEntry
+	if err := h.projectionStore.GenericQuery("config_entries", "key,payload", filters, &entries); err != nil {
+		storageError(c, err)
+		return
+	}
+	byKey := make(map[string]json.RawMessage, len(entries))
+	for _, entry := range entries {
+		byKey[entry.Key] = entry.Payload
+	}
+
+	for _, scope := range scopes {
+		payload, ok := byKey[scope.Key()]
+		if !ok {
+			continue
+		}
+		var chain state.PolicyChain
+		if err := json.Unmarshal(payload, &chain); err != nil {
+			klog.Errorf("Skipping gateway policy projection %q: cannot decode compiled policy", scope.Key())
+			continue
+		}
+		for _, stage := range state.PolicyStages() {
+			if n := len(chain.Stage(stage)); n > 0 {
+				stages[stage] = append(stages[stage], scopeCount{Scope: scope.ScopeType, Count: n})
 			}
 		}
 	}

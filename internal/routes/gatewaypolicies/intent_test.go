@@ -3,6 +3,7 @@ package gatewaypolicies
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/neutree-ai/neutree/internal/icp/state"
@@ -73,6 +74,39 @@ func TestIntentItemStrictDecode(t *testing.T) {
 	}
 	if _, err := normalizeChain(apiChain[intentItem]{Request: []intentItem{item}}); err == nil {
 		t.Fatal("accepted external field on builtin policy")
+	}
+}
+
+func TestIntentItemRejectsCaseFoldedFieldNames(t *testing.T) {
+	for _, key := range []string{"Has_Credential", "ha\u017f_credential"} {
+		var item intentItem
+		if err := json.Unmarshal([]byte(`{"id":"p","url":"http://policy","`+key+`":true}`), &item); err == nil {
+			t.Fatalf("accepted non-lowercase ASCII field %q", key)
+		}
+	}
+
+	item := intentItem{ID: "p", URL: "http://policy", HasCredential: true}
+	normalized, err := normalizeChain(apiChain[intentItem]{Request: []intentItem{item}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if normalized.Request[0].HasCredential {
+		t.Fatal("custom write retained has_credential")
+	}
+}
+
+func TestNormalizeAllowsEmptyBuiltinBaseOnlyForCustomChains(t *testing.T) {
+	custom := apiChain[intentItem]{Request: []intentItem{{ID: "p", URL: "http://policy"}}}
+	if _, _, err := NormalizeAndCompile("", "global", custom); err != nil {
+		t.Fatalf("custom chain rejected empty builtin base URL: %v", err)
+	}
+
+	builtin := apiChain[intentItem]{Request: []intentItem{{ID: "prompt", Builtin: builtinSystemPrompt, Config: json.RawMessage(`{"prefix":"policy"}`)}}}
+	if _, _, err := NormalizeAndCompile("", "global", builtin); err == nil || !strings.Contains(err.Error(), "built-in callout service is not configured") {
+		t.Fatalf("unexpected empty builtin base URL error: %v", err)
+	}
+	if err := ValidateBuiltinBaseURL(""); err != nil {
+		t.Fatalf("empty builtin base URL rejected at startup validation: %v", err)
 	}
 }
 

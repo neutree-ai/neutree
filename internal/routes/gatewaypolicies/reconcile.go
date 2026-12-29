@@ -8,7 +8,7 @@ import (
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
-// Reconcile recompiles every stored intent before the API starts serving traffic.
+// Reconcile recompiles every stored intent and retains incompatible projections.
 // The RPC locks the matching intent before replacing its compiled policy, so a
 // concurrent PUT cannot publish an older compiled result.
 func Reconcile(store storage.Storage, builtinBaseURL string) error {
