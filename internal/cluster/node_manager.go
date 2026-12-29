@@ -13,7 +13,10 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 )
 
-const nodeSchedulerManagedAnnotation = "neutree.ai/node-scheduler-managed"
+const (
+	nodeSchedulerManagedAnnotation      = "neutree.ai/node-scheduler-managed"
+	nodeSchedulerManagedAnnotationValue = "true"
+)
 
 type nodeManager struct{}
 
@@ -21,7 +24,7 @@ func (manager *nodeManager) Sync(reconcileCtx *ReconcileContext, nodes []corev1.
 	return manager.apply(reconcileCtx, nodes, reconcileCtx.Cluster.Spec.Nodes)
 }
 
-// Cleanup releases only Neutree-managed cordons, without relying on resource collection.
+// Deleting a cluster must leave cordons owned by external maintenance tools in place.
 func (manager *nodeManager) Cleanup(reconcileCtx *ReconcileContext, nodes []corev1.Node) error {
 	return manager.apply(reconcileCtx, nodes, nil)
 }
@@ -41,13 +44,13 @@ func (*nodeManager) apply(
 		disable := desiredUnschedulable[node.Name]
 		delete(desiredUnschedulable, node.Name)
 
-		// Device-only policies and policy removal must not release external node cordons.
-		managed := node.Annotations[nodeSchedulerManagedAnnotation] == "true"
+		// Removing a policy or cordoning just a GPU must not undo an administrator's node drain.
+		managed := node.Annotations[nodeSchedulerManagedAnnotation] == nodeSchedulerManagedAnnotationValue
 		if !disable && !managed {
 			continue
 		}
 
-		// An explicit node cordon also requires the ownership annotation for cleanup.
+		// An explicit node cordon transfers ownership to Neutree even if the node was already cordoned.
 		if disable && managed && node.Spec.Unschedulable {
 			continue
 		}
@@ -56,7 +59,7 @@ func (*nodeManager) apply(
 		updated.Spec.Unschedulable = disable
 
 		if disable {
-			metav1.SetMetaDataAnnotation(&updated.ObjectMeta, nodeSchedulerManagedAnnotation, "true")
+			metav1.SetMetaDataAnnotation(&updated.ObjectMeta, nodeSchedulerManagedAnnotation, nodeSchedulerManagedAnnotationValue)
 		} else {
 			delete(updated.Annotations, nodeSchedulerManagedAnnotation)
 		}

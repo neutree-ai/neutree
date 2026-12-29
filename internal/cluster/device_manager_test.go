@@ -24,7 +24,7 @@ func cordonTestCluster() *v1.Cluster {
 	}
 }
 
-func TestDeviceManagerPreservesCordonsOnInvalidInventories(t *testing.T) {
+func TestDeviceManagerReleasesCordonsWithoutInventory(t *testing.T) {
 	missing := cordonWorker("missing")
 	delete(missing.Annotations, resourceparser.NeutreeAcceleratorDevicesAnnotation)
 	missing.Annotations["hami.io/device-cordon"] = "GPU-a"
@@ -35,12 +35,24 @@ func TestDeviceManagerPreservesCordonsOnInvalidInventories(t *testing.T) {
 	rc := &ReconcileContext{Ctx: t.Context(), Cluster: cordonTestCluster(), ctrClient: writer}
 	manager := newDeviceManager(internalaccelerator.NewManager())
 
-	err := manager.Sync(rc, []corev1.Node{*missing, *malformed})
+	rc.Cluster.Spec.Nodes = []v1.ClusterNodeSpec{
+		{Name: missing.Name, CordonDevices: []string{"GPU-a"}},
+		{Name: malformed.Name, CordonDevices: []string{"GPU-a"}},
+	}
+	nodes := []corev1.Node{*missing, *malformed}
+	err := manager.Sync(rc, nodes)
 	require.ErrorContains(t, err, "waiting for Node Agent to report accelerator devices on node missing")
 	require.ErrorContains(t, err, "read device inventory on node malformed")
 	for _, node := range []*corev1.Node{missing, malformed} {
 		require.NoError(t, writer.Get(rc.Ctx, client.ObjectKeyFromObject(node), node))
 		require.Equal(t, "GPU-a", node.Annotations["hami.io/device-cordon"])
+	}
+
+	rc.Cluster.Spec.Nodes = nil
+	require.NoError(t, manager.Sync(rc, nodes))
+	for _, node := range []*corev1.Node{missing, malformed} {
+		require.NoError(t, writer.Get(rc.Ctx, client.ObjectKeyFromObject(node), node))
+		require.NotContains(t, node.Annotations, "hami.io/device-cordon")
 	}
 }
 

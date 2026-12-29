@@ -42,8 +42,8 @@ func newDeviceManager(provider accelerator.PluginProvider) deviceManager {
 }
 
 func (manager deviceManager) matchNodes(nodes []corev1.Node) (map[string]string, error) {
-	// A device can be restricted by only one scheduler. Resolve ownership for
-	// every node before changing any cordons.
+	// Two plugins matching the same node could overwrite each other's restrictions.
+	// Reject ambiguous ownership before either plugin writes a cordon.
 	nodeAccelerators := make(map[string]string)
 
 	for acceleratorType, plugin := range manager.plugins {
@@ -65,6 +65,7 @@ func (manager deviceManager) matchNodes(nodes []corev1.Node) (map[string]string,
 }
 
 func (manager deviceManager) Sync(reconcileCtx *ReconcileContext, nodes []corev1.Node) error {
+	// Clear restrictions left on nodes so they do not take effect again when HAMi is reinstalled.
 	if !reconcileCtx.Cluster.Spec.AcceleratorVirtualizationEnabled() {
 		return manager.Cleanup(reconcileCtx, nodes)
 	}
@@ -82,7 +83,8 @@ func (manager deviceManager) Sync(reconcileCtx *ReconcileContext, nodes []corev1
 	cordonCtx := &accelerator.DeviceCordonContext{Cluster: reconcileCtx.Cluster, Client: reconcileCtx.ctrClient}
 	var errs []error
 
-	// Include nodes removed from the policy so their devices can accept new workloads again.
+	// Removing the last GPU cordon can remove the node from the spec entirely.
+	// Visit every matching node so the scheduler also releases those GPUs.
 	for index := range nodes {
 		node := &nodes[index]
 		nodeName := node.Name
@@ -92,32 +94,36 @@ func (manager deviceManager) Sync(reconcileCtx *ReconcileContext, nodes []corev1
 			continue
 		}
 
-		// A missing or incomplete inventory cannot confirm that a device was removed.
-		devices, err := resourceparser.ParseDeviceAnnotations(node.Annotations)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("read device inventory on node %s: %w", nodeName, err))
-			continue
-		}
+		// Releasing all GPUs needs no inventory. Only a non-empty policy needs
+		// the Node Agent to confirm which requested GPUs are still present.
+		var desired sets.Set[string]
 
-		if len(devices) == 0 {
-			errs = append(errs, fmt.Errorf("waiting for Node Agent to report accelerator devices on node %s in %s", nodeName, resourceparser.NeutreeAcceleratorDevicesAnnotation))
-			continue
-		}
+		if ids := cordonDevicesByNode[nodeName]; len(ids) > 0 {
+			devices, err := resourceparser.ParseDeviceAnnotations(node.Annotations)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("read device inventory on node %s: %w", nodeName, err))
+				continue
+			}
 
-		present := sets.New[string]()
-		for _, device := range devices {
-			present.Insert(device.UUID)
-		}
+			if len(devices) == 0 {
+				errs = append(errs, fmt.Errorf("waiting for Node Agent to report accelerator devices on node %s in %s", nodeName, resourceparser.NeutreeAcceleratorDevicesAnnotation))
+				continue
+			}
 
-		configured := sets.New(cordonDevicesByNode[nodeName]...)
-		for _, id := range sets.List(configured.Difference(present)) {
-			klog.Warningf("Skipping missing device %s on node %s in cluster %s", id, nodeName, reconcileCtx.Cluster.Key())
-		}
+			present := sets.New[string]()
+			for _, device := range devices {
+				present.Insert(device.UUID)
+			}
 
-		desired := configured.Intersection(present)
+			configured := sets.New(ids...)
+			for _, id := range sets.List(configured.Difference(present)) {
+				klog.Warningf("Skipping missing device %s on node %s in cluster %s", id, nodeName, reconcileCtx.Cluster.Key())
+			}
+
+			desired = configured.Intersection(present)
+		}
 
 		provider := manager.plugins[acceleratorType].cordon
-
 		if err := applyDeviceCordons(reconcileCtx.Ctx, cordonCtx, provider, nodeName, desired); err != nil {
 			errs = append(errs, fmt.Errorf("sync device cordons on node %s: %w", nodeName, err))
 		}
@@ -148,7 +154,7 @@ func applyDeviceCordons(
 	return err
 }
 
-// Release all matching nodes without requiring a policy or Node Agent inventory.
+// The Node Agent may already be gone during teardown. Releasing all GPUs needs no inventory.
 func (manager deviceManager) Cleanup(reconcileCtx *ReconcileContext, nodes []corev1.Node) error {
 	nodeAccelerators, err := manager.matchNodes(nodes)
 	if err != nil {

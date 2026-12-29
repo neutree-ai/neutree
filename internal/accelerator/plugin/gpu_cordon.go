@@ -18,7 +18,7 @@ var (
 	_ accelerator.CapabilityProvider = (*GPUAcceleratorPlugin)(nil)
 )
 
-// HAMi is the current NVIDIA backend. Other device schedulers may use a different protocol.
+// HAMi excludes these GPU UUIDs from new allocations without evicting running workloads.
 const deviceCordonAnnotation = "hami.io/device-cordon"
 
 func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
@@ -31,9 +31,9 @@ func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
 	}
 }
 
-// GPU discovery defines cordon scope. Virtualization is enabled by default on matching nodes.
-// TODO: Handle per-node virtualization opt-outs consistently with scheduling. Such nodes
-// still match here, but HAMi cannot schedule virtual GPUs on them.
+// Match GPU discovery rather than the HAMi label so cordons can be cleared after HAMi is removed.
+// TODO: Virtualization defaults to enabled on discovered nodes. A node that opts out
+// still matches cordon policies, but HAMi cannot place vGPU workloads on it.
 func (*GPUAcceleratorPlugin) MatchNode(labels map[string]string) bool {
 	return labels[NvidiaGPUDiscoveryLabelKey] == NvidiaGPUDiscoveryLabelValue
 }

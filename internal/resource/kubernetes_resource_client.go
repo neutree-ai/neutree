@@ -195,7 +195,7 @@ func (c *K8sResourceClient) collectDeviceCordons(node *corev1.Node, acceleratorT
 		return err
 	}
 
-	// Report the observed restrictions independently of whether new cordons are allowed.
+	// An uncordoned GPU can still be on a cordoned node. Report the two restrictions separately.
 	blocked := sets.New(ids...)
 	for _, device := range devices {
 		device.Unschedulable = ptr.To(blocked.Has(device.UUID))

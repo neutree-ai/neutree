@@ -92,11 +92,12 @@ func (c *NativeKubernetesClusterReconciler) generateConfig(reconcileCtx *Reconci
 }
 
 func (c *NativeKubernetesClusterReconciler) reconcile(reconcileCtx *ReconcileContext) error {
-	// Resource collection and scheduling can still progress when a component fails.
 	componentErr := c.syncComponents(reconcileCtx)
-	schedulingErr := c.syncNodeResources(reconcileCtx)
 
-	return utilerrors.NewAggregate([]error{componentErr, schedulingErr})
+	// Operators must still be able to cordon a faulty node or GPU during a failed component rollout.
+	syncErr := c.syncNodeResources(reconcileCtx)
+
+	return utilerrors.NewAggregate([]error{componentErr, syncErr})
 }
 
 func (c *NativeKubernetesClusterReconciler) syncComponents(reconcileCtx *ReconcileContext) error {
@@ -140,13 +141,10 @@ func (c *NativeKubernetesClusterReconciler) syncComponents(reconcileCtx *Reconci
 		return err
 	}
 
-	// Update status fields after successful reconcile
+	// The running version tracks the component rollout, even if a node policy still needs a retry.
 	cluster := reconcileCtx.Cluster
 	cluster.Status.Initialized = true
 
-	// When reconcile succeeds, all components (Router, Metrics) have verified
-	// that their Pods are running with the correct version. Set status.version
-	// to match spec.version.
 	if cluster.GetVersion() != "" {
 		cluster.Status.Version = cluster.GetVersion()
 	}
@@ -336,6 +334,8 @@ func (c *NativeKubernetesClusterReconciler) ReconcileDelete(ctx context.Context,
 }
 
 func (c *NativeKubernetesClusterReconciler) reconcileDelete(reconcileCtx *ReconcileContext) error {
+	// Node cordons and GPU restrictions survive namespace deletion.
+	// Release them even if the namespace is already gone.
 	if err := c.reconcileManagerCleanup(reconcileCtx); err != nil {
 		return err
 	}
@@ -485,7 +485,7 @@ func (c *NativeKubernetesClusterReconciler) reconcileManagerCleanup(reconcileCtx
 func (c *NativeKubernetesClusterReconciler) syncNodeResources(reconcileCtx *ReconcileContext) error {
 	cluster := reconcileCtx.Cluster
 
-	// Scheduling uses live Nodes, independent of the last resource refresh.
+	// A node may have joined the cluster or been cordoned for maintenance since the last resource report.
 	ctx, cancel := context.WithTimeout(reconcileCtx.Ctx, managerOperationTimeout)
 	defer cancel()
 
@@ -500,7 +500,8 @@ func (c *NativeKubernetesClusterReconciler) syncNodeResources(reconcileCtx *Reco
 		syncErr = utilerrors.NewAggregate([]error{nodeErr, deviceErr})
 	}
 
-	// Only a complete post-sync snapshot can replace the last known resource state.
+	// Report the changes that took effect even when another node failed.
+	// A failed refresh leaves the previous report in place and does not invalidate successful writes.
 	resources, err := c.calculateResources(reconcileCtx)
 	if err != nil {
 		klog.Warningf("Failed to calculate cluster resources for %s: %v", cluster.Key(), err)
