@@ -115,13 +115,13 @@ func validateEndpointPlacement(store endpointTargetReader, input *endpointValida
 func validateDeviceSelection(manager internalaccelerator.CapabilityManager, cluster *v1.Cluster, spec *v1.EndpointSpec) error {
 	acceleratorType := spec.Resources.GetAcceleratorType()
 
-	rule, supported := manager.GetCapabilities()[acceleratorType][accelerator.FeatureDevicePlacement]
+	requirements, supported := manager.GetCapabilities()[acceleratorType][accelerator.CapabilityDevicePlacement]
 	if !supported {
 		return fmt.Errorf("%s does not support device selection", acceleratorType)
 	}
 
-	if cluster.Spec == nil || !rule.Supports(cluster) {
-		return fmt.Errorf("%s requires a supported cluster type, version >= %s and virtualization", acceleratorType, rule.MinClusterVersion)
+	if cluster.Spec == nil || !requirements.Supports(cluster) {
+		return fmt.Errorf("%s requires a supported cluster type, version >= %s and virtualization", acceleratorType, requirements.MinClusterVersion)
 	}
 
 	return validateDeviceReferences(cluster.Status.ResourceInfo, spec.Placement, spec.Resources.GetAcceleratorProduct())

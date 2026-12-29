@@ -8,27 +8,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 // HAMi excludes these GPU UUIDs from new allocations without evicting running workloads.
 const deviceCordonAnnotation = "hami.io/device-cordon"
-
-func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
-	return accelerator.Capabilities{
-		accelerator.CapabilityDevicePlacement: {
-			ClusterTypes:      []string{v1.KubernetesClusterType},
-			MinClusterVersion: "v1.3.0",
-			Requires:          []accelerator.Capability{accelerator.CapabilityVirtualization},
-		},
-		accelerator.CapabilityDeviceCordon: {
-			ClusterTypes:      []string{v1.KubernetesClusterType},
-			MinClusterVersion: "1.3.1-0",
-			Requires:          []accelerator.Capability{accelerator.CapabilityVirtualization},
-		},
-	}
-}
 
 // Match GPU discovery rather than the HAMi label so cordons can be cleared after HAMi is removed.
 // TODO: Virtualization defaults to enabled on discovered nodes. A node that opts out

@@ -116,6 +116,21 @@ func (p *GPUAcceleratorPlugin) NewKubernetesOperator(_ *v1.Cluster, _ accelerato
 	return operator.NewNvidiaAcceleratorOperator(), nil
 }
 
+func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
+	return accelerator.Capabilities{
+		accelerator.CapabilityDevicePlacement: {
+			ClusterTypes:      []string{v1.KubernetesClusterType},
+			MinClusterVersion: "v1.3.0",
+			Requires:          []accelerator.Capability{accelerator.CapabilityVirtualization},
+		},
+		accelerator.CapabilityDeviceCordon: {
+			ClusterTypes:      []string{v1.KubernetesClusterType},
+			MinClusterVersion: "1.3.1-0",
+			Requires:          []accelerator.Capability{accelerator.CapabilityVirtualization},
+		},
+	}
+}
+
 func (p *GPUAcceleratorPlugin) Resource() string {
 	return string(v1.AcceleratorTypeNVIDIAGPU)
 }
