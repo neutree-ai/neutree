@@ -210,7 +210,7 @@ func TestWorkspaceController_Sync_CreateOrUpdate(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "Phase=CREATED -> No Change",
+			name:    "Phase=CREATED -> Create missing built-in engine",
 			input:   testWorkspace(workspaceID, v1.WorkspacePhaseCREATED),
 			engines: testEngines,
 			mockSetup: func(s *storagemocks.MockStorage) {
@@ -246,6 +246,30 @@ func TestWorkspaceController_Sync_CreateOrUpdate(t *testing.T) {
 			mockStorage.AssertExpectations(t)
 		})
 	}
+}
+
+func TestWorkspaceController_DisabledBuiltinEnginesStillSyncsDatasets(t *testing.T) {
+	store := storagemocks.NewMockStorage(t)
+	c, err := NewWorkspaceController(&WorkspaceControllerOption{
+		Storage:               store,
+		DisableBuiltinEngines: true,
+		BuiltinEngines: func() ([]*v1.Engine, error) {
+			t.Fatal("disabled engine sync must skip loading built-in definitions")
+			return nil, nil
+		},
+		BuiltinDatasets: func() ([]builtin.Dataset, error) {
+			return []builtin.Dataset{{Name: "sample"}}, nil
+		},
+	})
+	assert.NoError(t, err)
+
+	workspace := testWorkspace(1, v1.WorkspacePhaseCREATED)
+	store.On("ListDataset", mock.Anything).Return(nil, nil).Once()
+	store.On("CreateDataset", mock.MatchedBy(func(d *v1.Dataset) bool {
+		return d.Metadata.Workspace == workspace.Metadata.Name && d.Metadata.Name == "sample"
+	})).Return(nil).Once()
+
+	assert.NoError(t, c.Reconcile(workspace))
 }
 
 // --- Test for Reconcile ---

@@ -101,6 +101,30 @@ func TestCoreDeploymentProbesGatewayInCluster(t *testing.T) {
 	require.Contains(t, args, "--gateway-internal-proxy-url=http://neutree-kong-proxy:80")
 }
 
+func TestCoreDeploymentBuiltinEngines(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		system map[string]interface{}
+		want   string
+	}{
+		{"inherit core default", map[string]interface{}{}, ""},
+		{"clear override", map[string]interface{}{"enableBuiltinEngines": nil}, ""},
+		{"enable", map[string]interface{}{"enableBuiltinEngines": true}, "--enable-builtin-engines=true"},
+		{"disable", map[string]interface{}{"enableBuiltinEngines": false}, "--enable-builtin-engines=false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core := renderedContainer(t, map[string]interface{}{"system": tc.system}, "neutree-core", "neutree-core")
+			if tc.want == "" {
+				for _, arg := range core.Args {
+					require.NotContains(t, arg, "--enable-builtin-engines")
+				}
+				return
+			}
+			require.Contains(t, core.Args, tc.want)
+		})
+	}
+}
+
 // The alert flags are rendered only when set.
 func TestCoreDeploymentAlertFlags(t *testing.T) {
 	var deployment appsv1.Deployment

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -37,6 +38,7 @@ type neutreeCoreInstallOptions struct {
 
 	victorialogsRetentionPeriod string
 	kongWorkerProcesses         string
+	builtinEnginesOverride      string
 
 	// enablePublicModelRegistries provisions the built-in public model
 	// registries. Off by default so an air-gapped install does not ship a
@@ -68,6 +70,8 @@ const (
 var kongWorkerProcessesPattern = regexp.MustCompile(`^(auto|[1-9][0-9]*)$`)
 
 func NewNeutreeCoreInstallCmd(exector command.Executor, commonOptions *commonOptions) *cobra.Command {
+	var enableBuiltinEngines bool
+
 	options := neutreeCoreInstallOptions{
 		commonOptions: commonOptions,
 	}
@@ -130,6 +134,11 @@ Examples:
 				return err
 			}
 
+			// Omission inherits the Core default, while an explicit false must reach Compose.
+			if cmd.Flags().Changed("enable-builtin-engines") {
+				options.builtinEnginesOverride = strconv.FormatBool(enableBuiltinEngines)
+			}
+
 			return installNeutreeCore(exector, options)
 		},
 	}
@@ -149,6 +158,8 @@ Examples:
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.version, "version", defaultNeutreeCoreVersion(), "neutree core version")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.victorialogsRetentionPeriod, "victorialogs-retention-period",
 		defaultVictoriaLogsRetentionPeriod, "VictoriaLogs log retention period (e.g. 30d, 90d, 1y)")
+	neutreeCoreInstallCmd.PersistentFlags().BoolVar(&enableBuiltinEngines, "enable-builtin-engines", false,
+		"automatically create and update built-in engines in every workspace (omit to use the neutree-core default)")
 	neutreeCoreInstallCmd.PersistentFlags().BoolVar(&options.enablePublicModelRegistries, "enable-public-model-registries", false,
 		"provision built-in read-only model registries for the supported public hubs")
 	neutreeCoreInstallCmd.PersistentFlags().StringVar(&options.huggingFaceEndpoint, "hugging-face-endpoint",
@@ -372,6 +383,7 @@ func prepareNeutreeCoreDeployConfigInWorkDir(options neutreeCoreInstallOptions, 
 		"KongClusterEventsChecksum":    clusterEventsChecksum,
 		"NodeIP":                       options.nodeIP,
 		"AdminPassword":                options.adminPassword,
+		"EnableBuiltinEngines":         options.builtinEnginesOverride,
 		"BuiltinPublicModelRegistries": builtinPublicModelRegistries,
 		"HuggingFaceEndpoint":          huggingFaceEndpoint,
 		"ModelScopeEndpoint":           modelScopeEndpoint,

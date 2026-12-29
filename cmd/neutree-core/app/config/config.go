@@ -23,7 +23,8 @@ import (
 const HealthzPath = "/healthz"
 
 type ControllerConfig struct {
-	Workers int
+	Workers              int
+	EnableBuiltinEngines bool
 }
 
 type ClusterControllerConfig struct {

@@ -82,6 +82,9 @@ spec:
             {{- with .Values.core.alertWebhook.allowCIDRs }}
             - --alert-webhook-allow-cidrs={{ join "," . }}
             {{- end }}
+            {{- if ne .Values.system.enableBuiltinEngines nil }}
+            - --enable-builtin-engines={{ .Values.system.enableBuiltinEngines }}
+            {{- end }}
             {{- if .Values.publicModelRegistries.enabled }}
             - --enable-builtin-public-model-registries
             - --hugging-face-endpoint={{ .Values.publicModelRegistries.huggingFace.url }}
