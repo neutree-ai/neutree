@@ -1,0 +1,1 @@
+-- PostgreSQL cannot remove enum values. Migration 157 removes them from roles.

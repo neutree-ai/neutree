@@ -111,6 +111,7 @@ func validateWorkspaceDeletion(s storage.Storage) middleware.DeletionValidatorFu
 		counts := make(map[string]int)
 		tables := []string{
 			storage.ENDPOINT_TABLE,
+			storage.EXTERNAL_ENDPOINT_TABLE,
 			storage.CLUSTERS_TABLE,
 			storage.MODEL_REGISTRY_TABLE,
 			storage.IMAGE_REGISTRY_TABLE,

@@ -46,19 +46,20 @@ func NewBuilder() *Builder {
 
 	// Register default route handlers
 	defaultRouteInits := map[string]RouteFactory{
-		"models":          ModelsRouteFactory(models.RegisterModelsRoutes),
-		"serve-proxy":     ProxiesRouteFactory(proxies.RegisterRayServeProxyRoutes),
-		"dashboard-proxy": ProxiesRouteFactory(proxies.RegisterRayDashboardProxyRoutes),
-		"k8s-proxy":       ProxiesRouteFactory(proxies.RegisterKubernetesProxyRoutes),
-		"endpoint-logs":   LogsRouteFactory(logs.RegisterEndpointLogsRoutes),
-		"job-logs":        LogsRouteFactory(logs.RegisterJobLogsRoutes),
-		"job-artifacts":   JobsRouteFactory(jobs.RegisterJobArtifactRoutes),
-		"dataset-preview": DatasetsRouteFactory(datasets.RegisterDatasetPreviewRoutes),
-		"dataset-source":  LogsRouteFactory(logs.RegisterDatasetSourceRoutes),
-		"benchmark-job":   BenchmarksRouteFactory(benchmarks.RegisterBenchmarkJobRoutes),
-		"ai-traces":       LogsRouteFactory(logs.RegisterAITraceRoutes),
-		"billing":         BillingRouteFactory(billing.RegisterBillingRoutes),
-		"system":          SystemRouteFactory(system.RegisterSystemRoutes),
+		"models":           ModelsRouteFactory(models.RegisterModelsRoutes),
+		"serve-proxy":      ProxiesRouteFactory(proxies.RegisterRayServeProxyRoutes),
+		"dashboard-proxy":  ProxiesRouteFactory(proxies.RegisterRayDashboardProxyRoutes),
+		"k8s-proxy":        ProxiesRouteFactory(proxies.RegisterKubernetesProxyRoutes),
+		"endpoint-logs":    LogsRouteFactory(logs.RegisterEndpointLogsRoutes),
+		"job-logs":         LogsRouteFactory(logs.RegisterJobLogsRoutes),
+		"job-artifacts":    JobsRouteFactory(jobs.RegisterJobArtifactRoutes),
+		"dataset-preview":  DatasetsRouteFactory(datasets.RegisterDatasetPreviewRoutes),
+		"dataset-source":   LogsRouteFactory(logs.RegisterDatasetSourceRoutes),
+		"benchmark-job":    BenchmarksRouteFactory(benchmarks.RegisterBenchmarkJobRoutes),
+		"ai-traces":        LogsRouteFactory(logs.RegisterAITraceRoutes),
+		"billing":          BillingRouteFactory(billing.RegisterBillingRoutes),
+		"gateway-policies": registerGatewayPolicies,
+		"system":           SystemRouteFactory(system.RegisterSystemRoutes),
 		"locales": func(deps *RouteOptions) error {
 			locales.RegisterLocaleRoutes(deps.Group, deps.Middlewares)
 			return nil
@@ -143,6 +144,7 @@ func NewBuilder() *Builder {
 		"accelerator-observations": {"auth"},
 		"ai-traces":                {"auth"},
 		"billing":                  {"auth"},
+		"gateway-policies":         {"auth"},
 		// PostgREST proxy routes now require auth middleware to:
 		// 1. Validate JWT tokens (pass-through to PostgREST)
 		// 2. Convert API keys to PostgREST-compatible JWT tokens

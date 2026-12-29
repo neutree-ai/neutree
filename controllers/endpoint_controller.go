@@ -13,6 +13,7 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/internal/gateway"
+	"github.com/neutree-ai/neutree/internal/gatewaypolicy"
 	"github.com/neutree-ai/neutree/internal/orchestrator"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
@@ -109,6 +110,14 @@ func (c *EndpointController) handleDeletion(obj *v1.Endpoint) error {
 
 	if obj.Status != nil && obj.Status.Phase == v1.EndpointPhaseDELETED {
 		klog.Infof("Endpoint %s already marked as deleted, removing from DB", obj.Metadata.WorkspaceName())
+
+		scope := gatewaypolicy.Scope{
+			ScopeType: gatewaypolicy.Route, Workspace: obj.Metadata.Workspace,
+			TargetKind: gatewaypolicy.Endpoint, TargetName: obj.Metadata.Name,
+		}
+		if err := scope.Delete(c.storage); err != nil {
+			return errors.Wrapf(err, "failed to delete gateway policy %s", scope.Key())
+		}
 
 		err := c.storage.DeleteEndpoint(strconv.Itoa(obj.ID))
 		if err != nil {
