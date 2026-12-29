@@ -372,6 +372,7 @@ func validateParams(raw json.RawMessage) error {
 	if err := json.Compact(&compact, raw); err != nil {
 		return errors.New("policy params must be valid JSON")
 	}
+
 	if compact.Len() > 16<<10 {
 		return errors.New("policy params exceed 16 KiB")
 	}
@@ -383,6 +384,7 @@ func (p PolicyItem) validateLimits() error {
 	if err := validateParams(p.Params); err != nil {
 		return err
 	}
+
 	if len(p.RequiredRevision) > 128 {
 		return errors.New("policy required_revision exceeds 128 bytes")
 	}
