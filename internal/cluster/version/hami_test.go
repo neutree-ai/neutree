@@ -38,45 +38,28 @@ func TestSupportsVirtualizationClusterVersion(t *testing.T) {
 	}
 }
 
-func TestHAMiVersionForCluster(test *testing.T) {
-	cases := []struct {
-		name           string
-		clusterVersion string
-		want           string
-		wantErr        bool
-	}{
-		{name: "below the virtualization minimum is rejected", clusterVersion: "v1.0.1", wantErr: true},
-		{name: "last legacy version uses the legacy profile", clusterVersion: "v1.2.1", want: "v2.9.0"},
-		{name: "gate version uses the current profile", clusterVersion: "v1.3.0", want: "v2.10.0"},
-		{name: "gate prerelease uses the current profile", clusterVersion: "v1.3.0-rc.1", want: "v2.10.0"},
+func TestSelectHAMiImageProfile(t *testing.T) {
+	for _, version := range []string{"", "v1.0.1"} {
+		_, err := SelectHAMiImageProfile(version)
+		require.ErrorContains(t, err, "requires cluster version >= v1.1.0")
 	}
 
-	for _, testCase := range cases {
-		test.Run(testCase.name, func(test *testing.T) {
-			hamiVersion, err := HAMiVersionForCluster(testCase.clusterVersion)
-			if testCase.wantErr {
-				assert.Error(test, err)
-				assert.Empty(test, hamiVersion)
+	_, err := SelectHAMiImageProfile("nightly")
+	require.ErrorContains(t, err, "failed to parse version")
 
-				return
-			}
-
-			require.NoError(test, err)
-			assert.Equal(test, testCase.want, hamiVersion)
+	for _, test := range []struct{ version, chart, extender string }{
+		{"v1.1.0", "v2.9.0", "projecthami/hami:v2.9.0"},
+		{"v1.3.0-rc.1", "v2.10.0", "neutree/hami:v2.10.0-p1"},
+		{"v1.3.0", "v2.10.0", "neutree/hami:v2.10.0-p1"},
+		{"v1.3.1-rc.1", "v2.10.0", "neutree/hami:v2.10.0-p2"},
+	} {
+		t.Run(test.version, func(t *testing.T) {
+			profile, err := SelectHAMiImageProfile(test.version)
+			require.NoError(t, err)
+			assert.Equal(t, test.chart, profile.ChartVersion)
+			assert.Equal(t, test.extender, profile.ExtenderRepository+":"+profile.ExtenderTag)
+			assert.Equal(t, "projecthami/hami", profile.DevicePluginRepository)
+			assert.Equal(t, test.chart, profile.DevicePluginTag)
 		})
 	}
-}
-
-func TestHAMiImageProfileForVersion(t *testing.T) {
-	legacy := HAMiImageProfileForVersion("v2.9.0")
-	assert.Equal(t, "projecthami/hami", legacy.ExtenderRepository)
-	assert.Equal(t, "v2.9.0", legacy.ExtenderTag)
-	assert.Equal(t, "projecthami/hami", legacy.DevicePluginRepository)
-	assert.Equal(t, "v2.9.0", legacy.DevicePluginTag)
-
-	current := HAMiImageProfileForVersion("v2.10.0")
-	assert.Equal(t, "neutree/hami", current.ExtenderRepository)
-	assert.Equal(t, "v2.10.0-p1", current.ExtenderTag)
-	assert.Equal(t, "projecthami/hami", current.DevicePluginRepository)
-	assert.Equal(t, "v2.10.0", current.DevicePluginTag)
 }

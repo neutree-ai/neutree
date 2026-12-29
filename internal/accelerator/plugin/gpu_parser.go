@@ -16,6 +16,12 @@ import (
 type GPUResourceParser struct {
 }
 
+var _ accelerator.KubernetesDeviceCordonParser = (*GPUResourceParser)(nil)
+
+func (*GPUResourceParser) ParseNodeDeviceCordonStatus(node *corev1.Node) ([]string, error) {
+	return deviceCordonsFromNode(node), nil
+}
+
 // ParseFromKubernetes parses NVIDIA GPU resources from Kubernetes node
 func (p *GPUResourceParser) ParseFromKubernetes(resource map[corev1.ResourceName]resource.Quantity, labels map[string]string) (*v1.ResourceInfo, error) {
 	return parseStandardNvidiaKubernetesResources(resource, labels)

@@ -79,9 +79,9 @@ var _ = Describe("K8s Accelerator Virtualization", Ordered,
 			component := cluster.Status.ComponentStatus[v1.ComponentStatusAcceleratorVirtualizationKey]
 			Expect(component.Phase).To(Equal(v1.ComponentPhaseReady))
 			Expect(component.Managed).To(BeTrue())
-			expectedHAMiVersion, err := clusterversion.HAMiVersionForCluster(cluster.GetVersion())
+			profile, err := clusterversion.SelectHAMiImageProfile(cluster.GetVersion())
 			Expect(err).NotTo(HaveOccurred())
-			Expect(component.Version).To(Equal(expectedHAMiVersion))
+			Expect(component.Version).To(Equal(profile.ChartVersion))
 
 			productName = expectNVIDIAVirtualizedClusterResources(cluster)
 		})

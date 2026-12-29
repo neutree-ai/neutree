@@ -585,6 +585,8 @@ func TestK8sResourceClientListNodesReportsNodeFacts(t *testing.T) {
 			require.NotNil(t, nodes[0].Status.ControlPlane)
 			assert.Equal(t, testCase.wantReady, *nodes[0].Status.Ready)
 			assert.Equal(t, testCase.wantControl, *nodes[0].Status.ControlPlane)
+			require.NotNil(t, nodes[0].Status.Unschedulable)
+			assert.False(t, *nodes[0].Status.Unschedulable)
 		})
 	}
 }

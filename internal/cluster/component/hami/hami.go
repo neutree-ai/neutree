@@ -151,7 +151,7 @@ func (h *HAMiComponent) UpdateStatus(ctx context.Context) error {
 }
 
 func (h *HAMiComponent) setNotReadyStatus(reason, message string) {
-	hamiVersion, err := clusterversion.HAMiVersionForCluster(h.cluster.GetVersion())
+	profile, err := clusterversion.SelectHAMiImageProfile(h.cluster.GetVersion())
 	if err != nil {
 		h.logger.Info("Failed to resolve HAMi version for component status", "error", err)
 	}
@@ -159,7 +159,7 @@ func (h *HAMiComponent) setNotReadyStatus(reason, message string) {
 	h.writeStatus(&v1.ComponentStatus{
 		Phase:   v1.ComponentPhaseNotReady,
 		Managed: true,
-		Version: hamiVersion,
+		Version: profile.ChartVersion,
 		Reason:  reason,
 		Message: message,
 	})

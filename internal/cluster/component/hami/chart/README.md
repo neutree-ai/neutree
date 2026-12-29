@@ -12,7 +12,8 @@ Kubernetes server version independently selects that profile's scheduler image.
 thresholds and HAMi selection. `internal/cluster/version/kubernetes.go` owns
 the Kubernetes scheduler map, cluster-version gating, defaults and selection, server-version
 normalization, and Helm capability conversion.
-`clusterversion.HAMiVersionForCluster(clusterVersion)` resolves the HAMi version:
+`clusterversion.SelectHAMiImageProfile(clusterVersion)` selects the first profile
+whose minimum cluster version is met, starting with the newest profile.
 
 | Neutree cluster version | HAMi version | Embedded chart | Scheduler profile |
 | --- | --- | --- | --- |
@@ -33,6 +34,20 @@ definition; `component.V130HAMI` is the HAMi version for Neutree 1.3+ clusters.
 
 Both archives are loaded in-process with `loader.LoadArchive` in
 `internal/cluster/component/hami/chart.go`.
+
+### Scheduler Extender Images
+
+The target Neutree cluster version selects the extender image for HAMi 2.10.0:
+
+- `1.3.0` (including prereleases): `neutree/hami:v2.10.0-p1`.
+- `1.3.1` and later (including prereleases): `neutree/hami:v2.10.0-p2`.
+
+P2 retains P1's init-container fix and backports Project-HAMi/HAMi#3332
+to refresh the scheduler cache when only the `hami.io/device-cordon` annotation
+changes. Both profiles use the same chart, device plugin, and monitor.
+
+The offline Kubernetes image list includes P2, not P1. Keep P1 in offline
+registries that serve Neutree 1.3.0 clusters.
 
 ## Legacy 2.9.0 Chart
 
@@ -147,9 +162,9 @@ profile does not publish or rebuild a matching node-agent artifact.
   use fake clients and in-process rendering, not actual cluster certification.
 - E2E virtualization coverage lives in
   `tests/e2e/accelerator_virtualization_test.go` and requires a configured
-  Neutree deployment and GPU Kubernetes cluster. Its expected HAMi version is
-  resolved with `clusterversion.HAMiVersionForCluster(cluster.GetVersion())`, so legacy
-  profiles are not incorrectly required to run the latest HAMi.
+  Neutree deployment and GPU Kubernetes cluster. The reported component version
+  must match the selected profile's `ChartVersion`, including when only the
+  scheduler extender image changes.
 
 This document does not assert that either profile has passed real-cluster E2E
 validation. Local checks and compilation must be reported separately from any

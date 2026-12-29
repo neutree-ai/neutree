@@ -85,7 +85,7 @@ func validateDeviceCordonSupport(manager accelerator.CapabilityManager, targetCl
 			}
 		}
 
-		// Only matched nodes report a scheduling state, including when all devices are disabled.
+		// A GPU count alone does not tell us whether the node reports per-device cordons.
 		if !slices.ContainsFunc(nodeResource.Devices, func(device *v1.DeviceResource) bool { return device.Unschedulable != nil }) {
 			return fmt.Errorf("device scheduling is unavailable on node %s", nodeName)
 		}
@@ -99,8 +99,8 @@ func validateRemainingDeviceCordons(currentCluster *v1.Cluster) error {
 		return nil
 	}
 
-	// Restoring device scheduling requires virtualization to stay enabled.
-	// Check the saved configuration so users must lift restrictions in a separate update.
+	// Check the saved policy so a single PATCH cannot bypass the requirement to
+	// restore scheduling on existing GPUs before disabling virtualization.
 	configuredCordons := make(map[string][]string, len(currentCluster.Spec.Nodes))
 	for _, nodeSpec := range currentCluster.Spec.Nodes {
 		configuredCordons[nodeSpec.Name] = nodeSpec.CordonDevices

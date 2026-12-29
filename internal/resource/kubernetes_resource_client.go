@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 	resourceutil "k8s.io/kubectl/pkg/util/resource"
 	"k8s.io/utils/ptr"
@@ -22,6 +23,7 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator/resourceparser"
 	"github.com/neutree-ai/neutree/internal/util"
+	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
 const (
@@ -34,14 +36,6 @@ var (
 	vllmModelLoadingRegex     = regexp.MustCompile(`Model loading took ([0-9]+(?:\.[0-9]+)?)\s*(?:GiB|GB)`)
 	vllmAvailableKVCacheRegex = regexp.MustCompile(`Available KV cache memory:\s*([0-9]+(?:\.[0-9]+)?)\s*(?:GiB|GB)`)
 )
-
-type kubernetesNeutreeDeviceAnnotation struct {
-	ID          string `json:"id,omitempty"`
-	UUID        string `json:"uuid,omitempty"`
-	MinorNumber *int   `json:"minor_number,omitempty"`
-	MemoryMiB   int64  `json:"memory_mib,omitempty"`
-	Healthy     bool   `json:"healthy,omitempty"`
-}
 
 type kubernetesNeutreeDeviceOrder struct {
 	MinorNumber *int
@@ -101,26 +95,18 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 	type nodeResourceInfo struct {
 		allocatableResource map[corev1.ResourceName]k8sresource.Quantity
 		availableResource   map[corev1.ResourceName]k8sresource.Quantity
-		labels              map[string]string
-		annotations         map[string]string
-		ready               bool
-		controlPlane        bool
+		node                *corev1.Node
 		pods                []resourceparser.KubernetesPodResourceContext
 	}
 	nodesByID := make(map[string]*nodeResourceInfo)
 
-	for _, node := range nodeList.Items {
-		if node.Spec.Unschedulable {
-			continue
-		}
-
+	// Cordoned nodes still contribute capacity and allocations from running pods.
+	for index := range nodeList.Items {
+		node := &nodeList.Items[index]
 		nodesByID[node.Name] = &nodeResourceInfo{
 			allocatableResource: node.Status.Allocatable.DeepCopy(),
 			availableResource:   node.Status.Allocatable.DeepCopy(),
-			labels:              node.Labels,
-			annotations:         node.Annotations,
-			ready:               nodeReady(node),
-			controlPlane:        nodeControlPlane(node),
+			node:                node,
 		}
 	}
 
@@ -163,8 +149,8 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 				NodeName:             nodeID,
 				AllocatableResources: nodeInfo.allocatableResource,
 				AvailableResources:   nodeInfo.availableResource,
-				Labels:               nodeInfo.labels,
-				Annotations:          nodeInfo.annotations,
+				Labels:               nodeInfo.node.Labels,
+				Annotations:          nodeInfo.node.Annotations,
 				Pods:                 nodeInfo.pods,
 			},
 			c.parsers,
@@ -174,11 +160,18 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		}
 
 		node := resourceNodeFromStatus(nodeID, resourceStatus)
-		node.Status.Ready = ptr.To(nodeInfo.ready)
-		node.Status.ControlPlane = ptr.To(nodeInfo.controlPlane)
+		node.Status.Ready = ptr.To(nodeReady(*nodeInfo.node))
+		node.Status.ControlPlane = ptr.To(nodeControlPlane(*nodeInfo.node))
+		node.Status.Unschedulable = ptr.To(nodeInfo.node.Spec.Unschedulable)
+		node.Status.Devices = devices
 
-		if node.Status != nil && len(devices) > 0 {
-			node.Status.Devices = devices
+		if len(devices) > 0 {
+			// Device inventory is only built for a single accelerator type.
+			for acceleratorType := range resourceStatus.Allocatable.AcceleratorGroups {
+				if err := c.collectDeviceCordons(nodeInfo.node, string(acceleratorType), devices); err != nil {
+					return nil, fmt.Errorf("read device cordons on node %s: %w", nodeID, err)
+				}
+			}
 		}
 
 		nodes = append(nodes, node)
@@ -189,6 +182,26 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 	})
 
 	return nodes, nil
+}
+
+func (c *K8sResourceClient) collectDeviceCordons(node *corev1.Node, acceleratorType string, devices []*v1.DeviceResource) error {
+	parser, ok := c.parsers[acceleratorType].(accelerator.KubernetesDeviceCordonParser)
+	if !ok {
+		return nil
+	}
+
+	ids, err := parser.ParseNodeDeviceCordonStatus(node)
+	if err != nil {
+		return err
+	}
+
+	// An uncordoned GPU can still be on a cordoned node. Report the two restrictions separately.
+	blocked := sets.New(ids...)
+	for _, device := range devices {
+		device.Unschedulable = ptr.To(blocked.Has(device.UUID))
+	}
+
+	return nil
 }
 
 func nodeReady(node corev1.Node) bool {
@@ -586,27 +599,17 @@ func parseKubernetesNeutreeEndpointAllocations(
 func parseKubernetesNeutreeDeviceResources(
 	annotations map[string]string,
 ) ([]kubernetesNeutreeDeviceResource, error) {
-	value := annotations[resourceparser.NeutreeAcceleratorDevicesAnnotation]
-	if strings.TrimSpace(value) == "" {
-		return nil, nil
+	devices, err := resourceparser.ParseDeviceAnnotations(annotations)
+	if err != nil {
+		return nil, err
 	}
 
-	var devices []kubernetesNeutreeDeviceAnnotation
-	if err := json.Unmarshal([]byte(value), &devices); err != nil {
-		return nil, fmt.Errorf("failed to parse %s: %w",
-			resourceparser.NeutreeAcceleratorDevicesAnnotation, err)
-	}
-
-	devicesWithMinor := make([]kubernetesNeutreeDeviceAnnotation, 0, len(devices))
+	devicesWithMinor := make([]resourceparser.DeviceAnnotation, 0, len(devices))
 
 	for _, device := range devices {
-		uuid := kubernetesNeutreeDeviceUUID(device)
-		if uuid == "" || device.MinorNumber == nil {
-			continue
+		if device.MinorNumber != nil {
+			devicesWithMinor = append(devicesWithMinor, device)
 		}
-
-		device.UUID = uuid
-		devicesWithMinor = append(devicesWithMinor, device)
 	}
 
 	sort.SliceStable(devicesWithMinor, func(i, j int) bool {
@@ -627,14 +630,9 @@ func parseKubernetesNeutreeDeviceResources(
 	result := make([]kubernetesNeutreeDeviceResource, 0, len(devices))
 
 	for _, device := range devices {
-		uuid := kubernetesNeutreeDeviceUUID(device)
-		if uuid == "" {
-			continue
-		}
-
-		order := orders[uuid]
+		order := orders[device.UUID]
 		result = append(result, kubernetesNeutreeDeviceResource{
-			uuid:        uuid,
+			uuid:        device.UUID,
 			memoryMiB:   device.MemoryMiB,
 			coreUnits:   kubernetesDefaultDeviceCoreUnits,
 			healthy:     device.Healthy,
@@ -756,14 +754,6 @@ func enhanceKubernetesResourceStatusWithNeutreeAnnotations(
 
 	replaceKubernetesNeutreeResourceInfo(status.Allocatable, result.Allocatable)
 	replaceKubernetesNeutreeResourceInfo(status.Available, result.Available)
-}
-
-func kubernetesNeutreeDeviceUUID(device kubernetesNeutreeDeviceAnnotation) string {
-	if uuid := strings.TrimSpace(device.UUID); uuid != "" {
-		return uuid
-	}
-
-	return strings.TrimSpace(device.ID)
 }
 
 func addKubernetesNeutreeProductResource(
