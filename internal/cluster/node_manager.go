@@ -6,11 +6,14 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 )
+
+const nodeSchedulerManagedAnnotation = "neutree.ai/node-scheduler-managed"
 
 type nodeManager struct{}
 
@@ -19,7 +22,7 @@ func (manager *nodeManager) Sync(reconcileCtx *ReconcileContext, nodes []corev1.
 	return manager.apply(reconcileCtx, nodes, reconcileCtx.Cluster.Spec.Nodes)
 }
 
-// Cleanup restores scheduling even when resource collection is unavailable.
+// Cleanup releases only Neutree-managed cordons, without relying on resource collection.
 func (manager *nodeManager) Cleanup(reconcileCtx *ReconcileContext, nodes []corev1.Node) error {
 	_, err := manager.apply(reconcileCtx, nodes, nil)
 
@@ -37,20 +40,32 @@ func (*nodeManager) apply(
 	actualUnschedulable := make(map[string]bool, len(nodes))
 	var errs []error
 
-	// A policy removed from the spec restores the default schedulable state.
 	for index := range nodes {
 		node := &nodes[index]
-		unschedulable := desiredUnschedulable[node.Name]
+		disable := desiredUnschedulable[node.Name]
 		delete(desiredUnschedulable, node.Name)
 
 		actualUnschedulable[node.Name] = node.Spec.Unschedulable
-		if actualUnschedulable[node.Name] == unschedulable {
+
+		// Device-only policies and policy removal must not release external node cordons.
+		managed := node.Annotations[nodeSchedulerManagedAnnotation] == "true"
+		if !disable && !managed {
 			continue
 		}
 
-		// Device annotations may have changed in this pass. Patch only the field we own.
+		// An explicit node cordon also requires the ownership annotation for cleanup.
+		if disable && managed && node.Spec.Unschedulable {
+			continue
+		}
+
 		updated := node.DeepCopy()
-		updated.Spec.Unschedulable = unschedulable
+		updated.Spec.Unschedulable = disable
+
+		if disable {
+			metav1.SetMetaDataAnnotation(&updated.ObjectMeta, nodeSchedulerManagedAnnotation, "true")
+		} else {
+			delete(updated.Annotations, nodeSchedulerManagedAnnotation)
+		}
 
 		ctx, cancel := context.WithTimeout(reconcileCtx.Ctx, managerOperationTimeout)
 		err := reconcileCtx.ctrClient.Patch(ctx, updated, client.MergeFrom(node))
@@ -58,7 +73,7 @@ func (*nodeManager) apply(
 		cancel()
 
 		if err != nil {
-			errs = append(errs, fmt.Errorf("set node %s unschedulable=%t: %w", node.Name, unschedulable, err))
+			errs = append(errs, fmt.Errorf("set node %s unschedulable=%t: %w", node.Name, disable, err))
 			continue
 		}
 

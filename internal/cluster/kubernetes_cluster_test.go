@@ -106,25 +106,37 @@ func TestNodeCordonReconcileAndCleanup(t *testing.T) {
 	cluster.Spec.AcceleratorVirtualization.Enabled = false
 	cpu := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}
 	manual := newNode("manual", false, cpu, map[string]string{corev1.LabelHostname: "manual"})
+	alreadyCordoned := newNode("already-cordoned", false, cpu, map[string]string{corev1.LabelHostname: "already-cordoned"})
 	worker := newNode("worker", true, cpu, map[string]string{corev1.LabelHostname: "worker"})
 	worker.Annotations = map[string]string{"example.com/owner": "operator"}
 	cluster.Spec.Nodes = []v1.ClusterNodeSpec{
 		{Name: "worker", Disable: true},
+		{Name: alreadyCordoned.Name, Disable: true},
 		{Name: "missing", Disable: true},
 	}
-	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(manual, worker).Build()
+	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(manual, alreadyCordoned, worker).Build()
 	state := &ReconcileContext{Ctx: context.Background(), Cluster: cluster, ctrClient: writer}
 	reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
 	require.NoError(t, reconciler.syncNodeResources(state))
 	require.NotContains(t, cluster.Status.ResourceInfo.NodeResources, "missing")
-	for _, node := range []*corev1.Node{manual, worker} {
+	for _, node := range []*corev1.Node{manual, alreadyCordoned, worker} {
 		require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(node), node))
 	}
-	require.False(t, manual.Spec.Unschedulable)
+	require.True(t, manual.Spec.Unschedulable)
+	require.Equal(t, ptr.To(true), cluster.Status.ResourceInfo.NodeResources[manual.Name].Unschedulable)
+	require.True(t, alreadyCordoned.Spec.Unschedulable)
+	require.Equal(t, "true", alreadyCordoned.Annotations[nodeSchedulerManagedAnnotation])
 	require.True(t, worker.Spec.Unschedulable)
+	require.Equal(t, "true", worker.Annotations["neutree.ai/node-scheduler-managed"])
 	require.NoError(t, reconciler.reconcileManagerCleanup(state))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(manual), manual))
+	require.True(t, manual.Spec.Unschedulable)
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(alreadyCordoned), alreadyCordoned))
+	require.False(t, alreadyCordoned.Spec.Unschedulable)
+	require.NotContains(t, alreadyCordoned.Annotations, nodeSchedulerManagedAnnotation)
 	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
 	require.False(t, worker.Spec.Unschedulable)
+	require.NotContains(t, worker.Annotations, nodeSchedulerManagedAnnotation)
 	require.Equal(t, "operator", worker.Annotations["example.com/owner"])
 }
 
@@ -150,24 +162,23 @@ func TestNodeAndDeviceSchedulingAreIndependent(t *testing.T) {
 	for _, test := range []struct {
 		name               string
 		disableNode        bool
+		managed            bool
+		wantNodeBlocked    bool
+		wantDeviceBlocked  bool
 		nodeErr, deviceErr error
 	}{
-		{name: "restore node and disable device in one pass"},
-		{name: "restore node despite device error", deviceErr: deviceDenied},
+		{name: "device-only policy preserves external node cordon", wantNodeBlocked: true, wantDeviceBlocked: true},
+		{name: "restore managed node despite device error", managed: true, deviceErr: deviceDenied},
 		{name: "restore device despite node error", disableNode: true, nodeErr: nodeConflict},
-		{name: "report both failures", disableNode: true, nodeErr: nodeConflict, deviceErr: deviceDenied},
+		{name: "report both failures", disableNode: true, wantDeviceBlocked: true, nodeErr: nodeConflict, deviceErr: deviceDenied},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cluster := cordonTestCluster()
-			worker := newNodeWithAnnotations("worker", test.disableNode, corev1.ResourceList{
-				plugin.NvidiaGPUKubernetesResource: resource.MustParse("1"),
-			}, map[string]string{
-				plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4",
-				plugin.NvidiaGPUDiscoveryLabelKey:         plugin.NvidiaGPUDiscoveryLabelValue,
-				plugin.NvidiaGPUVirtualizationLabelKey:    "true",
-			}, map[string]string{
-				resourceparser.NeutreeAcceleratorDevicesAnnotation: `[{"uuid":"GPU-a","memory_mib":15360,"healthy":true}]`,
-			})
+			worker := cordonWorker("worker")
+			worker.Spec.Unschedulable = !test.disableNode
+			if test.managed {
+				worker.Annotations[nodeSchedulerManagedAnnotation] = "true"
+			}
 			nodeSpec := v1.ClusterNodeSpec{Name: worker.Name, Disable: test.disableNode}
 			if test.disableNode {
 				worker.Annotations["hami.io/device-cordon"] = "GPU-a"
@@ -195,15 +206,32 @@ func TestNodeAndDeviceSchedulingAreIndependent(t *testing.T) {
 			require.Equal(t, test.nodeErr != nil, errors.Is(err, nodeConflict))
 			require.Equal(t, test.deviceErr != nil, errors.Is(err, deviceDenied))
 			require.NoError(t, state.ctrClient.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
-			require.Equal(t, test.disableNode && test.nodeErr == nil, worker.Spec.Unschedulable)
+			require.Equal(t, test.wantNodeBlocked, worker.Spec.Unschedulable)
+			if !test.disableNode {
+				require.NotContains(t, worker.Annotations, nodeSchedulerManagedAnnotation)
+			}
 			status := cluster.Status.ResourceInfo.NodeResources[worker.Name]
 			require.Equal(t, ptr.To(worker.Spec.Unschedulable), status.Unschedulable)
-			require.Equal(t, ptr.To(worker.Annotations["hami.io/device-cordon"] == "GPU-a"), status.Devices[0].Unschedulable)
+
+			require.Equal(t, test.wantDeviceBlocked, worker.Annotations["hami.io/device-cordon"] == "GPU-a")
+			require.Equal(t, ptr.To(test.wantDeviceBlocked), status.Devices[0].Unschedulable)
 			if test.nodeErr == nil && test.deviceErr == nil {
 				require.NoError(t, err)
 			}
 		})
 	}
+}
+
+func cordonWorker(name string) *corev1.Node {
+	return newNodeWithAnnotations(name, true, corev1.ResourceList{
+		plugin.NvidiaGPUKubernetesResource: resource.MustParse("2"),
+	}, map[string]string{
+		plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4",
+		plugin.NvidiaGPUDiscoveryLabelKey:         plugin.NvidiaGPUDiscoveryLabelValue,
+		plugin.NvidiaGPUVirtualizationLabelKey:    "true",
+	}, map[string]string{
+		resourceparser.NeutreeAcceleratorDevicesAnnotation: `[{"uuid":"GPU-a"},{"uuid":"GPU-b"}]`,
+	})
 }
 
 func TestNodeManagerDeviceCordonObservation(t *testing.T) {
@@ -249,6 +277,7 @@ func TestNodeManagerDeviceCordonObservation(t *testing.T) {
 	requireDeviceCordons(false, false)
 	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
 	require.False(t, worker.Spec.Unschedulable)
+	require.NotContains(t, worker.Annotations, nodeSchedulerManagedAnnotation)
 	require.NotContains(t, worker.Annotations, "hami.io/device-cordon")
 
 	cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: worker.Name, CordonDevices: []string{"GPU-a", "GPU-b"}}}
@@ -568,7 +597,7 @@ func TestManagerCleanupRestoresBothPoliciesWithVirtualizationOff(t *testing.T) {
 	cluster.Spec.AcceleratorVirtualization.Enabled = false
 	worker := newNodeWithAnnotations("worker", false, nil,
 		map[string]string{plugin.NvidiaGPUVirtualizationLabelKey: "true"},
-		map[string]string{"hami.io/device-cordon": "GPU-a", "other": "unchanged"})
+		map[string]string{"hami.io/device-cordon": "GPU-a", "other": "unchanged", nodeSchedulerManagedAnnotation: "true"})
 	unmanaged := newNodeWithAnnotations("unmanaged", true, nil,
 		map[string]string{plugin.NvidiaGPUDiscoveryLabelKey: plugin.NvidiaGPUDiscoveryLabelValue, plugin.NvidiaGPUVirtualizationLabelKey: "false"},
 		map[string]string{"hami.io/device-cordon": "GPU-b"})
@@ -587,6 +616,7 @@ func TestManagerCleanupRestoresBothPoliciesWithVirtualizationOff(t *testing.T) {
 func TestManagerCleanupRestoresNodeDespiteDeviceReadFailure(t *testing.T) {
 	cluster := cordonTestCluster()
 	worker := newNode("worker", false, nil, map[string]string{plugin.NvidiaGPUVirtualizationLabelKey: "true"})
+	worker.Annotations = map[string]string{nodeSchedulerManagedAnnotation: "true"}
 	readErr := errors.New("device status denied")
 	writer := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(worker).WithInterceptorFuncs(interceptor.Funcs{
 		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
