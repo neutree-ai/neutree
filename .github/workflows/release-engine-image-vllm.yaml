@@ -10,6 +10,11 @@ on:
         options:
           - nvidia
           - rocm
+      arch:
+        description: "Architecture to rebuild (all supported architectures by default)"
+        type: choice
+        default: all
+        options: [all, amd64, arm64]
       engine_version:
         description: "vLLM engine version (e.g. v0.11.2)"
         required: true
@@ -50,10 +55,16 @@ jobs:
   build-image:
     strategy:
       matrix:
-        arch: ${{ fromJSON(inputs.accelerator == 'nvidia' && '["amd64","arm64"]' || '["amd64"]') }}
+        arch: >-
+          ${{ fromJSON(inputs.accelerator == 'rocm' && '["amd64"]' ||
+                      inputs.arch == 'all' && '["amd64","arm64"]' ||
+                      format('["{0}"]', inputs.arch)) }}
     runs-on: ["serve-builder", "${{ matrix.arch == 'arm64' && 'ARM64' || 'X64' }}"]
     name: build ${{ matrix.arch }} vllm engine image
     steps:
+      - name: Reject unsupported ROCm architecture
+        if: inputs.accelerator == 'rocm' && inputs.arch == 'arm64'
+        run: echo "ROCm only supports amd64" >&2; exit 1
       - uses: actions/checkout@v4
       - name: Validate engine_patch_suffix
         if: ${{ github.event.inputs.engine_patch_suffix != '' }}
@@ -88,7 +99,7 @@ jobs:
         working-directory: cluster-image-builder
         run: make "docker-push-manifest-engine-vllm$TARGET_SUFFIX"
         env:
-          ALL_ARCH: ${{ inputs.accelerator == 'nvidia' && 'amd64 arm64' || 'amd64' }}
+          ALL_ARCH: ${{ inputs.accelerator == 'rocm' && 'amd64' || inputs.arch == 'all' && 'amd64 arm64' || inputs.arch }}
 
   release-package:
     if: ${{ github.event.inputs.accelerator == 'nvidia' }}
@@ -98,6 +109,7 @@ jobs:
     with:
       engine: vllm
       accelerator: nvidia
+      arch: ${{ inputs.arch }}
       engine_version: ${{ github.event.inputs.engine_version }}
       base_image_tag_override: ${{ github.event.inputs.base_image_tag_override }}
       ray_short_version: ${{ github.event.inputs.ray_short_version }}

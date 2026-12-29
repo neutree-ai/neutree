@@ -21,6 +21,11 @@ on:
         required: false
         type: string
         default: "gpu"
+      arch:
+        description: "Architecture to rebuild (all supported architectures by default)"
+        type: choice
+        default: all
+        options: [all, amd64, arm64]
 
 env:
   IMAGE_PROJECT: ${{ secrets.RELEASE_SERVE_IMAGE_PROJECT }}
@@ -34,10 +39,16 @@ jobs:
     strategy:
       matrix:
         # Match the whole token so amd-gpu alone never schedules an ARM build.
-        arch: ${{ fromJSON(contains(format(' {0} ', inputs.accelerators), ' gpu ') && '["amd64","arm64"]' || '["amd64"]') }}
+        arch: >-
+          ${{ fromJSON(!contains(format(' {0} ', inputs.accelerators), ' gpu ') && '["amd64"]' ||
+                      inputs.arch == 'all' && '["amd64","arm64"]' ||
+                      format('["{0}"]', inputs.arch)) }}
     runs-on: ["serve-builder", "${{ matrix.arch == 'arm64' && 'ARM64' || 'X64' }}"]
     name: build ${{ matrix.arch }} image
     steps:
+      - name: Reject unsupported AMD GPU architecture
+        if: inputs.arch == 'arm64' && contains(format(' {0} ', inputs.accelerators), ' amd-gpu ')
+        run: echo "AMD GPU only supports amd64" >&2; exit 1
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag }}
@@ -71,12 +82,14 @@ jobs:
       - name: push manifests
         working-directory: cluster-image-builder
         shell: bash
+        env:
+          NVIDIA_ARCHES: ${{ inputs.arch == 'all' && 'amd64 arm64' || inputs.arch }}
         run: |
           read -ra targets <<< "$ACCELERATORS"
           for target in "${targets[@]}"; do
             arches=amd64
             if [[ "$target" == gpu ]]; then
-              arches="amd64 arm64"
+              arches="$NVIDIA_ARCHES"
             fi
             make docker-push-manifest ACCELERATORS="$target" ALL_ARCH="$arches"
           done

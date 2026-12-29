@@ -8,9 +8,13 @@ on:
         required: true
         type: string
       accelerator:
-        description: "accelerator segment used in the stable package path"
+        description: "accelerator used to select engine images and package architectures"
         required: true
         type: string
+      arch:
+        description: "NVIDIA vLLM architecture selection"
+        type: string
+        default: all
       engine_version:
         description: "upstream engine version (for example v0.24.0)"
         required: true
@@ -57,6 +61,7 @@ jobs:
     outputs:
       manifest_version: ${{ steps.package.outputs.manifest_version }}
       package_arches: ${{ steps.package.outputs.package_arches }}
+      package_subdir: ${{ steps.package.outputs.package_subdir }}
     steps:
       - uses: actions/checkout@v4
 
@@ -66,6 +71,7 @@ jobs:
         env:
           ENGINE: ${{ inputs.engine }}
           ACCELERATOR: ${{ inputs.accelerator }}
+          ARCH: ${{ inputs.arch }}
           ENGINE_VERSION: ${{ inputs.engine_version }}
           BASE_IMAGE_TAG_OVERRIDE: ${{ inputs.base_image_tag_override }}
           RAY_SHORT_VERSION: ${{ inputs.ray_short_version }}
@@ -94,9 +100,16 @@ jobs:
           fi
 
           package_arches=amd64
+          package_subdir=""
           case "$ENGINE:$ACCELERATOR" in
             vllm:nvidia)
-              package_arches="amd64 arm64"
+              case "$ARCH" in
+                all) package_arches="amd64 arm64" ;;
+                amd64|arm64) package_arches="$ARCH" ;;
+                *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+              esac
+              # Never overwrite files referenced by the current inventory or an older installer.
+              package_subdir="/vllm-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
               supported_tasks="text-generation,text-embedding,text-rerank"
               image_ref="${IMAGE_PROJECT}/engine-vllm:${BASE_IMAGE_TAG_OVERRIDE:-$ENGINE_VERSION}${image_patch_tag}-${RAY_SHORT_VERSION}"
               image_spec="nvidia_gpu:${image_ref}"
@@ -123,6 +136,7 @@ jobs:
           {
             printf 'manifest_version=%s\n' "$manifest_version"
             printf 'package_arches=%s\n' "$package_arches"
+            printf 'package_subdir=%s\n' "$package_subdir"
             printf 'image_ref=%s\n' "$image_ref"
             printf 'image_spec=%s\n' "$image_spec"
             printf 'output_dir=%s\n' "$output_dir"
@@ -144,6 +158,7 @@ jobs:
           ENGINE: ${{ inputs.engine }}
           MANIFEST_VERSION: ${{ steps.package.outputs.manifest_version }}
           PACKAGE_ARCHES: ${{ steps.package.outputs.package_arches }}
+          PACKAGE_SUBDIR: ${{ steps.package.outputs.package_subdir }}
           ENGINE_PACKAGE_FILE_SERVER_URL: ${{ secrets.ENGINE_PACKAGE_FILE_SERVER_URL }}
           IMAGE_SPEC: ${{ steps.package.outputs.image_spec }}
           OUTPUT_DIR: ${{ steps.package.outputs.output_dir }}
@@ -152,6 +167,10 @@ jobs:
           SUPPORTED_TASKS: ${{ steps.package.outputs.supported_tasks }}
         run: |
           set -euo pipefail
+          package_dir="${ENGINE_PACKAGE_FILE_SERVER_URL%/}$PACKAGE_SUBDIR"
+          if [[ -n "$PACKAGE_SUBDIR" ]]; then
+            curl --fail --silent --show-error --request MKCOL "$package_dir/"
+          fi
           # Both platforms use the same local Docker tag and large archives.
           # Finish one export and upload before pulling the next platform.
           for arch in $PACKAGE_ARCHES; do
@@ -174,9 +193,9 @@ jobs:
               [[ -s "$artifact" ]] || { echo "engine package artifact is missing or empty: $artifact" >&2; exit 1; }
             done
             sha256sum --check "$checksum"
-            curl --fail -T "$archive" "$ENGINE_PACKAGE_FILE_SERVER_URL"
-            curl --fail -T "$checksum" "$ENGINE_PACKAGE_FILE_SERVER_URL"
-            curl --fail -T "$manifest" "$ENGINE_PACKAGE_FILE_SERVER_URL"
+            curl --fail -T "$archive" "$package_dir/"
+            curl --fail -T "$checksum" "$package_dir/"
+            curl --fail -T "$manifest" "$package_dir/"
             rm -- "$archive"
           done
 
@@ -189,6 +208,8 @@ jobs:
       ENGINE: ${{ inputs.engine }}
       MANIFEST_VERSION: ${{ needs.release-package.outputs.manifest_version }}
       PACKAGE_ARCHES: ${{ needs.release-package.outputs.package_arches }}
+      # A registration-only retry must reuse the successful build's directory.
+      PACKAGE_SUBDIR: ${{ needs.release-package.outputs.package_subdir }}
     steps:
       - name: Checkout shared Quick Start implementation
         uses: actions/checkout@v4
@@ -214,7 +235,7 @@ jobs:
           python3 .bootstrap-shell/scripts/quick-start/package-metadata.py \
             --kind engine --engine-name "$ENGINE" \
             --source-version "$MANIFEST_VERSION" --release-version "$PLATFORM_RELEASE_VERSION" --arches "$PACKAGE_ARCHES" \
-            --source-url "$ENGINE_PACKAGE_FILE_SERVER_URL" \
+            --source-url "${ENGINE_PACKAGE_FILE_SERVER_URL%/}$PACKAGE_SUBDIR" \
             --server-url "$ARTIFACT_URL"
 
       - name: Notify Slack
@@ -226,7 +247,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n "$SLACK_WEBHOOK_URL" ]] || exit 0
-          package_dir="${ENGINE_PACKAGE_FILE_SERVER_URL%/}"
+          package_dir="${ENGINE_PACKAGE_FILE_SERVER_URL%/}$PACKAGE_SUBDIR"
           message=$(printf '%s engine package published: %s' "$ENGINE" "$MANIFEST_VERSION")
           for arch in $PACKAGE_ARCHES; do
             base_url="$package_dir/$ENGINE-$MANIFEST_VERSION-$arch"

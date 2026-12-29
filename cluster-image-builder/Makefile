@@ -141,8 +141,7 @@ docker-push-engine-sglang-rocm: ## Push the SGLang engine image (AMD ROCm, MI300
 
 .PHONY: docker-push-manifest-engine-vllm
 docker-push-manifest-engine-vllm: ## Push the vLLM engine manifest image
-	docker buildx imagetools create -t $(NEUTREE_ENGINE_IMAGE)-vllm:$(ENGINE_VLLM_TAG) \
-		$(foreach arch,$(ALL_ARCH),$(NEUTREE_ENGINE_IMAGE)-vllm-$(arch):$(ENGINE_VLLM_TAG))
+	bash ../scripts/builder/publish-image-index.sh $(NEUTREE_ENGINE_IMAGE)-vllm $(ENGINE_VLLM_TAG) $(ALL_ARCH)
 
 .PHONY: docker-push-manifest-engine-vllm-rocm
 docker-push-manifest-engine-vllm-rocm: ## Push the vLLM engine manifest image (ROCm)
@@ -169,7 +168,7 @@ docker-push-manifest-amd-gpu: ## Push the amd-gpu manifest docker image.
 
 .PHONY: docker-push-manifest-gpu
 docker-push-manifest-gpu: ## Push the gpu manifest docker image.
-	docker buildx imagetools create -t $(NEUTREE_SERVE_IMAGE):$(IMAGE_TAG) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(NEUTREE_SERVE_IMAGE)\-&:$(IMAGE_TAG)~g")
+	bash ../scripts/builder/publish-image-index.sh $(NEUTREE_SERVE_IMAGE) $(IMAGE_TAG) $(ALL_ARCH)
 
 .PHONY: prepare
 prepare: ## Prepare the build context
