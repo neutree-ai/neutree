@@ -10,6 +10,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
+	"github.com/neutree-ai/neutree/internal/routes/gatewaypolicies"
 )
 
 const (
@@ -24,6 +25,11 @@ const (
 	// clients. Kept independent of the shutdown budget so that raising one
 	// never silently weakens the other.
 	readHeaderTimeout = 5 * time.Second
+)
+
+var (
+	gatewayPolicyReconcileBackoffMin = 2 * time.Second
+	gatewayPolicyReconcileBackoffMax = 30 * time.Second
 )
 
 // App represents the main API application
@@ -62,6 +68,10 @@ func (a *App) Run(ctx context.Context) error {
 		errCh <- nil
 	}()
 
+	if a.config.Storage != nil {
+		go a.reconcileGatewayPolicies(ctx)
+	}
+
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
@@ -87,5 +97,28 @@ func (a *App) Run(ctx context.Context) error {
 		return <-errCh
 	case err := <-errCh:
 		return err
+	}
+}
+
+//nolint:wsl
+func (a *App) reconcileGatewayPolicies(ctx context.Context) {
+	backoff := gatewayPolicyReconcileBackoffMin
+	for {
+		if err := gatewaypolicies.Reconcile(a.config.Storage, a.config.CalloutBuiltinBaseURL); err == nil {
+			klog.Infof("Gateway policies reconciled")
+			return
+		} else {
+			klog.Warningf("Reconcile gateway policies failed, retrying in %v: %v", backoff, err)
+		}
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		backoff = min(backoff*2, gatewayPolicyReconcileBackoffMax)
 	}
 }

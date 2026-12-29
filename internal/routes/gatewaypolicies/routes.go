@@ -26,10 +26,11 @@ type handler struct {
 	store           storage.Storage
 	projectionStore storage.Storage
 	storageURL      string
+	builtinBaseURL  string
 }
 
-func Register(group *gin.RouterGroup, middlewares []gin.HandlerFunc, store, projectionStore storage.Storage, storageURL string) {
-	h := handler{store: store, projectionStore: projectionStore, storageURL: storageURL}
+func Register(group *gin.RouterGroup, middlewares []gin.HandlerFunc, store, projectionStore storage.Storage, storageURL, builtinBaseURL string) {
+	h := handler{store: store, projectionStore: projectionStore, storageURL: storageURL, builtinBaseURL: builtinBaseURL}
 	routes := group.Group("/gateway_policies", middlewares...)
 	routes.GET("", h.list)
 	routes.GET("/effective", h.effective)
@@ -196,7 +197,7 @@ func (h handler) put(c *gin.Context) {
 	}
 
 	chain := mergeCredentials(input.Chain, previous)
-	normalized, compiled, err := NormalizeAndCompile(input.Scope.Key(), chain)
+	normalized, compiled, err := NormalizeAndCompile(h.builtinBaseURL, input.Scope.Key(), chain)
 
 	if err != nil {
 		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_INVALID_CHAIN", err.Error())

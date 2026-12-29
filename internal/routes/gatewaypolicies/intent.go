@@ -16,37 +16,17 @@ import (
 const defaultFailModeClose = "close"
 
 type intentItem struct {
-	ID                  string          `json:"id"`
-	URL                 string          `json:"url,omitempty"`
-	Credential          string          `json:"credential,omitempty"`
-	CredentialHeader    string          `json:"credential_header,omitempty"`
-	RequiredRevision    string          `json:"required_revision,omitempty"`
-	RequiresPrincipal   bool            `json:"requires_principal,omitempty"`
-	Input               string          `json:"input,omitempty"`
-	InspectBlocks       []string        `json:"inspect_blocks,omitempty"`
-	FailMode            string          `json:"fail_mode,omitempty"`
-	TimeoutMS           int             `json:"timeout_ms,omitempty"`
-	MaxInflight         int             `json:"max_inflight,omitempty"`
-	MaxRequestBytes     int             `json:"max_request_bytes,omitempty"`
-	OnOversize          string          `json:"on_oversize,omitempty"`
-	ForwardHeaders      []string        `json:"forward_headers,omitempty"`
-	WriteHeaders        []string        `json:"write_headers,omitempty"`
-	AllowMutations      []string        `json:"allow_mutations,omitempty"`
-	AllowedAuditTagKeys []string        `json:"allowed_audit_tag_keys,omitempty"`
-	WindowBytes         int             `json:"window_bytes,omitempty"`
-	HoldbackBytes       int             `json:"holdback_bytes,omitempty"`
-	ContextTailBytes    int             `json:"context_tail_bytes,omitempty"`
-	WindowMaxWaitMS     int             `json:"window_max_wait_ms,omitempty"`
-	MaxBufferBytes      int             `json:"max_buffer_bytes,omitempty"`
-	Params              json.RawMessage `json:"params,omitempty"`
+	state.PolicyItem
 
-	ClearCredential bool `json:"clear_credential,omitempty"`
-	HasCredential   bool `json:"has_credential,omitempty"`
+	Builtin         string          `json:"builtin,omitempty"`
+	Config          json.RawMessage `json:"config,omitempty"`
+	ClearCredential bool            `json:"clear_credential,omitempty"`
+	HasCredential   bool            `json:"has_credential,omitempty"`
+	fields          map[string]bool
 }
 
 type outputItem intentItem
 
-//nolint:wsl
 func (i *intentItem) UnmarshalJSON(data []byte) error {
 	if first := firstJSONByte(data); first != '{' {
 		return errors.New("policy item must be a JSON object")
@@ -58,22 +38,32 @@ func (i *intentItem) UnmarshalJSON(data []byte) error {
 	}
 
 	type plain intentItem
+
 	var value plain
+
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
+
 	if err := decoder.Decode(&value); err != nil {
 		return err
 	}
+
 	if err := ensureDecoderEOF(decoder); err != nil {
 		return err
 	}
+
 	if fields["has_credential"] != nil {
 		return errors.New("has_credential is read-only")
 	}
+
+	value.fields = make(map[string]bool, len(fields))
+
 	for key := range fields {
 		if strings.ToLower(key) != key || !isASCII(key) {
 			return errors.New("policy item field names must be lowercase ASCII")
 		}
+
+		value.fields[key] = true
 	}
 
 	*i = intentItem(value)
@@ -106,34 +96,46 @@ func (c apiChain[T]) Stage(stage string) []T {
 	}
 }
 
-//nolint:wsl
-func normalizeChain(chain apiChain[intentItem]) (apiChain[intentItem], error) {
+func normalizeChain(chain apiChain[intentItem]) (apiChain[intentItem], state.PolicyChain, error) {
 	chain.Ingress = normalizeEmpty(chain.Ingress)
 	chain.Request = normalizeEmpty(chain.Request)
 	chain.Response = normalizeEmpty(chain.Response)
 	chain.ResponseStream = normalizeEmpty(chain.ResponseStream)
 
+	compiled := state.PolicyChain{
+		Ingress: make([]state.PolicyItem, len(chain.Ingress)), Request: make([]state.PolicyItem, len(chain.Request)),
+		Response: make([]state.PolicyItem, len(chain.Response)), ResponseStream: make([]state.PolicyItem, len(chain.ResponseStream)),
+	}
+
 	for _, stage := range state.PolicyStages() {
 		items := chain.Stage(stage)
+		policies := compiled.Stage(stage)
 		seen := map[string]bool{}
+
 		for index := range items {
-			item, err := normalizeItem(stage, items[index])
+			item, err := normalizeItem(stage, items[index], &policies[index])
 			if err != nil {
-				return chain, fmt.Errorf("policy %s item %d: %w", stage, index, err)
+				return chain, state.PolicyChain{}, fmt.Errorf("policy %s item %d: %w", stage, index, err)
 			}
+
 			if seen[item.ID] {
-				return chain, fmt.Errorf("duplicate policy id %q in %s", item.ID, stage)
+				return chain, state.PolicyChain{}, fmt.Errorf("duplicate policy id %q in %s", item.ID, stage)
 			}
+
 			seen[item.ID] = true
-			setStage(&chain, stage, index, item)
+			items[index] = item
 		}
 	}
 
 	if len(chain.Ingress)+len(chain.Request)+len(chain.Response)+len(chain.ResponseStream) == 0 {
-		return chain, errors.New("policy chain is empty")
+		return chain, state.PolicyChain{}, errors.New("policy chain is empty")
 	}
 
-	return chain, nil
+	if err := validateBuiltinStages(chain); err != nil {
+		return chain, state.PolicyChain{}, err
+	}
+
+	return chain, compiled, nil
 }
 
 func normalizeEmpty[T any](items []T) []T {
@@ -144,21 +146,16 @@ func normalizeEmpty[T any](items []T) []T {
 	return items
 }
 
-func setStage(chain *apiChain[intentItem], stage string, index int, item intentItem) {
-	switch stage {
-	case state.StageIngress:
-		chain.Ingress[index] = item
-	case state.StageRequest:
-		chain.Request[index] = item
-	case state.StageResponse:
-		chain.Response[index] = item
-	case state.StageResponseStream:
-		chain.ResponseStream[index] = item
+func normalizeItem(stage string, item intentItem, dst *state.PolicyItem) (intentItem, error) {
+	if item.Builtin != "" {
+		return prepareBuiltin(stage, item, dst)
 	}
-}
 
-func normalizeItem(stage string, item intentItem) (intentItem, error) {
 	item.HasCredential = false
+
+	if item.fields["config"] {
+		return item, errors.New("custom callout cannot specify config")
+	}
 
 	if item.FailMode == "" {
 		item.FailMode = defaultFailModeClose
@@ -174,29 +171,26 @@ func normalizeItem(stage string, item intentItem) (intentItem, error) {
 		return item, errors.New("write_headers are only valid in ingress or request stage")
 	}
 
+	*dst = item.PolicyItem
+	dst.Params = bytes.Clone(item.Params)
+
 	return item, nil
 }
 
-//nolint:wsl
-func NormalizeAndCompile(scopeKey string, chain apiChain[intentItem]) (apiChain[intentItem], state.PolicyChain, error) {
-	normalized, err := normalizeChain(chain)
+func NormalizeAndCompile(baseURL, scopeKey string, chain apiChain[intentItem]) (apiChain[intentItem], state.PolicyChain, error) {
+	normalized, compiled, err := normalizeChain(chain)
 	if err != nil {
 		return apiChain[intentItem]{}, state.PolicyChain{}, err
 	}
 
-	compiled := state.PolicyChain{
-		Ingress: make([]state.PolicyItem, len(normalized.Ingress)), Request: make([]state.PolicyItem, len(normalized.Request)),
-		Response: make([]state.PolicyItem, len(normalized.Response)), ResponseStream: make([]state.PolicyItem, len(normalized.ResponseStream)),
+	if err := resolveBuiltinURLs(baseURL, normalized, compiled); err != nil {
+		return apiChain[intentItem]{}, state.PolicyChain{}, err
 	}
-	for _, stage := range state.PolicyStages() {
-		for index, item := range normalized.Stage(stage) {
-			compiledItem := compileItem(item)
-			setCompiledStage(&compiled, stage, index, compiledItem)
-		}
-	}
+
 	if err := state.ValidatePolicyScope(scopeKey, compiled); err != nil {
 		return apiChain[intentItem]{}, state.PolicyChain{}, err
 	}
+
 	return normalized, compiled, nil
 }
 
@@ -208,31 +202,6 @@ func isASCII(value string) bool {
 	}
 
 	return true
-}
-
-func compileItem(item intentItem) state.PolicyItem {
-	return state.PolicyItem{
-		ID: item.ID, URL: item.URL, Credential: item.Credential, CredentialHeader: item.CredentialHeader,
-		RequiredRevision: item.RequiredRevision, RequiresPrincipal: item.RequiresPrincipal, Input: item.Input,
-		InspectBlocks: item.InspectBlocks, FailMode: item.FailMode, TimeoutMS: item.TimeoutMS, MaxInflight: item.MaxInflight,
-		MaxRequestBytes: item.MaxRequestBytes, OnOversize: item.OnOversize, ForwardHeaders: item.ForwardHeaders,
-		WriteHeaders: item.WriteHeaders, AllowMutations: item.AllowMutations, AllowedAuditTagKeys: item.AllowedAuditTagKeys,
-		WindowBytes: item.WindowBytes, HoldbackBytes: item.HoldbackBytes, ContextTailBytes: item.ContextTailBytes,
-		WindowMaxWaitMS: item.WindowMaxWaitMS, MaxBufferBytes: item.MaxBufferBytes, Params: append([]byte(nil), item.Params...),
-	}
-}
-
-func setCompiledStage(chain *state.PolicyChain, stage string, index int, item state.PolicyItem) {
-	switch stage {
-	case state.StageIngress:
-		chain.Ingress[index] = item
-	case state.StageRequest:
-		chain.Request[index] = item
-	case state.StageResponse:
-		chain.Response[index] = item
-	case state.StageResponseStream:
-		chain.ResponseStream[index] = item
-	}
 }
 
 func firstJSONByte(raw []byte) byte {

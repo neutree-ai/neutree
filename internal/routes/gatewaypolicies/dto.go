@@ -36,6 +36,7 @@ func (p storedGatewayPolicy) decode() (GatewayPolicy, error) {
 type inputItem = intentItem
 
 type credentialItem struct {
+	Builtin    string `json:"builtin,omitempty"`
 	ID         string `json:"id"`
 	URL        string `json:"url,omitempty"`
 	Credential string `json:"credential,omitempty"`
@@ -49,7 +50,7 @@ type policyResponse struct {
 func conflictingCredentials(c apiChain[intentItem]) bool {
 	for _, items := range [][]intentItem{c.Ingress, c.Request, c.Response, c.ResponseStream} {
 		for _, item := range items {
-			if item.ClearCredential && item.Credential != "" {
+			if item.Builtin == "" && item.ClearCredential && item.Credential != "" {
 				return true
 			}
 		}
@@ -67,12 +68,12 @@ func mergeCredentials(next apiChain[intentItem], previous apiChain[credentialIte
 		for index, item := range items {
 			out[index] = item
 
-			if item.ClearCredential || item.Credential != "" {
+			if item.Builtin != "" || item.ClearCredential || item.Credential != "" {
 				out[index].ClearCredential = false
 				continue
 			}
 			for _, stored := range old {
-				if stored.ID == item.ID && stored.URL == item.URL {
+				if stored.Builtin == "" && stored.ID == item.ID && stored.URL == item.URL {
 					out[index].Credential = stored.Credential
 					break
 				}
@@ -93,7 +94,7 @@ func redact(p GatewayPolicy) policyResponse {
 		for index, item := range items {
 			out[index] = outputItem(item)
 
-			out[index].HasCredential = item.Credential != ""
+			out[index].HasCredential = item.Builtin == "" && item.Credential != ""
 			out[index].Credential = ""
 			out[index].ClearCredential = false
 		}
