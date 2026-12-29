@@ -9,9 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
-	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
@@ -485,89 +483,39 @@ func (c *NativeKubernetesClusterReconciler) reconcileManagerCleanup(reconcileCtx
 }
 
 func (c *NativeKubernetesClusterReconciler) syncNodeResources(reconcileCtx *ReconcileContext) error {
-	// Component reconciliation can advance the running version. Use the same
-	// eligible plugins for inventory and scheduling throughout this pass.
-	activeDevices := deviceManager{plugins: make(map[string]devicePlugin)}
-	var nodeMatchers []publicaccelerator.NodeMatcher
+	cluster := reconcileCtx.Cluster
 
-	for acceleratorType, plugin := range c.deviceManager.plugins {
-		if plugin.requirements.Supports(reconcileCtx.Cluster) {
-			activeDevices.plugins[acceleratorType] = plugin
-			nodeMatchers = append(nodeMatchers, plugin.matcher)
-		}
-	}
-
-	resources, err := c.calculateResources(reconcileCtx, nodeMatchers...)
-	if err != nil {
-		return err
-	}
-
-	// Scheduling uses live node labels and the current unschedulable flag.
+	// Scheduling uses live Nodes, independent of the last resource refresh.
 	ctx, cancel := context.WithTimeout(reconcileCtx.Ctx, managerOperationTimeout)
 	defer cancel()
 
+	var syncErr error
+
 	nodes := &corev1.NodeList{}
 	if err := reconcileCtx.ctrClient.List(ctx, nodes); err != nil {
-		return errors.Wrap(err, "list nodes for scheduling")
+		syncErr = errors.Wrap(err, "list nodes for scheduling")
+	} else {
+		nodeErr := c.nodeManager.Sync(reconcileCtx, nodes.Items)
+		deviceErr := c.deviceManager.Sync(reconcileCtx, nodes.Items)
+		syncErr = utilerrors.NewAggregate([]error{nodeErr, deviceErr})
 	}
 
-	// Keep scheduling writes independent after collection succeeds.
-	deviceCordons, deviceErr := activeDevices.Sync(reconcileCtx, nodes.Items, resources.NodeResources)
-	nodeUnschedulable, nodeErr := c.nodeManager.Sync(reconcileCtx, nodes.Items)
-
-	for nodeName, nodeResource := range resources.NodeResources {
-		if unschedulable, ok := nodeUnschedulable[nodeName]; ok {
-			nodeResource.Unschedulable = ptr.To(unschedulable)
-		}
-
-		if len(activeDevices.plugins) == 0 || len(nodeResource.Devices) == 0 {
-			continue
-		}
-
-		// A failed read or missing discovery label cannot confirm that scheduling
-		// resumed. Keep only known restrictions for devices still in this inventory.
-		cordons, observed := deviceCordons[nodeName]
-		if !observed {
-			cordons = previousDeviceCordons(reconcileCtx.Cluster.Status.ResourceInfo, nodeName)
-		}
-
-		if cordons == nil {
-			continue
-		}
-
-		for _, device := range nodeResource.Devices {
-			if blocked := cordons.Has(device.UUID); blocked || observed {
-				device.Unschedulable = ptr.To(blocked)
-			}
-		}
+	// Only a complete post-sync snapshot can replace the last known resource state.
+	resources, err := c.calculateResources(reconcileCtx)
+	if err != nil {
+		klog.Warningf("Failed to calculate cluster resources for %s: %v", cluster.Key(), err)
+	} else {
+		cluster.Status.ResourceInfo = resources
 	}
 
-	reconcileCtx.Cluster.Status.ResourceInfo = resources
-
-	return utilerrors.NewAggregate([]error{nodeErr, deviceErr})
-}
-
-func previousDeviceCordons(previous *v1.ClusterResources, nodeName string) sets.Set[string] {
-	if previous == nil || previous.NodeResources[nodeName] == nil {
-		return nil
-	}
-
-	blocked := sets.New[string]()
-
-	for _, device := range previous.NodeResources[nodeName].Devices {
-		if device.Unschedulable != nil && *device.Unschedulable {
-			blocked.Insert(device.UUID)
-		}
-	}
-
-	return blocked
+	return syncErr
 }
 
 // calculateResources calculates the allocatable and available resources of the cluster.
 func (c *NativeKubernetesClusterReconciler) calculateResources(
-	reconcileCtx *ReconcileContext, nodeMatchers ...publicaccelerator.NodeMatcher,
+	reconcileCtx *ReconcileContext,
 ) (*v1.ClusterResources, error) {
-	resourceClient := resourceview.NewK8sResourceClient(reconcileCtx.ctrClient, c.acceleratorMgr.GetAllParsers(), nodeMatchers...)
+	resourceClient := resourceview.NewK8sResourceClient(reconcileCtx.ctrClient, c.acceleratorMgr.GetAllParsers())
 	resourceBuilder := resourceview.NewResourceViewBuilder(resourceClient)
 
 	return resourceBuilder.BuildClusterResources(reconcileCtx.Ctx, reconcileCtx.Cluster)

@@ -31,6 +31,9 @@ func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
 	}
 }
 
+// GPU discovery defines cordon scope. Virtualization is enabled by default on matching nodes.
+// TODO: Handle per-node virtualization opt-outs consistently with scheduling. Such nodes
+// still match here, but HAMi cannot schedule virtual GPUs on them.
 func (*GPUAcceleratorPlugin) MatchNode(labels map[string]string) bool {
 	return labels[NvidiaGPUDiscoveryLabelKey] == NvidiaGPUDiscoveryLabelValue
 }
@@ -39,11 +42,6 @@ func getDeviceCordonNode(ctx context.Context, cordonCtx *accelerator.DeviceCordo
 	node := &corev1.Node{}
 	if err := cordonCtx.Client.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
 		return nil, fmt.Errorf("get node %s for device scheduling: %w", nodeName, err)
-	}
-
-	// Only HAMi-managed nodes support cordons, including when clearing a stale policy.
-	if node.Labels[NvidiaGPUVirtualizationLabelKey] != "true" {
-		return nil, fmt.Errorf("%s: %w", nodeName, accelerator.ErrDeviceCordonUnavailable)
 	}
 
 	return node, nil

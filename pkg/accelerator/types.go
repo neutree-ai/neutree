@@ -3,7 +3,6 @@ package accelerator
 
 import (
 	"context"
-	"errors"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -36,8 +35,6 @@ type DeviceCordonContext struct {
 	// Client is available for Kubernetes clusters. Other backends may leave it nil.
 	Client client.Client
 }
-
-var ErrDeviceCordonUnavailable = errors.New("device scheduling is not enabled on this node")
 
 type DeviceCordon interface {
 	DeviceCordonStatus(ctx context.Context, cordonCtx *DeviceCordonContext, nodeName string) ([]string, error)
@@ -137,4 +134,9 @@ type ResourceConverter interface {
 type ResourceParser interface {
 	ParseFromRay(map[string]float64) (*v1.ResourceInfo, error)
 	ParseFromKubernetes(map[corev1.ResourceName]resource.Quantity, map[string]string) (*v1.ResourceInfo, error)
+}
+
+// KubernetesDeviceCordonParser reads restrictions from the same Node snapshot as capacity.
+type KubernetesDeviceCordonParser interface {
+	ParseNodeDeviceCordonStatus(node *corev1.Node) ([]string, error)
 }

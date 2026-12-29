@@ -85,7 +85,7 @@ func validateDeviceCordonSupport(manager accelerator.CapabilityManager, targetCl
 			}
 		}
 
-		// Only matched nodes report a scheduling state, including when all devices are disabled.
+		// A reported state confirms the parser can read cordons, not that workloads can run on this node.
 		if !slices.ContainsFunc(nodeResource.Devices, func(device *v1.DeviceResource) bool { return device.Unschedulable != nil }) {
 			return fmt.Errorf("device scheduling is unavailable on node %s", nodeName)
 		}
