@@ -38,6 +38,7 @@ type invalidPolicyHook struct {
 
 func (p invalidPolicyHook) OnIngress(ic *proxy.IngressContext) error {
 	ic.AuditRequired = true
+
 	p.metrics.Errors.Add(1)
 
 	if ic.AuditAI == nil {
