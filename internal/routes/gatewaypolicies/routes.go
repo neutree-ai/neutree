@@ -23,13 +23,14 @@ const (
 )
 
 type handler struct {
-	store          storage.Storage
-	storageURL     string
-	builtinBaseURL string
+	store           storage.Storage
+	projectionStore storage.Storage
+	storageURL      string
+	builtinBaseURL  string
 }
 
-func Register(group *gin.RouterGroup, middlewares []gin.HandlerFunc, store storage.Storage, storageURL, builtinBaseURL string) {
-	h := handler{store: store, storageURL: storageURL, builtinBaseURL: builtinBaseURL}
+func Register(group *gin.RouterGroup, middlewares []gin.HandlerFunc, store, projectionStore storage.Storage, storageURL, builtinBaseURL string) {
+	h := handler{store: store, projectionStore: projectionStore, storageURL: storageURL, builtinBaseURL: builtinBaseURL}
 	routes := group.Group("/gateway_policies", middlewares...)
 	routes.GET("", h.list)
 	routes.GET("/effective", h.effective)
@@ -187,14 +188,16 @@ func (h handler) put(c *gin.Context) {
 		return
 	}
 
-	var previous apiChain[intentItem]
+	var previous apiChain[credentialItem]
 
 	if len(existing) > 0 {
-		previous = existing[0].Chain
+		if err := json.Unmarshal(existing[0].Chain, &previous); err != nil {
+			previous = apiChain[credentialItem]{}
+		}
 	}
 
 	chain := mergeCredentials(input.Chain, previous)
-	normalized, compiled, err := NormalizeAndCompile(h.builtinBaseURL, chain)
+	normalized, compiled, err := NormalizeAndCompile(h.builtinBaseURL, input.Scope.Key(), chain)
 
 	if err != nil {
 		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_INVALID_CHAIN", err.Error())
@@ -222,7 +225,12 @@ func (h handler) put(c *gin.Context) {
 	c.JSON(http.StatusOK, redact(saved))
 }
 
+//nolint:wsl
 func (h handler) remove(c *gin.Context) {
+	if err := validateQueryKeys(c, "scope_type", "workspace", "target_kind", "target_name"); err != nil {
+		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_INVALID_SCOPE", err.Error())
+		return
+	}
 	var scope gatewaypolicy.Scope
 	if err := c.ShouldBindQuery(&scope); err != nil {
 		fail(c, http.StatusBadRequest, "GATEWAY_POLICY_INVALID_SCOPE", err.Error())

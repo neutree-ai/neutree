@@ -399,12 +399,8 @@ func (s *Server) evaluateAdapterHardwareHealth(
 		evidence.ExporterUp = exporter.Up
 	}
 
-	// Static clusters currently support only the fallback filtering policy by GPU product.
-	// Filtering policies configured through annotations, as on Kubernetes, are planned
-	// for static clusters during the v1.4 release cycle.
+	// Static clusters have no Node annotations and always use the adapter's default health policy.
 	if s.config.ClusterType == v1.KubernetesClusterType && evidence.ExporterUp {
-		evidence.NodeAnnotationsUnavailable = true
-
 		writer := s.config.KubernetesWriter
 		if writer != nil && writer.Client != nil && writer.NodeName != "" {
 			node := &corev1.Node{}
@@ -412,7 +408,6 @@ func (s *Server) evaluateAdapterHardwareHealth(
 				klog.ErrorS(err, "Failed to read local node health annotations", "node", writer.NodeName)
 			} else {
 				evidence.NodeAnnotations = node.Annotations
-				evidence.NodeAnnotationsUnavailable = false
 			}
 		}
 	}

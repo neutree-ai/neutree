@@ -19,7 +19,7 @@ func TestCompiledPolicyRoundTripsThroughCalloutRuntime(t *testing.T) {
 		Builtin: builtinContentGuardrail,
 		Config:  json.RawMessage(`{"pii_types":["cn_phone"],"pii_action":"mask"}`),
 	}
-	_, compiled, err := NormalizeAndCompile(server.URL, apiChain[intentItem]{
+	_, compiled, err := NormalizeAndCompile(server.URL, "global", apiChain[intentItem]{
 		Request:        []intentItem{guard},
 		Response:       []intentItem{guard},
 		ResponseStream: []intentItem{guard},

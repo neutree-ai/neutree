@@ -4130,7 +4130,7 @@ func TestBuildDeployment_BooleanEngineArgs(t *testing.T) {
 	}{
 		{v1.EngineNameVLLM, "v0.24.0-p3"},
 		{v1.EngineNameVLLM, "v0.32.0-p1"},
-		{v1.EngineNameSGLang, "v0.5.10-p3"},
+		{v1.EngineNameSGLang, "v0.5.10-p4"},
 	}
 
 	for _, tc := range cases {
@@ -4299,7 +4299,7 @@ func TestBuildDeployment_VLLMListEngineArgs(t *testing.T) {
 }
 
 func TestBuildDeployment_SGLangJSONListEngineArgs(t *testing.T) {
-	tmpl := realEmbeddedTemplate(t, "sglang-v0.5.10-p3")
+	tmpl := realEmbeddedTemplate(t, "sglang-v0.5.10-p4")
 
 	data := DeploymentManifestVariables{
 		NeutreeVersion:  "v0.1.0",
@@ -4481,7 +4481,7 @@ func TestKubernetesOrchestrator_pauseEndpoint(t *testing.T) {
 
 // realEmbeddedTemplate decodes the production embedded K8s deploy template for
 // the given engine key (e.g. "vllm-v0.24.0-p3", "llama-cpp-v0.3.7-p2",
-// "sglang-v0.5.10-p3"). Tests that need a representative template should use this
+// "sglang-v0.5.10-p4"). Tests that need a representative template should use this
 // instead of pasting an inline fixture, so future edits to the real template
 // (probe paths, label additions, etc.) propagate automatically and there is no
 // "test fixture is out of sync" failure mode.

@@ -79,6 +79,33 @@ func TestBreakerProbeAndRecovery(t *testing.T) {
 		t.Fatal(err, hits.Load())
 	}
 }
+
+func TestConfirmedDenyIsNormalizedWithoutBreakerFailure(t *testing.T) {
+	message := strings.Repeat("界", 200)
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		body, _ := json.Marshal(Response{
+			Decision: DecisionDeny,
+			Deny:     &Deny{HTTPStatus: 422, Code: "bad/code", Message: message},
+		})
+		_, _ = w.Write(body)
+	}))
+	defer s.Close()
+
+	c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
+	out, err := c.Do(context.Background(), Request{}, nil)
+	if err != nil || out.Decision != DecisionDeny || out.Deny == nil {
+		t.Fatalf("Do() = %+v, %v", out, err)
+	}
+	if out.Deny.HTTPStatus != http.StatusForbidden || out.Deny.Code != "policy_denied" || len(out.Deny.Message) > 512 {
+		t.Fatalf("deny was not normalized: %+v", out.Deny)
+	}
+	c.gate.Lock()
+	defer c.gate.Unlock()
+	if c.gate.failures != 0 {
+		t.Fatalf("confirmed deny polluted breaker: %d failures", c.gate.failures)
+	}
+}
+
 func TestConcurrencyDoesNotTripBreaker(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +155,7 @@ func TestConcurrencyDoesNotTripBreaker(t *testing.T) {
 	}
 }
 func TestResponseFailures(t *testing.T) {
-	for _, mode := range []string{"redirect", "status", "oversize", "bad decision", "invalid mutations", "revision"} {
+	for _, mode := range []string{"redirect", "status", "bad decision", "invalid mutations", "revision"} {
 		t.Run(mode, func(t *testing.T) {
 			var hits atomic.Int32
 			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -138,8 +165,6 @@ func TestResponseFailures(t *testing.T) {
 					http.Redirect(w, r, "/elsewhere", 302)
 				case "status":
 					w.WriteHeader(201)
-				case "oversize":
-					io.WriteString(w, strings.Repeat(" ", 65537))
 				case "bad decision":
 					io.WriteString(w, `{"decision":"ok"}`)
 				default:
@@ -157,7 +182,11 @@ func TestResponseFailures(t *testing.T) {
 				}
 				return nil
 			})
-			if !errors.Is(err, ErrUnavailable) || hits.Load() != 1 || c.gate.failures != 1 {
+			wantFailures := 1
+			if mode == "invalid mutations" {
+				wantFailures = 0
+			}
+			if !errors.Is(err, ErrUnavailable) || hits.Load() != 1 || c.gate.failures != wantFailures {
 				t.Fatal(err, hits.Load(), c.gate.failures)
 			}
 		})
@@ -186,6 +215,51 @@ func TestCalloutResponseLimit(t *testing.T) {
 				t.Fatalf("Do() error = %v, want valid = %v", err, tc.ok)
 			}
 		})
+	}
+}
+
+func TestCalloutCapacityLimitsFollowStageBudgets(t *testing.T) {
+	rt := NewRuntime(NetworkOptions{MaxInflightTotal: 321})
+	tr, ok := rt.http.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport type = %T", rt.http.Transport)
+	}
+	if tr.MaxIdleConns != 321 || tr.MaxIdleConnsPerHost != 321 || tr.MaxConnsPerHost != 321 {
+		t.Fatalf("transport limits = %d/%d/%d", tr.MaxIdleConns, tr.MaxIdleConnsPerHost, tr.MaxConnsPerHost)
+	}
+
+	large := strings.Repeat("x", 600<<10)
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/response" {
+			var payload ResponsePayload
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || len(payload.Blocks) != 1 || payload.Blocks[0].Text != large {
+				t.Errorf("incomplete response sent for review: blocks=%d err=%v", len(payload.Blocks), err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			io.WriteString(w, `{"decision":"allow","padding":"`+large+`"}`)
+			return
+		}
+		io.WriteString(w, `{"decision":"allow"}`)
+	}))
+	defer s.Close()
+	rt.http.Transport = s.Client().Transport
+	item := state.PolicyItem{ID: "p", URL: s.URL + "/request", Input: state.InputConversation, MaxRequestBytes: 600 << 10}
+	c, err := rt.Client("p", item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := Request{Stage: state.StageRequest, RequestPayload: &RequestPayload{Messages: []Message{{Role: "user", Parts: []MessagePart{{Text: large}}}}}}
+	if _, err := c.Do(context.Background(), request, nil); err != nil {
+		t.Fatalf("conversation request over old 512 KiB limit failed: %v", err)
+	}
+	responseClient, err := rt.Client("response", state.PolicyItem{ID: "response", URL: s.URL + "/response"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := Request{Stage: state.StageResponse, ResponsePayload: &ResponsePayload{Blocks: []Block{{Type: blockText, Text: large}}}}
+	if _, err := responseClient.Do(context.Background(), response, nil); err != nil {
+		t.Fatalf("response over old 512 KiB limit failed: %v", err)
 	}
 }
 
@@ -238,6 +312,34 @@ func TestNetworkRestrictions(t *testing.T) {
 	for _, endpoint := range []string{"ftp://iam.internal/check", "file://iam.internal/check"} {
 		if _, err := rt.Client("scope/p", state.PolicyItem{URL: endpoint}); !errors.Is(err, ErrUnavailable) {
 			t.Fatal(endpoint, err)
+		}
+	}
+	for _, tc := range []struct{ cidr, address string }{{"127.0.0.1/32", "127.0.0.1:1"}, {"::1/128", "[::1]:1"}} {
+		_, err := restrictedDialer(NetworkOptions{AllowCIDRs: []string{tc.cidr}})(context.Background(), "tcp", tc.address)
+		if err != nil && strings.Contains(err.Error(), "restricted") {
+			t.Fatalf("explicit loopback allow was rejected for %s: %v", tc.address, err)
+		}
+	}
+	if _, err := restrictedDialer(NetworkOptions{AllowCIDRs: []string{"127.0.0.1/32"}, DenyCIDRs: []string{"127.0.0.1/32"}})(context.Background(), "tcp", "127.0.0.1:1"); err == nil || !strings.Contains(err.Error(), "restricted") {
+		t.Fatalf("deny CIDR did not override loopback allow: %v", err)
+	}
+}
+
+func TestNetworkFiltersMixedDNSCandidates(t *testing.T) {
+	_, err := restrictedDialer(NetworkOptions{AllowCIDRs: []string{"127.0.0.1/32"}})(context.Background(), "tcp", "localhost:1")
+	if err == nil || strings.Contains(err.Error(), "restricted") {
+		t.Fatalf("allowed localhost candidate was filtered incorrectly: %v", err)
+	}
+	_, err = restrictedDialer(NetworkOptions{AllowCIDRs: []string{"192.0.2.1/32"}})(context.Background(), "tcp", "localhost:1")
+	if err == nil || !strings.Contains(err.Error(), "restricted") {
+		t.Fatalf("fully restricted localhost candidates were allowed: %v", err)
+	}
+}
+
+func TestHeaderAllowedRejectsAPIKey(t *testing.T) {
+	for _, name := range []string{"api-key", "API-KEY"} {
+		if HeaderAllowed(name, []string{name}) {
+			t.Fatalf("sensitive header %q was allowed", name)
 		}
 	}
 }

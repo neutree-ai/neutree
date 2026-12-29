@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
@@ -42,10 +44,10 @@ func (x *exchange) responseCodecs(transform bool, native protocol.Codec) (protoc
 	return nil, nil
 }
 
-func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode protocol.Codec) ([]byte, error) {
+func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode protocol.Codec) ([]byte, bool, error) {
 	raw, err := readBounded(body, maxBytes, http.StatusBadGateway, "upstream response body exceeds limit")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	var r protocol.Response
@@ -56,7 +58,7 @@ func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode p
 		if err != nil {
 			if x.clientCodec == nil && errors.As(err, &upErr) && len(r.Blocks) == 0 {
 				x.metadata(r.ID, r.Model, r.FinishReason, r.Usage)
-				return raw, nil
+				return raw, false, nil
 			}
 
 			msg := "upstream request failed"
@@ -64,7 +66,7 @@ func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode p
 				msg = upErr.Message
 			}
 
-			return nil, &HTTPError{Status: http.StatusBadGateway, Code: "upstream_error", Message: msg}
+			return nil, false, &HTTPError{Status: http.StatusBadGateway, Code: "upstream_error", Message: msg}
 		}
 	} else {
 		r, err = x.observer.ObserveResponse(raw)
@@ -73,19 +75,28 @@ func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode p
 		}
 	}
 
+	sameWireHooks := x.clientCodec == nil && len(x.responseHooks) > 0
+	origBlocks := slices.Clone(r.Blocks)
+
 	for _, hook := range x.responseHooks {
 		if err := hook.OnCanonicalResponse(&x.RequestContext, &r); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 
 	x.metadata(r.ID, r.Model, r.FinishReason, r.Usage)
 
 	if encode != nil {
-		return encode.EncodeResponse(r, protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model})
+		if sameWireHooks && reflect.DeepEqual(origBlocks, r.Blocks) {
+			return raw, false, nil
+		}
+
+		encoded, err := encode.EncodeResponse(r, protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model})
+
+		return encoded, true, err
 	}
 
-	return raw, nil
+	return raw, false, nil
 }
 
 type streamChain []StreamHook

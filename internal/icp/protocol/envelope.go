@@ -263,6 +263,19 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 	return json.Marshal(e.Fields)
 }
 
+func ValidateOpenAIChatN(e Envelope, defaults map[string]json.RawMessage) error {
+	fields := maps.Clone(e.Fields)
+	if err := applyScalarDefaults(OpenAIChat, fields, defaults); err != nil {
+		return err
+	}
+
+	if isNull(fields["n"]) {
+		return nil
+	}
+
+	return checkIntOption("n", fields["n"], 1)
+}
+
 // PromptBytes estimates input only from text-bearing fields of the client request.
 func (e Envelope) PromptBytes() int64 {
 	var n textBytes

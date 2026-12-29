@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/pkg/storage"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
 
@@ -84,4 +85,21 @@ func TestUserModelRegistryCount_ReportsStorageFailures(t *testing.T) {
 
 	_, err := userModelRegistryCount(storage, "default")
 	assert.Error(t, err)
+}
+
+func TestValidateWorkspaceDeletionCountsExternalEndpoints(t *testing.T) {
+	store := storagemocks.NewMockStorage(t)
+	store.On("Count", mock.Anything, mock.Anything).Return(func(table string, _ []storage.Filter) (int, error) {
+		if table == storage.EXTERNAL_ENDPOINT_TABLE {
+			return 1, nil
+		}
+		return 0, nil
+	})
+	store.On("ListModelRegistry", mock.Anything).Return([]v1.ModelRegistry{}, nil)
+	store.On("ListJob", mock.Anything).Return([]v1.Job{}, nil)
+	store.On("ListDataset", mock.Anything).Return([]v1.Dataset{}, nil)
+	store.On("ListBenchmark", mock.Anything).Return([]v1.Benchmark{}, nil)
+
+	err := validateWorkspaceDeletion(store)("default", "default")
+	assert.ErrorContains(t, err, storage.EXTERNAL_ENDPOINT_TABLE+": 1")
 }

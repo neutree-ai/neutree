@@ -79,15 +79,30 @@ BEGIN
     WHERE scope_type = p_scope_type AND workspace IS NOT DISTINCT FROM p_workspace
       AND target_kind IS NOT DISTINCT FROM p_target_kind AND target_name IS NOT DISTINCT FROM p_target_name;
 
-    IF FOUND THEN
-        PERFORM api.delete_gateway_config_entry('policy', p_scope_key);
+    PERFORM api.delete_gateway_config_entry('policy', p_scope_key);
+END;
+$$;
+
+CREATE FUNCTION api.delete_workspace_gateway_policies(p_workspace TEXT)
+RETURNS VOID LANGUAGE plpgsql AS $$
+BEGIN
+    IF NULLIF(p_workspace, '') IS NULL THEN
+        RAISE EXCEPTION 'workspace is required' USING ERRCODE = '22023';
     END IF;
+
+    DELETE FROM api.gateway_policies WHERE workspace = p_workspace;
+    DELETE FROM neutree_gateway.config_entries
+    WHERE resource = 'policy'
+      AND (key = 'workspace:' || p_workspace
+           OR starts_with(key, 'route:/workspace/' || p_workspace || '/'));
 END;
 $$;
 
 REVOKE ALL ON FUNCTION api.upsert_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.reconcile_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) FROM PUBLIC, anonymous, api_user;
 REVOKE ALL ON FUNCTION api.delete_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anonymous, api_user;
+REVOKE ALL ON FUNCTION api.delete_workspace_gateway_policies(TEXT) FROM PUBLIC, anonymous, api_user;
 GRANT EXECUTE ON FUNCTION api.upsert_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) TO service_role;
 GRANT EXECUTE ON FUNCTION api.reconcile_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) TO service_role;
 GRANT EXECUTE ON FUNCTION api.delete_gateway_policy(TEXT, TEXT, TEXT, TEXT, TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION api.delete_workspace_gateway_policies(TEXT) TO service_role;

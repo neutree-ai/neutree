@@ -22,9 +22,18 @@ const (
 	InputConversation   = "conversation"
 	FailOpen            = "open"
 
-	PolicyScopeGlobal    = "global"
-	PolicyScopeWorkspace = "workspace:"
-	PolicyScopeRoute     = "route:"
+	PolicyScopeGlobal      = "global"
+	PolicyScopeWorkspace   = "workspace:"
+	PolicyScopeRoute       = "route:"
+	DefaultMaxRequestBytes = 512 << 10
+	MaxMaxRequestBytes     = 8 << 20
+	DefaultMaxBufferBytes  = 256 << 10
+	MaxMaxBufferBytes      = 2 << 20
+	MaxPolicyInflight      = 4096
+	MaxAuditTagKeys        = 16
+	defaultFailMode        = "close"
+	defaultOnOversize      = "reject"
+	truncateOversize       = "truncate"
 )
 
 var policyStages = []string{StageIngress, StageRequest, StageResponse, StageResponseStream}
@@ -36,6 +45,7 @@ type PolicyChain struct {
 	Request        []PolicyItem `json:"request,omitempty"`
 	Response       []PolicyItem `json:"response,omitempty"`
 	ResponseStream []PolicyItem `json:"response_stream,omitempty"`
+	Invalid        bool         `json:"-"`
 }
 
 type PolicyItem struct {
@@ -67,6 +77,14 @@ type PolicyItem struct {
 func ValidatePolicyScope(scope string, chain PolicyChain) error {
 	if !validScope(scope) {
 		return fmt.Errorf("invalid policy scope %q", scope)
+	}
+
+	if chain.Invalid {
+		if len(chain.Ingress) > 0 || len(chain.Request) > 0 || len(chain.Response) > 0 || len(chain.ResponseStream) > 0 {
+			return errors.New("invalid policy sentinel cannot contain items")
+		}
+
+		return nil
 	}
 
 	for _, stage := range policyStages {
@@ -124,6 +142,27 @@ func (p PolicyItem) validateStage(stage string) error {
 		return errors.New("stream window timeout exceeds 5s")
 	}
 
+	if (p.MaxRequestBytes > 0 || p.OnOversize == "truncate") &&
+		(stage != StageRequest || p.Input != InputConversation) {
+		return errors.New("request size limits require request conversation input")
+	}
+
+	if stage == StageResponseStream {
+		window := p.WindowBytes
+		if window == 0 {
+			window = 512
+		}
+
+		buffer := p.MaxBufferBytes
+		if buffer == 0 {
+			buffer = DefaultMaxBufferBytes
+		}
+
+		if window+p.HoldbackBytes > buffer {
+			return errors.New("stream window and holdback exceed buffer limit")
+		}
+	}
+
 	if p.WindowBytes != 0 && p.WindowBytes < 4 || p.WindowMaxWaitMS != 0 && p.WindowMaxWaitMS < 10 {
 		return errors.New("stream window too small")
 	}
@@ -164,13 +203,15 @@ func validScope(scope string) bool {
 	}
 }
 
+func ValidPolicyScope(scope string) bool { return validScope(scope) }
+
 func (p PolicyItem) Validate() error {
 	if !validName(p.ID) || len(p.ID) > 64 {
 		return fmt.Errorf("invalid policy id %q", p.ID)
 	}
 
 	u, err := url.Parse(p.URL)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("invalid policy URL")
 	}
 
@@ -178,33 +219,50 @@ func (p PolicyItem) Validate() error {
 		return errors.New("policy URL cannot use an unspecified address")
 	}
 
-	if p.FailMode == "" {
-		p.FailMode = "close"
-	}
-
 	if p.RequiresPrincipal {
 		return errors.New("principal-dependent callouts require gateway-managed authentication")
 	}
 
-	if p.FailMode != "close" && p.FailMode != FailOpen {
+	failMode := p.FailMode
+	if failMode == "" {
+		failMode = defaultFailMode
+	}
+
+	if failMode != defaultFailMode && failMode != FailOpen {
 		return fmt.Errorf("invalid policy fail_mode %q", p.FailMode)
 	}
 
-	if p.OnOversize == "" {
-		p.OnOversize = "reject"
-	}
-
-	if p.OnOversize != "reject" && p.OnOversize != "truncate" {
-		return fmt.Errorf("invalid policy on_oversize %q", p.OnOversize)
+	if err := p.validateOversize(); err != nil {
+		return err
 	}
 
 	if err := p.validateLimits(); err != nil {
 		return err
 	}
 
+	if err := p.validateFields(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (p PolicyItem) validateFields() error {
 	for _, v := range append(append(slices.Clone(p.AllowMutations), p.InspectBlocks...), p.AllowedAuditTagKeys...) {
 		if strings.TrimSpace(v) == "" || len(v) > 64 || strings.ContainsAny(v, "\r\n") {
 			return fmt.Errorf("invalid policy option %q", v)
+		}
+	}
+
+	for _, name := range append(slices.Clone(p.ForwardHeaders), p.WriteHeaders...) {
+		if err := ValidatePolicyHeaderName(name); err != nil {
+			return err
+		}
+	}
+
+	for _, key := range p.AllowedAuditTagKeys {
+		if err := ValidateAuditTagKey(key); err != nil {
+			return err
 		}
 	}
 
@@ -222,18 +280,101 @@ func (p PolicyItem) Validate() error {
 	return nil
 }
 
+func (p PolicyItem) validateOversize() error {
+	onOversize := p.OnOversize
+	if onOversize == "" {
+		onOversize = defaultOnOversize
+	}
+
+	if onOversize != defaultOnOversize && onOversize != truncateOversize {
+		return fmt.Errorf("invalid policy on_oversize %q", p.OnOversize)
+	}
+
+	if onOversize == truncateOversize && slices.Contains(p.AllowMutations, "messages") {
+		return errors.New("messages mutation requires on_oversize reject")
+	}
+
+	return nil
+}
+
+func ValidatePolicyHeaderName(name string) error {
+	k := strings.ToLower(strings.ReplaceAll(name, "_", "-"))
+	if !httpguts.ValidHeaderFieldName(name) || strings.HasPrefix(k, "x-neutree-internal-") ||
+		strings.HasPrefix(k, "x-consumer-") || strings.HasPrefix(k, "content-") || strings.HasPrefix(k, "x-forwarded-") {
+		return fmt.Errorf("invalid or forbidden policy header %q", name)
+	}
+
+	switch k {
+	case "authorization", "proxy-authorization", "host", "cookie", "set-cookie", "x-api-key", "api-key", "apikey", "kong-apikey",
+		"connection", "proxy-connection", "proxy-authenticate", "transfer-encoding", "te", "trailer", "upgrade", "keep-alive", "forwarded", "x-request-id":
+		return fmt.Errorf("invalid or forbidden policy header %q", name)
+	}
+
+	return nil
+}
+
+func ValidateAuditTagKey(key string) error {
+	if key == "" || len(key) > 32 || !httpguts.ValidHeaderFieldName(key) {
+		return fmt.Errorf("invalid audit tag key %q", key)
+	}
+
+	return nil
+}
+
+func normalizePolicyItem(p PolicyItem) PolicyItem {
+	if p.FailMode == "" {
+		p.FailMode = defaultFailMode
+	}
+
+	if p.OnOversize == "" {
+		p.OnOversize = defaultOnOversize
+	}
+
+	return p
+}
+
+func normalizePolicyChain(c PolicyChain) PolicyChain {
+	c = c.Clone()
+	for i := range c.Ingress {
+		c.Ingress[i] = normalizePolicyItem(c.Ingress[i])
+	}
+
+	for i := range c.Request {
+		c.Request[i] = normalizePolicyItem(c.Request[i])
+	}
+
+	for i := range c.Response {
+		c.Response[i] = normalizePolicyItem(c.Response[i])
+	}
+
+	for i := range c.ResponseStream {
+		c.ResponseStream[i] = normalizePolicyItem(c.ResponseStream[i])
+	}
+
+	return c
+}
+
 func validateParams(raw json.RawMessage) error {
 	if len(raw) == 0 {
 		return nil
 	}
 
-	if len(raw) > 16<<10 {
-		return errors.New("policy params exceed 16 KiB")
+	if len(raw) > 64<<10 {
+		return errors.New("policy params exceed 64 KiB raw limit")
 	}
 
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &object); err != nil || object == nil {
 		return errors.New("policy params must be a JSON object")
+	}
+
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return errors.New("policy params must be valid JSON")
+	}
+
+	if compact.Len() > 16<<10 {
+		return errors.New("policy params exceed 16 KiB")
 	}
 
 	return nil
@@ -244,17 +385,21 @@ func (p PolicyItem) validateLimits() error {
 		return err
 	}
 
-	if p.TimeoutMS < 0 || p.TimeoutMS > 10000 || p.MaxInflight < 0 || p.MaxInflight > 128 || p.MaxRequestBytes < 0 || p.MaxRequestBytes > 256<<10 {
+	if len(p.RequiredRevision) > 128 {
+		return errors.New("policy required_revision exceeds 128 bytes")
+	}
+
+	if p.TimeoutMS < 0 || p.TimeoutMS > 10000 || p.MaxInflight < 0 || p.MaxInflight > MaxPolicyInflight || p.MaxRequestBytes < 0 || p.MaxRequestBytes > MaxMaxRequestBytes {
 		return errors.New("policy limits out of range")
 	}
 
 	if p.WindowBytes < 0 || p.WindowBytes > 16<<10 ||
 		p.HoldbackBytes < 0 || p.HoldbackBytes > 4096 || p.ContextTailBytes < 0 || p.ContextTailBytes > 4096 ||
-		p.WindowMaxWaitMS < 0 || p.WindowMaxWaitMS > 2000 || p.MaxBufferBytes < 0 || p.MaxBufferBytes > 256<<10 {
+		p.WindowMaxWaitMS < 0 || p.WindowMaxWaitMS > 2000 || p.MaxBufferBytes < 0 || p.MaxBufferBytes > MaxMaxBufferBytes {
 		return errors.New("policy stream limits out of range")
 	}
 
-	if len(p.AllowedAuditTagKeys) > 8 || len(p.ForwardHeaders) > 16 || len(p.WriteHeaders) > 8 {
+	if len(p.AllowedAuditTagKeys) > MaxAuditTagKeys || len(p.ForwardHeaders) > 16 || len(p.WriteHeaders) > 8 {
 		return errors.New("policy header or audit key limit exceeded")
 	}
 

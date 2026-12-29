@@ -144,6 +144,30 @@ func TestZeroUsageEmitsTraceOnly(t *testing.T) {
 	}
 }
 
+func TestUnmeteredResponseSkipsTrace(t *testing.T) {
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(internal+"Unmetered", "1")
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"response","choices":[]}`)
+	}))
+	defer kong.Close()
+
+	s := appFor(t, kong.URL)
+	sink := make(recordSink, 1)
+	s.Sink = sink
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, post(chatPath, `{"model":"m"}`))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d: %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case record := <-sink:
+		t.Fatalf("unmetered request produced a trace: %#v", record)
+	default:
+	}
+}
+
 func TestFrontSSETerminalDrainsConnection(t *testing.T) {
 	const done = "data: [DONE]\n\n"
 	peers := make(chan string, 3)

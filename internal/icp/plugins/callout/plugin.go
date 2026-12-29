@@ -31,23 +31,62 @@ type policyHook struct {
 	metrics   *Metrics
 }
 
+type invalidPolicyHook struct {
+	scope   string
+	metrics *Metrics
+}
+
+func (p invalidPolicyHook) OnIngress(ic *proxy.IngressContext) error {
+	ic.AuditRequired = true
+
+	p.metrics.Errors.Add(1)
+
+	if ic.AuditAI == nil {
+		ic.AuditAI = proxy.Record{}
+	}
+
+	policy, _ := ic.AuditAI["policy"].(proxy.Record)
+	if policy == nil {
+		policy = proxy.Record{}
+		ic.AuditAI["policy"] = policy
+	}
+
+	policy[p.scope+"#ingress"] = proxy.Record{
+		"policy_id":  p.scope + "/@invalid",
+		"stage":      state.StageIngress,
+		"outcome":    "error_close",
+		"error_code": "policy_config_invalid",
+	}
+
+	return policyFailure(http.StatusServiceUnavailable, "policy_config_invalid", "policy configuration unavailable")
+}
+
 func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, ic *proxy.IngressContext, m *Metrics) []any {
+	scopes := []string{"global", "workspace:" + ic.Workspace, "route:" + ic.RouteKey}
+	for _, scope := range scopes {
+		if cfg.Policies[scope].Invalid {
+			return []any{invalidPolicyHook{scope: scope, metrics: m}}
+		}
+	}
+
 	var plugins []any
 	var budget streamBudget
 	guard := newStreamSlotGuard(runtime)
 
-	for _, scope := range []string{"global", "workspace:" + ic.Workspace, "route:" + ic.RouteKey} {
+	for _, scope := range scopes {
 		chain := cfg.Policies[scope]
 		for _, stage := range state.PolicyStages() {
 			for _, item := range chain.Stage(stage) {
-				if (stage == state.StageResponse || stage == state.StageResponseStream) && (ic.Wire.Path() == "" || ic.Request.Method != http.MethodPost) {
+				if (stage == state.StageResponse || stage == state.StageResponseStream ||
+					stage == state.StageRequest && item.Input == state.InputConversation) &&
+					(ic.Wire.Path() == "" || ic.Request.Method != http.MethodPost) {
 					continue
 				}
 
 				id := scope + "/" + item.ID
 				// Keep a stage adapter on invalid deployment configuration so fail_mode is
 				// applied and audited at that stage. An absent client can never dial.
-				client, initErr := runtime.Client(id, item)
+				client, initErr := runtime.Client(id+"#"+stage, item)
 				h := &policyHook{client: client, initErr: initErr, id: id, stage: stage, item: item, metrics: m}
 				var hook any
 
@@ -69,6 +108,8 @@ func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, ic *proxy.IngressCont
 
 	return plugins
 }
+func (p *policyHook) key() string { return p.id + "#" + p.stage }
+
 func (p *policyHook) policyAudit(ic *proxy.IngressContext) proxy.Record {
 	if ic.AuditAI == nil {
 		ic.AuditAI = proxy.Record{}
@@ -85,7 +126,7 @@ func (p *policyHook) policyAudit(ic *proxy.IngressContext) proxy.Record {
 
 func (p *policyHook) audit(ic *proxy.IngressContext, outcome, revision string, tags map[string]string) {
 	policy := p.policyAudit(ic)
-	key := p.id + "#" + p.stage
+	key := p.key()
 
 	rec, _ := policy[key].(proxy.Record)
 	if rec == nil {
@@ -115,7 +156,9 @@ func (p *policyHook) audit(ic *proxy.IngressContext, outcome, revision string, t
 			policy["audit_tags"] = grouped
 		}
 
-		merged := maps.Clone(grouped[p.id])
+		key := p.key()
+
+		merged := maps.Clone(grouped[key])
 		if merged == nil {
 			merged = map[string]string{}
 		}
@@ -124,7 +167,7 @@ func (p *policyHook) audit(ic *proxy.IngressContext, outcome, revision string, t
 			merged[key] = value
 		}
 
-		grouped[p.id] = merged
+		grouped[key] = merged
 	}
 }
 func (p *policyHook) failure(ic *proxy.IngressContext) error {
@@ -158,7 +201,7 @@ func (p *policyHook) decide(ic *proxy.IngressContext, data Request, stream bool,
 	for _, k := range p.item.ForwardHeaders {
 		if HeaderAllowed(k, p.item.ForwardHeaders) {
 			if vs := ic.Request.Header.Values(k); len(vs) > 0 {
-				headers[k] = vs
+				headers[http.CanonicalHeaderKey(k)] = vs
 			}
 		}
 	}
@@ -197,9 +240,16 @@ func (p *policyHook) decide(ic *proxy.IngressContext, data Request, stream bool,
 
 func (p *policyHook) applyDecision(ic *proxy.IngressContext, res Response, apply applyPolicy) (map[string]string, error) {
 	mut := res.Mutations
+	if res.Decision == DecisionDeny {
+		if raw := mut["audit_tags"]; raw != nil && slices.Contains(p.item.AllowMutations, "audit_tags") {
+			return p.denyAuditTags(ic, raw), nil
+		}
+
+		return nil, nil
+	}
+
 	for k := range mut {
-		if !p.item.SupportsMutation(p.stage, k) || !slices.Contains(p.item.AllowMutations, k) ||
-			res.Decision == DecisionDeny && k != "audit_tags" {
+		if !p.item.SupportsMutation(p.stage, k) || !slices.Contains(p.item.AllowMutations, k) {
 			return nil, ErrUnavailable
 		}
 	}
@@ -235,24 +285,75 @@ func (p *policyHook) applyDecision(ic *proxy.IngressContext, res Response, apply
 	return tags, nil
 }
 
+func (p *policyHook) denyAuditTags(ic *proxy.IngressContext, raw json.RawMessage) map[string]string {
+	tags, err := p.selectAuditTags(raw, false)
+	if err != nil {
+		return nil
+	}
+
+	policy, _ := ic.AuditAI["policy"].(proxy.Record)
+	grouped, _ := policy["audit_tags"].(map[string]map[string]string)
+
+	key := p.key()
+
+	merged := maps.Clone(grouped[key])
+	if merged == nil {
+		merged = map[string]string{}
+	}
+
+	size := 0
+
+	for id, old := range grouped {
+		if id == key {
+			continue
+		}
+
+		for k, v := range old {
+			size += len(k) + len(v)
+		}
+	}
+
+	for k, v := range merged {
+		size += len(k) + len(v)
+	}
+
+	kept := make(map[string]string)
+
+	for _, key := range slices.Sorted(maps.Keys(tags)) {
+		value := tags[key]
+		old, exists := merged[key]
+		candidateSize := size
+
+		if exists {
+			candidateSize += len(key) + len(value) - len(key) - len(old)
+		} else {
+			if len(merged) >= state.MaxAuditTagKeys {
+				continue
+			}
+
+			candidateSize += len(key) + len(value)
+		}
+
+		if candidateSize > 8192 {
+			continue
+		}
+
+		merged[key] = value
+		size = candidateSize
+		kept[key] = value
+	}
+
+	return kept
+}
+
 func (p *policyHook) auditTags(ic *proxy.IngressContext, raw json.RawMessage) (map[string]string, error) {
 	if raw == nil {
 		return nil, nil
 	}
 
-	var tags map[string]string
-	if err := json.Unmarshal(raw, &tags); err != nil || tags == nil || len(tags) > 8 {
-		return nil, ErrUnavailable
-	}
-
-	for key, value := range tags {
-		if key == "" || len(key) > 32 || len(value) > 128 || !httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(value) {
-			return nil, ErrUnavailable
-		}
-
-		if p.item.AllowedAuditTagKeys != nil && !slices.Contains(p.item.AllowedAuditTagKeys, key) {
-			delete(tags, key)
-		}
+	tags, err := p.selectAuditTags(raw, true)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(tags) > 0 {
@@ -260,7 +361,8 @@ func (p *policyHook) auditTags(ic *proxy.IngressContext, raw json.RawMessage) (m
 
 		policy, _ := ic.AuditAI["policy"].(proxy.Record)
 		grouped, _ := policy["audit_tags"].(map[string]map[string]string)
-		merged := maps.Clone(grouped[p.id])
+		key := p.key()
+		merged := maps.Clone(grouped[key])
 
 		if merged == nil {
 			merged = map[string]string{}
@@ -270,12 +372,12 @@ func (p *policyHook) auditTags(ic *proxy.IngressContext, raw json.RawMessage) (m
 			merged[key] = value
 		}
 
-		if len(merged) > 8 {
+		if len(merged) > state.MaxAuditTagKeys {
 			return nil, ErrUnavailable
 		}
 
 		for id, old := range grouped {
-			if id == p.id {
+			if id == key {
 				continue
 			}
 
@@ -291,6 +393,45 @@ func (p *policyHook) auditTags(ic *proxy.IngressContext, raw json.RawMessage) (m
 		if size > 8192 {
 			return nil, ErrUnavailable
 		}
+	}
+
+	return tags, nil
+}
+
+func (p *policyHook) selectAuditTags(raw json.RawMessage, strict bool) (map[string]string, error) {
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &values); err != nil || values == nil {
+		return nil, ErrUnavailable
+	}
+
+	tags := make(map[string]string)
+
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		if p.item.AllowedAuditTagKeys != nil && !slices.Contains(p.item.AllowedAuditTagKeys, key) {
+			continue
+		}
+
+		var value string
+		valid := json.Unmarshal(values[key], &value) == nil && state.ValidateAuditTagKey(key) == nil &&
+			len(value) <= 128 && httpguts.ValidHeaderFieldValue(value)
+
+		if !valid {
+			if strict {
+				return nil, ErrUnavailable
+			}
+
+			continue
+		}
+
+		if len(tags) >= state.MaxAuditTagKeys {
+			if strict {
+				return nil, ErrUnavailable
+			}
+
+			continue
+		}
+
+		tags[key] = value
 	}
 
 	return tags, nil
@@ -321,6 +462,10 @@ func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
 
 		view, err = projectConversation(rc.Envelope, rc.Wire, p.item)
 		if err != nil {
+			if e, ok := err.(*proxy.HTTPError); ok && e.Status == 413 {
+				p.audit(&rc.IngressContext, "error_close", "", nil)
+			}
+
 			return err
 		}
 
@@ -332,7 +477,7 @@ func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
 			return nil
 		}
 
-		if rc.Wire.Path() == "" || rc.Envelope.Fields == nil {
+		if rc.Envelope.Fields == nil {
 			return ErrUnavailable
 		}
 
@@ -348,7 +493,7 @@ func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
 		}
 
 		if mut["messages"] != nil || mut["system_prompt_prefix"] != nil {
-			if view == nil || view.truncated {
+			if view == nil || view.truncated && mut["messages"] != nil {
 				return ErrUnavailable
 			}
 

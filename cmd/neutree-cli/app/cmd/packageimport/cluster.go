@@ -1,25 +1,9 @@
 package packageimport
 
-import (
-	"context"
-	"fmt"
-
-	"github.com/spf13/cobra"
-	"k8s.io/klog/v2"
-
-	"github.com/neutree-ai/neutree/internal/cli/packageimport"
-)
-
-type ClusterImportOptions struct {
-	packagePath string
-	extractPath string
-	importLocal bool
-}
+import "github.com/spf13/cobra"
 
 func NewClusterImportCmd() *cobra.Command {
-	opts := &ClusterImportOptions{}
-
-	cmd := &cobra.Command{
+	return newImageImportCmd("cluster", "Path to the cluster image package file (required)", &cobra.Command{
 		Use:   "cluster",
 		Short: "Import a cluster image package with cluster container images",
 		Long: `Import a cluster image package into Neutree.
@@ -48,69 +32,5 @@ images:
     tag: "v1.0.0"
     image_file: "images/all-images.tar"
 `,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runClusterImport(opts)
-		},
-	}
-
-	cmd.Flags().StringVarP(&opts.packagePath, "package", "p", "", "Path to the cluster image package file (required)")
-	cmd.Flags().StringVar(&opts.extractPath, "extract-path", "",
-		"Parent directory for extraction; a unique subdirectory is created automatically (default: system temp dir)")
-	cmd.Flags().BoolVar(&opts.importLocal, "local", false, "Skip pushing images to the registry, only load images locally")
-
-	_ = cmd.MarkFlagRequired("package")
-
-	return cmd
-}
-
-func runClusterImport(opts *ClusterImportOptions) error {
-	ctx := context.Background()
-
-	// Cluster no need to create apiclient
-	importer := packageimport.NewImporter(nil)
-
-	// Prepare import options
-	importOpts := &packageimport.ImportOptions{
-		PackagePath: opts.packagePath,
-		ExtractPath: opts.extractPath,
-	}
-
-	// if not importLocal, set registry info
-	if !opts.importLocal {
-		importOpts.MirrorRegistry = mirrorRegistry
-		importOpts.RegistryProject = registryProject
-		importOpts.RegistryUser = registryUsername
-		importOpts.RegistryPassword = registryPassword
-	} else {
-		importOpts.SkipImagePush = true
-	}
-
-	// Import the package
-	klog.Infof("Importing cluster package: %s", opts.packagePath)
-
-	result, err := importer.Import(ctx, importOpts)
-	if err != nil {
-		return fmt.Errorf("failed to import cluster package: %w", err)
-	}
-
-	// Print results
-	fmt.Printf("\n✓ Successfully imported cluster package\n\n")
-
-	if len(result.ImagesImported) > 0 {
-		fmt.Printf("\nImages Imported:\n")
-
-		for _, img := range result.ImagesImported {
-			fmt.Printf("  • %s\n", img)
-		}
-	}
-
-	if len(result.Errors) > 0 {
-		fmt.Printf("\nWarnings/Errors:\n")
-
-		for _, e := range result.Errors {
-			fmt.Printf("  ⚠ %s\n", e.Error())
-		}
-	}
-
-	return nil
+	})
 }

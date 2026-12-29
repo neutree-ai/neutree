@@ -14,20 +14,29 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
+const drainChunkBytes = 512
+
 // Each stage owns its FIFO. A later block can receive approval first but
 // cannot overtake an earlier block whose text is still held.
 type streamEntry struct {
-	event   protocol.Event
-	pending string
-	ready   bool
-	output  string
+	event         protocol.Event
+	pending       string
+	argumentParts []string
+	argumentBytes int
+	ready         bool
+	output        string
 }
 
 // Logical payload bytes retained by a hook, including events held behind it.
 func (e *streamEntry) bytes() int {
 	b := &e.event.Delta
 
-	return len(e.pending) + len(e.output) + len(b.Text) + len(b.Arguments) +
+	arguments := len(b.Arguments)
+	if len(e.argumentParts) > 0 {
+		arguments = e.argumentBytes
+	}
+
+	return len(e.pending) + len(e.output) + len(b.Text) + arguments +
 		len(b.Opaque.Data) + len(b.Name) + len(b.ID) + len(e.event.ID) + len(e.event.Model) + len(e.event.Err)
 }
 
@@ -80,6 +89,8 @@ type streamCallout struct {
 	size, limit, tailBytes int
 	wait                   time.Duration
 	guard                  *streamSlotGuard
+	metaSeen               bool
+	seenID, seenModel      string
 }
 
 func newStreamCallout(h *policyHook, budget *streamBudget, guard *streamSlotGuard) *streamCallout {
@@ -93,7 +104,7 @@ func newStreamCallout(h *policyHook, budget *streamBudget, guard *streamSlotGuar
 	}
 
 	if s.limit == 0 {
-		s.limit = 64 << 10
+		s.limit = state.DefaultMaxBufferBytes
 	}
 
 	if s.tailBytes == 0 {
@@ -133,12 +144,38 @@ func (s *streamCallout) charge(delta int) {
 	s.budget.used += delta
 }
 
+func (s *streamCallout) rememberMeta(ev protocol.Event) {
+	s.metaSeen = true
+	if ev.ID != "" {
+		s.seenID = ev.ID
+	}
+
+	if ev.Model != "" {
+		s.seenModel = ev.Model
+	}
+}
+
+func (s *streamCallout) dropMeta(ev protocol.Event) bool {
+	return ev.Kind == "meta" && len(s.queue) > 0 && s.metaSeen && ev.Usage == nil && !ev.UsageFinal && ev.FinishReason == "" &&
+		(ev.ID == "" || ev.ID == s.seenID) && (ev.Model == "" || ev.Model == s.seenModel)
+}
+
+func canCoalesceBlock(last *streamEntry, ev protocol.Event) bool {
+	return last != nil && last.event.Kind == eventBlock && !last.ready && last.output == "" &&
+		last.event.Index == ev.Index && last.event.Delta.Kind == ev.Delta.Kind &&
+		ev.Delta.ID == "" && (ev.Delta.Name == "" || ev.Delta.Name == last.event.Delta.Name) &&
+		last.event.Delta.Opaque.Data == "" && ev.Delta.Opaque.Data == ""
+}
+
 func (s *streamCallout) exceeds(delta int) bool {
 	return s.retained+delta > s.limit || s.budget.used+delta > s.budget.limit
 }
 
 func (s *streamCallout) overflow(rc *proxy.RequestContext, emit func(protocol.Event) error) error {
 	rc.AuditRequired = true
+
+	s.metrics.Errors.Add(1)
+
 	if s.item.FailMode != state.FailOpen {
 		s.audit(&rc.IngressContext, "error_close", "", nil)
 		return policyFailure(502, "policy_buffer_limit", "stream window exceeds policy limits")
@@ -167,13 +204,18 @@ func (s *streamCallout) OnStreamEvent(rc *proxy.RequestContext, ev *protocol.Eve
 		return emit(*ev)
 	}
 
+	if ev.Kind == "meta" {
+		if s.dropMeta(*ev) {
+			return nil
+		}
+
+		s.rememberMeta(*ev)
+	}
+
 	block := ev.Kind == eventBlock && s.inspects(ev.Delta.Kind)
 	if !block && ev.Kind != eventBlockEnd && len(s.queue) == 0 {
 		return emit(*ev)
 	}
-
-	e := &streamEntry{event: *ev, ready: !block}
-	s.queue = append(s.queue, e)
 
 	b := s.blocks[ev.Index]
 	if block {
@@ -186,16 +228,39 @@ func (s *streamCallout) OnStreamEvent(rc *proxy.RequestContext, ev *protocol.Eve
 			s.charge(len(ev.Delta.Name) - len(b.name))
 			b.name = ev.Delta.Name
 		}
-
-		e.pending = ev.Delta.Text
-		e.event.Delta.Text = ""
-
-		if b.kind != blockToolUse && e.pending == "" {
-			e.ready = true
-		}
 	}
 
-	s.charge(e.bytes())
+	if block && len(s.queue) > 0 && canCoalesceBlock(s.queue[len(s.queue)-1], *ev) {
+		last := s.queue[len(s.queue)-1]
+		if b.kind == blockToolUse {
+			last.argumentParts = append(last.argumentParts, ev.Delta.Arguments)
+			last.argumentBytes += len(ev.Delta.Arguments)
+			s.charge(len(ev.Delta.Arguments))
+		} else {
+			last.pending += ev.Delta.Text
+			s.charge(len(ev.Delta.Text))
+		}
+	} else {
+		e := &streamEntry{event: *ev, ready: !block}
+		s.queue = append(s.queue, e)
+
+		if block {
+			e.pending = ev.Delta.Text
+			e.event.Delta.Text = ""
+
+			if b.kind == blockToolUse {
+				e.argumentParts = []string{ev.Delta.Arguments}
+				e.argumentBytes = len(ev.Delta.Arguments)
+				e.event.Delta.Arguments = ""
+			}
+
+			if b.kind != blockToolUse && e.pending == "" {
+				e.ready = true
+			}
+		}
+
+		s.charge(e.bytes())
+	}
 
 	if len(s.queue) > 1024 || len(s.blocks) > 64 || s.exceeds(0) {
 		return s.overflow(rc, emit)
@@ -232,56 +297,84 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 		}
 
 		ev := e.event
-		if ev.Kind == eventBlock && s.inspects(ev.Delta.Kind) && ev.Delta.Kind != blockToolUse {
-			ev.Delta.Text = e.output
+		if ev.Kind == eventBlock && ev.Delta.Kind == blockToolUse && len(e.argumentParts) > 0 {
+			ev.Delta.Arguments = strings.Join(e.argumentParts, "")
 		}
 
-		if e.ready {
+		chunk := e.output
+		if ev.Kind == eventBlock && s.inspects(ev.Delta.Kind) && ev.Delta.Kind != blockToolUse {
+			chunk = Prefix(chunk, drainChunkBytes)
+			if chunk == "" && e.output != "" {
+				chunk = e.output[:min(len(e.output), drainChunkBytes)]
+			}
+
+			ev.Delta.Text = chunk
+		}
+
+		if chunk != "" {
+			s.charge(-len(chunk))
+			e.output = e.output[len(chunk):]
+		}
+
+		if e.ready && e.output == "" {
 			s.charge(-e.bytes())
 			s.queue[0] = nil
 			s.queue = s.queue[1:]
-		} else {
-			s.charge(-len(e.output))
-			e.output = ""
 		}
 
 		if err := emit(ev); err != nil {
 			return err
 		}
-
-		if !e.ready {
-			break
-		}
 	}
 
 	return nil
 }
-func (s *streamCallout) release(rc *proxy.RequestContext, index int, b *streamBlock, final, timed bool) error {
+func (s *streamCallout) pendingFor(index int, kind string) string {
 	var buf strings.Builder
 
 	for _, e := range s.queue {
-		if !e.ready && e.event.Index == index {
-			if b.kind == blockToolUse {
-				buf.WriteString(e.event.Delta.Arguments)
-			} else {
-				buf.WriteString(e.pending)
+		if e.ready || e.event.Index != index {
+			continue
+		}
+
+		if kind == blockToolUse {
+			for _, part := range e.argumentParts {
+				buf.WriteString(part)
 			}
+		} else {
+			buf.WriteString(e.pending)
 		}
 	}
 
-	pending := buf.String()
+	return buf.String()
+}
+
+func (s *streamCallout) release(rc *proxy.RequestContext, index int, b *streamBlock, final, timed bool) error {
+	if b.kind == blockToolUse && !final {
+		return nil
+	}
+
+	pending := s.pendingFor(index, b.kind)
 
 	if b.kind == blockToolUse {
-		if !final {
-			return nil
-		}
-
 		if pending == "" {
 			pending = "{}"
 		}
 
 		if !json.Valid([]byte(pending)) {
-			return policyFailure(502, "policy_invalid_tool", "incomplete tool arguments")
+			rc.AuditRequired = true
+			if err := s.failure(&rc.IngressContext); err != nil {
+				return err
+			}
+
+			s.disabled = true
+			for _, e := range s.queue {
+				if !e.ready && e.event.Index == index {
+					e.ready = true
+				}
+			}
+
+			return nil
 		}
 	}
 
@@ -297,11 +390,13 @@ func (s *streamCallout) release(rc *proxy.RequestContext, index int, b *streamBl
 
 		window := &StreamWindow{
 			BlockType: b.kind, BlockIndex: index, WindowIndex: b.index,
-			IsFinal: last, ContextTail: b.tail, Text: text, Lookahead: ahead,
+			IsFinal: last, ContextTail: b.tail, Lookahead: ahead,
 		}
 		if b.kind == blockToolUse {
 			window.Name = b.name
 			window.Arguments = text
+		} else {
+			window.Text = text
 		}
 
 		replacement := text

@@ -7,6 +7,7 @@ import (
 	"github.com/supabase-community/gotrue-go"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
+	"github.com/neutree-ai/neutree/internal/accelerator"
 	internalauth "github.com/neutree-ai/neutree/internal/auth"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	"github.com/neutree-ai/neutree/internal/model_registry"
@@ -32,7 +33,17 @@ import (
 type Middleware gin.HandlerFunc
 
 func registerGatewayPolicies(opts *RouteOptions) error {
-	gatewaypolicies.Register(opts.Group, opts.Middlewares, opts.Config.Storage, opts.Config.StorageAccessURL, opts.Config.CalloutBuiltinBaseURL)
+	gatewayStore, err := storage.New(storage.Options{
+		AccessURL: opts.Config.StorageAccessURL,
+		Scheme:    "neutree_gateway",
+		JwtSecret: opts.Config.AuthConfig.JwtSecret,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to init gateway policy projection storage: %w", err)
+	}
+
+	gatewaypolicies.Register(opts.Group, opts.Middlewares, opts.Config.Storage, gatewayStore,
+		opts.Config.StorageAccessURL, opts.Config.CalloutBuiltinBaseURL)
 
 	return nil
 }
@@ -40,9 +51,10 @@ func registerGatewayPolicies(opts *RouteOptions) error {
 type RouteFactory func(deps *RouteOptions) error
 
 type RouteOptions struct {
-	Config      *config.APIConfig
-	Group       *gin.RouterGroup
-	Middlewares []gin.HandlerFunc
+	AcceleratorManager accelerator.CapabilityManager
+	Config             *config.APIConfig
+	Group              *gin.RouterGroup
+	Middlewares        []gin.HandlerFunc
 }
 
 type ModelRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFunc, deps *models.Dependencies)
@@ -71,6 +83,7 @@ type ProxyRegisterFunc func(group *gin.RouterGroup, middlewares []gin.HandlerFun
 func ProxiesRouteFactory(register ProxyRegisterFunc) RouteFactory {
 	return func(deps *RouteOptions) error {
 		register(deps.Group, deps.Middlewares, &proxies.Dependencies{
+			AcceleratorManager:    deps.AcceleratorManager,
 			ClusterCacheProviders: deps.Config.ClusterCacheProviders,
 			KVCacheProviders:      deps.Config.KVCacheProviders,
 			Storage:               deps.Config.Storage,
@@ -94,9 +107,10 @@ func SystemRouteFactory(register SystemRegisterFunc) RouteFactory {
 		}
 
 		systemDeps := &system.Dependencies{
-			ClusterCacheProviders: deps.Config.ClusterCacheProviders,
-			Version:               deps.Config.Version,
-			AuthConfig:            deps.Config.AuthConfig,
+			AcceleratorCapabilities: deps.AcceleratorManager.GetCapabilities(),
+			ClusterCacheProviders:   deps.Config.ClusterCacheProviders,
+			Version:                 deps.Config.Version,
+			AuthConfig:              deps.Config.AuthConfig,
 		}
 
 		if proxy != nil {

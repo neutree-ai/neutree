@@ -57,3 +57,36 @@ func TestEscapedEndpointForwarding(t *testing.T) {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
 }
+
+func TestRequestRouteCanonicalPaths(t *testing.T) {
+	tests := []struct {
+		name, path, rawSuffix, cleanSuffix, key, workspace, endpointType, endpointName string
+		invalid                                                                        bool
+	}{
+		{name: "empty", path: "", rawSuffix: "/", cleanSuffix: "/"},
+		{name: "root", path: "/", rawSuffix: "/", cleanSuffix: "/"},
+		{name: "unmanaged", path: "/v1/models", rawSuffix: "/v1/models", cleanSuffix: "/v1/models"},
+		{name: "trailing slash", path: chatPath + "/", rawSuffix: "/v1/chat/completions/", cleanSuffix: "/v1/chat/completions/", key: "/workspace/ws/endpoint/ep", workspace: "ws", endpointType: "endpoint", endpointName: "ep"},
+		{name: "encoded prefix", path: "/%77orkspace/s/%65xternal-endpoint/%E6%A8%A1%E5%9E%8B/v1/%63hat/completions", rawSuffix: "/v1/%63hat/completions", cleanSuffix: "/v1/chat/completions", key: "/workspace/s/external-endpoint/模型", workspace: "s", endpointType: "external-endpoint", endpointName: "模型"},
+		{name: "empty segment", path: "/workspace/ws/endpoint/ep//v1/chat/completions", invalid: true},
+		{name: "duplicate trailing slash", path: chatPath + "//", invalid: true},
+		{name: "dot segment", path: "/workspace/ws/endpoint/ep/../v1/chat/completions", invalid: true},
+		{name: "encoded slash", path: "/workspace/ws/endpoint/a%2Fb/v1/chat/completions", invalid: true},
+		{name: "encoded nul", path: "/workspace/ws/endpoint/ep/v1/chat/%00completions", invalid: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw, clean, key, workspace, endpointType, endpointName, err := requestRoute(tt.path)
+			if tt.invalid {
+				if err == nil || key != "" {
+					t.Fatalf("requestRoute(%q) = raw=%q clean=%q key=%q err=%v", tt.path, raw, clean, key, err)
+				}
+				return
+			}
+			if err != nil || raw != tt.rawSuffix || clean != tt.cleanSuffix || key != tt.key || workspace != tt.workspace || endpointType != tt.endpointType || endpointName != tt.endpointName {
+				t.Fatalf("requestRoute(%q) = raw=%q clean=%q key=%q workspace=%q type=%q endpoint=%q err=%v", tt.path, raw, clean, key, workspace, endpointType, endpointName, err)
+			}
+		})
+	}
+}

@@ -19,38 +19,45 @@ var errAuthenticationFailed = errors.New("registry authentication failed: check 
 var errCredentialCheck = errors.New("could not verify registry credentials")
 
 type ImageService interface {
-	CheckImageExists(image string, auth authn.Authenticator) (bool, error)
+	// CheckImageExists returns false only when the registry answers that it does
+	// not have the image. Every other problem is an error.
+	CheckImageExists(ctx context.Context, image string, auth authn.Authenticator, useHTTP bool) (bool, error)
 	// CheckPullPermission checks if the provided auth has pull permission for the image
 	CheckPullPermission(image string, auth authn.Authenticator, useHTTP bool) (bool, error)
 	ListImageTags(imageRepo string, auth authn.Authenticator, useHTTP bool) ([]string, error)
-	// GetImageLabels returns the labels from an image's config.
+	// GetImageLabels returns the labels from an image's config. Labels that were
+	// read are cached, so a tag that moved is noticed after a delay.
 	GetImageLabels(image string, auth authn.Authenticator, useHTTP bool) (map[string]string, error)
 }
 
 type imageService struct {
 	transport http.RoundTripper
+	labels    *labelCache
 }
 
 func NewImageService() ImageService {
 	return &imageService{
+		labels: newLabelCache(),
 		transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
 		},
 	}
 }
 
-func (svc *imageService) CheckImageExists(image string, auth authn.Authenticator) (bool, error) {
-	ref, err := name.ParseReference(image)
+func (svc *imageService) CheckImageExists(ctx context.Context, image string, auth authn.Authenticator, useHTTP bool) (bool, error) {
+	ref, err := name.ParseReference(image, registryNameOptions(useHTTP)...)
 	if err != nil {
 		return false, errors.Wrap(err, "failed to parse image "+image)
 	}
 
-	_, err = remote.Head(ref, remote.WithAuth(auth), remote.WithTransport(svc.transport))
+	_, err = remote.Head(ref, remote.WithContext(ctx), remote.WithAuth(auth),
+		remote.WithTransport(svc.registryTransport(ref.Context().Registry.RegistryStr(), useHTTP)))
 	if err != nil {
-		if transportErr, ok := err.(*transport.Error); ok {
-			if transportErr.StatusCode == http.StatusNotFound {
-				return false, nil
-			}
+		// A 404 of /v2/ or of the token service says nothing about the image.
+		var transportErr *transport.Error
+		if errors.As(err, &transportErr) && transportErr.StatusCode == http.StatusNotFound &&
+			transportErr.Request != nil && strings.Contains(transportErr.Request.URL.Path, "/manifests/") {
+			return false, nil
 		}
 
 		return false, errors.Wrap(err, "failed to request image "+image)
@@ -119,8 +126,9 @@ func verifyRegistryCredentials(reg name.Registry, auth authn.Authenticator, rt h
 			return errAuthenticationFailed
 		}
 
-		return fmt.Errorf("%w: token service returned HTTP %d %s",
-			errCredentialCheck, responseErr.StatusCode, http.StatusText(responseErr.StatusCode))
+		// Only the status: the response itself may contain secrets.
+		return fmt.Errorf("%w: token service: %w",
+			errCredentialCheck, &transport.Error{StatusCode: responseErr.StatusCode})
 	}
 
 	var requestErr *url.Error
@@ -130,29 +138,6 @@ func verifyRegistryCredentials(reg name.Registry, auth authn.Authenticator, rt h
 
 	// The exchange error can contain the entire token response.
 	return errors.Wrap(errCredentialCheck, "invalid registry authentication response")
-}
-
-func (svc *imageService) GetImageLabels(image string, auth authn.Authenticator, useHTTP bool) (map[string]string, error) {
-	ref, err := name.ParseReference(image, registryNameOptions(useHTTP)...)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to parse image "+image)
-	}
-
-	img, err := remote.Image(ref, remote.WithAuth(auth), remote.WithTransport(svc.registryTransport(ref.Context().Registry.RegistryStr(), useHTTP)))
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to fetch image "+image)
-	}
-
-	cfg, err := img.ConfigFile()
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to get config for image "+image)
-	}
-
-	if cfg == nil || cfg.Config.Labels == nil {
-		return map[string]string{}, nil
-	}
-
-	return cfg.Config.Labels, nil
 }
 
 func (svc *imageService) ListImageTags(imageRepo string, auth authn.Authenticator, useHTTP bool) ([]string, error) {

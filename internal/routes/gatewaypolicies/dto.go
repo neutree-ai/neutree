@@ -1,6 +1,7 @@
 package gatewaypolicies
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/gatewaypolicy"
@@ -18,7 +19,28 @@ type GatewayPolicy struct {
 	Chain apiChain[intentItem] `json:"chain"`
 }
 
+type storedGatewayPolicy struct {
+	policyMetadata
+	Chain json.RawMessage `json:"chain"`
+}
+
+func (p storedGatewayPolicy) decode() (GatewayPolicy, error) {
+	var chain apiChain[intentItem]
+	if err := json.Unmarshal(p.Chain, &chain); err != nil {
+		return GatewayPolicy{}, err
+	}
+
+	return GatewayPolicy{policyMetadata: p.policyMetadata, Chain: chain}, nil
+}
+
 type inputItem = intentItem
+
+type credentialItem struct {
+	Builtin    string `json:"builtin,omitempty"`
+	ID         string `json:"id"`
+	URL        string `json:"url,omitempty"`
+	Credential string `json:"credential,omitempty"`
+}
 
 type policyResponse struct {
 	policyMetadata
@@ -40,8 +62,8 @@ func conflictingCredentials(c apiChain[intentItem]) bool {
 // Credentials follow an external item across reorders, but never across stages or URLs.
 //
 //nolint:wsl
-func mergeCredentials(next apiChain[intentItem], previous apiChain[intentItem]) apiChain[intentItem] {
-	merge := func(items, old []intentItem) []intentItem {
+func mergeCredentials(next apiChain[intentItem], previous apiChain[credentialItem]) apiChain[intentItem] {
+	merge := func(items []intentItem, old []credentialItem) []intentItem {
 		out := make([]intentItem, len(items))
 		for index, item := range items {
 			out[index] = item

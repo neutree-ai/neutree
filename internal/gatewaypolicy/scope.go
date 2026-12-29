@@ -84,3 +84,9 @@ func (s Scope) Params() map[string]any {
 func (s Scope) Delete(store storage.Storage) error {
 	return store.CallDatabaseFunction("delete_gateway_policy", s.Params(), nil)
 }
+
+func DeleteWorkspace(store storage.Storage, workspace string) error {
+	return store.CallDatabaseFunction("delete_workspace_gateway_policies", map[string]any{
+		"p_workspace": workspace,
+	}, nil)
+}

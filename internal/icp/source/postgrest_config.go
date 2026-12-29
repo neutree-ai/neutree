@@ -187,8 +187,10 @@ func (s PostgRESTConfigSource) snapshot(kong string, raw, prevRaw map[configKey]
 
 		// Unchanged or rejected entries retain their last valid value. Absent keys disappear.
 		if k.resource == policyResource {
-			if old, ok := prevGood.Policies[k.key]; ok {
+			if old, ok := prevGood.Policies[k.key]; ok && !old.Invalid {
 				next.Policies[k.key] = old
+			} else if state.ValidPolicyScope(k.key) {
+				next.Policies[k.key] = state.PolicyChain{Invalid: true}
 			}
 		} else if old, ok := prevGood.Routes[k.key]; ok {
 			next.Routes[k.key] = old

@@ -51,16 +51,6 @@ func TestDefaultReadinessProbes(t *testing.T) {
 	requireNamedPort(t, vector, "aggregator-log")
 }
 
-func TestGatewayLivenessUsesTCP(t *testing.T) {
-	c := renderedContainer(t, nil, "neutree-gateway", "neutree-gateway")
-	require.NotNil(t, c.StartupProbe)
-	require.NotNil(t, c.StartupProbe.TCPSocket)
-	require.GreaterOrEqual(t, c.StartupProbe.PeriodSeconds*c.StartupProbe.FailureThreshold, int32(300))
-	require.NotNil(t, c.LivenessProbe)
-	require.NotNil(t, c.LivenessProbe.TCPSocket)
-	require.Equal(t, intstr.FromString("http"), c.LivenessProbe.TCPSocket.Port)
-}
-
 func TestPostgrestAdminServer(t *testing.T) {
 	c := renderedContainer(t, nil, "neutree-postgrest", "postgrest")
 
@@ -157,6 +147,25 @@ func TestKongShutdownOutlastsDrain(t *testing.T) {
 	// The grace period must cover the wait, the drain and the quit, or the
 	// kubelet kills Kong while streams are still being served.
 	require.Equal(t, int64(325), *d.Spec.Template.Spec.TerminationGracePeriodSeconds)
+}
+
+func TestGatewayLivenessUsesTCP(t *testing.T) {
+	var d appsv1.Deployment
+	renderedObject(t, renderChart(t, nil), "Deployment", "neutree-gateway", &d)
+
+	c := d.Spec.Template.Spec.Containers[0]
+	require.Equal(t, "neutree-gateway", c.Name)
+	require.NotNil(t, c.StartupProbe)
+	require.NotNil(t, c.StartupProbe.TCPSocket)
+
+	startupBudget := c.StartupProbe.PeriodSeconds * c.StartupProbe.FailureThreshold
+	require.GreaterOrEqual(t, startupBudget, int32(900))
+	require.NotNil(t, d.Spec.ProgressDeadlineSeconds)
+	require.Greater(t, *d.Spec.ProgressDeadlineSeconds, startupBudget)
+
+	require.NotNil(t, c.LivenessProbe)
+	require.NotNil(t, c.LivenessProbe.TCPSocket)
+	require.Equal(t, intstr.FromString("http"), c.LivenessProbe.TCPSocket.Port)
 }
 
 func TestPostgrestStaysReadyThroughSwitchover(t *testing.T) {

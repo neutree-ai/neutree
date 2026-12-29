@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/net/http/httpguts"
 
-	"github.com/neutree-ai/neutree/internal/icp/plugins/callout"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
@@ -89,8 +89,16 @@ func (i *intentItem) UnmarshalJSON(data []byte) error {
 	if fields["has_credential"] != nil {
 		return errors.New("has_credential is read-only")
 	}
+	for key := range fields {
+		if strings.ToLower(key) != key || !isASCII(key) {
+			return errors.New("policy item field names must be lowercase ASCII")
+		}
+	}
 
 	*i = intentItem(value)
+	if bytes.Equal(bytes.TrimSpace(i.Params), []byte("null")) {
+		i.Params = nil
+	}
 	i.fields = make(map[string]bool, len(fields))
 	for key := range fields {
 		i.fields[key] = true
@@ -179,11 +187,20 @@ func setStage(chain *apiChain[intentItem], stage string, index int, item intentI
 //nolint:wsl
 func normalizeItem(stage string, item intentItem) (intentItem, error) {
 	if item.Builtin == "" {
+		item.HasCredential = false
 		if item.fields != nil && item.fields["config"] {
 			return item, errors.New("custom callout cannot specify config")
 		}
 		if item.FailMode == "" {
 			item.FailMode = defaultFailModeClose
+		}
+		for _, header := range append(slices.Clone(item.ForwardHeaders), item.WriteHeaders...) {
+			if err := state.ValidatePolicyHeaderName(header); err != nil {
+				return item, fmt.Errorf("invalid custom callout header %q", header)
+			}
+		}
+		if len(item.WriteHeaders) > 0 && stage != state.StageIngress && stage != state.StageRequest {
+			return item, errors.New("write_headers are only valid in ingress or request stage")
 		}
 		return item, nil
 	}
@@ -235,6 +252,9 @@ func normalizeItem(stage string, item intentItem) (intentItem, error) {
 		}
 		item.Config = config
 	case builtinContentGuardrail:
+		if stage == state.StageIngress {
+			return item, errors.New("content_guardrail is not valid in ingress stage")
+		}
 		config, err := normalizeContentGuardrailConfig(item.Config)
 		if err != nil {
 			return item, err
@@ -259,7 +279,7 @@ func validateBuiltinStages(chain apiChain[intentItem]) error {
 				continue
 			}
 
-			key := item.ID + "\x00" + item.Builtin
+			key := item.ID
 			record := seen[key]
 
 			if record == nil {
@@ -287,14 +307,18 @@ func validateBuiltinStages(chain apiChain[intentItem]) error {
 }
 
 //nolint:wsl
-func NormalizeAndCompile(baseURL string, chain apiChain[intentItem]) (apiChain[intentItem], state.PolicyChain, error) {
+func NormalizeAndCompile(baseURL, scopeKey string, chain apiChain[intentItem]) (apiChain[intentItem], state.PolicyChain, error) {
 	normalized, err := normalizeChain(chain)
 	if err != nil {
 		return apiChain[intentItem]{}, state.PolicyChain{}, err
 	}
-	base, err := parseBuiltinBaseURL(baseURL)
-	if err != nil {
-		return apiChain[intentItem]{}, state.PolicyChain{}, err
+
+	var base *url.URL
+	if baseURL != "" {
+		base, err = parseBuiltinBaseURL(baseURL)
+		if err != nil {
+			return apiChain[intentItem]{}, state.PolicyChain{}, err
+		}
 	}
 
 	compiled := state.PolicyChain{
@@ -303,11 +327,14 @@ func NormalizeAndCompile(baseURL string, chain apiChain[intentItem]) (apiChain[i
 	}
 	for _, stage := range state.PolicyStages() {
 		for index, item := range normalized.Stage(stage) {
+			if item.Builtin != "" && base == nil {
+				return apiChain[intentItem]{}, state.PolicyChain{}, errors.New("built-in callout service is not configured")
+			}
 			compiledItem := compileItem(base, stage, item)
 			setCompiledStage(&compiled, stage, index, compiledItem)
 		}
 	}
-	if err := state.ValidatePolicyScope("global", compiled); err != nil {
+	if err := state.ValidatePolicyScope(scopeKey, compiled); err != nil {
 		return apiChain[intentItem]{}, state.PolicyChain{}, err
 	}
 	return normalized, compiled, nil
@@ -315,7 +342,7 @@ func NormalizeAndCompile(baseURL string, chain apiChain[intentItem]) (apiChain[i
 
 func parseBuiltinBaseURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimRight(raw, "/"))
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("invalid callout builtin base URL")
 	}
 
@@ -323,8 +350,23 @@ func parseBuiltinBaseURL(raw string) (*url.URL, error) {
 }
 
 func ValidateBuiltinBaseURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+
 	_, err := parseBuiltinBaseURL(raw)
+
 	return err
+}
+
+func isASCII(value string) bool {
+	for index := 0; index < len(value); index++ {
+		if value[index] >= utf8.RuneSelf {
+			return false
+		}
+	}
+
+	return true
 }
 
 //nolint:wsl
@@ -416,8 +458,7 @@ func normalizeHeaderConfig(raw json.RawMessage) (json.RawMessage, []string, erro
 	for _, header := range config.Headers {
 		validName := len(header.Name) > 0 && len(header.Name) <= 128 && strings.TrimSpace(header.Name) == header.Name &&
 			httpguts.ValidHeaderFieldName(header.Name)
-		allowed := callout.HeaderAllowed(header.Name, []string{header.Name})
-		if !validName || !allowed {
+		if !validName || state.ValidatePolicyHeaderName(header.Name) != nil {
 			return nil, nil, fmt.Errorf("invalid header name %q", header.Name)
 		}
 		key := strings.ToLower(header.Name)

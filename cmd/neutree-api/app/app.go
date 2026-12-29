@@ -27,6 +27,11 @@ const (
 	readHeaderTimeout = 5 * time.Second
 )
 
+var (
+	gatewayPolicyReconcileBackoffMin = 2 * time.Second
+	gatewayPolicyReconcileBackoffMax = 30 * time.Second
+)
+
 // App represents the main API application
 type App struct {
 	config *config.APIConfig
@@ -42,12 +47,6 @@ func NewApp(c *config.APIConfig) *App {
 // Run starts the API application
 func (a *App) Run(ctx context.Context) error {
 	klog.Infof("Starting Neutree API Application")
-
-	if a.config.Storage != nil {
-		if err := gatewaypolicies.Reconcile(a.config.Storage, a.config.CalloutBuiltinBaseURL); err != nil {
-			return fmt.Errorf("reconcile gateway policies: %w", err)
-		}
-	}
 
 	// Start API server
 	serverAddr := fmt.Sprintf("%s:%d", a.config.ServerConfig.Host, a.config.ServerConfig.Port)
@@ -68,6 +67,10 @@ func (a *App) Run(ctx context.Context) error {
 
 		errCh <- nil
 	}()
+
+	if a.config.Storage != nil {
+		go a.reconcileGatewayPolicies(ctx)
+	}
 
 	select {
 	case <-ctx.Done():
@@ -94,5 +97,28 @@ func (a *App) Run(ctx context.Context) error {
 		return <-errCh
 	case err := <-errCh:
 		return err
+	}
+}
+
+//nolint:wsl
+func (a *App) reconcileGatewayPolicies(ctx context.Context) {
+	backoff := gatewayPolicyReconcileBackoffMin
+	for {
+		if err := gatewaypolicies.Reconcile(a.config.Storage, a.config.CalloutBuiltinBaseURL); err == nil {
+			klog.Infof("Gateway policies reconciled")
+			return
+		} else {
+			klog.Warningf("Reconcile gateway policies failed, retrying in %v: %v", backoff, err)
+		}
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		backoff = min(backoff*2, gatewayPolicyReconcileBackoffMax)
 	}
 }

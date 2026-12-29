@@ -1,10 +1,12 @@
 package controllers
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -560,4 +562,36 @@ func TestImageRegistryController_DetectCapabilities(t *testing.T) {
 
 		assert.Nil(t, controller.detectCapabilities(registryWith("")))
 	})
+}
+
+func TestImageRegistryController_RateLimitKeepsThePhaseOnlyForTheCheckedSpec(t *testing.T) {
+	limited := &transport.Error{StatusCode: http.StatusTooManyRequests}
+	connected := func(url string) *v1.ImageRegistry {
+		return &v1.ImageRegistry{
+			ID:       1,
+			Metadata: &v1.Metadata{Name: "hub", Workspace: "default"},
+			Spec:     &v1.ImageRegistrySpec{URL: url, Repository: "r"},
+			Status:   &v1.ImageRegistryStatus{Phase: v1.ImageRegistryPhaseCONNECTED},
+		}
+	}
+
+	store := storagemocks.NewMockStorage(t)
+	service := registrymocks.NewMockImageService(t)
+	c := newTestImageRegistryController(store, service)
+
+	service.On("CheckPullPermission", mock.Anything, mock.Anything, mock.Anything).Return(true, nil).Once()
+	assert.NoError(t, c.sync(connected("https://a.example")))
+
+	// The status is not written: the mock would fail on the call.
+	service.On("CheckPullPermission", mock.Anything, mock.Anything, mock.Anything).Return(false, limited)
+	assert.Error(t, c.sync(connected("https://a.example")))
+
+	store.On("UpdateImageRegistry", "1", mock.MatchedBy(func(r *v1.ImageRegistry) bool {
+		return r.Status.Phase == v1.ImageRegistryPhasePENDING && r.Status.ErrorMessage != ""
+	})).Return(nil).Once()
+	assert.Error(t, c.sync(connected("https://b.example")))
+
+	// After a restart the controller does not know the checked settings.
+	restarted := newTestImageRegistryController(store, service)
+	assert.Error(t, restarted.sync(connected("https://a.example")))
 }

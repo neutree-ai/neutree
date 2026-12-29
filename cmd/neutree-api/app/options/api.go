@@ -32,7 +32,7 @@ func NewAPIOptions() *APIOptions {
 		GinMode:                     "release",
 		StaticDir:                   "./public",
 		PublicRegistryQueryCacheTTL: model_registry.DefaultQueryCacheTTL,
-		CalloutBuiltinBaseURL:       "http://neutree-callout:8090",
+		CalloutBuiltinBaseURL:       "",
 		UploadStreams:               models.DefaultUploadStreams,
 	}
 }

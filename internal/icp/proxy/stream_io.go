@@ -58,6 +58,10 @@ func (h *streamHeartbeat) resetFlush() {
 	h.flushTick = h.flushTimer.C
 }
 func (h *streamHeartbeat) stop() {
+	h.interval = 0
+	h.nextFlush = nil
+	h.onFlush = nil
+
 	if h.timer != nil {
 		h.timer.Stop()
 		h.tick = nil

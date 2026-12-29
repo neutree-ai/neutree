@@ -214,6 +214,7 @@ paths = [
   ".github/pull_request_template.md",
   ".github/workflows/ci.yaml",
   ".github/workflows/ownership-comment.yaml",
+  ".github/workflows/pr-slack-notification.yaml",
   ".github/workflows/dewhale-issue-trigger.yaml",
   "CLAUDE.md",
   "README.md",
@@ -270,6 +271,7 @@ paths = [
   "internal/cluster/staticnode/",
   "internal/cluster/validation/",
   "internal/cluster/version/",
+  "internal/constants/cluster*.go",
   "internal/accelerator/",
   "internal/resource/*.go",
   "internal/ray/",
@@ -304,6 +306,7 @@ paths = [
   "docs/ssh-cluster-multi-engine-version.md",
   "docs/design/cluster-version-upgrade.md",
   "db/dbtest/cache_test.go",
+  "db/dbtest/cluster_cordon_test.go",
   "db/dbtest/static_node_rbac_test.go",
 ]
 
@@ -348,7 +351,7 @@ paths = [
   "api/v1/job_types*.go",
   "cmd/neutree-cli/app/cmd/artifacts/",
   "cmd/neutree-cli/app/cmd/logs/",
-  "controllers/owned_job.go",
+  "controllers/owned_job*.go",
   "controllers/job_controller*.go",
   "internal/jobrunner/",
   "internal/routes/jobs/",
@@ -387,6 +390,7 @@ paths = [
   "internal/routes/proxies/dataset_*.go",
   "db/dbtest/dataset_test.go",
   "tools/llm-bench/",
+  ".github/workflows/release-llm-bench.yaml",
 ]
 
 [[unit]]

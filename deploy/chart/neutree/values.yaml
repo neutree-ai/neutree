@@ -405,7 +405,7 @@ gateway:
     tcpSocket:
       port: http
     periodSeconds: 5
-    failureThreshold: 60
+    failureThreshold: 180
   readinessProbe:
     httpGet:
       path: /health

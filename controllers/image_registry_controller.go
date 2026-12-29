@@ -3,8 +3,8 @@ package controllers
 import (
 	"fmt"
 	"strconv"
+	"sync"
 
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
 
@@ -18,6 +18,10 @@ type ImageRegistryController struct {
 	storage           storage.Storage
 	imageService      registry.ImageService
 	repositoryService registry.RepositoryService
+
+	// checkedSpecs maps a registry ID to the v1.ImageRegistrySpec its phase was
+	// established with. It is empty after a restart.
+	checkedSpecs sync.Map
 
 	syncHandler func(imageRegistry *v1.ImageRegistry) error
 }
@@ -65,13 +69,15 @@ func (c *ImageRegistryController) sync(obj *v1.ImageRegistry) error {
 					obj.Metadata.Workspace, obj.Metadata.Name)
 			}
 
+			c.checkedSpecs.Delete(obj.ID)
+
 			return nil
 		}
 
 		klog.Infof("Deleting image registry %s", obj.Metadata.Name)
 
 		// No cleanup operations needed for image registry deletion
-		updateErr := c.updateStatus(obj, v1.ImageRegistryPhaseDELETED, nil, obj.Status.GetCapabilities())
+		updateErr := c.updateStatus(obj, v1.ImageRegistryPhaseDELETED, "", obj.Status.GetCapabilities())
 		if updateErr != nil {
 			klog.Errorf("failed to update image registry %s/%s status: %v",
 				obj.Metadata.Workspace, obj.Metadata.Name, updateErr)
@@ -96,14 +102,31 @@ func (c *ImageRegistryController) sync(obj *v1.ImageRegistry) error {
 			phase = v1.ImageRegistryPhaseFAILED
 		}
 
+		message := FormatErrorForStatus(err)
+
+		// A rate limit says nothing about the registry's settings, so what was
+		// known stays. A registry that was never checked, or was edited since,
+		// is Pending: the limit can hit before the credentials and the pull
+		// access are proven.
+		if registry.IsRateLimited(err) {
+			phase = v1.ImageRegistryPhasePENDING
+
+			checked, _ := c.checkedSpecs.LoadOrStore(obj.ID, *obj.Spec)
+			if obj.Status != nil && obj.Status.Phase != "" && checked == *obj.Spec {
+				phase, message = obj.Status.Phase, obj.Status.ErrorMessage
+			}
+		} else {
+			c.checkedSpecs.Store(obj.ID, *obj.Spec)
+		}
+
 		// Skip update if already in correct phase and no error change
 		if obj.Status != nil && obj.Status.Phase == phase &&
-			(err != nil) == (obj.Status.ErrorMessage != "") &&
+			(message != "") == (obj.Status.ErrorMessage != "") &&
 			sameCapabilities(obj.Status.Capabilities, capabilities) {
 			return
 		}
 
-		updateErr := c.updateStatus(obj, phase, err, capabilities)
+		updateErr := c.updateStatus(obj, phase, message, capabilities)
 		if updateErr != nil {
 			klog.Errorf("failed to update image registry %s/%s status: %v",
 				obj.Metadata.Workspace, obj.Metadata.Name, updateErr)
@@ -160,12 +183,6 @@ func sameCapabilities(a, b *v1.ImageRegistryCapabilities) bool {
 }
 
 func (c *ImageRegistryController) connectImageRegistry(imageRegistry *v1.ImageRegistry) error {
-	authConfig := authn.AuthConfig{
-		Username: imageRegistry.Spec.AuthConfig.Username,
-		Password: imageRegistry.Spec.AuthConfig.Password,
-		Auth:     imageRegistry.Spec.AuthConfig.Auth,
-	}
-
 	imagePrefix, err := util.GetImagePrefix(imageRegistry)
 	if err != nil {
 		return errors.Wrapf(err, "failed to get image prefix for image registry %s",
@@ -176,18 +193,9 @@ func (c *ImageRegistryController) connectImageRegistry(imageRegistry *v1.ImageRe
 	// Instead, we use a known public image under the neutree namespace to check pull permissions.
 	testImage := fmt.Sprintf("%s/neutree/neutree-serve", imagePrefix)
 
-	// If no credentials or tokens are provided, use anonymous auth which avoids providing empty
-	// Authorization headers that could lead some registries to reject a request as "unauthorized".
-	var authenticator authn.Authenticator
-	if authConfig.Username == "" && authConfig.Password == "" && authConfig.Auth == "" {
-		authenticator = authn.Anonymous
-	} else {
-		authenticator = authn.FromConfig(authConfig)
-	}
-
 	hasPermission, err := c.imageService.CheckPullPermission(
 		testImage,
-		authenticator,
+		registryAuthenticator(imageRegistry),
 		util.IsHTTPRegistryURL(imageRegistry.Spec.URL),
 	)
 	if err != nil {
@@ -204,11 +212,11 @@ func (c *ImageRegistryController) connectImageRegistry(imageRegistry *v1.ImageRe
 }
 
 func (c *ImageRegistryController) updateStatus(obj *v1.ImageRegistry, phase v1.ImageRegistryPhase,
-	err error, capabilities *v1.ImageRegistryCapabilities) error {
+	message string, capabilities *v1.ImageRegistryCapabilities) error {
 	newStatus := &v1.ImageRegistryStatus{
 		LastTransitionTime: FormatStatusTime(),
 		Phase:              phase,
-		ErrorMessage:       FormatErrorForStatus(err),
+		ErrorMessage:       message,
 		Capabilities:       capabilities,
 	}
 
