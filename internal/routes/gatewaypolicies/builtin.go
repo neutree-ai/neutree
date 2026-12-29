@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -57,15 +58,15 @@ func prepareBuiltin(stage string, item intentItem, dst *state.PolicyItem) (inten
 		return item, errors.New("builtin policy cannot use credentials")
 	}
 
-	for _, field := range []string{
-		"url", "credential", "clear_credential", "credential_header", "params", "timeout_ms", "input",
-		"forward_headers", "allow_mutations", "write_headers", "inspect_blocks", "on_oversize", "allowed_audit_tag_keys",
-		"max_inflight", "max_request_bytes", "required_revision", "requires_principal", "window_bytes", "holdback_bytes",
-		"context_tail_bytes", "window_max_wait_ms", "max_buffer_bytes",
-	} {
-		if item.fields[field] {
-			return item, fmt.Errorf("builtin policy cannot specify %s", field)
+	disallowed := make([]string, 0, len(item.fields))
+	for field := range item.fields {
+		if field != "id" && field != "builtin" && field != "config" && field != "fail_mode" {
+			disallowed = append(disallowed, field)
 		}
+	}
+	sort.Strings(disallowed)
+	if len(disallowed) > 0 {
+		return item, fmt.Errorf("builtin policy cannot specify %s", disallowed[0])
 	}
 
 	if item.Config == nil {

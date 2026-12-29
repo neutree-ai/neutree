@@ -50,7 +50,7 @@ type PolicyChain struct {
 
 type PolicyItem struct {
 	ID                  string          `json:"id"`
-	URL                 string          `json:"url"`
+	URL                 string          `json:"url,omitempty"`
 	Credential          string          `json:"credential,omitempty"`
 	CredentialHeader    string          `json:"credential_header,omitempty"`
 	RequiredRevision    string          `json:"required_revision,omitempty"`

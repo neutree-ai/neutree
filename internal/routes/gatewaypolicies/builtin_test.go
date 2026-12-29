@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 func TestNormalizeAndCompileBuiltins(t *testing.T) {
@@ -13,12 +15,12 @@ func TestNormalizeAndCompileBuiltins(t *testing.T) {
 	explicitDeny := json.RawMessage(`{"deny_message":"` + defaultGuardrailDeny + `","keywords":["FORBIDDEN"],"keyword_action":"deny","pii_types":["cn_phone"],"pii_action":"mask"}`)
 	chain := apiChain[intentItem]{
 		Request: []intentItem{
-			{ID: "headers", Builtin: builtinHeaderModifier, Config: json.RawMessage(`{"headers":[{"name":"X-Tenant","value":"dept-a"},{"name":"x-Region","value":"west"}]}`)},
-			{ID: "prompt", Builtin: builtinSystemPrompt, Config: json.RawMessage(`{"prefix":"follow policy"}`)},
-			{ID: "guard", Builtin: builtinContentGuardrail, Config: guard},
+			{PolicyItem: state.PolicyItem{ID: "headers"}, Builtin: builtinHeaderModifier, Config: json.RawMessage(`{"headers":[{"name":"X-Tenant","value":"dept-a"},{"name":"x-Region","value":"west"}]}`)},
+			{PolicyItem: state.PolicyItem{ID: "prompt"}, Builtin: builtinSystemPrompt, Config: json.RawMessage(`{"prefix":"follow policy"}`)},
+			{PolicyItem: state.PolicyItem{ID: "guard"}, Builtin: builtinContentGuardrail, Config: guard},
 		},
-		Response:       []intentItem{{ID: "guard", Builtin: builtinContentGuardrail, Config: guard}},
-		ResponseStream: []intentItem{{ID: "guard", Builtin: builtinContentGuardrail, Config: explicitDeny}},
+		Response:       []intentItem{{PolicyItem: state.PolicyItem{ID: "guard"}, Builtin: builtinContentGuardrail, Config: guard}},
+		ResponseStream: []intentItem{{PolicyItem: state.PolicyItem{ID: "guard"}, Builtin: builtinContentGuardrail, Config: explicitDeny}},
 	}
 
 	normalized, compiled, err := NormalizeAndCompile("http://neutree-callout:8090/", "global", chain)
@@ -47,15 +49,42 @@ func TestNormalizeAndCompileBuiltins(t *testing.T) {
 	}
 }
 
+func TestBuiltinIntentAndResponseOmitEmptyURL(t *testing.T) {
+	chain := apiChain[intentItem]{
+		Request: []intentItem{{PolicyItem: state.PolicyItem{ID: "prompt"}, Builtin: builtinSystemPrompt, Config: json.RawMessage(`{"prefix":"policy"}`)}},
+	}
+
+	normalized, _, err := NormalizeAndCompile("http://neutree-callout:8090", "global", chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(`"url"`)) {
+		t.Fatalf("builtin intent serialized an empty URL: %s", raw)
+	}
+
+	response, err := json.Marshal(redact(GatewayPolicy{Chain: normalized}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(response, []byte(`"url"`)) {
+		t.Fatalf("builtin response serialized an empty URL: %s", response)
+	}
+}
+
 func TestNormalizeRejectsInvalidBuiltinChains(t *testing.T) {
-	guard := intentItem{ID: "guard", Builtin: builtinContentGuardrail, Config: json.RawMessage(`{"pii_types":["cn_phone"],"pii_action":"mask"}`)}
+	guard := intentItem{PolicyItem: state.PolicyItem{ID: "guard"}, Builtin: builtinContentGuardrail, Config: json.RawMessage(`{"pii_types":["cn_phone"],"pii_action":"mask"}`)}
 	for _, tc := range []struct {
 		name  string
 		chain apiChain[intentItem]
 	}{
 		{name: "output response without stream", chain: apiChain[intentItem]{Response: []intentItem{guard}}},
-		{name: "header in response", chain: apiChain[intentItem]{Response: []intentItem{{ID: "h", Builtin: builtinHeaderModifier, Config: json.RawMessage(`{"headers":[{"name":"X-Tenant","value":"a"}]}`)}}}},
-		{name: "inconsistent output config", chain: apiChain[intentItem]{Response: []intentItem{guard}, ResponseStream: []intentItem{{ID: "guard", Builtin: builtinContentGuardrail, Config: json.RawMessage(`{"pii_types":["cn_id_card"],"pii_action":"mask"}`)}}}},
+		{name: "header in response", chain: apiChain[intentItem]{Response: []intentItem{{PolicyItem: state.PolicyItem{ID: "h"}, Builtin: builtinHeaderModifier, Config: json.RawMessage("{\"headers\":[{\"name\":\"X-Tenant\",\"value\":\"a\"}]}")}}}},
+		{name: "inconsistent output config", chain: apiChain[intentItem]{Response: []intentItem{guard}, ResponseStream: []intentItem{{PolicyItem: state.PolicyItem{ID: "guard"}, Builtin: builtinContentGuardrail, Config: json.RawMessage(`{"pii_types":["cn_id_card"],"pii_action":"mask"}`)}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, _, err := normalizeChain(tc.chain); err == nil {
@@ -76,12 +105,12 @@ func TestBuiltinRejectsExplicitExternalField(t *testing.T) {
 }
 
 func TestNormalizeAllowsEmptyBuiltinBaseOnlyForCustomChains(t *testing.T) {
-	custom := apiChain[intentItem]{Request: []intentItem{{ID: "p", URL: "http://policy"}}}
+	custom := apiChain[intentItem]{Request: []intentItem{{PolicyItem: state.PolicyItem{ID: "p", URL: "http://policy"}}}}
 	if _, _, err := NormalizeAndCompile("", "global", custom); err != nil {
 		t.Fatalf("custom chain rejected empty builtin base URL: %v", err)
 	}
 
-	builtin := apiChain[intentItem]{Request: []intentItem{{ID: "prompt", Builtin: builtinSystemPrompt, Config: json.RawMessage(`{"prefix":"policy"}`)}}}
+	builtin := apiChain[intentItem]{Request: []intentItem{{PolicyItem: state.PolicyItem{ID: "prompt"}, Builtin: builtinSystemPrompt, Config: json.RawMessage(`{"prefix":"policy"}`)}}}
 	if _, _, err := NormalizeAndCompile("", "global", builtin); err == nil || !strings.Contains(err.Error(), "built-in callout service is not configured") {
 		t.Fatalf("unexpected empty builtin base URL error: %v", err)
 	}

@@ -22,7 +22,7 @@ func TestIntentItemRejectsCaseFoldedFieldNames(t *testing.T) {
 		}
 	}
 
-	item := intentItem{ID: "p", URL: "http://policy", HasCredential: true}
+	item := intentItem{PolicyItem: state.PolicyItem{ID: "p", URL: "http://policy"}, HasCredential: true}
 	normalized, _, err := normalizeChain(apiChain[intentItem]{Request: []intentItem{item}})
 	if err != nil {
 		t.Fatal(err)
@@ -38,10 +38,10 @@ func TestNormalizeRejectsRuntimeIncompatibleCustomFields(t *testing.T) {
 		stage string
 		item  intentItem
 	}{
-		{name: "forbidden forward header", stage: state.StageRequest, item: intentItem{ID: "p", URL: "http://policy", ForwardHeaders: []string{"Authorization"}}},
-		{name: "forbidden write header", stage: state.StageRequest, item: intentItem{ID: "p", URL: "http://policy", WriteHeaders: []string{"Content-Length"}}},
-		{name: "write header on response", stage: state.StageResponse, item: intentItem{ID: "p", URL: "http://policy", WriteHeaders: []string{"X-Team"}}},
-		{name: "empty hostname", stage: state.StageRequest, item: intentItem{ID: "p", URL: "http://:8080/hook"}},
+		{name: "forbidden forward header", stage: state.StageRequest, item: intentItem{PolicyItem: state.PolicyItem{ID: "p", URL: "http://policy", ForwardHeaders: []string{"Authorization"}}}},
+		{name: "forbidden write header", stage: state.StageRequest, item: intentItem{PolicyItem: state.PolicyItem{ID: "p", URL: "http://policy", WriteHeaders: []string{"Content-Length"}}}},
+		{name: "write header on response", stage: state.StageResponse, item: intentItem{PolicyItem: state.PolicyItem{ID: "p", URL: "http://policy", WriteHeaders: []string{"X-Team"}}}},
+		{name: "empty hostname", stage: state.StageRequest, item: intentItem{PolicyItem: state.PolicyItem{ID: "p", URL: "http://:8080/hook"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			chain := apiChain[intentItem]{}
@@ -74,8 +74,8 @@ func TestNormalizeRejectsOversizedRevisionAndBuffer(t *testing.T) {
 		longRevision[i] = 'x'
 	}
 	for _, chain := range []apiChain[intentItem]{
-		{Request: []intentItem{{ID: "p", URL: "http://policy", RequiredRevision: string(longRevision)}}},
-		{ResponseStream: []intentItem{{ID: "p", URL: "http://policy", HoldbackBytes: 8, MaxBufferBytes: 8}}},
+		{Request: []intentItem{{PolicyItem: state.PolicyItem{ID: "p", URL: "http://policy", RequiredRevision: string(longRevision)}}}},
+		{ResponseStream: []intentItem{{PolicyItem: state.PolicyItem{ID: "p", URL: "http://policy", HoldbackBytes: 8, MaxBufferBytes: 8}}}},
 	} {
 		if _, _, err := NormalizeAndCompile("", "global", chain); err == nil {
 			t.Fatal("accepted invalid limits")

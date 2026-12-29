@@ -16,29 +16,7 @@ import (
 const defaultFailModeClose = "close"
 
 type intentItem struct {
-	ID                  string          `json:"id"`
-	URL                 string          `json:"url,omitempty"`
-	Credential          string          `json:"credential,omitempty"`
-	CredentialHeader    string          `json:"credential_header,omitempty"`
-	RequiredRevision    string          `json:"required_revision,omitempty"`
-	RequiresPrincipal   bool            `json:"requires_principal,omitempty"`
-	Input               string          `json:"input,omitempty"`
-	InspectBlocks       []string        `json:"inspect_blocks,omitempty"`
-	FailMode            string          `json:"fail_mode,omitempty"`
-	TimeoutMS           int             `json:"timeout_ms,omitempty"`
-	MaxInflight         int             `json:"max_inflight,omitempty"`
-	MaxRequestBytes     int             `json:"max_request_bytes,omitempty"`
-	OnOversize          string          `json:"on_oversize,omitempty"`
-	ForwardHeaders      []string        `json:"forward_headers,omitempty"`
-	WriteHeaders        []string        `json:"write_headers,omitempty"`
-	AllowMutations      []string        `json:"allow_mutations,omitempty"`
-	AllowedAuditTagKeys []string        `json:"allowed_audit_tag_keys,omitempty"`
-	WindowBytes         int             `json:"window_bytes,omitempty"`
-	HoldbackBytes       int             `json:"holdback_bytes,omitempty"`
-	ContextTailBytes    int             `json:"context_tail_bytes,omitempty"`
-	WindowMaxWaitMS     int             `json:"window_max_wait_ms,omitempty"`
-	MaxBufferBytes      int             `json:"max_buffer_bytes,omitempty"`
-	Params              json.RawMessage `json:"params,omitempty"`
+	state.PolicyItem
 
 	Builtin         string          `json:"builtin,omitempty"`
 	Config          json.RawMessage `json:"config,omitempty"`
@@ -193,7 +171,8 @@ func normalizeItem(stage string, item intentItem, dst *state.PolicyItem) (intent
 		return item, errors.New("write_headers are only valid in ingress or request stage")
 	}
 
-	*dst = compileItem(item)
+	*dst = item.PolicyItem
+	dst.Params = bytes.Clone(item.Params)
 
 	return item, nil
 }
@@ -223,18 +202,6 @@ func isASCII(value string) bool {
 	}
 
 	return true
-}
-
-func compileItem(item intentItem) state.PolicyItem {
-	return state.PolicyItem{
-		ID: item.ID, URL: item.URL, Credential: item.Credential, CredentialHeader: item.CredentialHeader,
-		RequiredRevision: item.RequiredRevision, RequiresPrincipal: item.RequiresPrincipal, Input: item.Input,
-		InspectBlocks: item.InspectBlocks, FailMode: item.FailMode, TimeoutMS: item.TimeoutMS, MaxInflight: item.MaxInflight,
-		MaxRequestBytes: item.MaxRequestBytes, OnOversize: item.OnOversize, ForwardHeaders: item.ForwardHeaders,
-		WriteHeaders: item.WriteHeaders, AllowMutations: item.AllowMutations, AllowedAuditTagKeys: item.AllowedAuditTagKeys,
-		WindowBytes: item.WindowBytes, HoldbackBytes: item.HoldbackBytes, ContextTailBytes: item.ContextTailBytes,
-		WindowMaxWaitMS: item.WindowMaxWaitMS, MaxBufferBytes: item.MaxBufferBytes, Params: append([]byte(nil), item.Params...),
-	}
 }
 
 func firstJSONByte(raw []byte) byte {
