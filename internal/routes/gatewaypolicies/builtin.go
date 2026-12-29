@@ -59,12 +59,15 @@ func prepareBuiltin(stage string, item intentItem, dst *state.PolicyItem) (inten
 	}
 
 	disallowed := make([]string, 0, len(item.fields))
+
 	for field := range item.fields {
 		if field != "id" && field != "builtin" && field != "config" && field != "fail_mode" {
 			disallowed = append(disallowed, field)
 		}
 	}
+
 	sort.Strings(disallowed)
+
 	if len(disallowed) > 0 {
 		return item, fmt.Errorf("builtin policy cannot specify %s", disallowed[0])
 	}
