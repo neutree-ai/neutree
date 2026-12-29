@@ -356,6 +356,7 @@ func ValidateBuiltinBaseURL(raw string) error {
 	}
 
 	_, err := parseBuiltinBaseURL(raw)
+
 	return err
 }
 

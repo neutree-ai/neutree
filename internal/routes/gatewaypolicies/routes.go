@@ -29,11 +29,7 @@ type handler struct {
 	builtinBaseURL  string
 }
 
-func Register(group *gin.RouterGroup, middlewares []gin.HandlerFunc, store storage.Storage, storageURL, builtinBaseURL string) {
-	RegisterWithProjectionStore(group, middlewares, store, store, storageURL, builtinBaseURL)
-}
-
-func RegisterWithProjectionStore(group *gin.RouterGroup, middlewares []gin.HandlerFunc, store, projectionStore storage.Storage, storageURL, builtinBaseURL string) {
+func Register(group *gin.RouterGroup, middlewares []gin.HandlerFunc, store, projectionStore storage.Storage, storageURL, builtinBaseURL string) {
 	h := handler{store: store, projectionStore: projectionStore, storageURL: storageURL, builtinBaseURL: builtinBaseURL}
 	routes := group.Group("/gateway_policies", middlewares...)
 	routes.GET("", h.list)
@@ -192,13 +188,11 @@ func (h handler) put(c *gin.Context) {
 		return
 	}
 
-	var previous apiChain[intentItem]
+	var previous apiChain[credentialItem]
 
 	if len(existing) > 0 {
-		if stored, decodeErr := existing[0].decode(); decodeErr == nil {
-			previous = stored.Chain
-		} else if recovered, ok := existing[0].decodeCredentials(); ok {
-			previous = recovered
+		if err := json.Unmarshal(existing[0].Chain, &previous); err != nil {
+			previous = apiChain[credentialItem]{}
 		}
 	}
 

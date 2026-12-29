@@ -41,7 +41,7 @@ func registerGatewayPolicies(opts *RouteOptions) error {
 		return fmt.Errorf("failed to init gateway policy projection storage: %w", err)
 	}
 
-	gatewaypolicies.RegisterWithProjectionStore(opts.Group, opts.Middlewares, opts.Config.Storage, gatewayStore,
+	gatewaypolicies.Register(opts.Group, opts.Middlewares, opts.Config.Storage, gatewayStore,
 		opts.Config.StorageAccessURL, opts.Config.CalloutBuiltinBaseURL)
 
 	return nil

@@ -30,7 +30,7 @@ func api(t *testing.T, upstream http.HandlerFunc) func(string, string, string, b
 	projectionStore, err := storage.New(storage.Options{AccessURL: db.URL, Scheme: "neutree_gateway", JwtSecret: "test-secret"})
 	require.NoError(t, err)
 	router := gin.New()
-	RegisterWithProjectionStore(router.Group("/api/v1"), []gin.HandlerFunc{func(c *gin.Context) {
+	Register(router.Group("/api/v1"), []gin.HandlerFunc{func(c *gin.Context) {
 		c.Set("user_id", "caller")
 		if c.GetHeader("Authorization") == "sk_test" {
 			c.Set("postgrest_token", "key-jwt")

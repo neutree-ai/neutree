@@ -42,26 +42,6 @@ type credentialItem struct {
 	Credential string `json:"credential,omitempty"`
 }
 
-func (p storedGatewayPolicy) decodeCredentials() (apiChain[intentItem], bool) {
-	var stored apiChain[credentialItem]
-	if err := json.Unmarshal(p.Chain, &stored); err != nil {
-		return apiChain[intentItem]{}, false
-	}
-
-	convert := func(items []credentialItem) []intentItem {
-		out := make([]intentItem, len(items))
-		for index, item := range items {
-			out[index] = intentItem{Builtin: item.Builtin, ID: item.ID, URL: item.URL, Credential: item.Credential}
-		}
-		return out
-	}
-
-	return apiChain[intentItem]{
-		Ingress: convert(stored.Ingress), Request: convert(stored.Request),
-		Response: convert(stored.Response), ResponseStream: convert(stored.ResponseStream),
-	}, true
-}
-
 type policyResponse struct {
 	policyMetadata
 	Chain apiChain[outputItem] `json:"chain"`
@@ -82,8 +62,8 @@ func conflictingCredentials(c apiChain[intentItem]) bool {
 // Credentials follow an external item across reorders, but never across stages or URLs.
 //
 //nolint:wsl
-func mergeCredentials(next apiChain[intentItem], previous apiChain[intentItem]) apiChain[intentItem] {
-	merge := func(items, old []intentItem) []intentItem {
+func mergeCredentials(next apiChain[intentItem], previous apiChain[credentialItem]) apiChain[intentItem] {
+	merge := func(items []intentItem, old []credentialItem) []intentItem {
 		out := make([]intentItem, len(items))
 		for index, item := range items {
 			out[index] = item
