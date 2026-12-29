@@ -40,7 +40,7 @@ func TestCompiledBuiltinsThroughGateway(t *testing.T) {
 	compiled.Request[1].MaxRequestBytes = 4
 
 	// Fill a 256-byte window and its 128-byte lookahead, splitting the email at the window boundary.
-	prefix, suffix := strings.Repeat("!", 253), strings.Repeat("b", 120)
+	prefix, suffix := strings.Repeat("!", 253), strings.Repeat("!", 120)
 	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages json.RawMessage `json:"messages"`
