@@ -83,23 +83,42 @@ func validateEndpointPlacement(store endpointTargetReader, input *endpointValida
 	}
 
 	if len(spec.Placement.DeviceSelector) > 0 {
-		return validateDeviceSelection(manager, cluster, spec)
+		if err := validateDeviceSelection(manager, cluster, spec); err != nil {
+			return err
+		}
 	}
 
-	return validateNodeSelection(cluster, spec.Placement.NodeSelector)
+	if len(spec.Placement.NodeSelector) > 0 {
+		return validateNodeSelection(cluster, spec.Placement)
+	}
+
+	return nil
 }
 
-func validateNodeSelection(cluster *v1.Cluster, nodeSelector map[string]string) *validationError {
+func validateNodeSelection(cluster *v1.Cluster, placement *v1.Placement) *validationError {
 	if cluster.Spec == nil || cluster.Spec.Type != v1.KubernetesClusterType {
 		return invalidEndpointPayloadError(fmt.Errorf("spec.placement requires a Kubernetes cluster"))
 	}
 
-	if cluster.Status == nil || cluster.Status.ResourceInfo == nil || cluster.Status.ResourceInfo.NodeResources == nil {
+	inventory := clusterResourceInfo(cluster)
+	if inventory == nil || inventory.NodeResources == nil {
 		return invalidEndpointPayloadError(fmt.Errorf("cluster node inventory has not been reported"))
 	}
 
-	selector := labels.ValidatedSetSelector(nodeSelector)
-	for _, node := range cluster.Status.ResourceInfo.NodeResources {
+	selector := labels.ValidatedSetSelector(placement.NodeSelector)
+
+	if len(placement.DeviceSelector) > 0 {
+		for _, group := range placement.DeviceSelector {
+			node := inventory.NodeResources[group.Node]
+			if node != nil && selector.Matches(labels.Set(node.Labels)) {
+				return nil
+			}
+		}
+
+		return invalidEndpointPayloadError(fmt.Errorf("spec.placement.device_selector: no selected device is on a node matching spec.placement.node_selector"))
+	}
+
+	for _, node := range inventory.NodeResources {
 		if selector.Matches(labels.Set(node.Labels)) {
 			return nil
 		}
@@ -127,29 +146,23 @@ func validateDeviceSelection(manager internalaccelerator.CapabilityManager, clus
 		))
 	}
 
-	if err := validateDeviceReferences(cluster.Status.ResourceInfo, spec.Placement, spec.Resources.GetAcceleratorProduct()); err != nil {
+	if err := validateDeviceReferences(cluster.Status.ResourceInfo, spec.Placement.DeviceSelector, spec.Resources.GetAcceleratorProduct()); err != nil {
 		return invalidEndpointPayloadError(fmt.Errorf("spec.placement.device_selector: %w", err))
 	}
 
 	return nil
 }
 
-func validateDeviceReferences(inventory *v1.ClusterResources, placement *v1.Placement, requestedProduct string) error {
+func validateDeviceReferences(inventory *v1.ClusterResources, devices []v1.DeviceSelector, requestedProduct string) error {
 	if inventory == nil || inventory.NodeResources == nil {
 		return fmt.Errorf("cluster device inventory has not been reported")
 	}
 
-	selector := labels.ValidatedSetSelector(placement.NodeSelector)
-	matched := false
-
-	for _, group := range placement.DeviceSelector {
+	for _, group := range devices {
 		node := inventory.NodeResources[group.Node]
 		if node == nil || node.Devices == nil {
 			return fmt.Errorf("device inventory has not been reported for node %q", group.Node)
 		}
-
-		// One matching node is sufficient, but every selected device must belong to its node.
-		matched = matched || selector.Matches(labels.Set(node.Labels))
 
 		for _, deviceID := range group.IDs {
 			if !slices.ContainsFunc(node.Devices, func(device *v1.DeviceResource) bool {
@@ -158,10 +171,6 @@ func validateDeviceReferences(inventory *v1.ClusterResources, placement *v1.Plac
 				return fmt.Errorf("no %s device with ID %q on node %q", requestedProduct, deviceID, group.Node)
 			}
 		}
-	}
-
-	if !matched {
-		return fmt.Errorf("no selected device is on a node matching spec.placement.node_selector")
 	}
 
 	return nil

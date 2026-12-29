@@ -123,8 +123,8 @@ func TestValidateDeviceReferences(t *testing.T) {
 		{"unknown node", "missing", "Tesla-T4", "inventory"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			placement := &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: test.node, IDs: []string{"first"}}}}
-			require.ErrorContains(t, validateDeviceReferences(inventory, placement, test.product), test.wantErr)
+			devices := []v1.DeviceSelector{{Node: test.node, IDs: []string{"first"}}}
+			require.ErrorContains(t, validateDeviceReferences(inventory, devices, test.product), test.wantErr)
 		})
 	}
 }
