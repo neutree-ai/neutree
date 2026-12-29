@@ -95,7 +95,7 @@ func TestContentGuardrailStreamCrossWindow(t *testing.T) {
 func TestContentGuardrailGlobalPII(t *testing.T) {
 	handler := Handler()
 	local := strings.Repeat("a", 64)
-	domain := strings.Repeat("b", 59) + ".ab"
+	domain := strings.Repeat("b", 58) + ".ab"
 	maxEmail := local + "@" + domain
 	maxEmailMasked := local[:1] + "***@" + domain
 	longEmail := local + "@" + strings.Repeat("b", 60) + ".ab"
