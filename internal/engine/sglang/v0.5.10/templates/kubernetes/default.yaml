@@ -27,7 +27,7 @@ spec:
       {{- if .Annotations }}
       annotations:
         {{- range $key, $value := .Annotations }}
-        {{ $key }}: {{ $value }}
+        {{ $key | quote }}: {{ $value | quote }}
         {{- end }}
       {{- end }}
       labels:
@@ -54,7 +54,7 @@ spec:
       {{- if .NodeSelector }}
       nodeSelector:
         {{- range $key, $value := .NodeSelector }}
-        {{ $key }}: {{ $value }}
+        {{ $key | quote }}: {{ $value | quote }}
         {{- end }}
       {{- end }}
       {{- if .ImagePullSecret }}
