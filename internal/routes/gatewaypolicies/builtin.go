@@ -281,6 +281,8 @@ func prepareContentGuardrail(stage string, raw json.RawMessage, dst *state.Polic
 	dst.AllowedAuditTagKeys = []string{"guardrail_checked", "keyword_match", "keyword_action", "pii_match", "pii_action"}
 
 	if stage == state.StageRequest {
+		dst.MaxRequestBytes = state.MaxMaxRequestBytes
+		dst.TimeoutMS = 3000
 		dst.AllowMutations = []string{"messages", "audit_tags"}
 	} else {
 		dst.InspectBlocks = []string{"text"}
