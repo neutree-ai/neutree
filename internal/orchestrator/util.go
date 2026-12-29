@@ -298,6 +298,17 @@ func getEndpointDeployCluster(s storage.Storage, endpoint *v1.Endpoint) (*v1.Clu
 	return &clusterList[0], nil
 }
 
+// Cluster configuration updates can proceed alongside endpoint deployments.
+// Version upgrades still block deployment until the cluster is running again.
+func validateEndpointClusterStatus(cluster *v1.Cluster) error {
+	status := cluster.Status
+	if status != nil && (status.Phase == v1.ClusterPhaseRunning || status.Phase == v1.ClusterPhaseUpdating) {
+		return nil
+	}
+
+	return dependencyNotReadyf("deploy cluster %s is not running", cluster.Metadata.WorkspaceName())
+}
+
 func getUsedEngine(s storage.Storage, endpoint *v1.Endpoint) (*v1.Engine, error) {
 	engine, err := s.ListEngine(storage.ListOption{
 		Filters: []storage.Filter{
@@ -488,7 +499,7 @@ func IsEndpointPaused(endpoint *v1.Endpoint) bool {
 }
 
 // dependencyNotReadyError marks a dependency that exists and is configured
-// correctly but is not usable right now (a cluster being updated, a registry
+// correctly but is not usable right now (a cluster being upgraded, a registry
 // that lost its connection). Only these failures may leave an already-deployed
 // endpoint running; a misconfiguration still fails the endpoint.
 type dependencyNotReadyError struct {

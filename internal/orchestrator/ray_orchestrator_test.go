@@ -4583,6 +4583,15 @@ func TestEndpointToApplication_HuggingFaceUnchangedByModelScopeSupport(t *testin
 	assert.NotContains(t, env, v1.ModelScopeTokenEnv)
 }
 
+func TestRayOrchestratorValidateDependenciesDuringClusterUpdate(t *testing.T) {
+	endpoint := &v1.Endpoint{Metadata: &v1.Metadata{Name: "endpoint", Workspace: "workspace"}}
+	o, ctx := newTestRayOrchestratorCtx(nil, nil, endpoint, nil)
+	ctx.ImageRegistry = &v1.ImageRegistry{Status: &v1.ImageRegistryStatus{Phase: v1.ImageRegistryPhaseCONNECTED}}
+	ctx.Cluster.Status.Phase = v1.ClusterPhaseUpdating
+
+	require.NoError(t, o.validateDependencies(ctx))
+}
+
 func TestRayOrchestratorKeepDeployedOnUnreadyDependency(t *testing.T) {
 	endpoint := &v1.Endpoint{Metadata: &v1.Metadata{Name: "chat-model", Workspace: "production"}}
 	notReady := dependencyNotReadyf("model registry %s not ready", "production/registry")

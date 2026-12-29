@@ -4724,7 +4724,7 @@ func TestKubernetesOrchestratorKeepDeployedOnUnreadyDependency(t *testing.T) {
 	cluster := &v1.Cluster{
 		Metadata: &v1.Metadata{Name: "cluster", Workspace: "workspace"},
 		Spec:     &v1.ClusterSpec{Type: v1.KubernetesClusterType},
-		Status:   &v1.ClusterStatus{Phase: v1.ClusterPhaseUpdating},
+		Status:   &v1.ClusterStatus{Phase: v1.ClusterPhaseUpgrading},
 	}
 	endpoint := &v1.Endpoint{Metadata: &v1.Metadata{Name: "endpoint", Workspace: "workspace"}}
 
@@ -4788,21 +4788,27 @@ func TestKubernetesOrchestratorValidateDependenciesClassifiesNotReady(t *testing
 		}
 	}
 
+	t.Run("allows endpoint deployment during cluster updates", func(t *testing.T) {
+		ctx := baseContext()
+		ctx.Cluster.Status.Phase = v1.ClusterPhaseUpdating
+		require.NoError(t, newKubernetesOrchestrator(Options{}).validateDependencies(ctx))
+	})
+
 	tests := []struct {
 		name     string
 		mutate   func(*OrchestratorContext)
 		notReady bool
 	}{
-		{"cluster updating", func(c *OrchestratorContext) { c.Cluster.Status.Phase = v1.ClusterPhaseUpdating }, true},
+		{"cluster status missing", func(c *OrchestratorContext) { c.Cluster.Status = nil }, true},
 		{"cluster upgrading", func(c *OrchestratorContext) { c.Cluster.Status.Phase = v1.ClusterPhaseUpgrading }, true},
 		{"cluster failed", func(c *OrchestratorContext) { c.Cluster.Status.Phase = v1.ClusterPhaseFailed }, true},
 		{"engine not created", func(c *OrchestratorContext) { c.Engine.Status.Phase = v1.EnginePhasePending }, true},
 		{"model registry failed", func(c *OrchestratorContext) { c.ModelRegistry.Status.Phase = v1.ModelRegistryPhaseFAILED }, true},
 		{"image registry failed", func(c *OrchestratorContext) { c.ImageRegistry.Status.Phase = v1.ImageRegistryPhaseFAILED }, true},
 		{"cluster of the wrong type", func(c *OrchestratorContext) { c.Cluster.Spec.Type = v1.SSHClusterType }, false},
-		{"cluster of the wrong type that is also not running", func(c *OrchestratorContext) {
+		{"cluster of the wrong type that is also upgrading", func(c *OrchestratorContext) {
 			c.Cluster.Spec.Type = v1.SSHClusterType
-			c.Cluster.Status.Phase = v1.ClusterPhaseUpdating
+			c.Cluster.Status.Phase = v1.ClusterPhaseUpgrading
 		}, false},
 	}
 
