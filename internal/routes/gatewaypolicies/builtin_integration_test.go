@@ -23,16 +23,18 @@ func TestCompiledBuiltinsThroughGateway(t *testing.T) {
 	server := httptest.NewServer(calloutbuiltin.Handler())
 	defer server.Close()
 
-	guard := intentItem{ID: "guard", Builtin: builtinContentGuardrail, Config: json.RawMessage(`{"pii_types":["cn_phone"],"pii_action":"mask"}`)}
-	_, compiled, err := NormalizeAndCompile(server.URL, "global", apiChain[intentItem]{
-		Request: []intentItem{
-			{ID: "headers", Builtin: builtinHeaderModifier, Config: json.RawMessage(`{"headers":[{"name":"X-Tenant","value":"dept-a"}]}`)},
-			{ID: "prompt", Builtin: builtinSystemPrompt, Config: json.RawMessage(`{"prefix":"follow policy"}`)},
-			guard,
-		},
-		Response:       []intentItem{guard},
-		ResponseStream: []intentItem{guard},
-	})
+	const guard = `{"id":"guard","builtin":"content_guardrail","config":{"pii_types":["cn_phone"],"pii_action":"mask"}}`
+	var chain apiChain[intentItem]
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"request": [
+			{"id":"headers","builtin":"header_modifier","config":{"headers":[{"name":"X-Tenant","value":"dept-a"}]}},
+			{"id":"prompt","builtin":"system_prompt","config":{"prefix":"follow policy"}},
+			`+guard+`
+		],
+		"response": [`+guard+`],
+		"response_stream": [`+guard+`]
+	}`), &chain))
+	_, compiled, err := NormalizeAndCompile(server.URL, "global", chain)
 	require.NoError(t, err)
 
 	// Fill a 256-byte window and its 128-byte lookahead, splitting the phone after "138".

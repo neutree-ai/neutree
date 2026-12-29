@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/neutree-ai/neutree/internal/icp/state"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -369,4 +370,30 @@ func TestReconcileSkipsIncompatiblePolicies(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, Reconcile(store, "http://neutree-callout:8090"))
 	require.Equal(t, int32(1), applied.Load())
+}
+
+func TestReconcileBuiltinIntentWithoutURL(t *testing.T) {
+	var applied atomic.Bool
+	db := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gateway_policies":
+			fmt.Fprint(w, `[{"scope_type":"global","chain":{"request":[{"id":"prompt","builtin":"system_prompt","config":{"prefix":"policy"}}]}}]`)
+		case "/rpc/reconcile_gateway_policy":
+			var params struct {
+				Compiled state.PolicyChain `json:"p_compiled_chain"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&params))
+			require.Equal(t, "http://neutree-callout:8090/v1/system-prompt", params.Compiled.Request[0].URL)
+			applied.Store(true)
+			fmt.Fprint(w, "true")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer db.Close()
+
+	store, err := storage.New(storage.Options{AccessURL: db.URL, Scheme: "api", JwtSecret: "test-secret"})
+	require.NoError(t, err)
+	require.NoError(t, Reconcile(store, "http://neutree-callout:8090"))
+	require.True(t, applied.Load())
 }
