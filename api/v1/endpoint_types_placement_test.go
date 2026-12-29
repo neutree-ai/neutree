@@ -8,27 +8,77 @@ import (
 )
 
 func TestPlacementDecoding(t *testing.T) {
-	var spec EndpointSpec
-	require.ErrorContains(t, json.Unmarshal([]byte(`{"placement":{"node":"node-a"}}`), &spec), "unknown field")
-	for _, raw := range []string{`null`, `{}`, `{"device_selector":[]}`, `{"node_selector":null}`} {
-		t.Run(raw, func(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want *Placement
+	}{
+		{name: "null", raw: `null`},
+		{name: "empty object", raw: `{}`},
+		{name: "empty device selector", raw: `{"device_selector":[]}`},
+		{name: "null node selector", raw: `{"node_selector":null}`},
+		{name: "unknown field only", raw: `{"node":"node-a"}`},
+		{
+			name: "ignore unknown fields and retain both selectors",
+			raw:  `{"extra":true,"node_selector":{"pool":"inference"},"device_selector":[{"node":"node-a","ids":["b","a"],"extra":true}]}`,
+			want: &Placement{
+				NodeSelector:   map[string]string{"pool": "inference"},
+				DeviceSelector: []DeviceSelector{{Node: "node-a", IDs: []string{"b", "a"}}},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			var placement *Placement
-			require.NoError(t, json.Unmarshal([]byte(raw), &placement))
-			require.True(t, placement.IsZero())
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &placement))
+			if tc.want == nil {
+				require.True(t, placement.IsZero())
+				return
+			}
+			require.Equal(t, tc.want, placement)
 		})
 	}
 }
 
 func TestSortedPlacement(t *testing.T) {
-	var spec EndpointSpec
-	require.NoError(t, json.Unmarshal([]byte(`{"placement":{"node_selector":{"pool":"inference"},"device_selector":[
-		{"node":"node-b","ids":["d","c"]},{"node":"node-a","ids":["b","a"]}]}}`), &spec))
-	sorted := spec.Placement.Sorted()
-	require.Equal(t, "inference", sorted.NodeSelector["pool"])
-	require.Equal(t, []DeviceSelector{{Node: "node-a", IDs: []string{"a", "b"}}, {Node: "node-b", IDs: []string{"c", "d"}}}, sorted.DeviceSelector)
-	require.Equal(t, []string{"a", "b", "c", "d"}, sorted.DeviceIDs())
-	sorted.NodeSelector["pool"] = "other"
-	require.Equal(t, "inference", spec.Placement.NodeSelector["pool"])
-	require.Equal(t, []string{"d", "c", "b", "a"}, spec.Placement.DeviceIDs())
-	require.Nil(t, (&Placement{}).Sorted())
+	cases := []struct {
+		name    string
+		raw     string
+		want    *Placement
+		wantIDs []string
+	}{
+		{name: "empty placement", raw: `{}`},
+		{
+			name: "sort by node then by device ID within each node",
+			raw: `{"node_selector":{"pool":"inference"},"device_selector":[
+				{"node":"node-b","ids":["c","a"]},{"node":"node-a","ids":["d","b"]}]}`,
+			want: &Placement{
+				NodeSelector: map[string]string{"pool": "inference"},
+				DeviceSelector: []DeviceSelector{
+					{Node: "node-a", IDs: []string{"b", "d"}},
+					{Node: "node-b", IDs: []string{"a", "c"}},
+				},
+			},
+			wantIDs: []string{"b", "d", "a", "c"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var placement Placement
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &placement))
+			sorted := placement.Sorted()
+			require.Equal(t, tc.want, sorted)
+			if sorted != nil {
+				require.Equal(t, tc.wantIDs, sorted.DeviceIDs())
+			}
+			if sorted != nil && sorted.NodeSelector != nil {
+				sorted.NodeSelector["pool"] = "other"
+			}
+			original, err := json.Marshal(placement)
+			require.NoError(t, err)
+			require.JSONEq(t, tc.raw, string(original))
+		})
+	}
 }
