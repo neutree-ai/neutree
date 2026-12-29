@@ -3,6 +3,8 @@ package callout
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
@@ -10,13 +12,22 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
-const blockInputText = "input_text"
+const (
+	blockInputText    = "input_text"
+	fieldSystem       = "system"
+	fieldInstructions = "instructions"
+)
+
+type leafTarget struct {
+	root, orig string
+	path       []any
+}
 
 type conversationView struct {
-	roots     map[string]any
+	roots     map[string]json.RawMessage
 	messages  []Message
 	media     []MediaPart
-	replace   []func(string)
+	leaves    []leafTarget
 	truncated bool
 }
 
@@ -25,7 +36,56 @@ type conversationProjector struct {
 	limit int
 }
 
-func (p *conversationProjector) leaf(parts *[]MessagePart, text string, write func(string)) {
+func marshalJSON(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+
+	return bytes.TrimSuffix(b.Bytes(), []byte{'\n'}), nil
+}
+
+func setRawPath(raw json.RawMessage, path []any, text string) (json.RawMessage, error) {
+	if len(path) == 0 {
+		return marshalJSON(text)
+	}
+
+	switch step := path[0].(type) {
+	case int:
+		var arr []json.RawMessage
+		if json.Unmarshal(raw, &arr) != nil || arr == nil || step < 0 || step >= len(arr) {
+			return nil, ErrUnavailable
+		}
+
+		var err error
+		if arr[step], err = setRawPath(arr[step], path[1:], text); err != nil {
+			return nil, err
+		}
+
+		return marshalJSON(arr)
+	case string:
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(raw, &obj) != nil || obj == nil {
+			return nil, ErrUnavailable
+		}
+
+		var err error
+		if obj[step], err = setRawPath(obj[step], path[1:], text); err != nil {
+			return nil, err
+		}
+
+		return marshalJSON(obj)
+	default:
+		return nil, ErrUnavailable
+	}
+}
+
+func (p *conversationProjector) leaf(parts *[]MessagePart, text, root string, path ...any) {
+	orig := text
+
 	if len(text) > p.limit {
 		p.view.truncated = true
 		text = Prefix(text, p.limit)
@@ -34,8 +94,8 @@ func (p *conversationProjector) leaf(parts *[]MessagePart, text string, write fu
 		p.limit -= len(text)
 	}
 
-	*parts = append(*parts, MessagePart{ID: len(p.view.replace), Text: text})
-	p.view.replace = append(p.view.replace, write)
+	*parts = append(*parts, MessagePart{ID: len(p.view.leaves), Text: text})
+	p.view.leaves = append(p.view.leaves, leafTarget{root: root, path: path, orig: orig})
 }
 
 func (p *conversationProjector) recordMedia(part map[string]any, index int) {
@@ -55,19 +115,19 @@ func (p *conversationProjector) recordMedia(part map[string]any, index int) {
 	p.view.media = append(p.view.media, media)
 }
 
-func (p *conversationProjector) addNested(parts *[]MessagePart, part map[string]any, index int) {
+func (p *conversationProjector) addNested(parts *[]MessagePart, part map[string]any, index int, root string, path ...any) {
 	switch nested := part["content"].(type) {
 	case string:
-		p.leaf(parts, nested, func(s string) { part["content"] = s })
+		p.leaf(parts, nested, root, path...)
 	case []any:
-		for _, rawNested := range nested {
+		for j, rawNested := range nested {
 			nestedPart, _ := rawNested.(map[string]any)
 			nestedType, _ := nestedPart["type"].(string)
 
 			switch nestedType {
 			case blockText, blockInputText, "output_text":
 				if text, ok := nestedPart[blockText].(string); ok {
-					p.leaf(parts, text, func(s string) { nestedPart[blockText] = s })
+					p.leaf(parts, text, root, append(slices.Clone(path), j, blockText)...)
 				}
 			case "image", "image_url", "input_image", "input_audio", "input_file", "document":
 				p.recordMedia(nestedPart, index)
@@ -76,11 +136,12 @@ func (p *conversationProjector) addNested(parts *[]MessagePart, part map[string]
 	}
 }
 
-func (p *conversationProjector) add(role string, content any, set func(string)) {
+func (p *conversationProjector) add(role string, content any, root string, path ...any) {
 	parts := []MessagePart{}
+
 	switch value := content.(type) {
 	case string:
-		p.leaf(&parts, value, set)
+		p.leaf(&parts, value, root, path...)
 	case []any:
 		for i, raw := range value {
 			part, _ := raw.(map[string]any)
@@ -89,10 +150,10 @@ func (p *conversationProjector) add(role string, content any, set func(string)) 
 			switch typ {
 			case blockText, blockInputText, "output_text":
 				if text, ok := part[blockText].(string); ok {
-					p.leaf(&parts, text, func(s string) { part[blockText] = s })
+					p.leaf(&parts, text, root, append(slices.Clone(path), i, blockText)...)
 				}
 			case "tool_result":
-				p.addNested(&parts, part, i)
+				p.addNested(&parts, part, i, root, append(slices.Clone(path), i, "content")...)
 			case "image", "image_url", "input_image", "input_audio", "input_file", "document":
 				p.recordMedia(part, i)
 			}
@@ -104,33 +165,33 @@ func (p *conversationProjector) add(role string, content any, set func(string)) 
 
 func (p *conversationProjector) addItems(key string, root any) {
 	items, _ := root.([]any)
-	for _, item := range items {
+	for i, item := range items {
 		msg, _ := item.(map[string]any)
 		role, ok := msg["role"].(string)
 
 		if ok {
-			p.add(role, msg["content"], func(s string) { msg["content"] = s })
+			p.add(role, msg["content"], key, i, "content")
 			continue
 		}
 
 		if key == "input" {
 			typ, _ := msg["type"].(string)
 			if typ == "function_call_output" {
-				p.add("tool", msg["output"], func(s string) { msg["output"] = s })
+				p.add("tool", msg["output"], key, i, "output")
 			}
 		}
 	}
 }
 
 func (p *conversationProjector) addRoot(key string, root any) {
-	if key == "system" || key == "instructions" {
-		p.add("system", root, func(s string) { p.view.roots[key] = s })
+	if key == fieldSystem || key == fieldInstructions {
+		p.add(fieldSystem, root, key)
 		return
 	}
 
 	if key == "input" {
 		if _, ok := root.(string); ok {
-			p.add("user", root, func(s string) { p.view.roots[key] = s })
+			p.add("user", root, key)
 			return
 		}
 	}
@@ -141,7 +202,7 @@ func (p *conversationProjector) addRoot(key string, root any) {
 // Work on native message fields so an edit preserves extensions, media and
 // number precision in a same-wire request.
 func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.PolicyItem) (*conversationView, error) {
-	v := &conversationView{roots: map[string]any{}, messages: []Message{}, media: []MediaPart{}}
+	v := &conversationView{roots: map[string]json.RawMessage{}, messages: []Message{}, media: []MediaPart{}}
 
 	limit := policy.MaxRequestBytes
 	if limit == 0 {
@@ -150,9 +211,9 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 
 	projector := &conversationProjector{view: v, limit: limit}
 
-	keys := []string{"system", "messages"}
+	keys := []string{fieldSystem, "messages"}
 	if wire == protocol.OpenAIResponses {
-		keys = []string{"instructions", "input"}
+		keys = []string{fieldInstructions, "input"}
 	}
 
 	for _, key := range keys {
@@ -160,6 +221,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 		if raw == nil {
 			continue
 		}
+
 		var root any
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
@@ -172,7 +234,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 			continue
 		}
 
-		v.roots[key] = root
+		v.roots[key] = raw
 
 		projector.addRoot(key, root)
 	}
@@ -183,65 +245,107 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 
 	return v, nil
 }
+
 func (v *conversationView) edit(fields map[string]json.RawMessage, wire protocol.ID, mut map[string]json.RawMessage) error {
+	var edits []replacement
 	if raw := mut["messages"]; raw != nil {
-		var edits []replacement
 		if json.Unmarshal(raw, &edits) != nil || edits == nil {
 			return ErrUnavailable
 		}
 
 		seen := map[int]bool{}
+
 		for _, e := range edits {
-			if e.ID == nil || e.Text == nil || *e.ID < 0 || *e.ID >= len(v.replace) || seen[*e.ID] {
+			if e.ID == nil || e.Text == nil || *e.ID < 0 || *e.ID >= len(v.leaves) || seen[*e.ID] {
 				return ErrUnavailable
 			}
 
 			seen[*e.ID] = true
-
-			v.replace[*e.ID](*e.Text)
 		}
 	}
 
+	var prefix *string
 	if raw := mut["system_prompt_prefix"]; raw != nil {
-		var prefix *string
 		if json.Unmarshal(raw, &prefix) != nil || prefix == nil {
 			return ErrUnavailable
 		}
+	}
 
-		switch wire {
-		case protocol.OpenAIChat:
-			old, _ := v.roots["messages"].([]any)
-			v.roots["messages"] = append([]any{proxy.Record{"role": "system", "content": *prefix}}, old...)
-		default:
-			key := "system"
-			partType := blockText
+	working := maps.Clone(v.roots)
 
-			if wire == protocol.OpenAIResponses {
-				key = "instructions"
-				partType = blockInputText
-			}
+	for _, e := range edits {
+		leaf := v.leaves[*e.ID]
+		if *e.Text == leaf.orig {
+			continue
+		}
 
-			switch old := v.roots[key].(type) {
-			case nil:
-				v.roots[key] = *prefix
-			case string:
-				v.roots[key] = *prefix + old
-			case []any:
-				v.roots[key] = append([]any{proxy.Record{"type": partType, blockText: *prefix}}, old...)
-			default:
-				return ErrUnavailable
-			}
+		var err error
+		if working[leaf.root], err = setRawPath(working[leaf.root], leaf.path, *e.Text); err != nil {
+			return err
 		}
 	}
 
-	for k, root := range v.roots {
-		b, err := json.Marshal(root)
+	if prefix != nil {
+		if err := applySystemPrefix(working, wire, *prefix); err != nil {
+			return err
+		}
+	}
+
+	for key, raw := range working {
+		if !bytes.Equal(raw, v.roots[key]) {
+			fields[key] = raw
+		}
+	}
+
+	return nil
+}
+
+func applySystemPrefix(roots map[string]json.RawMessage, wire protocol.ID, prefix string) error {
+	key, partType := fieldSystem, blockText
+	if wire == protocol.OpenAIChat {
+		key = "messages"
+	} else if wire == protocol.OpenAIResponses {
+		key, partType = fieldInstructions, blockInputText
+	}
+
+	raw := bytes.TrimSpace(roots[key])
+	var next any
+
+	switch {
+	case len(raw) == 0 && wire != protocol.OpenAIChat:
+		next = prefix
+	case len(raw) > 0 && raw[0] == '"' && wire != protocol.OpenAIChat:
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return ErrUnavailable
+		}
+
+		next = prefix + text
+	default:
+		var items []json.RawMessage
+		if len(raw) > 0 && (json.Unmarshal(raw, &items) != nil || items == nil) {
+			return ErrUnavailable
+		}
+
+		entry := proxy.Record{"type": partType, blockText: prefix}
+		if wire == protocol.OpenAIChat {
+			entry = proxy.Record{"role": fieldSystem, "content": prefix}
+		}
+
+		first, err := marshalJSON(entry)
 		if err != nil {
 			return err
 		}
 
-		fields[k] = b
+		next = append([]json.RawMessage{first}, items...)
 	}
 
-	return nil
+	if prefix == "" {
+		return nil
+	}
+
+	var err error
+	roots[key], err = marshalJSON(next)
+
+	return err
 }

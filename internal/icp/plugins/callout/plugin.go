@@ -482,6 +482,7 @@ func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
 		}
 
 		fields := maps.Clone(rc.Envelope.Fields)
+		modelChanged := false
 
 		if raw := mut["model"]; raw != nil {
 			var model string
@@ -489,18 +490,29 @@ func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
 				return ErrUnavailable
 			}
 
-			fields["model"] = raw
+			modelChanged = model != rc.Model
+			if modelChanged {
+				fields["model"] = raw
+			}
 		}
+
+		updates := map[string]json.RawMessage{}
 
 		if mut["messages"] != nil || mut["system_prompt_prefix"] != nil {
 			if view == nil || view.truncated && mut["messages"] != nil {
 				return ErrUnavailable
 			}
 
-			if err := view.edit(fields, rc.Wire, mut); err != nil {
+			if err := view.edit(updates, rc.Wire, mut); err != nil {
 				return err
 			}
 		}
+
+		if len(updates) == 0 && !modelChanged {
+			return nil
+		}
+
+		maps.Copy(fields, updates)
 
 		return rc.RewriteRequest(fields)
 	})

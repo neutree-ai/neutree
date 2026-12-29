@@ -172,6 +172,61 @@ func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 	}
 }
 
+func TestAnthropicCalloutMutationPreservesToolArgumentsForOpenAIUpstream(t *testing.T) {
+	const (
+		prefix = "/workspace/ws/external-endpoint/ep"
+		want   = `{"z":1,"command":"go vet ./... && ls > /tmp/x","a":2}`
+		body   = `{"model":"m","max_tokens":8,"messages":[{"role":"assistant","content":[{"type":"text","text":"before"},{"type":"tool_use","id":"call-1","name":"bash","input":` + want + `}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-1","content":[{"type":"text","text":"result"}]}]},{"role":"user","content":"latest"}]}`
+	)
+	var upstreamBody []byte
+	policy := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"decision":"allow","mutations":{"messages":[{"id":0,"text":"after"}]}}`)
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer upstream.Close()
+	app := calloutApp(t, upstream.URL, policy, state.PolicyChain{Request: []state.PolicyItem{{ID: "edit", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}}}})
+	if err := app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(protocol.OpenAIChat)}})); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(prefix+"/anthropic/v1/messages", body))
+	var req struct {
+		Messages []struct {
+			ToolCalls []struct {
+				Function struct{ Arguments string } `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(upstreamBody, &req) != nil || len(req.Messages) != 3 || len(req.Messages[0].ToolCalls) != 1 || req.Messages[0].ToolCalls[0].Function.Arguments != want {
+		t.Fatalf("status=%d args=%+v raw=%s", rec.Code, req.Messages, upstreamBody)
+	}
+}
+
+func TestCalloutNoOpMessagesSkipsRewriteRequest(t *testing.T) {
+	const original = `{ "model" : "m", "messages" : [ { "role" : "user", "content" : "same" } ] }`
+	var got string
+	policy := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"decision":"allow","mutations":{"messages":[]}}`)
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		got = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[]}`)
+	}))
+	defer upstream.Close()
+	app := calloutApp(t, upstream.URL, policy, state.PolicyChain{Request: []state.PolicyItem{{ID: "noop", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}}}})
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(chatPath, original))
+	if rec.Code != http.StatusOK || got != original {
+		t.Fatalf("status=%d body=%q", rec.Code, got)
+	}
+}
+
 func TestCalloutAdmission(t *testing.T) {
 	for _, stage := range []string{"ingress", "request"} {
 		for _, mode := range []string{"deny", "error_open", "error_close"} {
