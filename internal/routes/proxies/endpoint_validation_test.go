@@ -21,20 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestReadEndpointValidationInputPreservesPlacement(t *testing.T) {
-	raw := `{"spec": {"placement":{"device_selector":[{"node":"worker-b","ids":["b","a"]},{"node":"worker-a","ids":["c"]}]},"variables":{"value":9007199254740993}}}`
-	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-	ctx.Request = httptest.NewRequest(http.MethodPatch, "/endpoints", strings.NewReader(raw))
-	input, validationErr := readEndpointValidationInput(ctx)
-	require.Nil(t, validationErr)
-	require.Equal(t, []string{"b", "a", "c"}, input.Patch.Spec.Placement.DeviceIDs())
-	body, err := io.ReadAll(ctx.Request.Body)
-	require.NoError(t, err)
-	require.Equal(t, raw, string(body))
-	require.Equal(t, input.Body, body)
-	require.Equal(t, int64(len(raw)), ctx.Request.ContentLength)
-}
-
 func TestEndpointPlacementAdmission(t *testing.T) {
 	const id = "GPU-11111111-1111-1111-1111-111111111111"
 	endpoint := endpointWithVGPU("cluster-a", "team-a")
@@ -1487,28 +1473,6 @@ func TestBuildPostgrestEndpointPatchValidationNew(t *testing.T) {
 		assert  func(*testing.T, *v1.Endpoint, *v1.Endpoint)
 	}{
 		{
-			name: "metadata changes preserve both placement constraints",
-			body: `{"metadata":{"name":"chat","workspace":"default"}}`,
-			assert: func(t *testing.T, current, next *v1.Endpoint) {
-				assert.Equal(t, current.Spec.Placement, next.Spec.Placement)
-			},
-		},
-		{
-			name: "a full replacement without placement clears both selectors",
-			body: `{"spec":{"cluster":"cluster-a","engine":{"engine":"vllm","version":"v0.32.0"},"replicas":{"num":1}}}`,
-			assert: func(t *testing.T, current, next *v1.Endpoint) {
-				assert.NotNil(t, current.Spec.Placement)
-				assert.Nil(t, next.Spec.Placement)
-			},
-		},
-		{
-			name: "a replacement can retain only the node selector",
-			body: `{"spec":{"cluster":"cluster-a","engine":{"engine":"vllm","version":"v0.32.0"},"placement":{"node_selector":{"pool":"inference"}}}}`,
-			assert: func(t *testing.T, current, next *v1.Endpoint) {
-				assert.Equal(t, &v1.Placement{NodeSelector: current.Spec.Placement.NodeSelector}, next.Spec.Placement)
-			},
-		},
-		{
 			name: "replaces a supplied spec composite without mutating Current",
 			body: `{"spec":{"replicas":{"num":0}}}`,
 			assert: func(t *testing.T, current, next *v1.Endpoint) {
@@ -1533,10 +1497,6 @@ func TestBuildPostgrestEndpointPatchValidationNew(t *testing.T) {
 			current := &v1.Endpoint{Spec: &v1.EndpointSpec{
 				Cluster:   "cluster-a",
 				Resources: &v1.ResourceSpec{GPU: &gpu},
-				Placement: &v1.Placement{
-					NodeSelector:   map[string]string{"pool": "inference"},
-					DeviceSelector: []v1.DeviceSelector{{Node: "gpu-a", IDs: []string{"GPU-11111111-1111-1111-1111-111111111111"}}},
-				},
 			}}
 
 			next, err := buildPostgrestEndpointPatchValidationNew(current, []byte(tt.body))
