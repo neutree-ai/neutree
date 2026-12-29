@@ -163,7 +163,7 @@ func TestBuiltInKubernetesTemplatesPreserveNumericEndpointName(t *testing.T) {
 	}
 }
 
-func TestBuiltInKubernetesTemplatesPreserveStringMetadata(t *testing.T) {
+func TestBuiltInKubernetesTemplatesPreserveNumericClusterMetadata(t *testing.T) {
 	templates := []struct {
 		name     string
 		template string
@@ -191,17 +191,11 @@ func TestBuiltInKubernetesTemplatesPreserveStringMetadata(t *testing.T) {
 			vars := newTestVLLMVars("v0.24.0-p2", "text-generation")
 			vars["ClusterName"] = "123"
 			vars["Workspace"] = "456"
-			vars["NodeSelector"] = map[string]string{"on": "true", "rack": "001", "pool": ""}
-			vars["Annotations"] = map[string]string{"example.com/code": "001"}
 
 			objs, err := util.RenderKubernetesManifest(tc.template, vars)
 			require.NoError(t, err)
 
 			deployment := mustFindRenderedObjectByKind(t, objs.Items, "Deployment")
-			assertNestedString(t, deployment.Object, "true", "spec", "template", "spec", "nodeSelector", "on")
-			assertNestedString(t, deployment.Object, "001", "spec", "template", "spec", "nodeSelector", "rack")
-			assertNestedString(t, deployment.Object, "", "spec", "template", "spec", "nodeSelector", "pool")
-			assertNestedString(t, deployment.Object, "001", "spec", "template", "metadata", "annotations", "example.com/code")
 			assertNestedString(t, deployment.Object, "123", "spec", "selector", "matchLabels", "cluster")
 			assertNestedString(t, deployment.Object, "456", "spec", "selector", "matchLabels", "workspace")
 			assertNestedString(t, deployment.Object, "123", "spec", "template", "metadata", "labels", "cluster")

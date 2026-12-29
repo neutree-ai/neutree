@@ -58,58 +58,65 @@ func TestRenderDevicePlacementWithoutInventory(t *testing.T) {
 	require.Contains(t, affinity, "podAntiAffinity")
 }
 
-func TestLegacyPlacementTemplate(t *testing.T) {
-	const legacy = `apiVersion: apps/v1
+func TestPodTemplateResourceFields(t *testing.T) {
+	const customTemplate = `apiVersion: apps/v1
 kind: Deployment
+metadata:
+  name: chat
+  namespace: serving
 spec:
   template:
     metadata:
       annotations:
-        {{- range $key, $value := .Annotations }}
-        {{ $key }}: {{ $value }}
-        {{- end }}
+        owner: team
+        retained: original
     spec:
       nodeSelector:
-        {{- range $key, $value := .NodeSelector }}
-        {{ $key }}: {{ $value }}
-        {{- end }}`
+        zone: west
+        rack: rack-a`
 
 	for _, test := range []struct {
-		name      string
-		placement *v1.Placement
+		name        string
+		selector    map[string]string
+		annotations map[string]string
+		conflict    string
 	}{
-		{"no placement", nil},
-		{"cleared placement", &v1.Placement{}},
-		{"label placement", &v1.Placement{NodeSelector: map[string]string{"on": "001", "enabled": "true", "pool": ""}}},
+		{
+			name:        "merge static fields without template variables",
+			selector:    map[string]string{"zone": "west", "on": "true", "pool": ""},
+			annotations: map[string]string{"owner": "team", "example.com/code": "001"},
+		},
+		{
+			name:     "selector conflicts with template",
+			selector: map[string]string{"zone": "east"},
+			conflict: "zone",
+		},
+		{
+			name:        "annotation conflicts with template",
+			annotations: map[string]string{"owner": "other"},
+			conflict:    "owner",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			version := &v1.EngineVersion{Version: "v1"}
-			version.SetDeployTemplate("kubernetes", "default", legacy)
-			engine := &v1.Engine{Spec: &v1.EngineSpec{Versions: []*v1.EngineVersion{version}}}
-			endpoint := &v1.Endpoint{Spec: &v1.EndpointSpec{
-				Engine: &v1.EndpointEngineSpec{Version: version.Version}, Placement: test.placement,
-			}}
-			template, err := (&kubernetesOrchestrator{}).getDeployTemplate(endpoint, engine)
-			require.NoError(t, err)
-			if test.placement.IsZero() {
-				require.Equal(t, legacy, template)
+			variables := DeploymentManifestVariables{
+				Namespace: "serving", EndpointName: "chat",
+				NodeSelector: test.selector, Annotations: test.annotations,
+			}
+			objects, err := buildDeploymentObjects(customTemplate, variables)
+			if test.conflict != "" {
+				require.ErrorContains(t, err, test.conflict)
 				return
 			}
 
-			variables := DeploymentManifestVariables{
-				NodeSelector: test.placement.NodeSelector,
-				Annotations:  map[string]string{"enabled": "false", "device": "001"},
-			}
-			objects, err := buildDeploymentObjects(template, variables)
 			require.NoError(t, err)
 			pod, _, err := unstructured.NestedMap(objects.Items[0].Object, "spec", "template")
 			require.NoError(t, err)
 			selector, _, err := unstructured.NestedStringMap(pod, "spec", "nodeSelector")
 			require.NoError(t, err)
-			require.Equal(t, variables.NodeSelector, selector)
+			require.Equal(t, map[string]string{"zone": "west", "rack": "rack-a", "on": "true", "pool": ""}, selector)
 			annotations, _, err := unstructured.NestedStringMap(pod, "metadata", "annotations")
 			require.NoError(t, err)
-			require.Equal(t, variables.Annotations, annotations)
+			require.Equal(t, map[string]string{"owner": "team", "retained": "original", "example.com/code": "001"}, annotations)
 		})
 	}
 }

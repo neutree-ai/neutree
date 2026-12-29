@@ -9,7 +9,6 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -71,7 +70,62 @@ type DeploymentManifestVariables struct {
 }
 
 func buildDeploymentObjects(deployTemplate string, renderVars DeploymentManifestVariables) (*unstructured.UnstructuredList, error) {
-	return util.RenderKubernetesManifest(deployTemplate, renderVars)
+	nodeSelector, annotations := renderVars.NodeSelector, renderVars.Annotations
+	renderVars.NodeSelector, renderVars.Annotations = nil, nil
+
+	objects, err := util.RenderKubernetesManifest(deployTemplate, renderVars)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(nodeSelector) == 0 && len(annotations) == 0 {
+		return objects, nil
+	}
+
+	target, err := findEndpointDeployment(objects, renderVars.Namespace, renderVars.EndpointName)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := mergePodTemplateFields(target, "spec", "nodeSelector", nodeSelector); err != nil {
+		return nil, err
+	}
+
+	if err := mergePodTemplateFields(target, "metadata", "annotations", annotations); err != nil {
+		return nil, err
+	}
+
+	return objects, nil
+}
+
+func mergePodTemplateFields(deployment *unstructured.Unstructured, section, field string, values map[string]string) error {
+	if len(values) == 0 {
+		return nil
+	}
+
+	current, _, err := unstructured.NestedFieldNoCopy(deployment.Object, "spec", "template", section, field)
+	if err != nil {
+		return err
+	}
+
+	if current == nil {
+		return unstructured.SetNestedStringMap(deployment.Object, values, "spec", "template", section, field)
+	}
+
+	fields, ok := current.(map[string]interface{})
+	if !ok {
+		return errors.Errorf("Pod template %s must be a map", field)
+	}
+
+	for key, value := range values {
+		if existing, found := fields[key]; found && existing != value {
+			return errors.Errorf("Pod template %s key %q conflicts with endpoint resource requirements", field, key)
+		}
+
+		fields[key] = value
+	}
+
+	return nil
 }
 
 // setBasicVariables initializes the basic deployment variables
@@ -547,12 +601,6 @@ func (k *kubernetesOrchestrator) buildManifestVariables(endpoint *v1.Endpoint, d
 	return data, nil
 }
 
-var legacyPodStringEntry = regexp.MustCompile(
-	`(\{\{- range \$key, \$value := \.(?:Annotations|NodeSelector) \}\}\s*` +
-		`(?:\{\{/\*[^{}]*\*/\}\}\s*)?)` +
-		`\{\{ \$key \}\}: \{\{ \$value(?: \| quote)? \}\}`,
-)
-
 func (k *kubernetesOrchestrator) getDeployTemplate(endpoint *v1.Endpoint, engine *v1.Engine) (string, error) {
 	mode := "default"
 
@@ -569,10 +617,6 @@ func (k *kubernetesOrchestrator) getDeployTemplate(endpoint *v1.Endpoint, engine
 			template, err := version.GetDeployTemplate("kubernetes", mode)
 			if err != nil {
 				return "", errors.Wrapf(err, "failed to get deployment template for endpoint %s", endpoint.Metadata.WorkspaceName())
-			}
-
-			if !endpoint.Spec.Placement.IsZero() {
-				template = legacyPodStringEntry.ReplaceAllString(template, `${1}{{ $$key | quote }}: {{ $$value | quote }}`)
 			}
 
 			return template, nil
