@@ -32,23 +32,47 @@ env:
   IMAGE_REPO: ${{ secrets.SERVE_IMAGE_REPO }}
   VERSION: ${{ inputs.version }}
   RAY_VERSION: ${{ inputs.ray_version }}
-  ACCELERATORS: ${{ inputs.accelerators }}
 
 jobs:
+  select-targets:
+    runs-on: ["serve-builder", "X64"]
+    outputs:
+      builds: ${{ steps.select.outputs.builds }}
+      manifests: ${{ steps.select.outputs.manifests }}
+    steps:
+      - name: Select Serve targets
+        id: select
+        shell: bash
+        env:
+          ACCELERATORS: ${{ inputs.accelerators }}
+          ARCH: ${{ inputs.arch }}
+        run: |
+          read -ra targets <<< "$ACCELERATORS"
+          [[ ${#targets[@]} -gt 0 ]] || { echo "Select at least one accelerator" >&2; exit 1; }
+          manifests=()
+          for target in "${targets[@]}"; do
+            case "$target:$ARCH" in
+              gpu:all) arches="amd64 arm64" ;;
+              gpu:arm64) arches=arm64 ;;
+              gpu:amd64|amd-gpu:amd64|amd-gpu:all) arches=amd64 ;;
+              *) echo "Unsupported Serve target: $target/$ARCH" >&2; exit 1 ;;
+            esac
+            manifests+=("$(jq -cn --arg target "$target" --arg arches "$arches" '{target: $target, arches: $arches}')")
+          done
+          # Build on native runners, then merge the same platforms for each tag.
+          printf '%s\n' "${manifests[@]}" | jq -sr '
+            unique | "manifests=" + tojson,
+            ("builds=" + ([.[] | {target, arch: (.arches | split(" ")[])}] | tojson))
+          ' >> "$GITHUB_OUTPUT"
+
   build-image:
+    needs: select-targets
     strategy:
       matrix:
-        # Match the whole token so amd-gpu alone never schedules an ARM build.
-        arch: >-
-          ${{ fromJSON(!contains(format(' {0} ', inputs.accelerators), ' gpu ') && '["amd64"]' ||
-                      inputs.arch == 'all' && '["amd64","arm64"]' ||
-                      format('["{0}"]', inputs.arch)) }}
+        include: ${{ fromJSON(needs.select-targets.outputs.builds) }}
     runs-on: ["serve-builder", "${{ matrix.arch == 'arm64' && 'ARM64' || 'X64' }}"]
-    name: build ${{ matrix.arch }} image
+    name: build ${{ matrix.target }} ${{ matrix.arch }} image
     steps:
-      - name: Reject unsupported AMD GPU architecture
-        if: inputs.arch == 'arm64' && contains(format(' {0} ', inputs.accelerators), ' amd-gpu ')
-        run: echo "AMD GPU only supports amd64" >&2; exit 1
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag }}
@@ -62,13 +86,15 @@ jobs:
         working-directory: cluster-image-builder
         env:
           ARCH: ${{ matrix.arch }}
-          ACCELERATORS: ${{ matrix.arch == 'arm64' && 'gpu' || inputs.accelerators }}
+          ACCELERATORS: ${{ matrix.target }}
         run: make docker-build && make docker-push
   push-manifests:
     runs-on: ["serve-builder","X64"]
-    name: merge and push manifests
-    needs:
-      - build-image
+    name: merge and push ${{ matrix.target }} manifest
+    needs: [select-targets, build-image]
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.select-targets.outputs.manifests) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,15 +107,7 @@ jobs:
           password: ${{ secrets.SERVE_IMAGE_PUSH_TOKEN }}
       - name: push manifests
         working-directory: cluster-image-builder
-        shell: bash
         env:
-          NVIDIA_ARCHES: ${{ inputs.arch == 'all' && 'amd64 arm64' || inputs.arch }}
-        run: |
-          read -ra targets <<< "$ACCELERATORS"
-          for target in "${targets[@]}"; do
-            arches=amd64
-            if [[ "$target" == gpu ]]; then
-              arches="$NVIDIA_ARCHES"
-            fi
-            make docker-push-manifest ACCELERATORS="$target" ALL_ARCH="$arches"
-          done
+          ACCELERATORS: ${{ matrix.target }}
+          ALL_ARCH: ${{ matrix.arches }}
+        run: make docker-push-manifest

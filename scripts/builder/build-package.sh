@@ -10,7 +10,6 @@ ARCH="${ARCH:-amd64}"
 OUTPUT_DIR="./dist"
 MIRROR_REGISTRY=""
 TEMP_DIR=$(mktemp -d)
-trap 'rm -rf "$TEMP_DIR"' EXIT
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -284,12 +283,7 @@ done < "$MERGED_IMAGE_LIST"
 log_info "Saving all images to single archive..."
 ALL_IMAGES_FILE="${PACKAGE_DIR}/images/all-images.tar"
 
-# A local tag can hold both platforms, but older builders only support filtering on pull.
-SAVE_ARGS=(-o "$ALL_IMAGES_FILE")
-if [[ "$PACKAGE_TYPE" == cluster && "$ACCELERATOR" == nvidia_gpu ]] && docker save --help | grep -q -- '--platform'; then
-    SAVE_ARGS+=(--platform "linux/$ARCH")
-fi
-if ! docker save "${SAVE_ARGS[@]}" "${IMAGES_TO_PULL[@]}"; then
+if ! docker save -o "$ALL_IMAGES_FILE" "${IMAGES_TO_PULL[@]}"; then
     log_error "Failed to save images"
     exit 1
 fi
@@ -397,6 +391,9 @@ if command -v sha256sum &> /dev/null; then
 else
     shasum -a 256 "$PACKAGE_FILE" > "${PACKAGE_FILE}.sha256"
 fi
+
+# Clean up
+rm -rf "$TEMP_DIR"
 
 log_info "Package created successfully: $PACKAGE_FILE"
 log_info "Package size: $(du -h "$PACKAGE_FILE" | cut -f1)"
