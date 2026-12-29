@@ -663,3 +663,96 @@ func TestHandleAITraceFilterOptions_ScopeWindowAndType(t *testing.T) {
 		assert.Equal(t, "2026-10-08T00:00:00Z", windows[i].Get("end"))
 	}
 }
+
+func TestHandleAITraceFilterOptions_APIKey(t *testing.T) {
+	const window = "&start=2026-10-01T00:00:00Z&end=2026-10-08T00:00:00Z"
+
+	cases := []struct {
+		name       string
+		workspace  string
+		rawQuery   string
+		setup      func(*gin.Context)
+		wantPrefix string
+		wantStart  string
+		wantEnd    string
+	}{
+		{
+			name:       "without a key",
+			workspace:  "ws1",
+			wantPrefix: `workspace:="ws1" NOT record_type:* `,
+		},
+		{
+			name:       "blank key is no filter",
+			workspace:  "ws1",
+			rawQuery:   "api_key_id=%20",
+			wantPrefix: `workspace:="ws1" NOT record_type:* `,
+		},
+		{
+			name:       "with a key",
+			workspace:  "ws1",
+			rawQuery:   "api_key_id=k1",
+			wantPrefix: `workspace:="ws1" NOT record_type:* api_key_id:="k1" `,
+		},
+		{
+			name:       "with an endpoint type and a window",
+			workspace:  "ws1",
+			rawQuery:   "api_key_id=k1&endpoint_type=external-endpoint" + window,
+			wantPrefix: `workspace:="ws1" NOT record_type:* endpoint_type:="external-endpoint" api_key_id:="k1" `,
+			wantStart:  "2026-10-01T00:00:00Z",
+			wantEnd:    "2026-10-08T00:00:00Z",
+		},
+		{
+			name:       "caller restricted to one endpoint type",
+			workspace:  "ws1",
+			rawQuery:   "api_key_id=k1",
+			setup:      func(c *gin.Context) { c.Set(traceEndpointTypeKey, "endpoint") },
+			wantPrefix: `workspace:="ws1" endpoint_type:="endpoint" NOT record_type:* api_key_id:="k1" `,
+		},
+		{
+			name:       "all workspaces keeps the precomputed scope",
+			workspace:  allWorkspacesSentinel,
+			rawQuery:   "api_key_id=k1",
+			setup:      func(c *gin.Context) { c.Set(traceScopeFilterKey, `((workspace:="ws1"))`) },
+			wantPrefix: `((workspace:="ws1")) NOT record_type:* api_key_id:="k1" `,
+		},
+		{
+			name:       "hostile key stays inside the quoted value",
+			workspace:  "ws1",
+			rawQuery:   "api_key_id=" + url.QueryEscape("k\\\" OR workspace:=\"ws2\" |\n delete"),
+			wantPrefix: `workspace:="ws1" NOT record_type:* api_key_id:="k\\\" OR workspace:=\"ws2\" |\n delete" `,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests []url.Values
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.URL.Query())
+				w.Header().Set("Content-Type", "application/x-ndjson")
+			}))
+			defer server.Close()
+
+			deps := &Dependencies{AITraceStoreURL: server.URL, HTTPClient: &util.DefaultHTTPClient{}}
+			c, w := traceCtx("user-1", tc.workspace)
+			c.Request = httptest.NewRequest("GET", "/?"+tc.rawQuery, nil)
+
+			if tc.setup != nil {
+				tc.setup(c)
+			}
+
+			handleAITraceFilterOptions(deps)(c)
+
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Len(t, requests, 3)
+
+			for i, field := range []string{"endpoint_name", "request_model", "response_model"} {
+				query, found := strings.CutPrefix(requests[i].Get("query"), tc.wantPrefix)
+				require.Truef(t, found, "query: %s", requests[i].Get("query"))
+				assert.Truef(t, strings.HasPrefix(query, field+":* | uniq by ("), "query: %s", query)
+				assert.Equal(t, tc.wantStart, requests[i].Get("start"))
+				assert.Equal(t, tc.wantEnd, requests[i].Get("end"))
+			}
+		})
+	}
+}

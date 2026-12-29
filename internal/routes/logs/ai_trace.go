@@ -697,8 +697,8 @@ func handleAITraceKeyStats(deps *Dependencies) gin.HandlerFunc {
 const maxTraceFilterOptions = 1000
 
 // handleAITraceFilterOptions returns the distinct endpoints and models in the
-// caller's traces, for the list page's filter dropdowns. It takes the same
-// start/end window and endpoint_type filter as the list.
+// caller's traces, for filter dropdowns. It takes the same start/end window and
+// endpoint_type and api_key_id filters as the list.
 func handleAITraceFilterOptions(deps *Dependencies) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		store := requireTraceStore(c, deps)
@@ -706,7 +706,10 @@ func handleAITraceFilterOptions(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
-		filters := traceFilters{EndpointType: strings.TrimSpace(c.Query("endpoint_type"))}
+		filters := traceFilters{
+			EndpointType: strings.TrimSpace(c.Query("endpoint_type")),
+			APIKeyID:     strings.TrimSpace(c.Query("api_key_id")),
+		}
 		window := timeWindow{
 			Start: strings.TrimSpace(c.Query("start")),
 			End:   strings.TrimSpace(c.Query("end")),
