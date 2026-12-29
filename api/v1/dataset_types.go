@@ -24,8 +24,11 @@ const (
 	DatasetReasonNotConfigured      = "NotConfigured"
 	DatasetReasonNoMatchingRequests = "NoMatchingRequests"
 	DatasetReasonContentTooLarge    = "ContentTooLarge"
-	DatasetReasonJobFailed          = "JobFailed"
-	DatasetReasonCancelled          = "Cancelled"
+	// DatasetReasonImageNotFound means that the registry of the cluster does not
+	// have the image of the build job.
+	DatasetReasonImageNotFound = "ImageNotFound"
+	DatasetReasonJobFailed     = "JobFailed"
+	DatasetReasonCancelled     = "Cancelled"
 )
 
 const (
