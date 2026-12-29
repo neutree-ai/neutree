@@ -16,6 +16,9 @@ import (
 const (
 	pathContentGuardrail = "/v1/content-guardrail"
 	actionDeny           = "deny"
+	piiEmail             = "email"
+	piiCreditCard        = "credit_card"
+	piiPhone             = "cn_phone"
 	piiIDCard            = "cn_id_card"
 )
 
@@ -31,6 +34,7 @@ type match struct {
 	start int
 	end   int
 	text  string
+	typ   string
 }
 
 var (
@@ -38,9 +42,27 @@ var (
 	idPattern    = regexp.MustCompile(`[1-9][0-9]{16}[0-9Xx]`)
 )
 
+var supportedPIITypes = [...]string{piiEmail, piiCreditCard, piiPhone, piiIDCard}
+
+// SupportedPIITypes returns the built-in PII types in their display order.
+func SupportedPIITypes() []string {
+	return append([]string(nil), supportedPIITypes[:]...)
+}
+
+// IsSupportedPIIType reports whether typ is a built-in PII type.
+func IsSupportedPIIType(typ string) bool {
+	for _, supported := range supportedPIITypes {
+		if typ == supported {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (p guardrailParams) validate() error {
-	if len(p.Keywords) > 32 || len(p.PIITypes) > 2 || len(p.Keywords)+len(p.PIITypes) == 0 {
-		return errors.New("content_guardrail requires up to 32 keywords or 2 pii_types")
+	if len(p.Keywords) > 32 || len(p.PIITypes) > len(supportedPIITypes) || len(p.Keywords)+len(p.PIITypes) == 0 {
+		return errors.New("content_guardrail requires up to 32 keywords or 4 pii_types")
 	}
 
 	if len(p.Keywords) > 0 && p.KeywordAction != actionDeny && p.KeywordAction != "audit" {
@@ -61,10 +83,12 @@ func (p guardrailParams) validate() error {
 		return errors.New("pii_action must be mask or audit")
 	}
 
+	seen := map[string]bool{}
 	for _, typ := range p.PIITypes {
-		if typ != "cn_phone" && typ != piiIDCard {
+		if !IsSupportedPIIType(typ) || seen[typ] {
 			return errors.New("unsupported pii_type")
 		}
+		seen[typ] = true
 	}
 
 	return nil
@@ -198,15 +222,22 @@ func inspectText(text string, params guardrailParams, activeStart, activeEnd int
 	matches := make([]match, 0)
 	if len(params.PIITypes) > 0 {
 		for _, typ := range params.PIITypes {
-			pattern := phonePattern
-			if typ == piiIDCard {
-				pattern = idPattern
-			}
-			for _, indexes := range pattern.FindAllStringIndex(text, -1) {
-				if !boundedPII(text, indexes[0], indexes[1], typ) {
-					continue
+			switch typ {
+			case piiEmail:
+				matches = append(matches, findEmailMatches(text)...)
+			case piiCreditCard:
+				matches = append(matches, findCreditCardMatches(text)...)
+			default:
+				pattern := phonePattern
+				if typ == piiIDCard {
+					pattern = idPattern
 				}
-				matches = append(matches, match{start: indexes[0], end: indexes[1], text: text[indexes[0]:indexes[1]]})
+				for _, indexes := range pattern.FindAllStringIndex(text, -1) {
+					if !boundedPII(text, indexes[0], indexes[1], typ) {
+						continue
+					}
+					matches = append(matches, match{start: indexes[0], end: indexes[1], text: text[indexes[0]:indexes[1]], typ: typ})
+				}
 			}
 		}
 	}
@@ -224,6 +255,12 @@ func inspectText(text string, params guardrailParams, activeStart, activeEnd int
 }
 
 func boundedPII(text string, start, end int, typ string) bool {
+	if typ == piiEmail {
+		return emailBoundary(text, start, end)
+	}
+	if typ == piiCreditCard {
+		return cardBoundary(text, start, end, strings.Contains(text[start:end], "-"))
+	}
 	if start > 0 && piiBoundary(text[start-1], typ) || end < len(text) && piiBoundary(text[end], typ) {
 		return false
 	}
@@ -238,6 +275,273 @@ func piiBoundary(b byte, typ string) bool {
 	}
 	return b >= '0' && b <= '9'
 }
+
+func findEmailMatches(text string) []match {
+	matches := make([]match, 0)
+	for at := 0; at < len(text); at++ {
+		if text[at] != '@' {
+			continue
+		}
+
+		start := at
+		for start > 0 && emailLocalByte(text[start-1]) {
+			start--
+		}
+		local := text[start:at]
+		if !validEmailLocal(local) {
+			continue
+		}
+
+		end, ok := scanEmailDomain(text, at+1)
+		if !ok || !emailBoundary(text, start, end) {
+			continue
+		}
+
+		matches = append(matches, match{start: start, end: end, text: text[start:end], typ: piiEmail})
+	}
+
+	return matches
+}
+
+func emailLocalByte(b byte) bool {
+	return asciiAlphaNum(b) || strings.ContainsRune("_%+-.", rune(b))
+}
+
+func validEmailLocal(local string) bool {
+	if len(local) == 0 || len(local) > 64 || local[0] == '.' || local[len(local)-1] == '.' {
+		return false
+	}
+
+	for i := 0; i < len(local); i++ {
+		if !emailLocalByte(local[i]) || local[i] == '.' && i+1 < len(local) && local[i+1] == '.' {
+			return false
+		}
+	}
+
+	return true
+}
+
+func scanEmailDomain(text string, start int) (int, bool) {
+	if start >= len(text) {
+		return 0, false
+	}
+
+	position := start
+	labels := 0
+	for {
+		labelStart := position
+		for position < len(text) && (asciiAlphaNum(text[position]) || text[position] == '-') {
+			position++
+		}
+		if position == labelStart {
+			break
+		}
+
+		label := text[labelStart:position]
+		if len(label) > 63 || !asciiAlphaNum(label[0]) || !asciiAlphaNum(label[len(label)-1]) {
+			return 0, false
+		}
+		labels++
+
+		if position >= len(text) || text[position] != '.' || position+1 >= len(text) || !asciiAlphaNum(text[position+1]) {
+			break
+		}
+		position++
+	}
+
+	if labels < 2 || position-start > 61 {
+		return 0, false
+	}
+
+	domain := text[start:position]
+	lastDot := strings.LastIndexByte(domain, '.')
+	tld := domain[lastDot+1:]
+	if len(tld) < 2 || len(tld) > 24 {
+		return 0, false
+	}
+	for i := 0; i < len(tld); i++ {
+		if !asciiLetter(tld[i]) {
+			return 0, false
+		}
+	}
+
+	return position, true
+}
+
+func emailBoundary(text string, start, end int) bool {
+	if start > 0 && (emailLocalByte(text[start-1]) || text[start-1] == '@') {
+		return false
+	}
+	if start >= 2 && text[start-1] == '.' && asciiAlphaNum(text[start-2]) {
+		return false
+	}
+	if end < len(text) && (asciiAlphaNum(text[end]) || text[end] == '_') {
+		return false
+	}
+	if end+1 < len(text) && (text[end] == '.' || text[end] == '-') && asciiAlphaNum(text[end+1]) {
+		return false
+	}
+
+	return true
+}
+
+func findCreditCardMatches(text string) []match {
+	matches := make([]match, 0)
+	for i := 0; i < len(text); {
+		if !asciiDigit(text[i]) || i > 0 && asciiDigit(text[i-1]) {
+			i++
+			continue
+		}
+
+		if end, ok := scanContinuousCard(text, i); ok {
+			matches = append(matches, match{start: i, end: end, text: text[i:end], typ: piiCreditCard})
+			i = end
+			continue
+		}
+
+		if end, ok := scanHyphenCard(text, i); ok {
+			matches = append(matches, match{start: i, end: end, text: text[i:end], typ: piiCreditCard})
+			i = end
+			continue
+		}
+
+		if spaceMatches := scanSpaceCards(text, i); len(spaceMatches) > 0 {
+			matches = append(matches, spaceMatches...)
+		}
+		i++
+	}
+
+	return matches
+}
+
+func scanContinuousCard(text string, start int) (int, bool) {
+	end := start
+	for end < len(text) && asciiDigit(text[end]) {
+		end++
+	}
+	if end-start < 13 || end-start > 19 || !luhnValid(text[start:end]) || !cardBoundary(text, start, end, false) {
+		return 0, false
+	}
+
+	return end, true
+}
+
+func scanHyphenCard(text string, start int) (int, bool) {
+	position := start
+	groups := make([]string, 0, 5)
+	for {
+		groupStart := position
+		for position < len(text) && asciiDigit(text[position]) {
+			position++
+		}
+		if position == groupStart {
+			return 0, false
+		}
+		groups = append(groups, text[groupStart:position])
+		if position >= len(text) || text[position] != '-' || position+1 >= len(text) || !asciiDigit(text[position+1]) {
+			break
+		}
+		position++
+	}
+	if len(groups) < 3 || len(groups) > 5 || len(groups[0]) != 4 || !validCardGroups(groups[1:]) {
+		return 0, false
+	}
+
+	digits := strings.Join(groups, "")
+	if len(digits) < 13 || len(digits) > 19 || !luhnValid(digits) || !cardBoundary(text, start, position, true) {
+		return 0, false
+	}
+
+	return position, true
+}
+
+func scanSpaceCards(text string, start int) []match {
+	groups := make([]string, 0, 6)
+	ends := make([]int, 0, 6)
+	position := start
+	for {
+		groupStart := position
+		for position < len(text) && asciiDigit(text[position]) {
+			position++
+		}
+		if position == groupStart {
+			break
+		}
+		groups = append(groups, text[groupStart:position])
+		ends = append(ends, position)
+		if position >= len(text) || text[position] != ' ' || position+1 >= len(text) || !asciiDigit(text[position+1]) {
+			break
+		}
+		position++
+	}
+
+	if len(groups) < 3 || len(groups[0]) != 4 {
+		return nil
+	}
+
+	for count := min(len(groups), 5); count >= 3; count-- {
+		if !validCardGroups(groups[1:count]) {
+			continue
+		}
+		digits := strings.Join(groups[:count], "")
+		if len(digits) < 13 || len(digits) > 19 || !luhnValid(digits) || !cardBoundary(text, start, ends[count-1], false) {
+			continue
+		}
+		return []match{{start: start, end: ends[count-1], text: text[start:ends[count-1]], typ: piiCreditCard}}
+	}
+
+	return nil
+}
+
+func validCardGroups(groups []string) bool {
+	for _, group := range groups {
+		if len(group) < 3 || len(group) > 6 {
+			return false
+		}
+	}
+
+	return true
+}
+
+func cardBoundary(text string, start, end int, hyphen bool) bool {
+	if start > 0 && asciiAlphaNum(text[start-1]) || end < len(text) && asciiAlphaNum(text[end]) {
+		return false
+	}
+	if hyphen {
+		if start >= 2 && text[start-1] == '-' && asciiDigit(text[start-2]) || end+1 < len(text) && text[end] == '-' && asciiDigit(text[end+1]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func luhnValid(digits string) bool {
+	if strings.Trim(digits, "0") == "" {
+		return false
+	}
+
+	sum := 0
+	parity := len(digits) % 2
+	for i := 0; i < len(digits); i++ {
+		digit := int(digits[i] - '0')
+		if i%2 == parity {
+			digit *= 2
+			if digit > 9 {
+				digit -= 9
+			}
+		}
+		sum += digit
+	}
+
+	return sum%10 == 0
+}
+
+func asciiDigit(b byte) bool { return b >= '0' && b <= '9' }
+
+func asciiLetter(b byte) bool { return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' }
+
+func asciiAlphaNum(b byte) bool { return asciiDigit(b) || asciiLetter(b) }
 
 //nolint:wsl
 func rewrite(text string, matches []match, start, end int) string {
@@ -258,7 +562,7 @@ func rewrite(text string, matches []match, start, end int) string {
 			break
 		}
 		builder.WriteString(text[cursor:item.start])
-		builder.WriteString(maskPII(item.text))
+		builder.WriteString(maskPII(item.typ, item.text))
 		cursor = min(item.end, end)
 	}
 	if cursor < end {
@@ -273,7 +577,10 @@ func selectMatches(matches []match) []match {
 		if matches[i].start != matches[j].start {
 			return matches[i].start < matches[j].start
 		}
-		return matches[i].end > matches[j].end
+		if matches[i].end != matches[j].end {
+			return matches[i].end > matches[j].end
+		}
+		return piiPriority(matches[i].typ) < piiPriority(matches[j].typ)
 	})
 	selected := make([]match, 0, len(matches))
 	lastEnd := -1
@@ -288,11 +595,58 @@ func selectMatches(matches []match) []match {
 }
 
 //nolint:wsl
-func maskPII(value string) string {
-	if len(value) == 11 {
-		return value[:3] + "****" + value[7:]
+func piiPriority(typ string) int {
+	switch typ {
+	case piiIDCard:
+		return 0
+	case piiCreditCard:
+		return 1
+	case piiEmail:
+		return 2
+	default:
+		return 3
 	}
-	return value[:3] + strings.Repeat("*", 11) + value[len(value)-4:]
+}
+
+//nolint:wsl
+func maskPII(typ, value string) string {
+	switch typ {
+	case piiPhone:
+		return value[:3] + "****" + value[7:]
+	case piiIDCard:
+		return value[:3] + strings.Repeat("*", 11) + value[len(value)-4:]
+	case piiEmail:
+		localEnd := strings.IndexByte(value, '@')
+		local := value[:localEnd]
+		if len(local) == 1 {
+			return "***" + value[localEnd:]
+		}
+		return local[:1] + "***" + value[localEnd:]
+	case piiCreditCard:
+		digitCount := 0
+		for i := 0; i < len(value); i++ {
+			if asciiDigit(value[i]) {
+				digitCount++
+			}
+		}
+		visibleFrom := digitCount - 4
+		seen := 0
+		var builder strings.Builder
+		for i := 0; i < len(value); i++ {
+			if !asciiDigit(value[i]) {
+				builder.WriteByte(value[i])
+				continue
+			}
+			if seen >= visibleFrom {
+				builder.WriteByte(value[i])
+			} else {
+				builder.WriteByte('*')
+			}
+			seen++
+		}
+		return builder.String()
+	}
+	return value
 }
 
 //nolint:wsl

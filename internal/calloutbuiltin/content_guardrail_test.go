@@ -2,6 +2,7 @@ package calloutbuiltin
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/neutree-ai/neutree/internal/icp/plugins/callout"
@@ -12,7 +13,7 @@ func TestContentGuardrailBoundariesAndDeny(t *testing.T) {
 	params := `{"keywords":["BLOCK"],"keyword_action":"deny","deny_message":"blocked","pii_types":["cn_phone","cn_id_card"],"pii_action":"mask"}`
 	blocked := postJSON(t, handler, pathContentGuardrail, callout.Request{
 		APIVersion: "v1", Stage: "request", Params: json.RawMessage(params),
-		RequestPayload: &callout.RequestPayload{Messages: []callout.Message{{Parts: []callout.MessagePart{{ID: 0, Text: "BLOCK 13800138000"}}}}},
+		RequestPayload: &callout.RequestPayload{Messages: []callout.Message{{Parts: []callout.MessagePart{{ID: 0, Text: "BLOCK 19000000001"}}}}},
 	})
 	var denied callout.Response
 	if err := json.Unmarshal(blocked.Body.Bytes(), &denied); err != nil {
@@ -24,7 +25,7 @@ func TestContentGuardrailBoundariesAndDeny(t *testing.T) {
 
 	masked := postJSON(t, handler, pathContentGuardrail, callout.Request{
 		APIVersion: "v1", Stage: "request", Params: json.RawMessage(`{"pii_types":["cn_phone","cn_id_card"],"pii_action":"mask"}`),
-		RequestPayload: &callout.RequestPayload{Messages: []callout.Message{{Parts: []callout.MessagePart{{ID: 0, Text: "13800138000 11010519491231002X 113800138000"}}}}},
+		RequestPayload: &callout.RequestPayload{Messages: []callout.Message{{Parts: []callout.MessagePart{{ID: 0, Text: "19000000001 10000000000000000X 119000000001"}}}}},
 	})
 	var allowed callout.Response
 	if err := json.Unmarshal(masked.Body.Bytes(), &allowed); err != nil {
@@ -37,13 +38,13 @@ func TestContentGuardrailBoundariesAndDeny(t *testing.T) {
 	if err := json.Unmarshal(allowed.Mutations["messages"], &edits); err != nil {
 		t.Fatal(err)
 	}
-	if len(edits) != 1 || edits[0].Text != "138****8000 110***********002X 113800138000" {
+	if len(edits) != 1 || edits[0].Text != "190****0001 100***********000X 119000000001" {
 		t.Fatalf("unexpected edits: %+v", edits)
 	}
 
 	refusal := postJSON(t, handler, pathContentGuardrail, callout.Request{
 		APIVersion: "v1", Stage: "response", Params: json.RawMessage(`{"pii_types":["cn_phone"],"pii_action":"mask"}`),
-		ResponsePayload: &callout.ResponsePayload{Blocks: []callout.Block{{ID: 1, Type: "refusal", Text: "13800138000"}}},
+		ResponsePayload: &callout.ResponsePayload{Blocks: []callout.Block{{ID: 1, Type: "refusal", Text: "19000000001"}}},
 	})
 	var refusalResponse callout.Response
 	if err := json.Unmarshal(refusal.Body.Bytes(), &refusalResponse); err != nil {
@@ -56,7 +57,7 @@ func TestContentGuardrailBoundariesAndDeny(t *testing.T) {
 	if err := json.Unmarshal(refusalResponse.Mutations["text"], &refusalEdits); err != nil {
 		t.Fatal(err)
 	}
-	if len(refusalEdits) != 1 || refusalEdits[0].ID != 1 || refusalEdits[0].Text != "138****8000" {
+	if len(refusalEdits) != 1 || refusalEdits[0].ID != 1 || refusalEdits[0].Text != "190****0001" {
 		t.Fatalf("unexpected refusal edits: %+v", refusalEdits)
 	}
 }
@@ -66,11 +67,11 @@ func TestContentGuardrailStreamCrossWindow(t *testing.T) {
 	params := json.RawMessage(`{"pii_types":["cn_phone"],"pii_action":"mask"}`)
 	first := postJSON(t, handler, pathContentGuardrail, callout.Request{
 		APIVersion: "v1", Stage: "response_stream", Params: params,
-		StreamPayload: &callout.StreamPayload{Window: &callout.StreamWindow{Text: "prefix138", Lookahead: "00138000"}},
+		StreamPayload: &callout.StreamPayload{Window: &callout.StreamWindow{Text: "prefix190", Lookahead: "00000001"}},
 	})
 	second := postJSON(t, handler, pathContentGuardrail, callout.Request{
 		APIVersion: "v1", Stage: "response_stream", Params: params,
-		StreamPayload: &callout.StreamPayload{Window: &callout.StreamWindow{ContextTail: "prefix138", Text: "00138000", IsFinal: true}},
+		StreamPayload: &callout.StreamPayload{Window: &callout.StreamWindow{ContextTail: "prefix190", Text: "00000001", IsFinal: true}},
 	})
 	var firstResponse, secondResponse callout.Response
 	if err := json.Unmarshal(first.Body.Bytes(), &firstResponse); err != nil {
@@ -86,8 +87,64 @@ func TestContentGuardrailStreamCrossWindow(t *testing.T) {
 	if err := json.Unmarshal(secondResponse.Mutations["text"], &secondText); err != nil {
 		t.Fatal(err)
 	}
-	if firstText != "prefix138****8000" || secondText != "" {
+	if firstText != "prefix190****0001" || secondText != "" {
 		t.Fatalf("unexpected stream edits: %q and %q", firstText, secondText)
+	}
+}
+
+func TestContentGuardrailGlobalPII(t *testing.T) {
+	handler := Handler()
+	local := strings.Repeat("a", 64)
+	domain := strings.Repeat("b", 59) + ".ab"
+	maxEmail := local + "@" + domain
+	maxEmailMasked := local[:1] + "***@" + domain
+	longEmail := local + "@" + strings.Repeat("b", 60) + ".ab"
+
+	for _, tc := range []struct {
+		name   string
+		params string
+		text   string
+		want   string
+	}{
+		{name: "email", params: `{"pii_types":["email"],"pii_action":"mask"}`, text: "Email alice@example.com.", want: "Email a***@example.com."},
+		{name: "single character email local", params: `{"pii_types":["email"],"pii_action":"mask"}`, text: "a@example.com", want: "***@example.com"},
+		{name: "maximum email", params: `{"pii_types":["email"],"pii_action":"mask"}`, text: maxEmail, want: maxEmailMasked},
+		{name: "overlong email", params: `{"pii_types":["email"],"pii_action":"mask"}`, text: longEmail, want: longEmail},
+		{name: "hyphen card", params: `{"pii_types":["credit_card"],"pii_action":"mask"}`, text: "4111-1111-1111-1111", want: "****-****-****-1111"},
+		{name: "space card with CVV", params: `{"pii_types":["credit_card"],"pii_action":"mask"}`, text: "4111 1111 1111 1111 999", want: "**** **** **** 1111 999"},
+		{name: "nineteen digit card with CVV", params: `{"pii_types":["credit_card"],"pii_action":"mask"}`, text: "4000 0000 0000 0000 006 123", want: "**** **** **** ***0 006 123"},
+		{name: "card after prose number", params: `{"pii_types":["credit_card"],"pii_action":"mask"}`, text: "Card 1 4111 1111 1111 1111", want: "Card 1 **** **** **** 1111"},
+		{name: "long hyphenated number", params: `{"pii_types":["credit_card"],"pii_action":"mask"}`, text: "4111-1111-1111-1111-1111-1111", want: "4111-1111-1111-1111-1111-1111"},
+		{name: "uuid", params: `{"pii_types":["credit_card"],"pii_action":"mask"}`, text: "550e8400-e29b-41d4-a716-446655440000", want: "550e8400-e29b-41d4-a716-446655440000"},
+		{name: "id wins same span", params: `{"pii_types":["credit_card","cn_id_card"],"pii_action":"mask"}`, text: "100000000000000008", want: "100***********0008"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := postJSON(t, handler, pathContentGuardrail, callout.Request{
+				APIVersion: "v1", Stage: "request", Params: json.RawMessage(tc.params),
+				RequestPayload: &callout.RequestPayload{Messages: []callout.Message{{Parts: []callout.MessagePart{{ID: 0, Text: tc.text}}}}},
+			})
+			var got callout.Response
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			var edits []struct {
+				Text string `json:"text"`
+			}
+			if got.Mutations["messages"] != nil {
+				if err := json.Unmarshal(got.Mutations["messages"], &edits); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(edits) == 0 {
+				if tc.want != tc.text {
+					t.Fatalf("missing edit for %q", tc.name)
+				}
+				return
+			}
+			if len(edits) != 1 || edits[0].Text != tc.want {
+				t.Fatalf("unexpected edits: %+v", edits)
+			}
+		})
 	}
 }
 
@@ -102,16 +159,16 @@ func TestContentGuardrailKeywordAuditDoesNotAffectPII(t *testing.T) {
 	}{
 		{
 			name:       "keyword audit only",
-			params:     `{"keywords":["tel:138"],"keyword_action":"audit"}`,
-			text:       "tel:13800138000",
-			wantText:   "tel:13800138000",
+			params:     `{"keywords":["tel:190"],"keyword_action":"audit"}`,
+			text:       "tel:19000000001",
+			wantText:   "tel:19000000001",
 			wantPIITag: false,
 		},
 		{
 			name:       "overlapping keyword keeps pii mask",
-			params:     `{"keywords":["tel:138"],"keyword_action":"audit","pii_types":["cn_phone"],"pii_action":"mask"}`,
-			text:       "tel:13800138000",
-			wantText:   "tel:138****8000",
+			params:     `{"keywords":["tel:190"],"keyword_action":"audit","pii_types":["cn_phone"],"pii_action":"mask"}`,
+			text:       "tel:19000000001",
+			wantText:   "tel:190****0001",
 			wantPIITag: true,
 		},
 	} {
@@ -183,7 +240,7 @@ func TestContentGuardrailStreamOnlyAuditsCurrentWindow(t *testing.T) {
 		{
 			name:    "pii in context tail",
 			params:  `{"pii_types":["cn_phone"],"pii_action":"mask"}`,
-			context: "prefix13800138000",
+			context: "prefix19000000001",
 			text:    "clean",
 			wantPII: false,
 		},
@@ -191,7 +248,7 @@ func TestContentGuardrailStreamOnlyAuditsCurrentWindow(t *testing.T) {
 			name:      "pii in lookahead",
 			params:    `{"pii_types":["cn_phone"],"pii_action":"mask"}`,
 			text:      "clean",
-			lookahead: "13800138000",
+			lookahead: "19000000001",
 			wantPII:   false,
 		},
 		{

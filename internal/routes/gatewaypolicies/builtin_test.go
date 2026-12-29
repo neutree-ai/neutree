@@ -11,8 +11,8 @@ import (
 )
 
 func TestNormalizeAndCompileBuiltins(t *testing.T) {
-	guard := json.RawMessage(`{"keywords":["FORBIDDEN"],"keyword_action":"deny","pii_types":["cn_phone"],"pii_action":"mask"}`)
-	explicitDeny := json.RawMessage(`{"deny_message":"` + defaultGuardrailDeny + `","keywords":["FORBIDDEN"],"keyword_action":"deny","pii_types":["cn_phone"],"pii_action":"mask"}`)
+	guard := json.RawMessage(`{"keywords":["FORBIDDEN"],"keyword_action":"deny","pii_types":["email","credit_card"],"pii_action":"mask"}`)
+	explicitDeny := json.RawMessage(`{"deny_message":"` + defaultGuardrailDeny + `","keywords":["FORBIDDEN"],"keyword_action":"deny","pii_types":["email","credit_card"],"pii_action":"mask"}`)
 	chain := apiChain[intentItem]{
 		Request: []intentItem{
 			{PolicyItem: state.PolicyItem{ID: "headers"}, Builtin: builtinHeaderModifier, Config: json.RawMessage(`{"headers":[{"name":"X-Tenant","value":"dept-a"},{"name":"x-Region","value":"west"}]}`)},
@@ -105,6 +105,19 @@ func TestBuiltinRejectsExplicitExternalField(t *testing.T) {
 	}
 	if _, _, err := normalizeChain(apiChain[intentItem]{Request: []intentItem{item}}); err == nil {
 		t.Fatal("accepted external field on builtin policy")
+	}
+}
+
+func TestNormalizeAcceptsAllBuiltinPIITypes(t *testing.T) {
+	config := json.RawMessage(`{"pii_types":["email","credit_card","cn_phone","cn_id_card"],"pii_action":"audit"}`)
+	chain := apiChain[intentItem]{Request: []intentItem{{PolicyItem: state.PolicyItem{ID: "guard"}, Builtin: builtinContentGuardrail, Config: config}}}
+	if _, _, err := normalizeChain(chain); err != nil {
+		t.Fatalf("accepted PII types were rejected: %v", err)
+	}
+
+	duplicate := apiChain[intentItem]{Request: []intentItem{{PolicyItem: state.PolicyItem{ID: "guard"}, Builtin: builtinContentGuardrail, Config: json.RawMessage(`{"pii_types":["email","email"],"pii_action":"audit"}`)}}}
+	if _, _, err := normalizeChain(duplicate); err == nil {
+		t.Fatal("accepted duplicate PII types")
 	}
 }
 

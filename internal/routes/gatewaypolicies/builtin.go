@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/neutree-ai/neutree/internal/calloutbuiltin"
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/neutree-ai/neutree/internal/icp/state"
@@ -300,7 +301,7 @@ func normalizeContentGuardrailConfig(raw json.RawMessage) (json.RawMessage, erro
 		return nil, err
 	}
 
-	if len(config.Keywords) > 32 || len(config.PIITypes) > 2 || len(config.Keywords) == 0 && len(config.PIITypes) == 0 {
+	if len(config.Keywords) > 32 || len(config.PIITypes) > len(calloutbuiltin.SupportedPIITypes()) || len(config.Keywords) == 0 && len(config.PIITypes) == 0 {
 		return nil, errors.New("content_guardrail requires bounded keywords or pii_types")
 	}
 
@@ -316,7 +317,7 @@ func normalizeContentGuardrailConfig(raw json.RawMessage) (json.RawMessage, erro
 		seen := map[string]bool{}
 
 		for _, typ := range config.PIITypes {
-			if typ != "cn_phone" && typ != "cn_id_card" || seen[typ] {
+			if !calloutbuiltin.IsSupportedPIIType(typ) || seen[typ] {
 				return nil, errors.New("invalid or duplicate pii_type")
 			}
 
