@@ -55,8 +55,9 @@ type ResourceStatus struct {
 type NodeResourceStatus struct {
 	ResourceStatus `json:",inline"`
 
-	Ready        *bool `json:"ready,omitempty"`
-	ControlPlane *bool `json:"control_plane,omitempty"`
+	Ready         *bool `json:"ready,omitempty"`
+	ControlPlane  *bool `json:"control_plane,omitempty"`
+	Unschedulable *bool `json:"unschedulable,omitempty"`
 
 	// Devices contains per-device resource details when the accelerator
 	// plugin can expose a card-level view.
@@ -146,13 +147,14 @@ type AcceleratorProductMetadata struct {
 }
 
 type DeviceResource struct {
-	UUID        string              `json:"uuid"`
-	Product     string              `json:"product"`
-	Health      bool                `json:"health"`
-	MinorNumber *int                `json:"minor_number,omitempty"`
-	Order       *int                `json:"order,omitempty"`
-	Allocatable *DeviceResourcePool `json:"allocatable,omitempty"`
-	Available   *DeviceResourcePool `json:"available,omitempty"`
+	UUID          string              `json:"uuid"`
+	Product       string              `json:"product"`
+	Health        bool                `json:"health"`
+	Unschedulable *bool               `json:"unschedulable,omitempty"`
+	MinorNumber   *int                `json:"minor_number,omitempty"`
+	Order         *int                `json:"order,omitempty"`
+	Allocatable   *DeviceResourcePool `json:"allocatable,omitempty"`
+	Available     *DeviceResourcePool `json:"available,omitempty"`
 }
 
 type DeviceResourcePool struct {

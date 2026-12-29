@@ -1,4 +1,4 @@
-# llm-bench job image (linux/amd64). It runs on Kubernetes and on SSH (Ray) clusters. A Ray job needs the Ray and
+# llm-bench job image. It runs on Kubernetes and on SSH (Ray) clusters. A Ray job needs the Ray and
 # Python versions of the cluster, so the base is the image that the cluster nodes run (Ray 2.53.0, Python 3.12).
 ARG BASE_IMAGE=neutree/neutree-serve:v1.3.0
 

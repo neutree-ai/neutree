@@ -9,8 +9,9 @@ import (
 func NewBenchmarkControllerFactory() ControllerFactory {
 	return func(opts *ControllerOptions) (controllers.Controller, error) {
 		option := &controllers.BenchmarkControllerOption{
-			Storage: opts.config.Storage,
-			Gw:      opts.config.Gateway,
+			Storage:      opts.config.Storage,
+			ImageService: opts.config.ImageService,
+			Gw:           opts.config.Gateway,
 		}
 		if cfg := opts.config.JobControllerConfig; cfg != nil {
 			option.JwtSecret = cfg.JwtSecret

@@ -9,25 +9,29 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/dataset/builtin"
+	"github.com/neutree-ai/neutree/internal/registry"
 	"github.com/neutree-ai/neutree/pkg/scheme"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
 type DatasetController struct {
 	storage        storage.Storage
+	imageService   registry.ImageService
 	apiExternalURL string
 	syncHandler    func(dataset *v1.Dataset) error
 }
 
 type DatasetControllerOption struct {
-	Storage storage.Storage
+	Storage      storage.Storage
+	ImageService registry.ImageService
 	// APIExternalURL is where build jobs reach neutree-api.
 	APIExternalURL string
 }
 
 func NewDatasetController(option *DatasetControllerOption) (*DatasetController, error) {
 	c := &DatasetController{
-		storage: option.Storage, apiExternalURL: strings.TrimSuffix(option.APIExternalURL, "/"),
+		storage: option.Storage, imageService: option.ImageService,
+		apiExternalURL: strings.TrimSuffix(option.APIExternalURL, "/"),
 	}
 
 	c.syncHandler = c.sync

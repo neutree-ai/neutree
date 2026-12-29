@@ -52,9 +52,17 @@ func TestGrafanaProxyAccessAndSystemInfo(t *testing.T) {
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
 	require.Equal(t, http.StatusOK, res.Code)
-	var info map[string]any
+	var info struct {
+		GrafanaURL   string `json:"grafana_url"`
+		Capabilities struct {
+			Accelerators map[string]json.RawMessage `json:"accelerators"`
+		} `json:"capabilities"`
+	}
 	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &info))
-	assert.Equal(t, "/api/v1/grafana", info["grafana_url"])
+	assert.Equal(t, "/api/v1/grafana", info.GrafanaURL)
+	accelerators := info.Capabilities.Accelerators
+	assert.JSONEq(t, `{"device_cordon":{"cluster_types":["kubernetes"],"min_cluster_version":"1.3.1-0","requires":["accelerator_virtualization"]}}`, string(accelerators["nvidia_gpu"]))
+	assert.JSONEq(t, `{}`, string(accelerators["amd_gpu"]))
 }
 
 func TestNewBuilder(t *testing.T) {
