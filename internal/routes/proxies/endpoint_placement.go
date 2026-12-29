@@ -82,49 +82,56 @@ func validateEndpointPlacement(store endpointTargetReader, input *endpointValida
 		return lookupErr
 	}
 
-	if len(spec.Placement.DeviceSelector) == 0 {
-		if cluster.Spec == nil || cluster.Spec.Type != v1.KubernetesClusterType {
-			return invalidEndpointPayloadError(fmt.Errorf("spec.placement requires a Kubernetes cluster"))
-		}
-
-		if cluster.Status == nil || cluster.Status.ResourceInfo == nil || cluster.Status.ResourceInfo.NodeResources == nil {
-			return invalidEndpointPayloadError(fmt.Errorf("cluster node inventory has not been reported"))
-		}
-
-		selector := labels.ValidatedSetSelector(spec.Placement.NodeSelector)
-		for _, node := range cluster.Status.ResourceInfo.NodeResources {
-			if selector.Matches(labels.Set(node.Labels)) {
-				return nil
-			}
-		}
-
-		return invalidEndpointPayloadError(fmt.Errorf("spec.placement.node_selector does not match any cluster node"))
+	if len(spec.Placement.DeviceSelector) > 0 {
+		return validateDeviceSelection(manager, cluster, spec)
 	}
 
+	return validateNodeSelection(cluster, spec.Placement.NodeSelector)
+}
+
+func validateNodeSelection(cluster *v1.Cluster, nodeSelector map[string]string) *validationError {
+	if cluster.Spec == nil || cluster.Spec.Type != v1.KubernetesClusterType {
+		return invalidEndpointPayloadError(fmt.Errorf("spec.placement requires a Kubernetes cluster"))
+	}
+
+	if cluster.Status == nil || cluster.Status.ResourceInfo == nil || cluster.Status.ResourceInfo.NodeResources == nil {
+		return invalidEndpointPayloadError(fmt.Errorf("cluster node inventory has not been reported"))
+	}
+
+	selector := labels.ValidatedSetSelector(nodeSelector)
+	for _, node := range cluster.Status.ResourceInfo.NodeResources {
+		if selector.Matches(labels.Set(node.Labels)) {
+			return nil
+		}
+	}
+
+	return invalidEndpointPayloadError(fmt.Errorf("spec.placement.node_selector does not match any cluster node"))
+}
+
+func validateDeviceSelection(manager internalaccelerator.CapabilityManager, cluster *v1.Cluster, spec *v1.EndpointSpec) *validationError {
 	if spec.Resources == nil || spec.Resources.GetAcceleratorType() == "" || spec.Resources.GetAcceleratorProduct() == "" {
 		return invalidEndpointPayloadError(fmt.Errorf("spec.placement.device_selector requires an accelerator type and product"))
 	}
 
-	if err := validateDeviceSelection(manager, cluster, spec); err != nil {
-		return invalidEndpointPayloadError(fmt.Errorf("spec.placement.device_selector: %w", err))
-	}
-
-	return nil
-}
-
-func validateDeviceSelection(manager internalaccelerator.CapabilityManager, cluster *v1.Cluster, spec *v1.EndpointSpec) error {
 	acceleratorType := spec.Resources.GetAcceleratorType()
 
 	requirements, supported := manager.GetCapabilities()[acceleratorType][accelerator.CapabilityDevicePlacement]
 	if !supported {
-		return fmt.Errorf("%s does not support device selection", acceleratorType)
+		return invalidEndpointPayloadError(fmt.Errorf("spec.placement.device_selector: %s does not support device selection", acceleratorType))
 	}
 
 	if cluster.Spec == nil || !requirements.Supports(cluster) {
-		return fmt.Errorf("%s requires a supported cluster type, version >= %s and virtualization", acceleratorType, requirements.MinClusterVersion)
+		return invalidEndpointPayloadError(fmt.Errorf(
+			"spec.placement.device_selector: %s requires a supported cluster type, version >= %s and virtualization",
+			acceleratorType, requirements.MinClusterVersion,
+		))
 	}
 
-	return validateDeviceReferences(cluster.Status.ResourceInfo, spec.Placement, spec.Resources.GetAcceleratorProduct())
+	if err := validateDeviceReferences(cluster.Status.ResourceInfo, spec.Placement, spec.Resources.GetAcceleratorProduct()); err != nil {
+		return invalidEndpointPayloadError(fmt.Errorf("spec.placement.device_selector: %w", err))
+	}
+
+	return nil
 }
 
 func validateDeviceReferences(inventory *v1.ClusterResources, placement *v1.Placement, requestedProduct string) error {

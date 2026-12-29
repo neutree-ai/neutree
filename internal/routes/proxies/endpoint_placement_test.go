@@ -141,9 +141,11 @@ func TestWholeDevicePlacementRequiresVirtualization(t *testing.T) {
 		Placement: &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "node-0", IDs: []string{"card-a"}}}},
 	}
 	manager := accelerator.NewManager()
-	require.NoError(t, validateDeviceSelection(manager, cluster, spec))
+	require.Nil(t, validateDeviceSelection(manager, cluster, spec))
 	cluster.Spec.AcceleratorVirtualization.Enabled = false
-	require.ErrorContains(t, validateDeviceSelection(manager, cluster, spec), "virtualization")
+	err := validateDeviceSelection(manager, cluster, spec)
+	require.NotNil(t, err)
+	require.Contains(t, err.Hint, "virtualization")
 }
 
 func TestStaticClusterRejectsPlacement(t *testing.T) {
