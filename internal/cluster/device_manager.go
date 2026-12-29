@@ -14,9 +14,9 @@ import (
 )
 
 type devicePlugin struct {
-	matcher       accelerator.NodeMatcher
-	cordon        accelerator.DeviceCordon
-	compatibility accelerator.FeatureCompatibility
+	matcher      accelerator.NodeMatcher
+	cordon       accelerator.DeviceCordon
+	requirements accelerator.CapabilityRequirements
 }
 
 type deviceManager struct {
@@ -34,9 +34,9 @@ func newDeviceManager(provider accelerator.PluginProvider) deviceManager {
 
 		if hasDeviceCordon && hasNodeMatcher && hasCapabilities {
 			plugins[acceleratorType] = devicePlugin{
-				matcher:       matcher,
-				cordon:        cordon,
-				compatibility: capabilities.Capabilities()[accelerator.FeatureDeviceCordon],
+				matcher:      matcher,
+				cordon:       cordon,
+				requirements: capabilities.Capabilities()[accelerator.CapabilityDeviceCordon],
 			}
 		}
 	}
@@ -167,7 +167,7 @@ func (manager deviceManager) Cleanup(reconcileCtx *ReconcileContext, nodes []cor
 
 	for acceleratorType, plugin := range manager.plugins {
 		// Disabling virtualization does not remove restrictions already held by the scheduler.
-		if !plugin.compatibility.SupportsCluster(reconcileCtx.Cluster) {
+		if !plugin.requirements.SupportsCluster(reconcileCtx.Cluster) {
 			continue
 		}
 

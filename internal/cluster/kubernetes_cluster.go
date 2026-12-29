@@ -491,7 +491,7 @@ func (c *NativeKubernetesClusterReconciler) syncNodeResources(reconcileCtx *Reco
 	var nodeMatchers []publicaccelerator.NodeMatcher
 
 	for acceleratorType, plugin := range c.deviceManager.plugins {
-		if plugin.compatibility.Supports(reconcileCtx.Cluster) {
+		if plugin.requirements.Supports(reconcileCtx.Cluster) {
 			activeDevices.plugins[acceleratorType] = plugin
 			nodeMatchers = append(nodeMatchers, plugin.matcher)
 		}
