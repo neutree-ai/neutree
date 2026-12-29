@@ -222,6 +222,7 @@ services:
       - --vector-url=http://vector:30122
       - --postgrest-url=http://postgrest:6432
       - --postgrest-token-file=/etc/neutree/gateway/reader.jwt
+      - --callout-trusted-host=neutree-callout:8090
 {{ if .CalloutAllowCIDRs }}
       - --callout-allow-cidrs={{ .CalloutAllowCIDRs }}
 {{ end }}

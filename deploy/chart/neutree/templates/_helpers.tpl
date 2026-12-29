@@ -145,6 +145,10 @@ is set — callers treat the empty result as "AI inference trace disabled".
 {{- end -}}
 {{- end -}}
 
+{{- define "neutree.callout.addr" -}}
+{{- printf "%s-callout-service:8090" (include "neutree.fullname" .) -}}
+{{- end -}}
+
 {{/*
 Choose the front-proxy URL used as the user-facing inference endpoint base URL.
 The stable Service keeps the historical kong-proxy name while its endpoints

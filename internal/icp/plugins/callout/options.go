@@ -12,11 +12,13 @@ import (
 )
 
 type Options struct {
+	TrustedHost                  string
 	AllowCIDRs, DenyCIDRs        string
 	MaxInflightTotal, MaxStreams int
 }
 
 func (o *Options) BindFlags(f *flag.FlagSet) {
+	f.StringVar(&o.TrustedHost, "callout-trusted-host", "", "built-in callout host:port exempt from external CIDR restrictions")
 	f.StringVar(&o.AllowCIDRs, "callout-allow-cidrs", "", "CIDRs allowed for callout DNS destinations")
 	f.StringVar(&o.DenyCIDRs, "callout-deny-cidrs", "", "CIDRs denied for callout DNS destinations")
 	f.IntVar(&o.MaxInflightTotal, "callout-max-inflight-total", 128, "gateway-wide callout concurrency")
@@ -42,6 +44,7 @@ func (o *Options) Validate() error {
 
 func (o Options) network() NetworkOptions {
 	return NetworkOptions{
+		TrustedHost:      o.TrustedHost,
 		AllowCIDRs:       splitCSV(o.AllowCIDRs),
 		DenyCIDRs:        splitCSV(o.DenyCIDRs),
 		MaxInflightTotal: o.MaxInflightTotal,

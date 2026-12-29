@@ -508,7 +508,8 @@ func TestPrepareNeutreeCoreDeployConfigRendersAlertFlags(t *testing.T) {
 }
 
 func TestPrepareNeutreeCoreDeployConfigPlacesCalloutFlagsOnGateway(t *testing.T) {
-	render := func(t *testing.T, configure bool) (string, string) {
+	render := func(t *testing.T, configure bool) []string {
+		t.Helper()
 		workDir := t.TempDir()
 		opts := neutreeCoreInstallOptions{commonOptions: &commonOptions{
 			workDir: workDir, nodeIP: "192.168.1.1", deployType: constants.DeployTypeLocal,
@@ -527,21 +528,21 @@ func TestPrepareNeutreeCoreDeployConfigPlacesCalloutFlagsOnGateway(t *testing.T)
 		require.NoError(t, err)
 		gateway, err := project.GetService("neutree-gateway")
 		require.NoError(t, err)
-		return strings.Join(core.Command, "\n"), strings.Join(gateway.Command, "\n")
+		assert.NotContains(t, strings.Join(core.Command, "\n"), "callout-")
+		assert.Contains(t, []string(gateway.Command), "--callout-trusted-host=neutree-callout:8090")
+		return gateway.Command
 	}
 
-	core, gateway := render(t, true)
+	gateway := render(t, true)
+	defaults := strings.Join(render(t, false), "\n")
 	for _, arg := range []string{
 		"--callout-allow-cidrs=10.0.0.0/8", "--callout-deny-cidrs=169.254.169.254/32",
 		"--callout-max-inflight-total=321", "--callout-max-inspected-streams=654",
 	} {
 		assert.Contains(t, gateway, arg)
+		flag, _, _ := strings.Cut(arg, "=")
+		assert.NotContains(t, defaults, flag+"=")
 	}
-	assert.NotContains(t, core, "callout-")
-
-	core, gateway = render(t, false)
-	assert.NotContains(t, core, "callout-")
-	assert.NotContains(t, gateway, "callout-")
 }
 
 func TestResolveAPIExternalURL(t *testing.T) {
