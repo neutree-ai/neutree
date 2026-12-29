@@ -222,6 +222,18 @@ services:
       - --vector-url=http://vector:30122
       - --postgrest-url=http://postgrest:6432
       - --postgrest-token-file=/etc/neutree/gateway/reader.jwt
+{{ if .CalloutAllowCIDRs }}
+      - --callout-allow-cidrs={{ .CalloutAllowCIDRs }}
+{{ end }}
+{{ if .CalloutDenyCIDRs }}
+      - --callout-deny-cidrs={{ .CalloutDenyCIDRs }}
+{{ end }}
+{{ if ne .CalloutMaxInflight "0" }}
+      - --callout-max-inflight-total={{ .CalloutMaxInflight }}
+{{ end }}
+{{ if ne .CalloutMaxStreams "0" }}
+      - --callout-max-inspected-streams={{ .CalloutMaxStreams }}
+{{ end }}
     volumes:
       - {{ .NeutreeCoreWorkDir }}/gateway-reader.jwt:/etc/neutree/gateway/reader.jwt:ro
     ports:
@@ -292,6 +304,7 @@ services:
     container_name: vmagent
     image: victoriametrics/vmagent:{{ .VictoriaMetricsVersion }}
     environment:
+      NEUTREE_GATEWAY_METRICS_HOST: neutree-gateway
       NEUTREE_KONG_METRICS_HOST: kong
     depends_on:
       neutree-core:

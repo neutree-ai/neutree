@@ -23,6 +23,7 @@ type PostgRESTConfigSource struct {
 	URL, TokenFile string
 	Base           StaticConfigSource
 	PollInterval   time.Duration
+	OnReject       func()
 }
 
 func (PostgRESTConfigSource) Name() string { return "postgrest" }
@@ -33,11 +34,13 @@ func (s PostgRESTConfigSource) Run(ctx context.Context, emit event.Emit) error {
 		return err
 	}
 
-	if len(base.Routes) != 0 {
-		return errors.New("static routes cannot be combined with PostgREST")
+	if len(base.Routes) != 0 || len(base.Policies) != 0 {
+		return errors.New("static routes or policies cannot be combined with PostgREST")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(s.URL, "/")+"/config_entries?select=key,payload&resource=eq.route", nil)
+	endpoint := strings.TrimRight(s.URL, "/") + "/config_entries?select=resource,key,payload&resource=in.(route,policy)"
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
 	}
@@ -79,11 +82,11 @@ func (s PostgRESTConfigSource) Run(ctx context.Context, emit event.Emit) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	var prevRaw map[string]string
+	var prevRaw map[configKey]string
 	var prevGood state.ConfigSnapshot
 
 	for {
-		raw, err := readRoutes(client, req)
+		raw, err := readEntries(client, req)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -91,7 +94,7 @@ func (s PostgRESTConfigSource) Run(ctx context.Context, emit event.Emit) error {
 
 			slog.Error("reading gateway configuration", "error", err)
 		} else if prevRaw == nil || !maps.Equal(prevRaw, raw) {
-			next := routeSnapshot(base.Kong, raw, prevRaw, prevGood)
+			next := s.snapshot(base.Kong, raw, prevRaw, prevGood)
 
 			if err := emit(ctx, state.ConfigReplaceEvent(next)); err == nil {
 				prevRaw, prevGood = raw, next
@@ -110,8 +113,8 @@ func (s PostgRESTConfigSource) Run(ctx context.Context, emit event.Emit) error {
 	}
 }
 
-// Only a complete result can establish that a missing route was deleted.
-func readRoutes(client *http.Client, req *http.Request) (map[string]string, error) {
+// Only a complete result can establish that a missing entry was deleted.
+func readEntries(client *http.Client, req *http.Request) (map[configKey]string, error) {
 	ctx, cancel := context.WithTimeout(req.Context(), 10*time.Second)
 	defer cancel()
 
@@ -131,8 +134,8 @@ func readRoutes(client *http.Client, req *http.Request) (map[string]string, erro
 	}
 
 	var rows []struct {
-		Key     string
-		Payload json.RawMessage
+		Resource, Key string
+		Payload       json.RawMessage
 	}
 
 	if err := json.Unmarshal(body, &rows); err != nil || rows == nil {
@@ -146,40 +149,71 @@ func readRoutes(client *http.Client, req *http.Request) (map[string]string, erro
 		return nil, errors.New("incomplete PostgREST configuration response")
 	}
 
-	raw := make(map[string]string, total)
+	raw := make(map[configKey]string, total)
 
 	for _, row := range rows {
-		if row.Key == "" || len(row.Payload) == 0 || row.Payload[0] != '{' {
+		if (row.Resource != "route" && row.Resource != policyResource) || row.Key == "" || len(row.Payload) == 0 || row.Payload[0] != '{' {
 			return nil, errors.New("invalid configuration row")
 		}
 
-		raw[row.Key] = string(row.Payload)
+		raw[configKey{row.Resource, row.Key}] = string(row.Payload)
 	}
 
 	return raw, nil
 }
 
-func routeSnapshot(kong string, raw, prevRaw map[string]string, prevGood state.ConfigSnapshot) state.ConfigSnapshot {
-	next := state.ConfigSnapshot{Kong: kong, Routes: make(map[string]state.Route, len(raw))}
+const policyResource = "policy"
 
-	for key, payload := range raw {
-		var route state.Route
-		err := json.Unmarshal([]byte(payload), &route)
+type configKey struct {
+	resource, key string
+}
 
-		if err == nil {
-			err = next.Fold(state.RouteUpsertEvent(key, route))
+func (s PostgRESTConfigSource) snapshot(kong string, raw, prevRaw map[configKey]string, prevGood state.ConfigSnapshot) state.ConfigSnapshot {
+	next := state.ConfigSnapshot{Kong: kong, Routes: make(map[string]state.Route), Policies: make(map[string]state.PolicyChain)}
+
+	for k, payload := range raw {
+		if prevRaw[k] != payload {
+			if err := foldEntry(&next, k, payload); err == nil {
+				continue
+			}
+
+			// A policy may contain credentials. Never log the payload or decoder errors.
+			slog.Error("rejecting invalid gateway configuration", "resource", k.resource, "key", k.key)
+
+			if k.resource == policyResource && s.OnReject != nil {
+				s.OnReject()
+			}
 		}
 
-		if err != nil {
-			if prevRaw[key] != payload {
-				slog.Error("rejecting invalid gateway route", "key", key)
+		// Unchanged or rejected entries retain their last valid value. Absent keys disappear.
+		if k.resource == policyResource {
+			if old, ok := prevGood.Policies[k.key]; ok && !old.Invalid {
+				next.Policies[k.key] = old
+			} else if state.ValidPolicyScope(k.key) {
+				next.Policies[k.key] = state.PolicyChain{Invalid: true}
 			}
-
-			if old, ok := prevGood.Routes[key]; ok {
-				next.Routes[key] = old
-			}
+		} else if old, ok := prevGood.Routes[k.key]; ok {
+			next.Routes[k.key] = old
 		}
 	}
 
 	return next
+}
+
+func foldEntry(next *state.ConfigSnapshot, k configKey, payload string) error {
+	if k.resource == policyResource {
+		var chain state.PolicyChain
+		if err := json.Unmarshal([]byte(payload), &chain); err != nil {
+			return err
+		}
+
+		return next.Fold(state.PolicyUpsertEvent(k.key, chain))
+	}
+
+	var route state.Route
+	if err := json.Unmarshal([]byte(payload), &route); err != nil {
+		return err
+	}
+
+	return next.Fold(state.RouteUpsertEvent(k.key, route))
 }

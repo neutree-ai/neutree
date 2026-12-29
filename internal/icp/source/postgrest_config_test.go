@@ -13,18 +13,47 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
-func TestRouteSnapshot(t *testing.T) {
+func TestConfigSnapshot(t *testing.T) {
 	const good = `{"supported_protocols":["anthropic.messages"]}`
 	const invalid = `{"model_defaults":{"m":{"stream":true}}}`
-	raw := map[string]string{"new": invalid, "live": good, "removed": good}
-	first := routeSnapshot("", raw, nil, state.ConfigSnapshot{})
-	require.NotContains(t, first.Routes, "new")
-	changed := map[string]string{"live": invalid, "new": good}
-	next := routeSnapshot("", changed, raw, first)
+	const policy = `{"request":[{"id":"guard","url":"https://guard.example"}]}`
+	const bad = `{"request":[{"id":"guard","url":"invalid","credential":"private"}]}`
+	live := configKey{"route", "live"}
+	guard := configKey{"policy", "global"}
+	rejected := 0
+	src := PostgRESTConfigSource{OnReject: func() { rejected++ }}
+	raw := map[configKey]string{live: good, guard: bad, {"route", "removed"}: good}
+	first := src.snapshot("", raw, nil, state.ConfigSnapshot{})
+	require.True(t, first.Policies["global"].Invalid)
+	require.Equal(t, 1, rejected)
+
+	changed := map[configKey]string{live: invalid, guard: bad, {"route", "new"}: good}
+	next := src.snapshot("", changed, raw, first)
+	require.True(t, next.Policies["global"].Invalid)
+	require.Empty(t, src.snapshot("", nil, raw, first).Policies)
+	require.Equal(t, 1, rejected)
 	require.NotContains(t, next.Routes, "removed")
 	for _, key := range []string{"live", "new"} {
 		require.Equal(t, []string{"anthropic.messages"}, next.Routes[key].SupportedProtocols)
 	}
+
+	fixed := map[configKey]string{guard: policy}
+	restored := src.snapshot("", fixed, changed, next)
+	require.False(t, restored.Policies["global"].Invalid)
+	require.Len(t, restored.Policies["global"].Request, 1)
+	kept := src.snapshot("", raw, fixed, restored)
+	require.Equal(t, 2, rejected)
+	require.Equal(t, restored.Policies, kept.Policies)
+	require.Empty(t, src.snapshot("", nil, raw, kept).Policies)
+}
+
+func TestInvalidPolicyScopeDoesNotBecomeGlobalFailure(t *testing.T) {
+	rejected := 0
+	src := PostgRESTConfigSource{OnReject: func() { rejected++ }}
+	badKey := configKey{policyResource, "workspcae:a"}
+	next := src.snapshot("", map[configKey]string{badKey: `{"request":[]}`}, nil, state.ConfigSnapshot{})
+	require.Empty(t, next.Policies)
+	require.Equal(t, 1, rejected)
 }
 
 func TestIncompleteRouteRead(t *testing.T) {
@@ -35,7 +64,7 @@ func TestIncompleteRouteRead(t *testing.T) {
 	defer server.Close()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
 	require.NoError(t, err)
-	_, err = readRoutes(server.Client(), req)
+	_, err = readEntries(server.Client(), req)
 	require.ErrorContains(t, err, "incomplete")
 }
 
@@ -54,16 +83,21 @@ func TestConfigBodyTimeoutAndRecovery(t *testing.T) {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/stall", nil)
 	require.NoError(t, err)
-	_, err = readRoutes(server.Client(), req)
+	_, err = readEntries(server.Client(), req)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	req, err = http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
 	require.NoError(t, err)
-	rows, err := readRoutes(server.Client(), req)
+	rows, err := readEntries(server.Client(), req)
 	require.NoError(t, err)
 	require.Empty(t, rows)
 }
 
-func TestPostgRESTConfigRejectsStaticRoutes(t *testing.T) {
-	src := PostgRESTConfigSource{Base: StaticConfigSource{Config: state.ConfigSnapshot{Routes: map[string]state.Route{"static": {}}}}}
-	require.ErrorContains(t, src.Run(t.Context(), nil), "static routes")
+func TestPostgRESTConfigRejectsStaticEntries(t *testing.T) {
+	for _, cfg := range []state.ConfigSnapshot{
+		{Routes: map[string]state.Route{"static": {}}},
+		{Policies: map[string]state.PolicyChain{"global": {}}},
+	} {
+		src := PostgRESTConfigSource{Base: StaticConfigSource{Config: cfg}}
+		require.ErrorContains(t, src.Run(t.Context(), nil), "cannot be combined")
+	}
 }

@@ -51,7 +51,7 @@ const listProjection = "_time, request_id, workspace, endpoint_type, " +
 	"endpoint_name, api_key_id, request_uri, request_model, response_model, " +
 	"response_status, prompt_tokens, completion_tokens, total_tokens, " +
 	"finish_reason, stream, user_agent, duration_ms, body_truncated, upstream, upstream_model, " +
-	"cache_read_tokens, cache_creation_tokens"
+	"cache_read_tokens, cache_creation_tokens, policy"
 
 // fullProjection extends listProjection with the large request/response body
 // columns plus the chunked-body metadata needed to reassemble oversized
@@ -833,6 +833,7 @@ type vlRecord struct {
 	BodyTruncated    string `json:"body_truncated"`
 	RequestChunks    string `json:"request_chunks"`
 	ResponseChunks   string `json:"response_chunks"`
+	Policy           string `json:"policy"`
 
 	CacheReadTokens     string `json:"cache_read_tokens"`
 	CacheCreationTokens string `json:"cache_creation_tokens"`
@@ -861,8 +862,13 @@ func decodeVLRecord(line []byte) (AITrace, bool) {
 		UserAgent:     r.UserAgent,
 		RequestBody:   r.RequestBody,
 		ResponseBody:  r.ResponseBody,
+
 		BodyTruncated: r.BodyTruncated == stringTrue,
 		bodyChunked:   r.BodyChunked == stringTrue,
+	}
+
+	if raw := json.RawMessage(r.Policy); len(raw) > 0 && json.Valid(raw) {
+		t.Policy = raw
 	}
 
 	if n, err := strconv.Atoi(r.RequestChunks); err == nil {

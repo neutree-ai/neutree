@@ -18,6 +18,8 @@ const (
 	ConfigReplace event.Kind = "config.snapshot"
 	RouteUpsert   event.Kind = "route.upsert"
 	RouteDelete   event.Kind = "route.delete"
+	PolicyUpsert  event.Kind = "policy.upsert"
+	PolicyDelete  event.Kind = "policy.delete"
 )
 
 func ConfigReplaceEvent(cfg ConfigSnapshot) event.Event {
@@ -30,6 +32,14 @@ func RouteUpsertEvent(key string, route Route) event.Event {
 
 func RouteDeleteEvent(key string) event.Event {
 	return event.Event{Kind: RouteDelete, Key: key}
+}
+
+func PolicyUpsertEvent(key string, policy PolicyChain) event.Event {
+	return event.Event{Kind: PolicyUpsert, Key: key, Value: policy}
+}
+
+func PolicyDeleteEvent(key string) event.Event {
+	return event.Event{Kind: PolicyDelete, Key: key}
 }
 
 type Route struct {
@@ -83,9 +93,9 @@ func (r Route) ValidateProtocols() error {
 }
 
 type ConfigSnapshot struct {
-	Kong   string           `json:"kong"`
-	Routes map[string]Route `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
-
+	Kong     string                 `json:"kong"`
+	Routes   map[string]Route       `json:"routes"` // client-facing /workspace/{ws}/{type}/{name}
+	Policies map[string]PolicyChain `json:"policies,omitempty"`
 }
 
 type Store struct {
@@ -114,6 +124,12 @@ func normalizeRoute(r Route) (Route, error) {
 // Clone copies the configuration maps so a source can fold entries into a private snapshot.
 func (c ConfigSnapshot) Clone() ConfigSnapshot {
 	c.Routes = maps.Clone(c.Routes)
+	if c.Policies != nil {
+		c.Policies = maps.Clone(c.Policies)
+		for key, policy := range c.Policies {
+			c.Policies[key] = policy.Clone()
+		}
+	}
 
 	return c
 }
@@ -142,6 +158,33 @@ func (c *ConfigSnapshot) Fold(e event.Event) error {
 		}
 
 		c.Routes[e.Key] = route
+	case PolicyUpsert, PolicyDelete:
+		if c.Policies == nil {
+			c.Policies = make(map[string]PolicyChain)
+		}
+
+		if e.Kind == PolicyDelete {
+			if !validScope(e.Key) {
+				return fmt.Errorf("invalid policy scope %q", e.Key)
+			}
+
+			delete(c.Policies, e.Key)
+
+			return nil
+		}
+
+		policy, ok := e.Value.(PolicyChain)
+		if !ok {
+			return errors.New("expected policy")
+		}
+
+		policy = normalizePolicyChain(policy)
+
+		if err := ValidatePolicyScope(e.Key, policy); err != nil {
+			return err
+		}
+
+		c.Policies[e.Key] = policy.Clone()
 	default:
 		return fmt.Errorf("unknown config event %q", e.Kind)
 	}
@@ -178,6 +221,15 @@ func (s *Store) Apply(e event.Event) error {
 			}
 
 			cfg.Routes[k] = r
+		}
+
+		for key, policy := range cfg.Policies {
+			policy = normalizePolicyChain(policy)
+			if err := ValidatePolicyScope(key, policy); err != nil {
+				return err
+			}
+
+			cfg.Policies[key] = policy
 		}
 
 		next = cfg

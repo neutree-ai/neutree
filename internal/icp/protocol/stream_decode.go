@@ -252,6 +252,10 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 		for _, b := range []Delta{{Kind: blockThink, Text: delta.Reasoning}, {Kind: blockText, Text: delta.Content}, {Kind: blockRefusal, Text: delta.Refusal}} {
 			if b.Text != "" {
 				if d.chatKind != b.Kind {
+					if d.chatKind != "" {
+						out = append(out, Event{Kind: evBlockEnd, Index: d.chatIndex})
+					}
+
 					d.chatKind, d.chatIndex = b.Kind, d.next
 					d.next++
 				}
@@ -260,8 +264,12 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 			}
 		}
 
-		for _, call := range delta.ToolCalls {
+		if len(delta.ToolCalls) > 0 && d.chatKind != "" {
+			out = append(out, Event{Kind: evBlockEnd, Index: d.chatIndex})
 			d.chatKind = ""
+		}
+
+		for _, call := range delta.ToolCalls {
 			b := Delta{Kind: blockCall, ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments}
 			out = append(out, d.block(d.part(0, call.Index), b))
 		}

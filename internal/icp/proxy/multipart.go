@@ -200,7 +200,7 @@ func findMultipartModel(src io.Reader, boundary string) (string, error) {
 			return "", err
 		}
 
-		if part.FileName() != "" || len(b) > 4096 || !validModel(string(b)) {
+		if part.FileName() != "" || len(b) > 4096 || !ValidModel(string(b)) {
 			return "", errors.New("invalid multipart model")
 		}
 

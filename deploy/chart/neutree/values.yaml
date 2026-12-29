@@ -395,6 +395,13 @@ gateway:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  metricsService:
+    type: ClusterIP
+  callout:
+    allowCIDRs: []
+    denyCIDRs: []
+    maxInflightTotal: null
+    maxInspectedStreams: null
 
 vmagent:
   # replicaCount: unset means 1, or 2 when ha.enabled. In HA mode every

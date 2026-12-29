@@ -166,7 +166,7 @@ func TestStaticConfigWithoutPostgREST(t *testing.T) {
 	opts, err := proxy.ParseOptions([]string{"--kong-url", "http://static:8000"})
 	require.NoError(t, err)
 	var store state.Store
-	err = configSource(opts).Run(context.Background(), func(_ context.Context, e event.Event) error { return store.Apply(e) })
+	err = configSource(opts, nil).Run(context.Background(), func(_ context.Context, e event.Event) error { return store.Apply(e) })
 	require.NoError(t, err)
 	require.Equal(t, "http://static:8000", store.Config().Kong)
 }
@@ -179,7 +179,7 @@ func TestPostgRESTRequiresReaderToken(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "token")
 	opts, err := proxy.ParseOptions([]string{"--postgrest-token-file", file})
 	require.NoError(t, err)
-	require.ErrorIs(t, configSource(opts).Run(t.Context(), nil), os.ErrNotExist)
+	require.ErrorIs(t, configSource(opts, nil).Run(t.Context(), nil), os.ErrNotExist)
 	require.NoError(t, os.WriteFile(file, []byte(" "), 0600))
-	require.ErrorContains(t, configSource(opts).Run(t.Context(), nil), "empty")
+	require.ErrorContains(t, configSource(opts, nil).Run(t.Context(), nil), "empty")
 }
