@@ -60,6 +60,7 @@ func IsSupportedPIIType(typ string) bool {
 	return false
 }
 
+//nolint:wsl
 func (p guardrailParams) validate() error {
 	if len(p.Keywords) > 32 || len(p.PIITypes) > len(supportedPIITypes) || len(p.Keywords)+len(p.PIITypes) == 0 {
 		return errors.New("content_guardrail requires up to 32 keywords or 4 pii_types")
@@ -254,6 +255,7 @@ func inspectText(text string, params guardrailParams, activeStart, activeEnd int
 	return inspection{text: rewrite(text, matches, activeStart, activeEnd), tags: tags}, false
 }
 
+//nolint:wsl
 func boundedPII(text string, start, end int, typ string) bool {
 	if typ == piiEmail {
 		return emailBoundary(text, start, end)
@@ -510,6 +512,7 @@ func validCardGroups(groups []string) bool {
 	return true
 }
 
+//nolint:wsl
 func cardBoundary(text string, start, end int, hyphen bool) bool {
 	if start > 0 && asciiAlphaNum(text[start-1]) || end < len(text) && asciiAlphaNum(text[end]) {
 		return false
