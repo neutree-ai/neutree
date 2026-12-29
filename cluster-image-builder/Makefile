@@ -139,9 +139,21 @@ docker-push-engine-sglang: ## Push the SGLang engine image (NVIDIA)
 docker-push-engine-sglang-rocm: ## Push the SGLang engine image (AMD ROCm, MI300x)
 	docker push $(NEUTREE_ENGINE_IMAGE)-sglang:$(ENGINE_SGLANG_ROCM_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION)
 
+# A single-platform rebuild should include the other tag if it has already been published.
+define publish-nvidia-manifest
+	other="$(foreach arch,$(filter-out $(ALL_ARCH),amd64 arm64),$(1)-$(arch):$(2))"; \
+	if [ -n "$$other" ] && ! error=$$(docker buildx imagetools inspect "$$other" 2>&1); then \
+		case "$$error" in \
+			*"$$other: not found") other="" ;; \
+			*) echo "$$error" >&2; exit 1 ;; \
+		esac; \
+	fi; \
+	docker buildx imagetools create -t $(1):$(2) $(foreach arch,$(ALL_ARCH),$(1)-$(arch):$(2)) $$other
+endef
+
 .PHONY: docker-push-manifest-engine-vllm
 docker-push-manifest-engine-vllm: ## Push the vLLM engine manifest image
-	bash ../scripts/builder/publish-image-index.sh $(NEUTREE_ENGINE_IMAGE)-vllm $(ENGINE_VLLM_TAG) $(ALL_ARCH)
+	$(call publish-nvidia-manifest,$(NEUTREE_ENGINE_IMAGE)-vllm,$(ENGINE_VLLM_TAG))
 
 .PHONY: docker-push-manifest-engine-vllm-rocm
 docker-push-manifest-engine-vllm-rocm: ## Push the vLLM engine manifest image (ROCm)
@@ -168,7 +180,7 @@ docker-push-manifest-amd-gpu: ## Push the amd-gpu manifest docker image.
 
 .PHONY: docker-push-manifest-gpu
 docker-push-manifest-gpu: ## Push the gpu manifest docker image.
-	bash ../scripts/builder/publish-image-index.sh $(NEUTREE_SERVE_IMAGE) $(IMAGE_TAG) $(ALL_ARCH)
+	$(call publish-nvidia-manifest,$(NEUTREE_SERVE_IMAGE),$(IMAGE_TAG))
 
 .PHONY: prepare
 prepare: ## Prepare the build context
