@@ -11,7 +11,7 @@ on:
           - nvidia
           - rocm
       arch:
-        description: "Architecture to rebuild (all supported architectures by default)"
+        description: "Architectures to publish. Selecting one replaces the public tag with that architecture only."
         type: choice
         default: all
         options: [all, amd64, arm64]
