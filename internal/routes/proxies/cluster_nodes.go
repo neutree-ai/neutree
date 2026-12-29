@@ -52,12 +52,20 @@ func validateClusterNodeConfigurations(acceleratorManager accelerator.Capability
 
 func validateNodeLabels(nodeName string, labels map[string]string, reservedLabelKeys sets.Set[string]) error {
 	for key, value := range labels {
-		if !strings.HasPrefix(key, v1.ManagedNodeLabelPrefix) || reservedLabelKeys.Has(key) || len(validation.IsQualifiedName(key)) > 0 {
-			return fmt.Errorf("invalid or reserved node label %q on %s, use a custom %s key", key, nodeName, v1.ManagedNodeLabelPrefix)
+		if !strings.HasPrefix(key, v1.ManagedNodeLabelPrefix) {
+			return fmt.Errorf("node label key %q on %s must start with %s", key, nodeName, v1.ManagedNodeLabelPrefix)
 		}
 
-		if len(validation.IsValidLabelValue(value)) > 0 {
-			return fmt.Errorf("invalid value for node label %q on %s", key, nodeName)
+		if reservedLabelKeys.Has(key) {
+			return fmt.Errorf("node label key %q on %s is reserved", key, nodeName)
+		}
+
+		if reasons := validation.IsQualifiedName(key); len(reasons) > 0 {
+			return fmt.Errorf("invalid node label key %q on %s: %s", key, nodeName, strings.Join(reasons, "; "))
+		}
+
+		if reasons := validation.IsValidLabelValue(value); len(reasons) > 0 {
+			return fmt.Errorf("invalid value for node label %q on %s: %s", key, nodeName, strings.Join(reasons, "; "))
 		}
 	}
 

@@ -49,22 +49,26 @@ func (manager *nodeManager) apply(
 		nodeSpec := nodeSpecsByName[node.Name]
 		delete(nodeSpecsByName, node.Name)
 
-		updated := node.DeepCopy()
-		manager.syncNodeLabels(updated, nodeSpec.Labels)
+		// Removing a policy or cordoning just a GPU must not undo an administrator's node drain.
+		disable := nodeSpec.Disable
+		managed := node.Annotations[nodeSchedulerManagedAnnotation] == nodeSchedulerManagedAnnotationValue
+		cordonChanged := disable != managed || (disable && !node.Spec.Unschedulable)
 
-		// An explicit node cordon transfers ownership to Neutree even if the node was already cordoned.
-		if nodeSpec.Disable {
-			updated.Spec.Unschedulable = true
-			metav1.SetMetaDataAnnotation(&updated.ObjectMeta, nodeSchedulerManagedAnnotation, nodeSchedulerManagedAnnotationValue)
-		} else if node.Annotations[nodeSchedulerManagedAnnotation] == nodeSchedulerManagedAnnotationValue {
-			updated.Spec.Unschedulable = false
-			delete(updated.Annotations, nodeSchedulerManagedAnnotation)
+		labels := manager.desiredNodeLabels(node.Labels, nodeSpec.Labels)
+		if !cordonChanged && maps.Equal(node.Labels, labels) {
+			continue
 		}
 
-		if node.Spec.Unschedulable == updated.Spec.Unschedulable &&
-			node.Annotations[nodeSchedulerManagedAnnotation] == updated.Annotations[nodeSchedulerManagedAnnotation] &&
-			maps.Equal(node.Labels, updated.Labels) {
-			continue
+		updated := node.DeepCopy()
+		updated.Labels = labels
+
+		// An explicit node cordon transfers ownership to Neutree even if the node was already cordoned.
+		if disable {
+			updated.Spec.Unschedulable = true
+			metav1.SetMetaDataAnnotation(&updated.ObjectMeta, nodeSchedulerManagedAnnotation, nodeSchedulerManagedAnnotationValue)
+		} else if managed {
+			updated.Spec.Unschedulable = false
+			delete(updated.Annotations, nodeSchedulerManagedAnnotation)
 		}
 
 		ctx, cancel := context.WithTimeout(reconcileCtx.Ctx, managerOperationTimeout)
@@ -84,14 +88,16 @@ func (manager *nodeManager) apply(
 	return errors.Join(errs...)
 }
 
-func (manager *nodeManager) syncNodeLabels(node *corev1.Node, configuredLabels map[string]string) {
-	maps.DeleteFunc(node.Labels, func(key, _ string) bool {
-		return strings.HasPrefix(key, v1.ManagedNodeLabelPrefix) && !manager.reservedLabelKeys.Has(key)
-	})
+func (manager *nodeManager) desiredNodeLabels(current, configured map[string]string) map[string]string {
+	labels := make(map[string]string, len(current))
 
-	if node.Labels == nil && len(configuredLabels) > 0 {
-		node.Labels = make(map[string]string)
+	for key, value := range current {
+		if !strings.HasPrefix(key, v1.ManagedNodeLabelPrefix) || manager.reservedLabelKeys.Has(key) {
+			labels[key] = value
+		}
 	}
 
-	maps.Copy(node.Labels, configuredLabels)
+	maps.Copy(labels, configured)
+
+	return labels
 }

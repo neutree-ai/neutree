@@ -12,13 +12,6 @@ import (
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
-var (
-	_ accelerator.ReservedNodeLabelProvider = (*GPUAcceleratorPlugin)(nil)
-	_ accelerator.DeviceCordon              = (*GPUAcceleratorPlugin)(nil)
-	_ accelerator.NodeMatcher               = (*GPUAcceleratorPlugin)(nil)
-	_ accelerator.CapabilityProvider        = (*GPUAcceleratorPlugin)(nil)
-)
-
 // HAMi excludes these GPU UUIDs from new allocations without evicting running workloads.
 const deviceCordonAnnotation = "hami.io/device-cordon"
 
@@ -30,10 +23,6 @@ func (*GPUAcceleratorPlugin) Capabilities() accelerator.Capabilities {
 			Requires:          []accelerator.Capability{accelerator.CapabilityVirtualization},
 		},
 	}
-}
-
-func (*GPUAcceleratorPlugin) ReservedNodeLabelKeys() []string {
-	return []string{NvidiaGPUVirtualizationLabelKey}
 }
 
 // Match GPU discovery rather than the HAMi label so cordons can be cleared after HAMi is removed.

@@ -32,22 +32,27 @@ func TestValidateClusterNodeConfigurations(t *testing.T) {
 func TestValidateNodeLabels(t *testing.T) {
 	reserved := sets.New("neutree.ai/system")
 	for _, test := range []struct {
-		key, value string
-		valid      bool
+		name, key, value string
+		wantErr          string
 	}{
-		{"neutree.ai/team", "blue", true},
-		{"neutree.ai/empty", "", true},
-		{"kubernetes.io/hostname", "host", false},
-		{"neutree.ai.example/team", "blue", false},
-		{"neutree.ai/", "empty", false},
-		{"neutree.ai/team", "bad value", false},
-		{"neutree.ai/system", "true", false},
+		{"custom label", "neutree.ai/team", "blue", ""},
+		{"empty value", "neutree.ai/empty", "", ""},
+		{"external prefix", "kubernetes.io/hostname", "host", "must start with neutree.ai/"},
+		{"lookalike prefix", "neutree.ai.example/team", "blue", "must start with neutree.ai/"},
+		{"missing name", "neutree.ai/", "empty", "invalid node label key"},
+		{"invalid value", "neutree.ai/team", "bad value", "invalid value for node label"},
+		{"reserved key", "neutree.ai/system", "true", "is reserved"},
 	} {
-		err := validateNodeLabels("worker", map[string]string{test.key: test.value}, reserved)
-		if test.valid {
-			require.NoError(t, err)
-		} else {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateNodeLabels("worker", map[string]string{test.key: test.value}, reserved)
+			if test.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+
+			require.ErrorContains(t, err, test.wantErr)
 			require.ErrorContains(t, err, test.key)
-		}
+			require.ErrorContains(t, err, "worker")
+		})
 	}
 }
