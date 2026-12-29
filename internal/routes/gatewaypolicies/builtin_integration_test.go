@@ -36,6 +36,8 @@ func TestCompiledBuiltinsThroughGateway(t *testing.T) {
 	}`), &chain))
 	_, compiled, err := NormalizeAndCompile(server.URL, "global", chain)
 	require.NoError(t, err)
+	// Truncate the prompt projection while the downstream guardrail sees the full message.
+	compiled.Request[1].MaxRequestBytes = 4
 
 	// Fill a 256-byte window and its 128-byte lookahead, splitting the phone after "138".
 	prefix, suffix := strings.Repeat("a", 253), strings.Repeat("b", 120)
