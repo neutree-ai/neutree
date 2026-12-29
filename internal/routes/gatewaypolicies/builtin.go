@@ -80,6 +80,8 @@ func prepareBuiltin(stage string, item intentItem, dst *state.PolicyItem) (inten
 		item.FailMode = spec.defaultFailMode
 	}
 
+	dst.OnOversize = "reject"
+
 	config, err := spec.prepare(stage, item.Config, dst)
 	if err != nil {
 		return item, err
@@ -90,7 +92,6 @@ func prepareBuiltin(stage string, item intentItem, dst *state.PolicyItem) (inten
 	dst.URL = spec.path
 	dst.FailMode = item.FailMode
 	dst.Params = bytes.Clone(config)
-	dst.OnOversize = "reject"
 
 	return item, nil
 }
@@ -256,6 +257,7 @@ func prepareSystemPrompt(stage string, raw json.RawMessage, dst *state.PolicyIte
 	}
 
 	dst.Input = state.InputConversation
+	dst.OnOversize = "truncate"
 	dst.AllowMutations = []string{"system_prompt_prefix", "audit_tags"}
 	dst.AllowedAuditTagKeys = []string{"system_prompt_applied"}
 

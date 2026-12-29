@@ -36,12 +36,15 @@ func TestNormalizeAndCompileBuiltins(t *testing.T) {
 
 	header := compiled.Request[0]
 	if header.URL != "http://neutree-callout:8090/v1/header-modifier" || header.Input != "metadata" ||
-		!slices.Equal(header.WriteHeaders, []string{"X-Tenant", "x-Region"}) {
+		header.OnOversize != "reject" || !slices.Equal(header.WriteHeaders, []string{"X-Tenant", "x-Region"}) {
 		t.Fatalf("unexpected header policy: %+v", header)
 	}
 	prompt := compiled.Request[1]
-	if prompt.URL != "http://neutree-callout:8090/v1/system-prompt" || prompt.Input != "conversation" {
+	if prompt.URL != "http://neutree-callout:8090/v1/system-prompt" || prompt.Input != "conversation" || prompt.OnOversize != "truncate" {
 		t.Fatalf("unexpected prompt policy: %+v", prompt)
+	}
+	if compiled.Request[2].OnOversize != "reject" {
+		t.Fatalf("unexpected guardrail oversize mode: %+v", compiled.Request[2])
 	}
 	stream := compiled.ResponseStream[0]
 	if stream.WindowBytes != 256 || stream.HoldbackBytes != 128 || stream.ContextTailBytes != 128 || stream.WindowMaxWaitMS != 80 {
