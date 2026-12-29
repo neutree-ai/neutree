@@ -227,6 +227,27 @@ func TestCalloutNoOpMessagesSkipsRewriteRequest(t *testing.T) {
 	}
 }
 
+func TestCalloutSameWireStreamRewritePreservesUnescapedChars(t *testing.T) {
+	const body = `{"model":"m","stream":true,"messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"sh","arguments":"{\"cmd\":\"a < b && c > d\"}"}}]},{"role":"user","content":"before"}]}`
+	var got string
+	policy := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"decision":"allow","mutations":{"messages":[{"id":0,"text":"x < y && y > z"}]}}`)
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		got = string(raw)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	app := calloutApp(t, upstream.URL, policy, state.PolicyChain{Request: []state.PolicyItem{{ID: "edit", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}}}})
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(chatPath, body))
+	if rec.Code != http.StatusOK || !strings.Contains(got, `"include_usage":true`) || !strings.Contains(got, `a < b && c > d`) || !strings.Contains(got, `x < y && y > z`) {
+		t.Fatalf("status=%d body=%s", rec.Code, got)
+	}
+}
+
 func TestCalloutAdmission(t *testing.T) {
 	for _, stage := range []string{"ingress", "request"} {
 		for _, mode := range []string{"deny", "error_open", "error_close"} {

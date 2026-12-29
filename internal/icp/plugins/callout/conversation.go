@@ -36,21 +36,9 @@ type conversationProjector struct {
 	limit int
 }
 
-func marshalJSON(v any) ([]byte, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-
-	return bytes.TrimSuffix(b.Bytes(), []byte{'\n'}), nil
-}
-
 func setRawPath(raw json.RawMessage, path []any, text string) (json.RawMessage, error) {
 	if len(path) == 0 {
-		return marshalJSON(text)
+		return protocol.MarshalNoEscape(text)
 	}
 
 	switch step := path[0].(type) {
@@ -65,7 +53,7 @@ func setRawPath(raw json.RawMessage, path []any, text string) (json.RawMessage, 
 			return nil, err
 		}
 
-		return marshalJSON(arr)
+		return protocol.MarshalNoEscape(arr)
 	case string:
 		var obj map[string]json.RawMessage
 		if json.Unmarshal(raw, &obj) != nil || obj == nil {
@@ -77,7 +65,7 @@ func setRawPath(raw json.RawMessage, path []any, text string) (json.RawMessage, 
 			return nil, err
 		}
 
-		return marshalJSON(obj)
+		return protocol.MarshalNoEscape(obj)
 	default:
 		return nil, ErrUnavailable
 	}
@@ -332,7 +320,7 @@ func applySystemPrefix(roots map[string]json.RawMessage, wire protocol.ID, prefi
 			entry = proxy.Record{"role": fieldSystem, "content": prefix}
 		}
 
-		first, err := marshalJSON(entry)
+		first, err := protocol.MarshalNoEscape(entry)
 		if err != nil {
 			return err
 		}
@@ -345,7 +333,7 @@ func applySystemPrefix(roots map[string]json.RawMessage, wire protocol.ID, prefi
 	}
 
 	var err error
-	roots[key], err = marshalJSON(next)
+	roots[key], err = protocol.MarshalNoEscape(next)
 
 	return err
 }

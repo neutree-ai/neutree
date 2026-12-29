@@ -226,15 +226,10 @@ func (rc *RequestContext) RewriteRequest(fields map[string]json.RawMessage) erro
 }
 
 func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
-	var body bytes.Buffer
-	encoder := json.NewEncoder(&body)
-	encoder.SetEscapeHTML(false)
-
-	if err := encoder.Encode(fields); err != nil {
+	raw, err := protocol.MarshalNoEscape(fields)
+	if err != nil {
 		return err
 	}
-
-	raw := bytes.TrimSuffix(body.Bytes(), []byte{'\n'})
 
 	env, err := protocol.Inspect(raw)
 	if err != nil {
