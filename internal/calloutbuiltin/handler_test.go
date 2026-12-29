@@ -59,6 +59,37 @@ func TestHandlerEndpoints(t *testing.T) {
 	}
 }
 
+func TestMalformedBuiltinRequests(t *testing.T) {
+	handler := Handler()
+	const guard = `{"keywords":["BLOCK"],"keyword_action":"deny"}`
+	const message = `"stage":"request","messages":[]`
+	for _, tc := range []struct{ name, path, payload, params string }{
+		{"missing request payload", pathContentGuardrail, `"stage":"request"`, guard},
+		{"missing response payload", pathContentGuardrail, `"stage":"response"`, guard},
+		{"missing stream payload", pathContentGuardrail, `"stage":"response_stream"`, guard},
+		{"missing window", pathContentGuardrail, `"stage":"response_stream","window":null`, guard},
+		{"empty keyword", pathContentGuardrail, message, `{"keywords":[""],"keyword_action":"deny"}`},
+		{"oversized keyword", pathContentGuardrail, message, `{"keywords":["` + strings.Repeat("字", 22) + `"],"keyword_action":"deny"}`},
+		{"invalid UTF-8", pathContentGuardrail, message, `{"keywords":["` + "\xff" + `"],"keyword_action":"deny"}`},
+		{"missing keyword action", pathContentGuardrail, message, `{"keywords":["BLOCK"]}`},
+		{"deny message on audit", pathContentGuardrail, message, `{"keywords":["BLOCK"],"keyword_action":"audit","deny_message":"blocked"}`},
+		{"unknown PII", pathContentGuardrail, message, `{"pii_types":["unknown"],"pii_action":"mask"}`},
+		{"missing PII action", pathContentGuardrail, message, `{"pii_types":["cn_phone"]}`},
+		{"duplicate header", pathHeaderModifier, `"stage":"request"`, `{"headers":[{"name":"X-Foo","value":"a"},{"name":"x-foo","value":"b"}]}`},
+		{"forbidden header", pathHeaderModifier, `"stage":"request"`, `{"headers":[{"name":"api-key","value":"v"}]}`},
+		{"invalid header value", pathHeaderModifier, `"stage":"request"`, `{"headers":[{"name":"X-Foo","value":"a\r\nb"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"api_version":"v1",` + tc.payload + `,"params":` + tc.params + `}`
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(body)))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestContentGuardrailBoundariesAndDeny(t *testing.T) {
 	handler := Handler()
 	params := `{"keywords":["BLOCK"],"keyword_action":"deny","deny_message":"blocked","pii_types":["cn_phone","cn_id_card"],"pii_action":"mask"}`

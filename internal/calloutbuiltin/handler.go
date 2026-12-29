@@ -10,7 +10,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/neutree-ai/neutree/internal/icp/plugins/callout"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 const (
@@ -20,6 +23,7 @@ const (
 	stageRequest         = "request"
 	trueValue            = "true"
 	actionDeny           = "deny"
+	piiIDCard            = "cn_id_card"
 )
 
 type headerModifierParams struct {
@@ -114,11 +118,23 @@ func headerModifier(request callout.Request) (callout.Response, error) {
 	if err := decodeParams(request.Params, &params); err != nil {
 		return callout.Response{}, err
 	}
-	if len(params.Headers) == 0 {
-		return callout.Response{}, errors.New("headers are required")
+	if len(params.Headers) < 1 || len(params.Headers) > 8 {
+		return callout.Response{}, errors.New("header_modifier requires 1 to 8 headers")
 	}
 	values := make(map[string]string, len(params.Headers))
+	seen := make(map[string]bool, len(params.Headers))
 	for _, header := range params.Headers {
+		if len(header.Name) > 128 || state.ValidatePolicyHeaderName(header.Name) != nil {
+			return callout.Response{}, errors.New("invalid or forbidden header name")
+		}
+		if len(header.Value) > 8192 || !httpguts.ValidHeaderFieldValue(header.Value) {
+			return callout.Response{}, errors.New("invalid header value")
+		}
+		key := strings.ToLower(header.Name)
+		if seen[key] {
+			return callout.Response{}, errors.New("duplicate header name")
+		}
+		seen[key] = true
 		values[header.Name] = header.Value
 	}
 	return allowTags(map[string]string{"header_modifier_applied": trueValue}, map[string]any{"set_headers": values}), nil
@@ -133,10 +149,46 @@ func systemPrompt(request callout.Request) (callout.Response, error) {
 	if err := decodeParams(request.Params, &params); err != nil {
 		return callout.Response{}, err
 	}
-	if len(params.Prefix) == 0 || len(params.Prefix) > 4096 || !utf8.ValidString(params.Prefix) || strings.TrimSpace(params.Prefix) == "" {
+	if !validText(params.Prefix, 4096) {
 		return callout.Response{}, errors.New("prefix must be nonblank UTF-8 text")
 	}
 	return allowTags(map[string]string{"system_prompt_applied": trueValue}, map[string]any{"system_prompt_prefix": params.Prefix}), nil
+}
+
+func validText(value string, limit int) bool {
+	return len(value) <= limit && utf8.ValidString(value) && strings.TrimSpace(value) != ""
+}
+
+func (p guardrailParams) validate() error {
+	if len(p.Keywords) > 32 || len(p.PIITypes) > 2 || len(p.Keywords)+len(p.PIITypes) == 0 {
+		return errors.New("content_guardrail requires up to 32 keywords or 2 pii_types")
+	}
+
+	if len(p.Keywords) > 0 && p.KeywordAction != actionDeny && p.KeywordAction != "audit" {
+		return errors.New("keyword_action must be deny or audit")
+	}
+
+	for _, keyword := range p.Keywords {
+		if !validText(keyword, 64) {
+			return errors.New("keyword must be 1 to 64 nonblank UTF-8 bytes")
+		}
+	}
+
+	if p.DenyMessage != "" && (len(p.Keywords) == 0 || p.KeywordAction != actionDeny || !validText(p.DenyMessage, 512)) {
+		return errors.New("invalid deny_message")
+	}
+
+	if len(p.PIITypes) > 0 && p.PIIAction != "mask" && p.PIIAction != "audit" {
+		return errors.New("pii_action must be mask or audit")
+	}
+
+	for _, typ := range p.PIITypes {
+		if typ != "cn_phone" && typ != piiIDCard {
+			return errors.New("unsupported pii_type")
+		}
+	}
+
+	return nil
 }
 
 //nolint:wsl
@@ -145,17 +197,17 @@ func contentGuardrail(request callout.Request) (callout.Response, error) {
 	if err := decodeParams(request.Params, &params); err != nil {
 		return callout.Response{}, err
 	}
-	if len(params.Keywords) == 0 && len(params.PIITypes) == 0 {
-		return callout.Response{}, errors.New("keywords or pii_types are required")
+	if err := params.validate(); err != nil {
+		return callout.Response{}, err
 	}
 
-	if request.Stage == stageRequest {
+	if request.Stage == stageRequest && request.RequestPayload != nil {
 		return evaluateMessages(request.Messages, params)
 	}
-	if request.Stage == "response" {
+	if request.Stage == "response" && request.ResponsePayload != nil {
 		return evaluateBlocks(request.Blocks, params)
 	}
-	if request.Stage == "response_stream" && request.Window != nil {
+	if request.Stage == "response_stream" && request.StreamPayload != nil && request.Window != nil {
 		return evaluateWindow(*request.Window, params)
 	}
 	return callout.Response{}, errors.New("content_guardrail received unsupported stage payload")
@@ -268,7 +320,7 @@ func inspectText(text string, params guardrailParams, activeStart, activeEnd int
 	if len(params.PIITypes) > 0 {
 		for _, typ := range params.PIITypes {
 			pattern := phonePattern
-			if typ == "cn_id_card" {
+			if typ == piiIDCard {
 				pattern = idPattern
 			}
 			for _, indexes := range pattern.FindAllStringIndex(text, -1) {
@@ -302,7 +354,7 @@ func boundedPII(text string, start, end int, typ string) bool {
 
 //nolint:wsl
 func piiBoundary(b byte, typ string) bool {
-	if typ == "cn_id_card" {
+	if typ == piiIDCard {
 		return b >= '0' && b <= '9' || b == 'X' || b == 'x'
 	}
 	return b >= '0' && b <= '9'
@@ -368,6 +420,9 @@ func maskPII(value string) string {
 func decodeParams(raw json.RawMessage, target any) error {
 	if len(raw) == 0 {
 		return errors.New("params are required")
+	}
+	if !utf8.Valid(raw) {
+		return errors.New("params must be valid UTF-8")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()

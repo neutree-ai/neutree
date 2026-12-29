@@ -18,6 +18,7 @@ spec:
         app.kubernetes.io/component: neutree-callout
     spec:
       serviceAccountName: {{ include "neutree.fullname" . }}-sa
+      automountServiceAccountToken: false
       {{- with .Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

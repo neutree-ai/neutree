@@ -359,6 +359,10 @@ func TestDBConnections(t *testing.T) {
 		}
 		require.Equal(t, "api,neutree_gateway",
 			env("Deployment", "neutree-postgrest", "postgrest", "PGRST_DB_SCHEMAS"))
+		callout := podSpec(t, resources, "Deployment", "neutree-callout")
+		require.NotNil(t, callout.AutomountServiceAccountToken)
+		require.False(t, *callout.AutomountServiceAccountToken)
+
 		gateway := podSpec(t, resources, "Deployment", "neutree-gateway")
 		require.Equal(t, "neutree-gateway", gateway.ServiceAccountName)
 		require.Equal(t, false, *gateway.AutomountServiceAccountToken)
