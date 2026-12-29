@@ -58,6 +58,62 @@ func TestRenderDevicePlacementWithoutInventory(t *testing.T) {
 	require.Contains(t, affinity, "podAntiAffinity")
 }
 
+func TestLegacyPlacementTemplate(t *testing.T) {
+	const legacy = `apiVersion: apps/v1
+kind: Deployment
+spec:
+  template:
+    metadata:
+      annotations:
+        {{- range $key, $value := .Annotations }}
+        {{ $key }}: {{ $value }}
+        {{- end }}
+    spec:
+      nodeSelector:
+        {{- range $key, $value := .NodeSelector }}
+        {{ $key }}: {{ $value }}
+        {{- end }}`
+
+	for _, test := range []struct {
+		name      string
+		placement *v1.Placement
+	}{
+		{"no placement", nil},
+		{"cleared placement", &v1.Placement{}},
+		{"label placement", &v1.Placement{NodeSelector: map[string]string{"on": "001", "enabled": "true", "pool": ""}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			version := &v1.EngineVersion{Version: "v1"}
+			version.SetDeployTemplate("kubernetes", "default", legacy)
+			engine := &v1.Engine{Spec: &v1.EngineSpec{Versions: []*v1.EngineVersion{version}}}
+			endpoint := &v1.Endpoint{Spec: &v1.EndpointSpec{
+				Engine: &v1.EndpointEngineSpec{Version: version.Version}, Placement: test.placement,
+			}}
+			template, err := (&kubernetesOrchestrator{}).getDeployTemplate(endpoint, engine)
+			require.NoError(t, err)
+			if test.placement.IsZero() {
+				require.Equal(t, legacy, template)
+				return
+			}
+
+			variables := DeploymentManifestVariables{
+				NodeSelector: test.placement.NodeSelector,
+				Annotations:  map[string]string{"enabled": "false", "device": "001"},
+			}
+			objects, err := buildDeploymentObjects(template, variables)
+			require.NoError(t, err)
+			pod, _, err := unstructured.NestedMap(objects.Items[0].Object, "spec", "template")
+			require.NoError(t, err)
+			selector, _, err := unstructured.NestedStringMap(pod, "spec", "nodeSelector")
+			require.NoError(t, err)
+			require.Equal(t, variables.NodeSelector, selector)
+			annotations, _, err := unstructured.NestedStringMap(pod, "metadata", "annotations")
+			require.NoError(t, err)
+			require.Equal(t, variables.Annotations, annotations)
+		})
+	}
+}
+
 func TestEndpointSpecHashDeviceSelection(t *testing.T) {
 	selection := &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "worker", IDs: []string{"b", "a"}}}}
 	endpoint := &v1.Endpoint{Spec: &v1.EndpointSpec{Placement: selection}}

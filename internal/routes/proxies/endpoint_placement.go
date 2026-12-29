@@ -88,14 +88,10 @@ func validateEndpointPlacement(store endpointTargetReader, input *endpointValida
 		}
 	}
 
-	if len(spec.Placement.NodeSelector) > 0 {
-		return validateNodeSelection(cluster, spec.Placement)
-	}
-
-	return nil
+	return validatePlacementCandidates(cluster, spec)
 }
 
-func validateNodeSelection(cluster *v1.Cluster, placement *v1.Placement) *validationError {
+func validatePlacementCandidates(cluster *v1.Cluster, spec *v1.EndpointSpec) *validationError {
 	if cluster.Spec == nil || cluster.Spec.Type != v1.KubernetesClusterType {
 		return invalidEndpointPayloadError(fmt.Errorf("spec.placement requires a Kubernetes cluster"))
 	}
@@ -105,17 +101,27 @@ func validateNodeSelection(cluster *v1.Cluster, placement *v1.Placement) *valida
 		return invalidEndpointPayloadError(fmt.Errorf("cluster node inventory has not been reported"))
 	}
 
-	selector := labels.ValidatedSetSelector(placement.NodeSelector)
+	selector := labels.ValidatedSetSelector(spec.Placement.NodeSelector)
 
-	if len(placement.DeviceSelector) > 0 {
-		for _, group := range placement.DeviceSelector {
+	if len(spec.Placement.DeviceSelector) > 0 {
+		maxSelectedPerNode := 0
+
+		for _, group := range spec.Placement.DeviceSelector {
 			node := inventory.NodeResources[group.Node]
-			if node != nil && selector.Matches(labels.Set(node.Labels)) {
-				return nil
+			if selector.Matches(labels.Set(node.Labels)) {
+				maxSelectedPerNode = max(maxSelectedPerNode, len(group.IDs))
 			}
 		}
 
-		return invalidEndpointPayloadError(fmt.Errorf("spec.placement.device_selector: no selected device is on a node matching spec.placement.node_selector"))
+		if maxSelectedPerNode == 0 {
+			return invalidEndpointPayloadError(fmt.Errorf("spec.placement.device_selector: no selected device is on a node matching spec.placement.node_selector"))
+		}
+
+		if requested := spec.Resources.GetGPUCount(); float64(maxSelectedPerNode) < requested {
+			return invalidEndpointPayloadError(fmt.Errorf("spec.placement.device_selector: one replica requires %v selected devices on a single matching node", requested))
+		}
+
+		return nil
 	}
 
 	for _, node := range inventory.NodeResources {

@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -546,6 +547,12 @@ func (k *kubernetesOrchestrator) buildManifestVariables(endpoint *v1.Endpoint, d
 	return data, nil
 }
 
+var legacyPodStringEntry = regexp.MustCompile(
+	`(\{\{- range \$key, \$value := \.(?:Annotations|NodeSelector) \}\}\s*` +
+		`(?:\{\{/\*[^{}]*\*/\}\}\s*)?)` +
+		`\{\{ \$key \}\}: \{\{ \$value(?: \| quote)? \}\}`,
+)
+
 func (k *kubernetesOrchestrator) getDeployTemplate(endpoint *v1.Endpoint, engine *v1.Engine) (string, error) {
 	mode := "default"
 
@@ -562,6 +569,10 @@ func (k *kubernetesOrchestrator) getDeployTemplate(endpoint *v1.Endpoint, engine
 			template, err := version.GetDeployTemplate("kubernetes", mode)
 			if err != nil {
 				return "", errors.Wrapf(err, "failed to get deployment template for endpoint %s", endpoint.Metadata.WorkspaceName())
+			}
+
+			if !endpoint.Spec.Placement.IsZero() {
+				template = legacyPodStringEntry.ReplaceAllString(template, `${1}{{ $$key | quote }}: {{ $$value | quote }}`)
 			}
 
 			return template, nil

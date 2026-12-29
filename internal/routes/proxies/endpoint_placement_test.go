@@ -35,8 +35,11 @@ func TestEndpointPlacementCandidates(t *testing.T) {
 	disabled := true
 	cluster.Status.ResourceInfo.NodeResources = map[string]*v1.NodeResourceStatus{
 		"worker-a": {
-			Labels:  map[string]string{"team": "nlp", "zone": "west"},
-			Devices: []*v1.DeviceResource{{UUID: "card-a", Product: "Tesla-T4"}},
+			Labels: map[string]string{"team": "nlp", "zone": "west"},
+			Devices: []*v1.DeviceResource{
+				{UUID: "card-a", Product: "Tesla-T4"},
+				{UUID: "card-c", Product: "Tesla-T4"},
+			},
 		},
 		"worker-b": {
 			Labels:        map[string]string{"team": "vision", "zone": "east", "dedicated": ""},
@@ -47,10 +50,12 @@ func TestEndpointPlacementCandidates(t *testing.T) {
 	manager := accelerator.NewManager()
 	first := v1.DeviceSelector{Node: "worker-a", IDs: []string{"card-a"}}
 	second := v1.DeviceSelector{Node: "worker-b", IDs: []string{"card-b"}}
+	pair := v1.DeviceSelector{Node: "worker-a", IDs: []string{"card-a", "card-c"}}
 	for _, test := range []struct {
 		name     string
 		selector map[string]string
 		devices  []v1.DeviceSelector
+		gpu      string
 		wantErr  string
 	}{
 		{
@@ -71,17 +76,39 @@ func TestEndpointPlacementCandidates(t *testing.T) {
 			name:     "matching node is outside the device pool",
 			selector: map[string]string{"team": "vision"},
 			devices:  []v1.DeviceSelector{first},
+			gpu:      "1",
 			wantErr:  "no selected device",
 		},
 		{
 			name:     "one matching device node suffices even when cordoned",
 			selector: map[string]string{"team": "vision", "zone": "east"},
 			devices:  []v1.DeviceSelector{first, second},
+			gpu:      "1",
+		},
+		{
+			name:    "a replica cannot combine devices across nodes",
+			devices: []v1.DeviceSelector{first, second},
+			gpu:     "2",
+			wantErr: "2 selected devices",
+		},
+		{
+			name:     "only the non-matching node has enough selected devices",
+			selector: map[string]string{"team": "vision"},
+			devices:  []v1.DeviceSelector{pair, second},
+			gpu:      "2",
+			wantErr:  "2 selected devices",
+		},
+		{
+			name:     "one matching node has exactly enough selected devices",
+			selector: map[string]string{"team": "nlp"},
+			devices:  []v1.DeviceSelector{second, pair},
+			gpu:      "2",
 		},
 		{
 			name:     "a match does not bypass remaining device checks",
 			selector: map[string]string{"team": "nlp"},
 			devices:  []v1.DeviceSelector{first, {Node: "worker-b", IDs: []string{"missing"}}},
+			gpu:      "1",
 			wantErr:  "missing",
 		},
 	} {
@@ -92,7 +119,7 @@ func TestEndpointPlacementCandidates(t *testing.T) {
 				Spec:     &v1.EndpointSpec{Cluster: "cluster-a"},
 			}
 			if len(test.devices) > 0 {
-				endpoint.Spec.Resources = vgpuResources("1", "Tesla-T4", nil)
+				endpoint.Spec.Resources = vgpuResources(test.gpu, "Tesla-T4", nil)
 			}
 			endpoint.Spec.Placement = &v1.Placement{NodeSelector: test.selector, DeviceSelector: test.devices}
 			err := validateEndpointPlacement(store, &endpointValidationInput{New: endpoint}, manager)

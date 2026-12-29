@@ -371,7 +371,7 @@ func (k *kubernetesOrchestrator) createEndpoint(ctx *OrchestratorContext) error 
 		return err
 	}
 
-	patch := client.MergeFromWithOptions(existingDep.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	patch := client.MergeFrom(existingDep.DeepCopy())
 
 	if existingDep.Annotations == nil {
 		existingDep.Annotations = make(map[string]string)
