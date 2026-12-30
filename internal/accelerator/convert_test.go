@@ -196,16 +196,15 @@ func TestConverterManager_CPUOnly(t *testing.T) {
 
 func TestKubernetesPlacementNodeSelector(t *testing.T) {
 	manager := accelerator.NewManager()
-	const productKey = plugin.NvidiaGPUKubernetesNodeSelectorKey
 	for _, test := range []struct {
-		name     string
-		product  string
-		selector map[string]string
-		conflict bool
+		name    string
+		product string
+		want    map[string]string
 	}{
-		{"CPU labels", "", map[string]string{"team": "blue"}, false},
-		{"same product", "Tesla-T4", map[string]string{"team": "blue", productKey: "Tesla-T4"}, false},
-		{"conflicting product", "Tesla-T4", map[string]string{productKey: "L20"}, true},
+		{"CPU labels", "", map[string]string{"node.neutree.ai/team": "blue"}},
+		{"GPU product and custom label", "Tesla-T4", map[string]string{
+			"node.neutree.ai/team": "blue", plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4",
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			spec := &v1.ResourceSpec{}
@@ -216,15 +215,10 @@ func TestKubernetesPlacementNodeSelector(t *testing.T) {
 				spec.SetAcceleratorProduct(test.product)
 			}
 
-			input := accpkg.ConvertInput{Spec: spec, Placement: &v1.Placement{NodeSelector: test.selector}}
+			input := accpkg.ConvertInput{Spec: spec, Placement: &v1.Placement{NodeSelector: map[string]string{"team": "blue"}}}
 			result, err := accelerator.ConvertToKubernetes(manager, input)
-			if test.conflict {
-				require.ErrorContains(t, err, productKey)
-				return
-			}
-
 			require.NoError(t, err)
-			require.Equal(t, test.selector, result.NodeSelector)
+			require.Equal(t, test.want, result.NodeSelector)
 		})
 	}
 }

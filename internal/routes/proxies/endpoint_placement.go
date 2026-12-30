@@ -8,7 +8,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/apimachinery/pkg/util/validation"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	internalaccelerator "github.com/neutree-ai/neutree/internal/accelerator"
@@ -16,10 +15,8 @@ import (
 )
 
 func validatePlacementSelectors(placement *v1.Placement) error {
-	for key, value := range placement.NodeSelector {
-		if len(validation.IsQualifiedName(key)) > 0 || len(validation.IsValidLabelValue(value)) > 0 {
-			return fmt.Errorf("spec.placement.node_selector contains invalid label %q=%q", key, value)
-		}
+	if err := validateNodeLabels(placement.NodeSelector); err != nil {
+		return fmt.Errorf("spec.placement.node_selector: %w", err)
 	}
 
 	nodes, ids := sets.New[string](), sets.New[string]()

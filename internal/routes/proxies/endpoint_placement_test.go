@@ -16,7 +16,8 @@ func TestValidatePlacementSelectors(t *testing.T) {
 		placement v1.Placement
 		wantErr   string
 	}{
-		{"invalid label", v1.Placement{NodeSelector: map[string]string{"bad key": "pool"}}, "invalid label"},
+		{"invalid label", v1.Placement{NodeSelector: map[string]string{"bad key": "pool"}}, "invalid node label key"},
+		{"native selector", v1.Placement{NodeSelector: map[string]string{"kubernetes.io/hostname": "worker"}}, "must not contain"},
 		{"node without devices", v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "worker-a"}}}, "at least one"},
 		{"duplicate on node", v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "worker-a", IDs: []string{"a", "a"}}}}, "duplicates device"},
 		{"duplicate across nodes", v1.Placement{DeviceSelector: []v1.DeviceSelector{first, {Node: "worker-b", IDs: first.IDs}}}, "duplicates device"},

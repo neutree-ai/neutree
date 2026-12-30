@@ -9,6 +9,7 @@ import (
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/accelerator/plugin"
+	"github.com/neutree-ai/neutree/internal/util"
 	accpkg "github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
@@ -189,11 +190,7 @@ func ConvertToKubernetes(acceleratorMgr Manager, input accpkg.ConvertInput) (*v1
 
 	if input.Placement != nil {
 		for key, value := range input.Placement.NodeSelector {
-			if required, exists := result.NodeSelector[key]; exists && required != value {
-				return nil, fmt.Errorf("node selector %q conflicts with accelerator requirements", key)
-			}
-
-			result.NodeSelector[key] = value
+			result.NodeSelector[util.CustomNodeLabelPrefix+key] = value
 		}
 	}
 

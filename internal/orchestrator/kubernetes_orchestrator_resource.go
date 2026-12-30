@@ -119,6 +119,10 @@ func mergePodTemplateFields(deployment *unstructured.Unstructured, section, fiel
 
 	for key, value := range values {
 		if existing, found := fields[key]; found && existing != value {
+			if field == "nodeSelector" {
+				key = strings.TrimPrefix(key, util.CustomNodeLabelPrefix)
+			}
+
 			return errors.Errorf("Pod template %s key %q conflicts with endpoint resource requirements", field, key)
 		}
 

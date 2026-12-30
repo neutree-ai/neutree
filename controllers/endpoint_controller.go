@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/neutree-ai/neutree/pkg/kvcache"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/gateway"
 	"github.com/neutree-ai/neutree/internal/gatewaypolicy"
 	"github.com/neutree-ai/neutree/internal/orchestrator"
+	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
 
@@ -339,6 +341,8 @@ func (c *EndpointController) updateStatus(obj *v1.Endpoint, status *v1.EndpointS
 }
 
 func (c *EndpointController) prepareStatusForUpdate(obj *v1.Endpoint, status *v1.EndpointStatus) {
+	status.ErrorMessage = strings.ReplaceAll(status.ErrorMessage, util.CustomNodeLabelPrefix, "")
+
 	// If the new service URL is empty, use the old service URL to avoid it being set to empty.
 	if status.ServiceURL == "" && obj.Status != nil && obj.Status.ServiceURL != "" {
 		status.ServiceURL = obj.Status.ServiceURL

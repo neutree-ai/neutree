@@ -490,6 +490,12 @@ func Test_ShouldUpdateStatus(t *testing.T) {
 			want:      true,
 		},
 		{
+			name:      "scheduler reports the same custom label with its Kubernetes prefix",
+			oldStatus: &v1.EndpointStatus{Phase: v1.EndpointPhaseFAILED, ErrorMessage: "unmatched selector: team=nlp"},
+			newStatus: &v1.EndpointStatus{Phase: v1.EndpointPhaseFAILED, ErrorMessage: "unmatched selector: node.neutree.ai/team=nlp"},
+			want:      false,
+		},
+		{
 			name:      "same phase and error message",
 			oldStatus: &v1.EndpointStatus{Phase: v1.EndpointPhaseRUNNING, ErrorMessage: "same error"},
 			newStatus: &v1.EndpointStatus{Phase: v1.EndpointPhaseRUNNING, ErrorMessage: "same error"},

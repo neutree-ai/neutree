@@ -47,7 +47,7 @@ func TestRenderDevicePlacementWithoutInventory(t *testing.T) {
 	selector, _, err := unstructured.NestedStringMap(template, "spec", "nodeSelector")
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{
-		"team": "blue", plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4", plugin.NvidiaGPUVirtualizationLabelKey: "true",
+		"node.neutree.ai/team": "blue", plugin.NvidiaGPUKubernetesNodeSelectorKey: "Tesla-T4", plugin.NvidiaGPUVirtualizationLabelKey: "true",
 	}, selector)
 	_, hasScheduler, err := unstructured.NestedString(template, "spec", "schedulerName")
 	require.NoError(t, err)
@@ -72,7 +72,7 @@ spec:
         retained: original
     spec:
       nodeSelector:
-        zone: west
+        node.neutree.ai/zone: west
         rack: rack-a`
 
 	for _, test := range []struct {
@@ -83,12 +83,12 @@ spec:
 	}{
 		{
 			name:        "merge static fields without template variables",
-			selector:    map[string]string{"zone": "west", "on": "true", "pool": ""},
+			selector:    map[string]string{"node.neutree.ai/zone": "west", "on": "true", "pool": ""},
 			annotations: map[string]string{"owner": "team", "example.com/code": "001"},
 		},
 		{
 			name:     "selector conflicts with template",
-			selector: map[string]string{"zone": "east"},
+			selector: map[string]string{"node.neutree.ai/zone": "east"},
 			conflict: "zone",
 		},
 		{
@@ -105,6 +105,7 @@ spec:
 			objects, err := buildDeploymentObjects(customTemplate, variables)
 			if test.conflict != "" {
 				require.ErrorContains(t, err, test.conflict)
+				require.NotContains(t, err.Error(), "node.neutree.ai/")
 				return
 			}
 
@@ -113,7 +114,7 @@ spec:
 			require.NoError(t, err)
 			selector, _, err := unstructured.NestedStringMap(pod, "spec", "nodeSelector")
 			require.NoError(t, err)
-			require.Equal(t, map[string]string{"zone": "west", "rack": "rack-a", "on": "true", "pool": ""}, selector)
+			require.Equal(t, map[string]string{"node.neutree.ai/zone": "west", "rack": "rack-a", "on": "true", "pool": ""}, selector)
 			annotations, _, err := unstructured.NestedStringMap(pod, "metadata", "annotations")
 			require.NoError(t, err)
 			require.Equal(t, map[string]string{"owner": "team", "retained": "original", "example.com/code": "001"}, annotations)
