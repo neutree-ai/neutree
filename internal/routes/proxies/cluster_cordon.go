@@ -13,15 +13,7 @@ import (
 	publicaccelerator "github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
-func validateClusterCordons(manager accelerator.CapabilityManager, currentCluster *v1.Cluster, newSpec *v1.ClusterSpec) error {
-	if newSpec == nil || len(newSpec.Nodes) == 0 {
-		return nil
-	}
-
-	if newSpec.Type != v1.KubernetesClusterType {
-		return errors.New("scheduling policies are only supported on Kubernetes clusters")
-	}
-
+func validateClusterCordons(manager accelerator.CapabilityManager, currentCluster *v1.Cluster, requestedSpec *v1.ClusterSpec) error {
 	currentCordons := make(map[string]sets.Set[string])
 
 	if currentCluster != nil {
@@ -32,15 +24,8 @@ func validateClusterCordons(manager accelerator.CapabilityManager, currentCluste
 
 	var nodesWithNewCordons []string
 
-	nodeNames := sets.New[string]()
-
-	for _, nodeSpec := range newSpec.Nodes {
+	for _, nodeSpec := range requestedSpec.Nodes {
 		nodeName := nodeSpec.Name
-		if strings.TrimSpace(nodeName) == "" || nodeNames.Has(nodeName) {
-			return errors.New("each scheduling policy requires a unique node name")
-		}
-
-		nodeNames.Insert(nodeName)
 
 		deviceIDs := sets.New[string]()
 		for _, deviceID := range nodeSpec.CordonDevices {
@@ -65,7 +50,7 @@ func validateClusterCordons(manager accelerator.CapabilityManager, currentCluste
 		return errors.New("wait for node discovery before disabling device scheduling")
 	}
 
-	targetCluster := &v1.Cluster{Spec: newSpec, Status: currentCluster.Status}
+	targetCluster := &v1.Cluster{Spec: requestedSpec, Status: currentCluster.Status}
 
 	return validateDeviceCordonSupport(manager, targetCluster, nodesWithNewCordons)
 }

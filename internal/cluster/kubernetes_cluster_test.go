@@ -162,6 +162,45 @@ func TestNodeCordonOwnership(t *testing.T) {
 	}
 }
 
+func TestNodeLabelsPreserveExternalCordon(t *testing.T) {
+	cluster := cordonTestCluster()
+	cluster.Status.Version = "v1.3.0"
+	cluster.Spec.Version = cluster.Status.Version
+	cluster.Spec.AcceleratorVirtualization.Enabled = false
+	worker := newNode("worker", false, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")}, map[string]string{
+		corev1.LabelHostname: "worker", plugin.NvidiaGPUVirtualizationLabelKey: "false",
+		"neutree.ai/team": "external", "team": "native",
+		"node.neutree.ai/team": "old", "node.neutree.ai/removed": "old",
+	})
+	cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: worker.Name, Labels: map[string]string{"team": "blue", "empty": ""}}}
+	writer := fake.NewClientBuilder().WithObjects(worker).Build()
+	state := &ReconcileContext{Ctx: t.Context(), Cluster: cluster, ctrClient: writer}
+	reconciler := NewNativeKubernetesClusterReconciler(nil, internalaccelerator.NewManager(), "")
+
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.True(t, worker.Spec.Unschedulable)
+	require.NotContains(t, worker.Annotations, nodeSchedulerManagedAnnotation)
+	require.Equal(t, map[string]string{
+		corev1.LabelHostname: "worker", plugin.NvidiaGPUVirtualizationLabelKey: "false",
+		"neutree.ai/team": "external", "team": "native",
+		"node.neutree.ai/team": "blue", "node.neutree.ai/empty": "",
+	}, worker.Labels)
+	require.Equal(t, cluster.Spec.Nodes[0].Labels, cluster.Status.ResourceInfo.NodeResources[worker.Name].Labels)
+	version := worker.ResourceVersion
+	require.NoError(t, reconciler.syncNodeResources(state))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.Equal(t, version, worker.ResourceVersion)
+
+	require.NoError(t, reconciler.reconcileManagerCleanup(state))
+	require.NoError(t, writer.Get(state.Ctx, client.ObjectKeyFromObject(worker), worker))
+	require.True(t, worker.Spec.Unschedulable)
+	require.Equal(t, map[string]string{
+		corev1.LabelHostname: "worker", plugin.NvidiaGPUVirtualizationLabelKey: "false",
+		"neutree.ai/team": "external", "team": "native",
+	}, worker.Labels)
+}
+
 func TestNodeAndDeviceSchedulingAreIndependent(t *testing.T) {
 	nodeErr := errors.New("node update conflict")
 	readErr := errors.New("cannot read device cordons")
@@ -183,7 +222,7 @@ func TestNodeAndDeviceSchedulingAreIndependent(t *testing.T) {
 			cluster := cordonTestCluster()
 			node := cordonWorker("worker")
 			node.Annotations["hami.io/device-cordon"] = "GPU-a"
-			cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: node.Name, Disable: true, CordonDevices: []string{"GPU-b"}}}
+			cluster.Spec.Nodes = []v1.ClusterNodeSpec{{Name: node.Name, Disable: true, CordonDevices: []string{"GPU-b"}, Labels: map[string]string{"team": "blue"}}}
 			writer := fake.NewClientBuilder().WithObjects(node).WithInterceptorFuncs(interceptor.Funcs{
 				Get: func(ctx context.Context, reader client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 					if test.readErr != nil {
@@ -218,6 +257,11 @@ func TestNodeAndDeviceSchedulingAreIndependent(t *testing.T) {
 			require.Equal(t, test.wantNodeBlocked, nodes.Items[0].Spec.Unschedulable)
 			require.Equal(t, test.wantGPU, nodes.Items[0].Annotations["hami.io/device-cordon"])
 			status := cluster.Status.ResourceInfo.NodeResources[node.Name]
+			if test.nodeErr != nil {
+				require.Equal(t, map[string]string{}, status.Labels)
+			} else {
+				require.Equal(t, map[string]string{"team": "blue"}, status.Labels)
+			}
 			require.Equal(t, ptr.To(test.wantNodeBlocked), status.Unschedulable)
 			requireDeviceCordons(t, status, test.wantGPU)
 		})
@@ -999,6 +1043,10 @@ func TestNativeKubernetesCluster_CalculateResource(t *testing.T) {
 						return []string{string(pod.Status.Phase)}
 					}).
 					Build(),
+			}
+
+			for _, node := range tt.expectedResources.NodeResources {
+				node.Labels = map[string]string{}
 			}
 
 			resources, err := cluster.calculateResources(reconcileCtx)

@@ -163,6 +163,14 @@ func (c *K8sResourceClient) ListNodes(ctx context.Context, _ *v1.Cluster) ([]Res
 		node.Status.Ready = ptr.To(nodeReady(*nodeInfo.node))
 		node.Status.ControlPlane = ptr.To(nodeControlPlane(*nodeInfo.node))
 		node.Status.Unschedulable = ptr.To(nodeInfo.node.Spec.Unschedulable)
+		node.Status.Labels = make(map[string]string)
+
+		for key, value := range nodeInfo.node.Labels {
+			if name, custom := strings.CutPrefix(key, util.CustomNodeLabelPrefix); custom {
+				node.Status.Labels[name] = value
+			}
+		}
+
 		node.Status.Devices = devices
 
 		if len(devices) > 0 {

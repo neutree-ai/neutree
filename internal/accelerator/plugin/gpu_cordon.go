@@ -12,12 +12,6 @@ import (
 	"github.com/neutree-ai/neutree/pkg/accelerator"
 )
 
-var (
-	_ accelerator.DeviceCordon       = (*GPUAcceleratorPlugin)(nil)
-	_ accelerator.NodeMatcher        = (*GPUAcceleratorPlugin)(nil)
-	_ accelerator.CapabilityProvider = (*GPUAcceleratorPlugin)(nil)
-)
-
 // HAMi excludes these GPU UUIDs from new allocations without evicting running workloads.
 const deviceCordonAnnotation = "hami.io/device-cordon"
 

@@ -105,6 +105,12 @@ type GPUAcceleratorPlugin struct {
 	executor command.Executor
 }
 
+var (
+	_ accelerator.DeviceCordon       = (*GPUAcceleratorPlugin)(nil)
+	_ accelerator.NodeMatcher        = (*GPUAcceleratorPlugin)(nil)
+	_ accelerator.CapabilityProvider = (*GPUAcceleratorPlugin)(nil)
+)
+
 func (p *GPUAcceleratorPlugin) NewKubernetesOperator(_ *v1.Cluster, _ accelerator.PluginProvider) (accelerator.AcceleratorOperator, error) {
 	return operator.NewNvidiaAcceleratorOperator(), nil
 }

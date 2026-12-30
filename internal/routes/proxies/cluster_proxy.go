@@ -159,7 +159,7 @@ func newClusterRequestValidator(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
-		if err := validateClusterCordons(deps.AcceleratorManager, input.Current, input.Patch.Spec); err != nil {
+		if err := validateClusterNodeConfigurations(deps.AcceleratorManager, input.Current, input.Patch.Spec); err != nil {
 			c.AbortWithStatusJSON(http.StatusBadRequest, clusterConfigurationUpdateError(err))
 			return
 		}
