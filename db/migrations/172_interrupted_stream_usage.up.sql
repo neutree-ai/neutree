@@ -354,3 +354,5 @@ $$;
 
 REVOKE ALL ON FUNCTION api.cleanup_aggregated_records(INTERVAL, INTEGER, INTERVAL) FROM PUBLIC, anonymous, api_user;
 GRANT EXECUTE ON FUNCTION api.cleanup_aggregated_records(INTERVAL, INTEGER, INTERVAL) TO service_role;
+
+NOTIFY pgrst, 'reload schema';
