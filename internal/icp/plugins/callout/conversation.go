@@ -23,6 +23,11 @@ type leafTarget struct {
 	path       []any
 }
 
+type pathEdit struct {
+	path []any
+	text string
+}
+
 type conversationView struct {
 	roots     map[string]json.RawMessage
 	messages  []Message
@@ -36,33 +41,89 @@ type conversationProjector struct {
 	limit int
 }
 
-func setRawPath(raw json.RawMessage, path []any, text string) (json.RawMessage, error) {
-	if len(path) == 0 {
-		return protocol.MarshalNoEscape(text)
+func setRawPaths(raw json.RawMessage, edits []pathEdit) (json.RawMessage, error) {
+	if len(edits) == 0 {
+		return nil, ErrUnavailable
 	}
 
-	switch step := path[0].(type) {
-	case int:
-		var arr []json.RawMessage
-		if json.Unmarshal(raw, &arr) != nil || arr == nil || step < 0 || step >= len(arr) {
+	if len(edits[0].path) == 0 {
+		if len(edits) != 1 {
 			return nil, ErrUnavailable
 		}
 
-		var err error
-		if arr[step], err = setRawPath(arr[step], path[1:], text); err != nil {
-			return nil, err
+		return protocol.MarshalNoEscape(edits[0].text)
+	}
+
+	first := edits[0].path[0]
+	switch first.(type) {
+	case int:
+		groups := make(map[int][]pathEdit, len(edits))
+
+		for _, edit := range edits {
+			if len(edit.path) == 0 {
+				return nil, ErrUnavailable
+			}
+
+			index, ok := edit.path[0].(int)
+
+			if !ok {
+				return nil, ErrUnavailable
+			}
+
+			groups[index] = append(groups[index], pathEdit{path: edit.path[1:], text: edit.text})
+		}
+
+		var arr []json.RawMessage
+
+		if json.Unmarshal(raw, &arr) != nil || arr == nil {
+			return nil, ErrUnavailable
+		}
+
+		for index, group := range groups {
+			if index < 0 || index >= len(arr) {
+				return nil, ErrUnavailable
+			}
+
+			var err error
+			if arr[index], err = setRawPaths(arr[index], group); err != nil {
+				return nil, err
+			}
 		}
 
 		return protocol.MarshalNoEscape(arr)
 	case string:
+		groups := make(map[string][]pathEdit, len(edits))
+
+		for _, edit := range edits {
+			if len(edit.path) == 0 {
+				return nil, ErrUnavailable
+			}
+
+			key, ok := edit.path[0].(string)
+
+			if !ok {
+				return nil, ErrUnavailable
+			}
+
+			groups[key] = append(groups[key], pathEdit{path: edit.path[1:], text: edit.text})
+		}
+
 		var obj map[string]json.RawMessage
+
 		if json.Unmarshal(raw, &obj) != nil || obj == nil {
 			return nil, ErrUnavailable
 		}
 
-		var err error
-		if obj[step], err = setRawPath(obj[step], path[1:], text); err != nil {
-			return nil, err
+		for key, group := range groups {
+			child, ok := obj[key]
+			if !ok {
+				return nil, ErrUnavailable
+			}
+
+			var err error
+			if obj[key], err = setRawPaths(child, group); err != nil {
+				return nil, err
+			}
 		}
 
 		return protocol.MarshalNoEscape(obj)
@@ -260,6 +321,7 @@ func (v *conversationView) edit(fields map[string]json.RawMessage, wire protocol
 	}
 
 	working := maps.Clone(v.roots)
+	byRoot := make(map[string][]pathEdit)
 
 	for _, e := range edits {
 		leaf := v.leaves[*e.ID]
@@ -267,8 +329,12 @@ func (v *conversationView) edit(fields map[string]json.RawMessage, wire protocol
 			continue
 		}
 
+		byRoot[leaf.root] = append(byRoot[leaf.root], pathEdit{path: leaf.path, text: *e.Text})
+	}
+
+	for root, rootEdits := range byRoot {
 		var err error
-		if working[leaf.root], err = setRawPath(working[leaf.root], leaf.path, *e.Text); err != nil {
+		if working[root], err = setRawPaths(working[root], rootEdits); err != nil {
 			return err
 		}
 	}

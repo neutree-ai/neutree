@@ -1,6 +1,7 @@
 package callout
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -245,6 +246,119 @@ func TestCalloutSameWireStreamRewritePreservesUnescapedChars(t *testing.T) {
 	app.ServeHTTP(rec, post(chatPath, body))
 	if rec.Code != http.StatusOK || !strings.Contains(got, `"include_usage":true`) || !strings.Contains(got, `a < b && c > d`) || !strings.Contains(got, `x < y && y > z`) {
 		t.Fatalf("status=%d body=%s", rec.Code, got)
+	}
+}
+
+func assertRequestPrefix(t *testing.T, previous, next string) {
+	t.Helper()
+	old, err := protocol.Inspect([]byte(previous))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, err := protocol.Inspect([]byte(next))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"system", "tools"} {
+		if old.Fields[key] != nil && !bytes.Equal(old.Fields[key], now.Fields[key]) {
+			t.Fatalf("%s changed across turns: %s -> %s", key, old.Fields[key], now.Fields[key])
+		}
+	}
+	var oldMessages, newMessages []json.RawMessage
+	if err := json.Unmarshal(old.Fields["messages"], &oldMessages); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(now.Fields["messages"], &newMessages); err != nil {
+		t.Fatal(err)
+	}
+	if len(newMessages) < len(oldMessages) {
+		t.Fatalf("messages shrank: %d -> %d", len(oldMessages), len(newMessages))
+	}
+	for i := range oldMessages {
+		if !bytes.Equal(oldMessages[i], newMessages[i]) {
+			t.Fatalf("messages[%d] changed across turns: %s -> %s", i, oldMessages[i], newMessages[i])
+		}
+	}
+}
+
+func TestChainedCalloutEditsPreserveCrossTurnPrefixes(t *testing.T) {
+	const inputTool = `{"z": 1, "command": "echo  hello && ls > /tmp/x", "a": 2}`
+	for _, tc := range []struct {
+		name, path, body1, body2 string
+		wire                     protocol.ID
+	}{
+		{
+			name:  "anthropic to chat",
+			path:  "/workspace/ws/external-endpoint/ep/anthropic/v1/messages",
+			wire:  protocol.AnthropicMessages,
+			body1: `{"model":"m","system":[{"type":"text","text":"rules"}],"tools":[{"name":"shell","description":"run commands","input_schema":{"type":"object"}}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":` + inputTool + `}]},{"role":"user","content":"history"}]}`,
+			body2: `{"model":"m","system":[{"type":"text","text":"rules"}],"tools":[{"name":"shell","description":"run commands","input_schema":{"type":"object"}}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":` + inputTool + `}]},{"role":"user","content":"history"},{"role":"user","content":"seed"}]}`,
+		},
+		{
+			name:  "chat to chat",
+			path:  chatPath,
+			wire:  protocol.OpenAIChat,
+			body1: `{"model":"m","messages":[{"role":"system","content":"rules"},{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"shell","arguments":"{\"z\": 1, \"command\": \"echo  hello && ls > /tmp/x\", \"a\": 2}"}}]},{"role":"user","content":"history"}],"tools":[{"type":"function","function":{"name":"shell","description":"run commands","parameters":{"type":"object"}}}]}`,
+			body2: `{"model":"m","messages":[{"role":"system","content":"rules"},{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"shell","arguments":"{\"z\": 1, \"command\": \"echo  hello && ls > /tmp/x\", \"a\": 2}"}}]},{"role":"user","content":"history"},{"role":"user","content":"seed"}],"tools":[{"type":"function","function":{"name":"shell","description":"run commands","parameters":{"type":"object"}}}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+				var request Request
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					return
+				}
+				var last MessagePart
+				if len(request.Messages) > 0 && len(request.Messages[len(request.Messages)-1].Parts) > 0 {
+					last = request.Messages[len(request.Messages)-1].Parts[0]
+				}
+				text := ""
+				switch {
+				case request.PolicyID == "A" && last.Text == "seed":
+					text = "A:seed"
+				case request.PolicyID == "B" && last.Text == "A:seed":
+					text = "B:A:seed"
+				}
+				if text == "" {
+					io.WriteString(w, `{"decision":"allow"}`)
+					return
+				}
+				response := fmt.Sprintf(`{"decision":"allow","mutations":{"messages":[{"id":%d,"text":%q}]}}`, last.ID, text)
+				io.WriteString(w, response)
+			})
+			upstreamBodies := make([]string, 0, 2)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				upstreamBodies = append(upstreamBodies, string(body))
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+			}))
+			defer upstream.Close()
+			app := calloutApp(t, upstream.URL, policy, state.PolicyChain{Request: []state.PolicyItem{
+				{ID: "A", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}},
+				{ID: "B", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}},
+			}})
+			if tc.wire == protocol.AnthropicMessages {
+				if err := app.Store.Apply(state.RouteUpsertEvent("/workspace/ws/external-endpoint/ep", state.Route{SupportedProtocols: []string{string(protocol.OpenAIChat)}})); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, body := range []string{tc.body1, tc.body2} {
+				rec := httptest.NewRecorder()
+				app.ServeHTTP(rec, post(tc.path, body))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
+				}
+			}
+			if len(upstreamBodies) != 2 {
+				t.Fatalf("upstream requests = %d", len(upstreamBodies))
+			}
+			assertRequestPrefix(t, upstreamBodies[0], upstreamBodies[1])
+			if !strings.Contains(upstreamBodies[1], `"B:A:seed"`) {
+				t.Fatalf("chained edit did not reach upstream: %s", upstreamBodies[1])
+			}
+		})
 	}
 }
 

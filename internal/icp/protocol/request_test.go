@@ -83,6 +83,37 @@ func TestRequestConversions(t *testing.T) {
 	}
 }
 
+func TestAnthropicToolInputCompactsBeforeCrossWireArguments(t *testing.T) {
+	raw := `{"model":"m","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":{"z": 1, "command": "echo  hello && ls > /tmp/x", "a": 2}}]},{"role":"user","content":"next"}]}`
+	env, err := Inspect([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := wireCodec(AnthropicMessages).DecodeRequest(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := wireCodec(OpenAIChat).EncodeRequest(request, EncodeOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chat struct {
+		Messages []struct {
+			ToolCalls []struct {
+				Function struct {
+					Arguments string
+				}
+			} `json:"tool_calls"`
+		}
+	}
+	if err := json.Unmarshal(body, &chat); err != nil {
+		t.Fatal(err)
+	}
+	if got := chat.Messages[0].ToolCalls[0].Function.Arguments; got != `{"z":1,"command":"echo  hello && ls > /tmp/x","a":2}` {
+		t.Fatalf("arguments = %q", got)
+	}
+}
+
 func TestSignedThinkingHistory(t *testing.T) {
 	req := Request{Messages: []Message{
 		{Role: "user", Blocks: []Block{{Kind: "text", Text: "first"}}},

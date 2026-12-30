@@ -2,6 +2,7 @@ package callout
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -146,22 +147,116 @@ func TestProjectConversationPrefixUsesProtocolBlockType(t *testing.T) {
 	}
 }
 func TestConversationEditPreservesLeafPathsAndRawSiblings(t *testing.T) {
-	raw := `{"messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"call-null"}]},{"role":"assistant","content":[{"type":"text","text":"one"},{"type":"tool_use","input":` + preservedToolArgs + `},{"type":"text","text":"two"}]},{"role":"user","content":"before"}]}`
+	raw := `{"messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"call-null"}]},{"role":"assistant","content":[{"type":"text","text":"one"},{"type":"tool_use","input":` + preservedToolArgs + `},{"type":"text","text":"two"},{"type":"tool_result","tool_use_id":"call-null","content":[{"type":"text","text":"nested"}]}]},{"role":"user","content":"before"}]}`
 	view := projectForEdit(t, protocol.OpenAIChat, raw)
 	if len(view.messages) != 3 || len(view.messages[0].Parts) != 0 {
 		t.Fatalf("null content projected a phantom text part: %+v", view.messages)
 	}
 	fields := map[string]json.RawMessage{}
 	if err := view.edit(fields, protocol.OpenAIChat, map[string]json.RawMessage{
-		"messages": json.RawMessage(`[{"id":0,"text":"ONE"},{"id":1,"text":"TWO"},{"id":2,"text":"after"}]`),
+		"messages": json.RawMessage(`[{"id":0,"text":"ONE"},{"id":1,"text":"TWO"},{"id":2,"text":"NESTED"},{"id":3,"text":"after"}]`),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	body := string(fields["messages"])
-	for _, want := range []string{`"text":"ONE"`, `"text":"TWO"`, `"content":"after"`, preservedToolArgs} {
+	for _, want := range []string{`"text":"ONE"`, `"text":"TWO"`, `"text":"NESTED"`, `"content":"after"`, preservedToolArgs} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("rewritten messages lost %s: %s", want, body)
 		}
+	}
+}
+
+func largeConversationFixture(t testing.TB, messages, textBytes int) (json.RawMessage, *conversationView) {
+	t.Helper()
+	var raw strings.Builder
+	raw.WriteString(`{"messages":[`)
+	text := strings.Repeat("x", textBytes)
+	for i := 0; i < messages; i++ {
+		if i > 0 {
+			raw.WriteByte(',')
+		}
+		fmt.Fprintf(&raw, `{"role":"user","content":[{"type":"text","text":"%s"},{"type":"tool_use","id":"call-%d","name":"keep","input":{"z": 1, "a": 2}}]}`, text, i)
+	}
+	raw.WriteString("]}")
+	env, err := protocol.Inspect([]byte(raw.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := projectConversation(env, protocol.OpenAIChat, state.PolicyItem{MaxRequestBytes: 2 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return json.RawMessage(raw.String()), view
+}
+
+func conversationEdits(messages, edits int) json.RawMessage {
+	var raw strings.Builder
+	raw.WriteByte('[')
+	for i := 0; i < edits; i++ {
+		if i > 0 {
+			raw.WriteByte(',')
+		}
+		id := (i * 37) % messages
+		fmt.Fprintf(&raw, `{"id":%d,"text":"edited-%d"}`, id, id)
+	}
+	raw.WriteByte(']')
+	return json.RawMessage(raw.String())
+}
+
+func TestConversationEditManyMessagesBatchesRootTraversal(t *testing.T) {
+	raw, view := largeConversationFixture(t, 1000, 900)
+	if len(raw) < 1<<20 {
+		t.Fatalf("fixture is too small: %d bytes", len(raw))
+	}
+	fields := map[string]json.RawMessage{}
+	if err := view.edit(fields, protocol.OpenAIChat, map[string]json.RawMessage{"messages": conversationEdits(1000, 1000)}); err != nil {
+		t.Fatal(err)
+	}
+
+	var messages []struct {
+		Content []struct {
+			Text  string          `json:"text"`
+			Input json.RawMessage `json:"input"`
+		}
+	}
+	if err := json.Unmarshal(fields["messages"], &messages); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1000 {
+		t.Fatalf("messages = %d", len(messages))
+	}
+	for i, message := range messages {
+		if message.Content[0].Text != fmt.Sprintf("edited-%d", i) {
+			t.Fatalf("message %d was not edited: %q", i, message.Content[0].Text)
+		}
+		if string(message.Content[1].Input) != `{"z": 1, "a": 2}` {
+			t.Fatalf("message %d changed untouched tool input: %s", i, message.Content[1].Input)
+		}
+	}
+}
+
+func BenchmarkConversationEdit(b *testing.B) {
+	for _, tc := range []struct {
+		name            string
+		messages, edits int
+		textBytes       int
+	}{
+		{"100x100", 100, 100, 10_000},
+		{"1000x1000", 1000, 1000, 900},
+		{"1000x1", 1000, 1, 900},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			raw, view := largeConversationFixture(b, tc.messages, tc.textBytes)
+			mut := map[string]json.RawMessage{"messages": conversationEdits(tc.messages, tc.edits)}
+			b.ReportAllocs()
+			b.SetBytes(int64(len(raw)))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if err := view.edit(map[string]json.RawMessage{}, protocol.OpenAIChat, mut); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
