@@ -75,7 +75,7 @@ func TestMalformedBuiltinRequests(t *testing.T) {
 		{"deny message on audit", pathContentGuardrail, message, `{"keywords":["BLOCK"],"keyword_action":"audit","deny_message":"blocked"}`},
 		{"unknown PII", pathContentGuardrail, message, `{"pii_types":["unknown"],"pii_action":"mask"}`},
 		{"duplicate PII", pathContentGuardrail, message, `{"pii_types":["email","email"],"pii_action":"mask"}`},
-		{"missing PII action", pathContentGuardrail, message, `{"pii_types":["cn_phone"]}`},
+		{"missing PII action", pathContentGuardrail, message, `{"pii_types":["email"]}`},
 		{"duplicate header", pathHeaderModifier, `"stage":"request"`, `{"headers":[{"name":"X-Foo","value":"a"},{"name":"x-foo","value":"b"}]}`},
 		{"forbidden header", pathHeaderModifier, `"stage":"request"`, `{"headers":[{"name":"api-key","value":"v"}]}`},
 		{"invalid header value", pathHeaderModifier, `"stage":"request"`, `{"headers":[{"name":"X-Foo","value":"a\r\nb"}]}`},
