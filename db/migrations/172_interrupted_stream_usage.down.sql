@@ -1,9 +1,3 @@
--- Revert interrupted-stream unsettled/partial usage accounting (172).
-
-DROP FUNCTION IF EXISTS api.settle_api_usage(
-    TEXT, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, DOUBLE PRECISION, TEXT, TEXT
-);
-
 DROP FUNCTION IF EXISTS api.record_api_usage(
     UUID, TEXT, INTEGER, TEXT, TEXT, TEXT,
     INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, DOUBLE PRECISION, TEXT,
@@ -264,40 +258,10 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-DROP FUNCTION IF EXISTS api.cleanup_aggregated_records(INTERVAL, INTEGER, INTERVAL);
-
-CREATE OR REPLACE FUNCTION api.cleanup_aggregated_records(
-    p_older_than INTERVAL DEFAULT '30 minutes'::INTERVAL,
-    p_batch_size INTEGER DEFAULT 1000
-)
-RETURNS INTEGER
-SECURITY DEFINER
-AS $$
-DECLARE
-    v_count INTEGER;
-BEGIN
-    WITH to_delete AS (
-        SELECT id
-        FROM api.api_usage_records
-        WHERE is_aggregated = true
-          AND created_at < (now() - p_older_than)
-        LIMIT p_batch_size
-    ),
-    deleted AS (
-        DELETE FROM api.api_usage_records
-        WHERE id IN (SELECT id FROM to_delete)
-        RETURNING 1
-    )
-    SELECT COUNT(*) INTO v_count FROM deleted;
-    RETURN v_count;
-END;
-$$ LANGUAGE plpgsql;
 
 GRANT EXECUTE ON FUNCTION api.aggregate_usage_records(TIMESTAMP WITH TIME ZONE) TO PUBLIC;
-GRANT EXECUTE ON FUNCTION api.cleanup_aggregated_records(INTERVAL, INTEGER) TO PUBLIC;
 
 DELETE FROM api.api_usage_records WHERE usage_amount IS NULL;
-
 ALTER TABLE api.api_usage_records DROP CONSTRAINT IF EXISTS api_usage_records_settlement_check;
 ALTER TABLE api.api_usage_records DROP COLUMN IF EXISTS provider_request_id;
 ALTER TABLE api.api_usage_records DROP COLUMN IF EXISTS stream_state;
