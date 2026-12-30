@@ -223,8 +223,7 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 	chain.configureFlush(&x.RequestContext, &ioState, func(ev protocol.Event) error {
 		return sink(ev)
 	})
-	prevFlush := ioState.onFlush
-	if prevFlush != nil {
+	if prevFlush := ioState.onFlush; prevFlush != nil { //nolint:wsl // the closure must capture the previous flush hook
 		ioState.onFlush = func() error {
 			err := prevFlush()
 			if err != nil && x.hookErr == nil && x.downstreamErr == nil && x.Request.Context().Err() == nil {
