@@ -253,6 +253,10 @@ func TestCalloutCapacityLimitsFollowStageBudgets(t *testing.T) {
 	if _, err := c.Do(context.Background(), request, nil); err != nil {
 		t.Fatalf("conversation request over old 512 KiB limit failed: %v", err)
 	}
+	rich := strings.Repeat("<>&", 200<<10)
+	if _, err := c.Do(context.Background(), Request{Stage: state.StageRequest, RequestPayload: &RequestPayload{Messages: []Message{{Role: "user", Parts: []MessagePart{{Text: rich}}}}}}, nil); err != nil {
+		t.Fatalf("HTML-heavy conversation request exceeded packet budget: %v", err)
+	}
 	responseClient, err := rt.Client("response", state.PolicyItem{ID: "response", URL: s.URL + "/response"})
 	if err != nil {
 		t.Fatal(err)

@@ -317,7 +317,7 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 		return out, ErrBusy
 	}
 
-	b, err := json.Marshal(payload)
+	b, err := protocol.MarshalNoEscape(payload)
 	if err != nil || len(b) > calloutRequestLimit(p, payload.Stage) {
 		return out, ErrUnavailable
 	}

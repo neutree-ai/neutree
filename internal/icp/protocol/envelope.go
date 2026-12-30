@@ -74,6 +74,19 @@ func rawMapsEqual(a, b map[string]json.RawMessage) bool {
 	return maps.EqualFunc(a, b, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
 }
 
+// MarshalNoEscape encodes JSON without HTML-escaping '<', '>', or '&'.
+func MarshalNoEscape(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+
+	return bytes.TrimSuffix(b.Bytes(), []byte{'\n'}), nil
+}
+
 func Inspect(raw []byte) (Envelope, error) {
 	e := Envelope{Raw: raw, Fields: map[string]json.RawMessage{}}
 	d := json.NewDecoder(bytes.NewReader(raw))
@@ -244,7 +257,7 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 		}
 
 		opts["include_usage"] = json.RawMessage("true")
-		e.Fields["stream_options"], _ = json.Marshal(opts)
+		e.Fields["stream_options"], _ = MarshalNoEscape(opts)
 	}
 
 	changed := !rawMapsEqual(orig, e.Fields)
@@ -260,7 +273,7 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 		}
 	}
 
-	return json.Marshal(e.Fields)
+	return MarshalNoEscape(e.Fields)
 }
 
 func ValidateOpenAIChatN(e Envelope, defaults map[string]json.RawMessage) error {
@@ -365,7 +378,7 @@ func applyResponseDefaults(fields map[string]json.RawMessage) error {
 		}
 
 		if rewrite {
-			fields["tools"], _ = json.Marshal(tools)
+			fields["tools"], _ = MarshalNoEscape(tools)
 		}
 	}
 

@@ -226,7 +226,7 @@ func (rc *RequestContext) RewriteRequest(fields map[string]json.RawMessage) erro
 }
 
 func (x *exchange) RewriteRequest(fields map[string]json.RawMessage) error {
-	raw, err := json.Marshal(fields)
+	raw, err := protocol.MarshalNoEscape(fields)
 	if err != nil {
 		return err
 	}
