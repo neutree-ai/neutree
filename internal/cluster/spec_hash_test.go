@@ -27,6 +27,23 @@ func TestComputeClusterSpecHashIncludesSchedulingPolicies(t *testing.T) {
 	assert.Equal(t, original, ComputeClusterSpecHash(spec))
 }
 
+func TestComputeClusterSpecHashIncludesNodeLabels(t *testing.T) {
+	spec := &v1.ClusterSpec{Type: v1.KubernetesClusterType}
+	original := ComputeClusterSpecHash(spec)
+	spec.Nodes = []v1.ClusterNodeSpec{{Name: "worker", Labels: map[string]string{"team": "blue"}}}
+	labeled := ComputeClusterSpecHash(spec)
+	require.NotEqual(t, original, labeled)
+	require.Equal(t, "blue", spec.Nodes[0].Labels["team"])
+
+	spec.Nodes[0].Labels["team"] = "green"
+	require.NotEqual(t, labeled, ComputeClusterSpecHash(spec))
+
+	spec.Nodes[0].Disable = true
+	disabled := ComputeClusterSpecHash(spec)
+	spec.Nodes[0].Labels = nil
+	require.NotEqual(t, disabled, ComputeClusterSpecHash(spec))
+}
+
 func TestComputeClusterSpecHash_Deterministic(t *testing.T) {
 	spec := &v1.ClusterSpec{
 		Type:          "ssh",

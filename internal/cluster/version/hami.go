@@ -11,50 +11,67 @@ import (
 const MinVirtualizationClusterVersion = "v1.1.0"
 
 const (
-	HAMiImageRegistry     = "docker.io"
-	HAMiImageRepository   = "projecthami/hami"
-	HAMiP1ImageRepository = "neutree/hami"
-	HAMiP1ImageTag        = "v2.10.0-p1"
+	HAMiImageRegistry      = "docker.io"
+	HAMiImageRepository    = "projecthami/hami"
+	HAMiExtenderRepository = "neutree/hami"
+	HAMiP1ImageTag         = "v2.10.0-p1"
+	// P2 retains P1's init-container fix and backports HAMi #3332 to refresh
+	// the scheduler cache when only the device cordon annotation changes.
+	HAMiP2ImageTag    = "v2.10.0-p2"
+	HAMiP2UpgradeGate = "v1.3.1-0"
 )
 
 type HAMiImageProfile struct {
+	ChartVersion           string
 	ExtenderRepository     string
 	ExtenderTag            string
 	DevicePluginRepository string
 	DevicePluginTag        string
 }
 
-var hamiImageProfiles = map[string]HAMiImageProfile{
-	component.HAMi: {
-		ExtenderRepository:     HAMiImageRepository,
-		ExtenderTag:            component.HAMi,
-		DevicePluginRepository: HAMiImageRepository,
-		DevicePluginTag:        component.HAMi,
+type hamiImageTier struct {
+	minClusterVersion string
+	profile           HAMiImageProfile
+}
+
+// Newest first. P1 and P2 use the same chart, but only P2 refreshes device
+// scheduling when a cordon changes without a change to the device inventory.
+var hamiImageTiers = []hamiImageTier{
+	{
+		minClusterVersion: HAMiP2UpgradeGate,
+		profile: HAMiImageProfile{
+			ChartVersion:           component.V130HAMI,
+			ExtenderRepository:     HAMiExtenderRepository,
+			ExtenderTag:            HAMiP2ImageTag,
+			DevicePluginRepository: HAMiImageRepository,
+			DevicePluginTag:        component.V130HAMI,
+		},
 	},
 	// HAMi v2.10.0's scheduler extender uses the P1 build because upstream
 	// PR #2900 fixes positional allocation slots for regular init containers
 	// when node device types are model-specific (for example, NVIDIA-L20) but
 	// Pod requests use the generic NVIDIA resource type. The device-plugin and
 	// monitor keep the original v2.10.0 image because the fix is scheduler-side.
-	component.V130HAMI: {
-		ExtenderRepository:     HAMiP1ImageRepository,
-		ExtenderTag:            HAMiP1ImageTag,
-		DevicePluginRepository: HAMiImageRepository,
-		DevicePluginTag:        component.V130HAMI,
+	{
+		minClusterVersion: HAMiV210UpgradeGate,
+		profile: HAMiImageProfile{
+			ChartVersion:           component.V130HAMI,
+			ExtenderRepository:     HAMiExtenderRepository,
+			ExtenderTag:            HAMiP1ImageTag,
+			DevicePluginRepository: HAMiImageRepository,
+			DevicePluginTag:        component.V130HAMI,
+		},
 	},
-}
-
-func HAMiImageProfileForVersion(hamiVersion string) HAMiImageProfile {
-	if profile, ok := hamiImageProfiles[hamiVersion]; ok {
-		return profile
-	}
-
-	return HAMiImageProfile{
-		ExtenderRepository:     HAMiImageRepository,
-		ExtenderTag:            hamiVersion,
-		DevicePluginRepository: HAMiImageRepository,
-		DevicePluginTag:        hamiVersion,
-	}
+	{
+		minClusterVersion: MinVirtualizationClusterVersion,
+		profile: HAMiImageProfile{
+			ChartVersion:           component.HAMi,
+			ExtenderRepository:     HAMiImageRepository,
+			ExtenderTag:            component.HAMi,
+			DevicePluginRepository: HAMiImageRepository,
+			DevicePluginTag:        component.HAMi,
+		},
+	},
 }
 
 func SupportsVirtualizationClusterVersion(version string) (bool, error) {
@@ -76,31 +93,26 @@ func SupportsVirtualizationClusterVersion(version string) (bool, error) {
 	return !lessThanMinVersion, nil
 }
 
-// HAMiVersionForCluster selects the HAMi release for a cluster. Clusters below
-// HAMiV210UpgradeGate keep HAMi v2.9.0; clusters at or above it use HAMi v2.10.0.
-func HAMiVersionForCluster(clusterVersion string) (string, error) {
-	supported, err := SupportsVirtualizationClusterVersion(clusterVersion)
-	if err != nil {
-		return "", err
-	}
-
-	if !supported {
-		return "", fmt.Errorf("spec.accelerator_virtualization requires cluster version >= %s", MinVirtualizationClusterVersion)
-	}
-
+// SelectHAMiImageProfile uses the target cluster release so its prereleases
+// deploy the same chart and images as the corresponding stable release.
+func SelectHAMiImageProfile(clusterVersion string) (HAMiImageProfile, error) {
 	baseVersion, err := semver.BaseVersion(strings.TrimSpace(clusterVersion))
 	if err != nil {
-		return "", err
+		return HAMiImageProfile{}, err
 	}
 
-	legacy, err := semver.LessThan(baseVersion, HAMiV210UpgradeGate)
-	if err != nil {
-		return "", err
+	if baseVersion != "" {
+		for _, tier := range hamiImageTiers {
+			belowMinimum, err := semver.LessThan(baseVersion, tier.minClusterVersion)
+			if err != nil {
+				return HAMiImageProfile{}, err
+			}
+
+			if !belowMinimum {
+				return tier.profile, nil
+			}
+		}
 	}
 
-	if legacy {
-		return component.HAMi, nil
-	}
-
-	return component.V130HAMI, nil
+	return HAMiImageProfile{}, fmt.Errorf("spec.accelerator_virtualization requires cluster version >= %s", MinVirtualizationClusterVersion)
 }

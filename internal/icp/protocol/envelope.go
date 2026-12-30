@@ -58,6 +58,8 @@ func Detect(path string) ID {
 	return ""
 }
 
+// Envelope holds read-only field slices backed by Raw. Replace field values
+// rather than changing their bytes in place.
 type Envelope struct {
 	Raw         []byte
 	Fields      map[string]json.RawMessage
@@ -72,6 +74,29 @@ func isNull(raw json.RawMessage) bool {
 
 func rawMapsEqual(a, b map[string]json.RawMessage) bool {
 	return maps.EqualFunc(a, b, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
+}
+
+// MarshalNoEscape encodes JSON without HTML-escaping '<', '>', or '&'.
+func MarshalNoEscape(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+
+	return bytes.TrimSuffix(b.Bytes(), []byte{'\n'}), nil
+}
+
+// The decoder owns the bytes passed to UnmarshalJSON. Keep only the length
+// so we can locate the validated value in the original request.
+type valueLength int64
+
+func (n *valueLength) UnmarshalJSON(data []byte) error {
+	*n = valueLength(len(data))
+
+	return nil
 }
 
 func Inspect(raw []byte) (Envelope, error) {
@@ -102,12 +127,13 @@ func Inspect(raw []byte) (Envelope, error) {
 			return e, fmt.Errorf("invalid field spelling %q", k)
 		}
 
-		var val json.RawMessage
-		if err = d.Decode(&val); err != nil {
+		var size valueLength
+		if err = d.Decode(&size); err != nil {
 			return e, err
 		}
 
-		e.Fields[k] = val
+		end := d.InputOffset()
+		e.Fields[k] = raw[end-int64(size) : end : end]
 	}
 
 	if _, err = d.Token(); err != nil {
@@ -244,7 +270,7 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 		}
 
 		opts["include_usage"] = json.RawMessage("true")
-		e.Fields["stream_options"], _ = json.Marshal(opts)
+		e.Fields["stream_options"], _ = MarshalNoEscape(opts)
 	}
 
 	changed := !rawMapsEqual(orig, e.Fields)
@@ -260,7 +286,7 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 		}
 	}
 
-	return json.Marshal(e.Fields)
+	return MarshalNoEscape(e.Fields)
 }
 
 func ValidateOpenAIChatN(e Envelope, defaults map[string]json.RawMessage) error {
@@ -365,7 +391,7 @@ func applyResponseDefaults(fields map[string]json.RawMessage) error {
 		}
 
 		if rewrite {
-			fields["tools"], _ = json.Marshal(tools)
+			fields["tools"], _ = MarshalNoEscape(tools)
 		}
 	}
 

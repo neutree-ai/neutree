@@ -3,6 +3,7 @@ package proxy
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,25 @@ import (
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
+
+func TestUpstreamJSONBody(t *testing.T) {
+	raw := []byte(strings.Repeat("abc", 32768))
+	body := upstreamJSONBody(raw)
+	got := make([]byte, len(raw))
+	for offset := 0; offset < len(got); {
+		n, err := body.Read(got[offset:min(offset+4093, len(got))])
+		if err != nil || n == 0 {
+			t.Fatalf("read at %d: n=%d err=%v", offset, n, err)
+		}
+		offset += n
+	}
+	if body != nil || string(got) != string(raw) {
+		t.Fatal("body retained or changed after final read")
+	}
+	if n, err := body.Read(got); n != 0 || err != io.EOF {
+		t.Fatalf("expected EOF, got %d, %v", n, err)
+	}
+}
 
 func TestNativeRouteProtocol(t *testing.T) {
 	for _, tc := range []struct {

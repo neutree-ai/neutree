@@ -348,6 +348,10 @@ func TestTargetOf(t *testing.T) {
 		"no model":   endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Spec.Model = nil }),
 		"no status":  endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) { ep.Status = nil }),
 		"other task": endpoint("x", "text-to-speech", nil),
+		"no model name": endpoint("x", v1.TextGenerationModelTask, func(ep *v1.Endpoint) {
+			ep.Spec.Model.Name = ""
+			ep.Status.ServedModels = nil
+		}),
 	}
 
 	for name, ep := range skipped {
@@ -357,12 +361,18 @@ func TestTargetOf(t *testing.T) {
 
 type fakeProbeStorage struct {
 	endpoints  []v1.Endpoint
+	engines    []v1.Engine
+	enginesErr error
 	openAlerts []storage.Alert
 	queries    [][]storage.Filter
 }
 
 func (f *fakeProbeStorage) ListEndpoint(storage.ListOption) ([]v1.Endpoint, error) {
 	return f.endpoints, nil
+}
+
+func (f *fakeProbeStorage) ListEngine(storage.ListOption) ([]v1.Engine, error) {
+	return f.engines, f.enginesErr
 }
 
 func (f *fakeProbeStorage) GenericQuery(table, _ string, filters []storage.Filter, result interface{}) error {
@@ -786,4 +796,86 @@ func TestEndpointUnavailableLongRefusal(t *testing.T) {
 
 	setStatus(http.StatusServiceUnavailable)
 	assert.Equal(t, 2, firing(), "a probe that gets through counts again")
+}
+
+// An engine version that declares no Playground does not promise the inference
+// API, so its endpoints are not probed and an alert already open is resolved.
+// Every other version, undeclared or unknown included, is probed.
+func TestEndpointUnavailableSkipsEnginesWithoutInference(t *testing.T) {
+	gw := &fakeGateway{status: map[string]int{}}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+
+	on := func(workspace, engine, version string) func(*v1.Endpoint) {
+		return func(ep *v1.Endpoint) {
+			ep.Metadata.Workspace = workspace
+			ep.Spec.Engine = &v1.EndpointEngineSpec{Engine: engine, Version: version}
+		}
+	}
+	playground := func(version string, enabled bool) *v1.EngineVersion {
+		return &v1.EngineVersion{Version: version, Capabilities: &v1.EngineCapabilities{
+			Playground: &v1.PlaygroundCapability{Enabled: enabled},
+		}}
+	}
+
+	const task = v1.TextGenerationModelTask
+
+	store := &fakeProbeStorage{
+		endpoints: []v1.Endpoint{
+			endpoint("opted-out", task, on("default", "custom", "v3")),
+			endpoint("opted-in", task, on("default", "custom", "v2")),
+			endpoint("undeclared", task, on("default", "custom", "v1")),
+			endpoint("unknown-version", task, on("default", "custom", "v9")),
+			endpoint("other-workspace", task, on("ws2", "custom", "v3")),
+			endpoint("no-engine", task, nil),
+		},
+		engines: []v1.Engine{{
+			Metadata: &v1.Metadata{Workspace: "default", Name: "custom"},
+			Spec: &v1.EngineSpec{Versions: []*v1.EngineVersion{
+				{Version: "v1"}, playground("v2", true), playground("v3", false),
+			}},
+		}},
+		openAlerts: []storage.Alert{{Labels: map[string]string{
+			alert.LabelAlertName: AlertEndpointUnavailable, alert.LabelWorkspace: "default", alert.LabelEndpoint: "opted-out",
+		}}},
+	}
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil, nil)
+	rule.recheckInterval = 0
+
+	alerts, err := evaluate(rule, context.Background())
+	require.NoError(t, err)
+
+	var probed []string
+	for _, req := range gw.requests {
+		probed = append(probed, strings.Split(req.URL.Path, "/")[4])
+	}
+
+	assert.ElementsMatch(t, []string{"opted-in", "undeclared", "unknown-version", "other-workspace", "no-engine"}, probed)
+
+	resolved, ok := byName(alerts)[AlertEndpointUnavailable+":opted-out"]
+	require.True(t, ok)
+	assert.True(t, resolved.Resolved)
+}
+
+// Without the engines the rule cannot tell which endpoints to probe, so the
+// round neither probes nor resolves anything.
+func TestEndpointUnavailableEngineListFailure(t *testing.T) {
+	gw := &fakeGateway{status: map[string]int{}}
+	srv := httptest.NewServer(gw)
+	defer srv.Close()
+
+	store := &fakeProbeStorage{
+		endpoints:  []v1.Endpoint{endpoint("ep", v1.TextGenerationModelTask, nil)},
+		enginesErr: assert.AnError,
+		openAlerts: []storage.Alert{{Labels: map[string]string{
+			alert.LabelAlertName: AlertEndpointUnavailable, alert.LabelWorkspace: "default", alert.LabelEndpoint: "gone",
+		}}},
+	}
+	rule := NewEndpointUnavailable(store, srv.URL, "", nil, nil)
+	rule.recheckInterval = 0
+
+	alerts, err := evaluate(rule, context.Background())
+	require.ErrorIs(t, err, assert.AnError)
+	assert.Empty(t, gw.requests)
+	assert.NotContains(t, byName(alerts), AlertEndpointUnavailable+":gone")
 }

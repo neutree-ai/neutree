@@ -104,8 +104,4 @@ func TestValidateClusterCordons(t *testing.T) {
 	spec.Nodes = append(spec.Nodes, v1.ClusterNodeSpec{Name: "second", CordonDevices: []string{"uuid-0"}})
 	spec.Nodes[1].CordonDevices = []string{"uuid-0,uuid-1"}
 	require.ErrorContains(t, validateClusterCordons(manager, nil, spec), "device ID")
-	spec.Nodes[1].Name = "worker"
-	require.ErrorContains(t, validateClusterCordons(manager, nil, spec), "unique")
-	spec.Type = v1.SSHClusterType
-	require.ErrorContains(t, validateClusterCordons(manager, nil, spec), "only supported on Kubernetes clusters")
 }

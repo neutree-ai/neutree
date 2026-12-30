@@ -2,11 +2,28 @@ package callout
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
+
+const preservedToolArgs = `{"z":1,"command":"go vet ./... && ls > /tmp/x","a":2}`
+
+func projectForEdit(t *testing.T, wire protocol.ID, raw string) *conversationView {
+	t.Helper()
+	env, err := protocol.Inspect([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := projectConversation(env, wire, state.PolicyItem{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
 
 func TestProjectConversationProjectsToolResultsAndFunctionOutputs(t *testing.T) {
 	tests := []struct {
@@ -127,6 +144,168 @@ func TestProjectConversationPrefixUsesProtocolBlockType(t *testing.T) {
 				t.Fatalf("parts=%+v err=%v", parts, err)
 			}
 		})
+	}
+}
+func TestConversationEditPreservesLeafPathsAndRawSiblings(t *testing.T) {
+	raw := `{"messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"call-null"}]},{"role":"assistant","content":[{"type":"text","text":"one"},{"type":"tool_use","input":` + preservedToolArgs + `},{"type":"text","text":"two"},{"type":"tool_result","tool_use_id":"call-null","content":[{"type":"text","text":"nested"}]}]},{"role":"user","content":"before"}]}`
+	view := projectForEdit(t, protocol.OpenAIChat, raw)
+	if len(view.messages) != 3 || len(view.messages[0].Parts) != 0 {
+		t.Fatalf("null content projected a phantom text part: %+v", view.messages)
+	}
+	fields := map[string]json.RawMessage{}
+	if err := view.edit(fields, protocol.OpenAIChat, map[string]json.RawMessage{
+		"messages": json.RawMessage(`[{"id":0,"text":"ONE"},{"id":1,"text":"TWO"},{"id":2,"text":"NESTED"},{"id":3,"text":"after"}]`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := string(fields["messages"])
+	for _, want := range []string{`"text":"ONE"`, `"text":"TWO"`, `"text":"NESTED"`, `"content":"after"`, preservedToolArgs} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("rewritten messages lost %s: %s", want, body)
+		}
+	}
+}
+
+func largeConversationFixture(t testing.TB, messages, textBytes int) (json.RawMessage, *conversationView) {
+	t.Helper()
+	var raw strings.Builder
+	raw.WriteString(`{"messages":[`)
+	text := strings.Repeat("x", textBytes)
+	for i := 0; i < messages; i++ {
+		if i > 0 {
+			raw.WriteByte(',')
+		}
+		fmt.Fprintf(&raw, `{"role":"user","content":[{"type":"text","text":"%s"},{"type":"tool_use","id":"call-%d","name":"keep","input":{"z":1,"a":2}}]}`, text, i)
+	}
+	raw.WriteString("]}")
+	env, err := protocol.Inspect([]byte(raw.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := projectConversation(env, protocol.OpenAIChat, state.PolicyItem{MaxRequestBytes: 2 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return json.RawMessage(raw.String()), view
+}
+
+func conversationEdits(messages, edits int) json.RawMessage {
+	var raw strings.Builder
+	raw.WriteByte('[')
+	for i := 0; i < edits; i++ {
+		if i > 0 {
+			raw.WriteByte(',')
+		}
+		id := (i * 37) % messages
+		fmt.Fprintf(&raw, `{"id":%d,"text":"edited-%d"}`, id, id)
+	}
+	raw.WriteByte(']')
+	return json.RawMessage(raw.String())
+}
+
+func TestConversationEditManyMessagesBatchesRootTraversal(t *testing.T) {
+	raw, view := largeConversationFixture(t, 1000, 950)
+	if len(raw) < 1<<20 {
+		t.Fatalf("fixture is too small: %d bytes", len(raw))
+	}
+	fields := map[string]json.RawMessage{}
+	if err := view.edit(fields, protocol.OpenAIChat, map[string]json.RawMessage{"messages": conversationEdits(1000, 1000)}); err != nil {
+		t.Fatal(err)
+	}
+
+	var messages []struct {
+		Content []struct {
+			Text  string          `json:"text"`
+			Input json.RawMessage `json:"input"`
+		}
+	}
+	if err := json.Unmarshal(fields["messages"], &messages); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1000 {
+		t.Fatalf("messages = %d", len(messages))
+	}
+	for i, message := range messages {
+		if message.Content[0].Text != fmt.Sprintf("edited-%d", i) {
+			t.Fatalf("message %d was not edited: %q", i, message.Content[0].Text)
+		}
+		if string(message.Content[1].Input) != `{"z":1,"a":2}` {
+			t.Fatalf("message %d changed untouched tool input: %s", i, message.Content[1].Input)
+		}
+	}
+}
+
+func BenchmarkConversationEdit(b *testing.B) {
+	for _, tc := range []struct {
+		name            string
+		messages, edits int
+		textBytes       int
+	}{
+		{"100x100", 100, 100, 10_000},
+		{"1000x1000", 1000, 1000, 900},
+		{"1000x1", 1000, 1, 900},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			raw, view := largeConversationFixture(b, tc.messages, tc.textBytes)
+			mut := map[string]json.RawMessage{"messages": conversationEdits(tc.messages, tc.edits)}
+			b.ReportAllocs()
+			b.SetBytes(int64(len(raw)))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if err := view.edit(map[string]json.RawMessage{}, protocol.OpenAIChat, mut); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestConversationEditPrefixNoOpAndValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, messages, prefix string
+		wants                       []string
+	}{
+		{"string", `{"system":"before","messages":[{"role":"user","content":"hi"}]}`, `[{"id":0,"text":"edited"}]`, `"prefix "`, []string{`"prefix edited"`}},
+		{"array", `{"system":[{"type":"text","text":"before","cache_control":{"z":1,"type":"ephemeral"}}],"messages":[{"role":"user","content":"hi"}]}`, `[{"id":0,"text":"edited"}]`, `"prefix "`, []string{`"text":"prefix "`, `"text":"edited"`, `"cache_control":{"z":1,"type":"ephemeral"}`}},
+		{"prefix only", `{"system":"guide","messages":[{"role":"assistant","content":[{"type":"tool_use","input":` + preservedToolArgs + `}]}]}`, "", `"prefix "`, []string{`"prefix guide"`}},
+	} {
+		fields := map[string]json.RawMessage{}
+		mut := map[string]json.RawMessage{"system_prompt_prefix": json.RawMessage(tc.prefix)}
+		if tc.messages != "" {
+			mut["messages"] = json.RawMessage(tc.messages)
+		}
+		if err := projectForEdit(t, protocol.AnthropicMessages, tc.raw).edit(fields, protocol.AnthropicMessages, mut); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if _, ok := fields["messages"]; ok {
+			t.Fatalf("%s: system mutation unexpectedly rewrote messages", tc.name)
+		}
+		for _, w := range tc.wants {
+			if !strings.Contains(string(fields["system"]), w) {
+				t.Fatalf("%s: system=%s, missing %s", tc.name, fields["system"], w)
+			}
+		}
+	}
+
+	view := projectForEdit(t, protocol.OpenAIChat, `{ "messages" : [ { "role" : "user", "content" : "same" } ] }`)
+	for _, tc := range []struct {
+		mut     string
+		wantErr bool
+	}{{`[]`, false}, {`[{"id":0,"text":"same"}]`, false}, {`[{"id":99,"text":"bad"}]`, true}, {`[{"id":0,"text":"a"},{"id":0,"text":"b"}]`, true}} {
+		fields := map[string]json.RawMessage{}
+		err := view.edit(fields, protocol.OpenAIChat, map[string]json.RawMessage{"messages": json.RawMessage(tc.mut)})
+		if (err != nil) != tc.wantErr || !tc.wantErr && len(fields) != 0 {
+			t.Fatalf("mut=%s err=%v fields=%#v", tc.mut, err, fields)
+		}
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		wire protocol.ID
+	}{{`{"system":{"bad":1},"messages":[]}`, protocol.AnthropicMessages}, {`{"messages":{},"model":"m"}`, protocol.OpenAIChat}} {
+		if err := projectForEdit(t, tc.wire, tc.raw).edit(map[string]json.RawMessage{}, tc.wire, map[string]json.RawMessage{"system_prompt_prefix": json.RawMessage(`""`)}); err != ErrUnavailable {
+			t.Fatalf("raw=%s err=%v", tc.raw, err)
+		}
 	}
 }
 

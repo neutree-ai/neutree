@@ -73,6 +73,13 @@ func TestHAMiComponentDefaultResourcesDoNotRenderNVIDIADevicePlugin(t *testing.T
 	assertNoObject(t, objs.Items, "DaemonSet", DevicePluginDaemonSetName)
 }
 
+func testImageProfile(t *testing.T, component *HAMiComponent) clusterversion.HAMiImageProfile {
+	t.Helper()
+	profile, err := clusterversion.SelectHAMiImageProfile(component.cluster.GetVersion())
+	require.NoError(t, err)
+	return profile
+}
+
 func TestHAMiComponentPluginPatchControlsDevicePluginValues(t *testing.T) {
 	component := NewHAMiComponent(newTestCluster(), "neutree-system", "registry.example.com/neutree/",
 		"image-pull-secret", v1.KubernetesClusterConfig{}, newHAMiFakeClient(t))
@@ -86,7 +93,7 @@ func TestHAMiComponentPluginPatchControlsDevicePluginValues(t *testing.T) {
 				},
 			},
 		},
-	}, componentversion.V130HAMI)
+	}, testImageProfile(t, component))
 
 	devicePlugin := nestedMap(t, values, "devicePlugin")
 	assert.Equal(t, true, devicePlugin["enabled"])
@@ -382,7 +389,7 @@ func TestHAMiComponentDoesNotAllowAdmissionWebhookToBeDisabled(t *testing.T) {
 	component := NewHAMiComponent(cluster, "neutree-system", "registry.example.com/neutree",
 		"image-pull-secret", v1.KubernetesClusterConfig{}, newHAMiFakeClient(t))
 
-	values := component.buildChartValues(nvidiaDevicePluginNodeScopePlan(), componentversion.V130HAMI)
+	values := component.buildChartValues(nvidiaDevicePluginNodeScopePlan(), testImageProfile(t, component))
 	assert.Equal(t, true, nestedMap(t, values, "scheduler", "admissionWebhook")["enabled"])
 
 	objs, err := component.renderResources(nvidiaDevicePluginNodeScopePlan())
@@ -548,7 +555,7 @@ func TestHAMiComponentKubeSchedulerVersionUsesDetectedClusterMinor(t *testing.T)
 	component := NewHAMiComponent(newTestCluster(), "neutree-system", "registry.example.com/neutree",
 		"image-pull-secret", v1.KubernetesClusterConfig{}, newHAMiFakeClient(t))
 
-	values := component.buildChartValues(NodeScopePlan{}, componentversion.V130HAMI)
+	values := component.buildChartValues(NodeScopePlan{}, testImageProfile(t, component))
 
 	assert.Equal(t, clusterversion.KubeSchedulerVersionsByMinor["1.30"],
 		nestedMap(t, values, "scheduler", "kubeScheduler", "image")["tag"])
@@ -566,10 +573,12 @@ func TestHAMiComponentKubeSchedulerVersionUsesDetectedVersionWhenMinorIsUnmapped
 	t.Cleanup(func() {
 		getKubernetesServerVersion = originalGetKubernetesServerVersion
 	})
-	component := NewHAMiComponent(newTestCluster(), "neutree-system", "registry.example.com/neutree",
+	cluster := newTestCluster()
+	cluster.Spec.Version = "v1.2.0"
+	component := NewHAMiComponent(cluster, "neutree-system", "registry.example.com/neutree",
 		"image-pull-secret", v1.KubernetesClusterConfig{}, newHAMiFakeClient(t))
 
-	values := component.buildChartValues(NodeScopePlan{}, componentversion.HAMi)
+	values := component.buildChartValues(NodeScopePlan{}, testImageProfile(t, component))
 
 	assert.Equal(t, "v1.40.0",
 		nestedMap(t, values, "scheduler", "kubeScheduler", "image")["tag"])
@@ -634,7 +643,7 @@ func TestHAMiComponentLegacyDevicePluginConfigPatchCannotOverrideOwner(t *testin
 		},
 	}
 
-	values := component.buildChartValues(plan, componentversion.V130HAMI)
+	values := component.buildChartValues(plan, testImageProfile(t, component))
 
 	devicePlugin := nestedMap(t, values, "devicePlugin")
 	assert.Equal(t, true, devicePlugin["enabled"])
@@ -652,7 +661,7 @@ func TestHAMiComponentDefaultValuesDoNotOwnNVIDIADevicePluginPolicy(t *testing.T
 	component := NewHAMiComponent(newTestCluster(), "neutree-system", "registry.example.com/neutree",
 		"image-pull-secret", v1.KubernetesClusterConfig{}, newHAMiFakeClient(t))
 
-	values := component.buildChartValues(NodeScopePlan{}, componentversion.V130HAMI)
+	values := component.buildChartValues(NodeScopePlan{}, testImageProfile(t, component))
 	devicePlugin := nestedMap(t, values, "devicePlugin")
 
 	assert.NotContains(t, devicePlugin, "migStrategy")
@@ -663,7 +672,7 @@ func TestHAMiComponentUsesGPUTopologyAwareSchedulerPolicy(t *testing.T) {
 	component := NewHAMiComponent(newTestCluster(), "neutree-system", "registry.example.com/neutree",
 		"image-pull-secret", v1.KubernetesClusterConfig{}, newHAMiFakeClient(t))
 
-	values := component.buildChartValues(NodeScopePlan{}, componentversion.V130HAMI)
+	values := component.buildChartValues(NodeScopePlan{}, testImageProfile(t, component))
 
 	defaultSchedulerPolicy := nestedMap(t, values, "scheduler", "defaultSchedulerPolicy")
 	assert.Equal(t, plugin.NvidiaGPUTopologyAwarePolicy, defaultSchedulerPolicy["gpuSchedulerPolicy"])
@@ -809,7 +818,7 @@ func TestHAMiComponentNodeScopeUsesPluginVirtualizationConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"plugin-candidate"}, plan.PatchedNodes)
 	assert.Equal(t, plugin.NvidiaGPUOperatorDriverRoot,
-		nestedMap(t, component.buildChartValues(plan, componentversion.V130HAMI), "devicePlugin")["nvidiaDriverRoot"])
+		nestedMap(t, component.buildChartValues(plan, testImageProfile(t, component)), "devicePlugin")["nvidiaDriverRoot"])
 
 	patched := &corev1.Node{}
 	require.NoError(t, fakeClient.Get(context.Background(), client.ObjectKey{Name: "plugin-candidate"}, patched))
@@ -1222,7 +1231,7 @@ func TestHAMiChartProtectedImageVersions(t *testing.T) {
 				"image": map[string]interface{}{"tag": "unexpected"},
 			},
 		},
-	}}, componentversion.V130HAMI)
+	}}, testImageProfile(t, component))
 
 	assert.Equal(t, "v2.10.0-p1", nestedMap(t, values, "scheduler", "extender", "image")["tag"])
 	assert.Equal(t, "v2.10.0", nestedMap(t, values, "devicePlugin", "image")["tag"])
@@ -1394,7 +1403,7 @@ func TestHAMiOfflineImages(t *testing.T) {
 	imageList, err := os.ReadFile(imageListPath)
 	require.NoError(t, err)
 
-	hamiImagePrefix := clusterversion.HAMiImageRegistry + "/" + clusterversion.HAMiP1ImageRepository + ":"
+	hamiImagePrefix := clusterversion.HAMiImageRegistry + "/" + clusterversion.HAMiExtenderRepository + ":"
 	devicePluginImage := clusterversion.HAMiImageRegistry + "/" + clusterversion.HAMiImageRepository + ":" + componentversion.V130HAMI
 	schedulerImagePrefix := KubeSchedulerImageRegistry + "/" + KubeSchedulerImageRepository + ":"
 	var hamiImages []string
@@ -1412,7 +1421,7 @@ func TestHAMiOfflineImages(t *testing.T) {
 	}
 
 	t.Run("hami", func(t *testing.T) {
-		assert.ElementsMatch(t, []string{hamiImagePrefix + clusterversion.HAMiP1ImageTag, devicePluginImage}, hamiImages)
+		assert.ElementsMatch(t, []string{hamiImagePrefix + clusterversion.HAMiP2ImageTag, devicePluginImage}, hamiImages)
 	})
 
 	expectedSchedulerImages := make([]string, 0, len(clusterversion.KubeSchedulerVersionsByMinor))
@@ -1439,15 +1448,17 @@ func TestHAMiClusterVersionCompatibility(test *testing.T) {
 		kubernetesVersion string
 		hamiVersion       string
 		schedulerVersion  string
+		extenderImage     string
 	}{
-		{clusterVersion: "v1.1.0", kubernetesVersion: "v1.35.2+k3s1", hamiVersion: "v2.9.0", schedulerVersion: "v1.35.2"},
-		{clusterVersion: "v1.2.0", kubernetesVersion: "v1.35.2+k3s1", hamiVersion: "v2.9.0", schedulerVersion: "v1.35.2"},
-		{clusterVersion: "v1.2.1", kubernetesVersion: "v1.35.2+k3s1", hamiVersion: "v2.9.0", schedulerVersion: "v1.35.2"},
-		{clusterVersion: "v1.3.0-nightly-20261020", kubernetesVersion: "v1.35.2+k3s1", hamiVersion: "v2.10.0", schedulerVersion: "v1.35.9"},
-		{clusterVersion: "v1.2.1", kubernetesVersion: "v1.32.1", hamiVersion: "v2.9.0", schedulerVersion: "v1.32.13"},
-		{clusterVersion: "v1.3.0", kubernetesVersion: "v1.32.1", hamiVersion: "v2.10.0", schedulerVersion: "v1.32.13"},
-		{clusterVersion: "v1.2.1", kubernetesVersion: "v1.33.1", hamiVersion: "v2.9.0", schedulerVersion: "v1.33.1"},
-		{clusterVersion: "v1.3.0-rc.1", kubernetesVersion: "v1.33.1", hamiVersion: "v2.10.0", schedulerVersion: "v1.33.13"},
+		{"v1.1.0", "v1.35.2+k3s1", "v2.9.0", "v1.35.2", "projecthami/hami:v2.9.0"},
+		{"v1.2.0", "v1.35.2+k3s1", "v2.9.0", "v1.35.2", "projecthami/hami:v2.9.0"},
+		{"v1.2.1", "v1.35.2+k3s1", "v2.9.0", "v1.35.2", "projecthami/hami:v2.9.0"},
+		{"v1.3.0-nightly-20261020", "v1.35.2+k3s1", "v2.10.0", "v1.35.9", "neutree/hami:v2.10.0-p1"},
+		{"v1.2.1", "v1.32.1", "v2.9.0", "v1.32.13", "projecthami/hami:v2.9.0"},
+		{"v1.3.0", "v1.32.1", "v2.10.0", "v1.32.13", "neutree/hami:v2.10.0-p1"},
+		{"v1.2.1", "v1.33.1", "v2.9.0", "v1.33.1", "projecthami/hami:v2.9.0"},
+		{"v1.3.0-rc.1", "v1.33.1", "v2.10.0", "v1.33.13", "neutree/hami:v2.10.0-p1"},
+		{"v1.3.1-rc.1", "v1.33.1", "v2.10.0", "v1.33.13", "neutree/hami:v2.10.0-p2"},
 	}
 	for _, testCase := range cases {
 		test.Run(testCase.clusterVersion+"/"+testCase.kubernetesVersion, func(test *testing.T) {
@@ -1467,12 +1478,12 @@ func TestHAMiClusterVersionCompatibility(test *testing.T) {
 			deployment := findObject(test, resources.Items, "Deployment", SchedulerName)
 			assert.Equal(test, "hami-"+strings.TrimPrefix(testCase.hamiVersion, "v"), deployment.GetLabels()["helm.sh/chart"])
 			extender := findContainer(test, resources.Items, "Deployment", SchedulerName, "vgpu-scheduler-extender")
-			profile := clusterversion.HAMiImageProfileForVersion(testCase.hamiVersion)
-			assert.Equal(test, "registry.example.com/neutree/"+profile.ExtenderRepository+":"+profile.ExtenderTag, extender["image"])
+			wantDeviceImage := "registry.example.com/neutree/projecthami/hami:" + testCase.hamiVersion
+			assert.Equal(test, "registry.example.com/neutree/"+testCase.extenderImage, extender["image"])
 			devicePlugin := findContainer(test, resources.Items, "DaemonSet", DevicePluginDaemonSetName, "device-plugin")
-			assert.Equal(test, "registry.example.com/neutree/"+profile.DevicePluginRepository+":"+profile.DevicePluginTag, devicePlugin["image"])
+			assert.Equal(test, wantDeviceImage, devicePlugin["image"])
 			monitor := findContainer(test, resources.Items, "DaemonSet", DevicePluginDaemonSetName, "vgpu-monitor")
-			assert.Equal(test, "registry.example.com/neutree/"+profile.DevicePluginRepository+":"+profile.DevicePluginTag, monitor["image"])
+			assert.Equal(test, wantDeviceImage, monitor["image"])
 			scheduler := findContainer(test, resources.Items, "Deployment", SchedulerName, "kube-scheduler")
 			assert.Equal(test, "registry.example.com/neutree/kube-scheduler:"+testCase.schedulerVersion, scheduler["image"])
 			for _, resource := range resources.Items {
@@ -1500,7 +1511,7 @@ func TestHAMiLegacyChartProtectedDRA(test *testing.T) {
 	scopePlan := NodeScopePlan{ConfigPatch: map[string]interface{}{
 		"dra": map[string]interface{}{"enabled": true},
 	}}
-	values := component.buildChartValues(scopePlan, componentversion.HAMi)
+	values := component.buildChartValues(scopePlan, testImageProfile(test, component))
 	assert.Equal(test, false, nestedMap(test, values, "dra")["enabled"])
 	resources, err := component.renderResources(scopePlan)
 	require.NoError(test, err)
@@ -1563,36 +1574,37 @@ func TestHAMiReconcileClusterVersionUpgrade(test *testing.T) {
 		clusterVersion   string
 		hamiVersion      string
 		schedulerVersion string
+		extenderImage    string
 	}{
-		{name: "control plane reconcile preserves legacy", clusterVersion: "v1.2.0", hamiVersion: "v2.9.0", schedulerVersion: "v1.35.2"},
-		{name: "legacy patch upgrade preserves legacy", clusterVersion: "v1.2.1", hamiVersion: "v2.9.0", schedulerVersion: "v1.35.2"},
-		{name: "explicit cluster upgrade selects new HAMi", clusterVersion: "v1.3.0-nightly-20261020", hamiVersion: "v2.10.0", schedulerVersion: "v1.35.9"},
-		{name: "repeated reconcile preserves new HAMi", clusterVersion: "v1.3.0-nightly-20261020", hamiVersion: "v2.10.0", schedulerVersion: "v1.35.9"},
+		{name: "control plane reconcile preserves legacy", clusterVersion: "v1.2.0", hamiVersion: "v2.9.0", schedulerVersion: "v1.35.2", extenderImage: "projecthami/hami:v2.9.0"},
+		{name: "legacy patch upgrade preserves legacy", clusterVersion: "v1.2.1", hamiVersion: "v2.9.0", schedulerVersion: "v1.35.2", extenderImage: "projecthami/hami:v2.9.0"},
+		{name: "explicit cluster upgrade selects new HAMi", clusterVersion: "v1.3.0-nightly-20261020", hamiVersion: "v2.10.0", schedulerVersion: "v1.35.9", extenderImage: "neutree/hami:v2.10.0-p1"},
+		{name: "repeated reconcile preserves new HAMi", clusterVersion: "v1.3.0-nightly-20261020", hamiVersion: "v2.10.0", schedulerVersion: "v1.35.9", extenderImage: "neutree/hami:v2.10.0-p1"},
+		{name: "upgrade switches only the extender", clusterVersion: "v1.4.0", hamiVersion: "v2.10.0", schedulerVersion: "v1.35.9", extenderImage: "neutree/hami:v2.10.0-p2"},
 	}
+	// The P2 upgrade must start from a reconciled P1 deployment with the same chart.
 	for _, step := range steps {
-		test.Run(step.name, func(test *testing.T) {
-			cluster.Spec.Version = step.clusterVersion
-			require.NoError(test, component.Reconcile())
-			require.NoError(test, component.UpdateStatus(ctx))
-			status := cluster.Status.ComponentStatus[v1.ComponentStatusAcceleratorVirtualizationKey]
-			assert.Equal(test, v1.ComponentPhaseReady, status.Phase)
-			assert.Equal(test, step.hamiVersion, status.Version)
-			require.NoError(test, fakeClient.Get(ctx, deploymentKey, deployment))
-			assert.Equal(test, "hami-"+strings.TrimPrefix(step.hamiVersion, "v"), deployment.Labels["helm.sh/chart"])
-			containerImages := make(map[string]string, len(deployment.Spec.Template.Spec.Containers))
-			for _, container := range deployment.Spec.Template.Spec.Containers {
-				containerImages[container.Name] = container.Image
-			}
-			profile := clusterversion.HAMiImageProfileForVersion(step.hamiVersion)
-			assert.Equal(test, "docker.io/"+profile.ExtenderRepository+":"+profile.ExtenderTag, containerImages["vgpu-scheduler-extender"])
-			assert.Equal(test, "registry.k8s.io/kube-scheduler:"+step.schedulerVersion, containerImages["kube-scheduler"])
-			require.NoError(test, fakeClient.Get(ctx, secretKey, secret))
-			assert.Equal(test, originalCA, secret.Data["ca.crt"])
-			webhook := &admissionregistrationv1.MutatingWebhookConfiguration{}
-			require.NoError(test, fakeClient.Get(ctx, client.ObjectKey{Name: WebhookName}, webhook))
-			require.NotEmpty(test, webhook.Webhooks)
-			assert.Equal(test, originalCA, webhook.Webhooks[0].ClientConfig.CABundle)
-		})
+		test.Logf("%s (%s)", step.name, step.clusterVersion)
+		cluster.Spec.Version = step.clusterVersion
+		require.NoError(test, component.Reconcile())
+		require.NoError(test, component.UpdateStatus(ctx))
+		status := cluster.Status.ComponentStatus[v1.ComponentStatusAcceleratorVirtualizationKey]
+		require.Equal(test, v1.ComponentPhaseReady, status.Phase)
+		require.Equal(test, step.hamiVersion, status.Version)
+		require.NoError(test, fakeClient.Get(ctx, deploymentKey, deployment))
+		require.Equal(test, "hami-"+strings.TrimPrefix(step.hamiVersion, "v"), deployment.Labels["helm.sh/chart"])
+		containerImages := make(map[string]string, len(deployment.Spec.Template.Spec.Containers))
+		for _, container := range deployment.Spec.Template.Spec.Containers {
+			containerImages[container.Name] = container.Image
+		}
+		require.Equal(test, "docker.io/"+step.extenderImage, containerImages["vgpu-scheduler-extender"])
+		require.Equal(test, "registry.k8s.io/kube-scheduler:"+step.schedulerVersion, containerImages["kube-scheduler"])
+		require.NoError(test, fakeClient.Get(ctx, secretKey, secret))
+		require.Equal(test, originalCA, secret.Data["ca.crt"])
+		webhook := &admissionregistrationv1.MutatingWebhookConfiguration{}
+		require.NoError(test, fakeClient.Get(ctx, client.ObjectKey{Name: WebhookName}, webhook))
+		require.NotEmpty(test, webhook.Webhooks)
+		require.Equal(test, originalCA, webhook.Webhooks[0].ClientConfig.CABundle)
 	}
 }
 

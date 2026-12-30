@@ -26,6 +26,21 @@ type PluginProvider interface {
 	GetPlugin(string) (Plugin, bool)
 }
 
+type NodeMatcher interface {
+	MatchNode(labels map[string]string) bool
+}
+
+type DeviceCordonContext struct {
+	Cluster *v1.Cluster
+	// Client is available for Kubernetes clusters. Other backends may leave it nil.
+	Client client.Client
+}
+
+type DeviceCordon interface {
+	DeviceCordonStatus(ctx context.Context, cordonCtx *DeviceCordonContext, nodeName string) ([]string, error)
+	SetDeviceCordons(ctx context.Context, cordonCtx *DeviceCordonContext, nodeName string, deviceIDs []string) ([]string, error)
+}
+
 type Matcher interface {
 	MatchCluster(context.Context, *OperatorContext) (bool, error)
 }
@@ -106,9 +121,10 @@ type StaticNodeRuntimeConfigResolver interface {
 // accelerator virtualization context (for example the cluster's effective
 // virtualization mode) that a converter may branch on.
 type ConvertInput struct {
-	Cluster  *v1.Cluster
-	Endpoint *v1.Endpoint
-	Spec     *v1.ResourceSpec
+	Cluster   *v1.Cluster
+	Endpoint  *v1.Endpoint
+	Spec      *v1.ResourceSpec
+	Placement *v1.Placement
 }
 
 type ResourceConverter interface {
@@ -119,4 +135,9 @@ type ResourceConverter interface {
 type ResourceParser interface {
 	ParseFromRay(map[string]float64) (*v1.ResourceInfo, error)
 	ParseFromKubernetes(map[corev1.ResourceName]resource.Quantity, map[string]string) (*v1.ResourceInfo, error)
+}
+
+// KubernetesDeviceCordonParser reads restrictions from the same Node snapshot as capacity.
+type KubernetesDeviceCordonParser interface {
+	ParseNodeDeviceCordonStatus(node *corev1.Node) ([]string, error)
 }

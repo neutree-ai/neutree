@@ -1,6 +1,7 @@
 package callout
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -169,6 +170,302 @@ func TestCalloutMutatesRequestAndSameWireResponse(t *testing.T) {
 	app.ServeHTTP(rec, r)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "edited") || strings.Contains(rec.Body.String(), "original") {
 		t.Fatal(rec.Code, rec.Body.String())
+	}
+}
+
+func TestAnthropicCalloutMutationPreservesToolArgumentsForOpenAIUpstream(t *testing.T) {
+	const (
+		prefix = "/workspace/ws/external-endpoint/ep"
+		want   = `{"z":1,"command":"go vet ./... && ls > /tmp/x","a":2}`
+		body   = `{"model":"m","max_tokens":8,"messages":[{"role":"assistant","content":[{"type":"text","text":"before"},{"type":"tool_use","id":"call-1","name":"bash","input":` + want + `}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-1","content":[{"type":"text","text":"result"}]}]},{"role":"user","content":"latest"}]}`
+	)
+	var upstreamBody []byte
+	policy := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"decision":"allow","mutations":{"messages":[{"id":0,"text":"after"}]}}`)
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer upstream.Close()
+	app := calloutApp(t, upstream.URL, policy, state.PolicyChain{Request: []state.PolicyItem{{ID: "edit", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}}}})
+	if err := app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(protocol.OpenAIChat)}})); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(prefix+"/anthropic/v1/messages", body))
+	var req struct {
+		Messages []struct {
+			ToolCalls []struct {
+				Function struct{ Arguments string } `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(upstreamBody, &req) != nil || len(req.Messages) != 3 || len(req.Messages[0].ToolCalls) != 1 || req.Messages[0].ToolCalls[0].Function.Arguments != want {
+		t.Fatalf("status=%d args=%+v raw=%s", rec.Code, req.Messages, upstreamBody)
+	}
+}
+
+func TestCalloutNoOpMessagesSkipsRewriteRequest(t *testing.T) {
+	const original = `{ "model" : "m", "messages" : [ { "role" : "user", "content" : "same" } ] }`
+	var got string
+	policy := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"decision":"allow","mutations":{"messages":[]}}`)
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		got = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[]}`)
+	}))
+	defer upstream.Close()
+	app := calloutApp(t, upstream.URL, policy, state.PolicyChain{Request: []state.PolicyItem{{ID: "noop", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}}}})
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(chatPath, original))
+	if rec.Code != http.StatusOK || got != original {
+		t.Fatalf("status=%d body=%q", rec.Code, got)
+	}
+}
+
+func TestCalloutSameWireStreamRewritePreservesUnescapedChars(t *testing.T) {
+	const body = `{"model":"m","stream":true,"messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"sh","arguments":"{\"cmd\":\"a < b && c > d\"}"}}]},{"role":"user","content":"before"}]}`
+	var got string
+	policy := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"decision":"allow","mutations":{"messages":[{"id":0,"text":"x < y && y > z"}]}}`)
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		got = string(raw)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	app := calloutApp(t, upstream.URL, policy, state.PolicyChain{Request: []state.PolicyItem{{ID: "edit", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}}}})
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(chatPath, body))
+	if rec.Code != http.StatusOK || !strings.Contains(got, `"include_usage":true`) || !strings.Contains(got, `a < b && c > d`) || !strings.Contains(got, `x < y && y > z`) {
+		t.Fatalf("status=%d body=%s", rec.Code, got)
+	}
+}
+
+func compactRaw(t *testing.T, raw json.RawMessage) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func assertRequestPrefix(t *testing.T, previous, next string) {
+	t.Helper()
+	old, err := protocol.Inspect([]byte(previous))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, err := protocol.Inspect([]byte(next))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"system", "instructions", "tools"} {
+		if old.Fields[key] != nil && !bytes.Equal(compactRaw(t, old.Fields[key]), compactRaw(t, now.Fields[key])) {
+			t.Fatalf("%s changed across turns: %s -> %s", key, old.Fields[key], now.Fields[key])
+		}
+	}
+	listKey := "messages"
+	if old.Fields["input"] != nil {
+		listKey = "input"
+	}
+	var oldItems, newItems []json.RawMessage
+	if err := json.Unmarshal(old.Fields[listKey], &oldItems); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(now.Fields[listKey], &newItems); err != nil {
+		t.Fatal(err)
+	}
+	if len(newItems) < len(oldItems) {
+		t.Fatalf("%s shrank: %d -> %d", listKey, len(oldItems), len(newItems))
+	}
+	for i := range oldItems {
+		if !bytes.Equal(compactRaw(t, oldItems[i]), compactRaw(t, newItems[i])) {
+			t.Fatalf("%s[%d] changed across turns: %s -> %s", listKey, i, oldItems[i], newItems[i])
+		}
+	}
+}
+
+func TestChainedCalloutEditsPreserveCrossTurnPrefixes(t *testing.T) {
+	const (
+		prefix    = "/workspace/ws/external-endpoint/ep"
+		inputTool = `{"z": 1, "command": "echo  hello && ls > /tmp/x", "a": 2}`
+		chatResp  = `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`
+		anthResp  = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
+		respResp  = `{"id":"resp_1","object":"response","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`
+	)
+	for _, tc := range []struct {
+		name, path, body1, body2, upstreamResp string
+		upstreamWire                           protocol.ID
+	}{
+		{
+			name:         "anthropic to chat",
+			path:         prefix + "/anthropic/v1/messages",
+			upstreamWire: protocol.OpenAIChat,
+			upstreamResp: chatResp,
+			body1:        `{"model":"m","system":[{"type":"text","text":"rules"}],"tools":[{"name":"shell","description":"run commands","input_schema":{"type":"object"}}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":` + inputTool + `}]},{"role":"user","content":"history"}]}`,
+			body2:        `{"model":"m","system":[{"type":"text","text":"rules"}],"tools":[{"name":"shell","description":"run commands","input_schema":{"type":"object"}}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":` + inputTool + `}]},{"role":"user","content":"history"},{"role":"user","content":"seed"}]}`,
+		},
+		{
+			name:         "anthropic to anthropic",
+			path:         prefix + "/anthropic/v1/messages",
+			upstreamWire: protocol.AnthropicMessages,
+			upstreamResp: anthResp,
+			body1:        `{"model":"m","max_tokens":8,"system":[{"type":"text","text":"rules"}],"tools":[{"name":"shell","description":"run commands","input_schema":{"type":"object"}}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":` + inputTool + `}]},{"role":"user","content":"history"}]}`,
+			body2:        `{"model":"m","max_tokens":8,"system":[{"type":"text","text":"rules"}],"tools":[{"name":"shell","description":"run commands","input_schema":{"type":"object"}}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":` + inputTool + `}]},{"role":"user","content":"history"},{"role":"user","content":"seed"}]}`,
+		},
+		{
+			name:         "chat to chat",
+			path:         chatPath,
+			upstreamWire: protocol.OpenAIChat,
+			upstreamResp: chatResp,
+			body1:        `{"model":"m","messages":[{"role":"system","content":"rules"},{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"shell","arguments":"{\"z\": 1, \"command\": \"echo  hello && ls > /tmp/x\", \"a\": 2}"}}]},{"role":"user","content":"history"}],"tools":[{"type":"function","function":{"name":"shell","description":"run commands","parameters":{"type":"object"}}}]}`,
+			body2:        `{"model":"m","messages":[{"role":"system","content":"rules"},{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"shell","arguments":"{\"z\": 1, \"command\": \"echo  hello && ls > /tmp/x\", \"a\": 2}"}}]},{"role":"user","content":"history"},{"role":"user","content":"seed"}],"tools":[{"type":"function","function":{"name":"shell","description":"run commands","parameters":{"type":"object"}}}]}`,
+		},
+		{
+			name:         "responses to responses",
+			path:         prefix + "/v1/responses",
+			upstreamWire: protocol.OpenAIResponses,
+			upstreamResp: respResp,
+			body1:        `{"model":"m","instructions":"rules","tools":[{"type":"function","name":"shell","description":"run commands","parameters":{"type":"object"}}],"input":[{"type":"function_call","call_id":"call-1","name":"shell","arguments":"{\"z\": 1, \"command\": \"echo  hello && ls > /tmp/x\", \"a\": 2}"},{"type":"function_call_output","call_id":"call-1","output":"history"}]}`,
+			body2:        `{"model":"m","instructions":"rules","tools":[{"type":"function","name":"shell","description":"run commands","parameters":{"type":"object"}}],"input":[{"type":"function_call","call_id":"call-1","name":"shell","arguments":"{\"z\": 1, \"command\": \"echo  hello && ls > /tmp/x\", \"a\": 2}"},{"type":"function_call_output","call_id":"call-1","output":"history"},{"role":"user","content":"seed"}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+				var request Request
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					return
+				}
+				var last MessagePart
+				if len(request.Messages) > 0 && len(request.Messages[len(request.Messages)-1].Parts) > 0 {
+					last = request.Messages[len(request.Messages)-1].Parts[0]
+				}
+				text := ""
+				switch {
+				case strings.HasSuffix(request.PolicyID, "/A") && last.Text == "seed":
+					text = "A:seed"
+				case strings.HasSuffix(request.PolicyID, "/B") && last.Text == "A:seed":
+					text = "B:A:seed"
+				}
+				if text == "" {
+					io.WriteString(w, `{"decision":"allow"}`)
+					return
+				}
+				response := fmt.Sprintf(`{"decision":"allow","mutations":{"messages":[{"id":%d,"text":%q}]}}`, last.ID, text)
+				io.WriteString(w, response)
+			})
+			upstreamBodies := make([]string, 0, 2)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				upstreamBodies = append(upstreamBodies, string(body))
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, tc.upstreamResp)
+			}))
+			defer upstream.Close()
+			app := calloutApp(t, upstream.URL, policy, state.PolicyChain{Request: []state.PolicyItem{
+				{ID: "A", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}},
+				{ID: "B", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}},
+			}})
+			if err := app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(tc.upstreamWire)}})); err != nil {
+				t.Fatal(err)
+			}
+			for _, body := range []string{tc.body1, tc.body2} {
+				rec := httptest.NewRecorder()
+				app.ServeHTTP(rec, post(tc.path, body))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
+				}
+			}
+			if len(upstreamBodies) != 2 {
+				t.Fatalf("upstream requests = %d", len(upstreamBodies))
+			}
+			assertRequestPrefix(t, upstreamBodies[0], upstreamBodies[1])
+			if !strings.Contains(upstreamBodies[1], `"B:A:seed"`) {
+				t.Fatalf("chained edit did not reach upstream: %s", upstreamBodies[1])
+			}
+		})
+	}
+}
+
+func TestChainedConversationLimits(t *testing.T) {
+	var calls atomic.Int32
+	svc := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var req Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		calls.Add(1)
+		switch req.PolicyID {
+		case "global/short", "global/again":
+			if !req.Truncated || req.Messages[0].Parts[0].Text != "abc" {
+				t.Errorf("expected truncated text, got %+v", req.Messages)
+			}
+		case "global/full":
+			if req.Truncated || req.Messages[0].Parts[0].Text != "abcdef" {
+				t.Errorf("expected full text, got %+v", req.Messages)
+			}
+		default:
+			t.Errorf("unexpected call to %s", req.PolicyID)
+		}
+		io.WriteString(w, `{"decision":"allow"}`)
+	})
+	item := func(id string, limit int, action string) state.PolicyItem {
+		return state.PolicyItem{ID: id, URL: svc.URL, Input: state.InputConversation, MaxRequestBytes: limit, OnOversize: action}
+	}
+	app := calloutApp(t, "http://unused.invalid", svc, state.PolicyChain{Request: []state.PolicyItem{
+		item("full", 6, "truncate"), item("short", 3, "truncate"), item("again", 3, "truncate"), item("reject", 3, "reject"),
+	}})
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(chatPath, `{"model":"m","messages":[{"role":"user","content":"abcdef"}]}`))
+	if rec.Code != http.StatusRequestEntityTooLarge || calls.Load() != 3 {
+		t.Fatalf("status=%d calls=%d body=%s", rec.Code, calls.Load(), rec.Body)
+	}
+}
+
+type allowTransport struct{}
+
+func (allowTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r.Body.Close()
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"decision":"allow"}`))}, nil
+}
+
+func BenchmarkConversationPolicies(b *testing.B) {
+	env, err := protocol.Inspect([]byte(`{"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","content":"` + strings.Repeat("x", 4<<20) + `"}]}]}`))
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, n := range []int{1, 3} {
+		b.Run(fmt.Sprintf("%d", n), func(b *testing.B) {
+			rt := NewRuntime(NetworkOptions{})
+			rt.http.Transport = allowTransport{}
+			var chain state.PolicyChain
+			for i := range n {
+				chain.Request = append(chain.Request, state.PolicyItem{ID: fmt.Sprintf("policy%d", i), URL: "http://policy.invalid", Input: state.InputConversation, MaxRequestBytes: state.MaxMaxRequestBytes})
+			}
+			cfg := &state.ConfigSnapshot{Policies: map[string]state.PolicyChain{"global": chain}}
+			ic := proxy.IngressContext{Request: post("/v1/messages", ""), Wire: protocol.AnthropicMessages}
+			m := &Metrics{}
+			b.ReportAllocs()
+			for b.Loop() {
+				rc := proxy.RequestContext{IngressContext: ic, Envelope: env, Model: env.Model}
+				for _, hook := range newHooks(cfg, rt, &rc.IngressContext, m) {
+					if err := hook.(proxy.RequestHook).OnRequest(&rc); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
 	}
 }
 

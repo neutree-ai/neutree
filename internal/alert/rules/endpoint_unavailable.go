@@ -61,13 +61,16 @@ const (
 // EndpointProbeStorage is what the rule reads.
 type EndpointProbeStorage interface {
 	ListEndpoint(option storage.ListOption) ([]v1.Endpoint, error)
+	ListEngine(option storage.ListOption) ([]v1.Engine, error)
 	GenericQuery(table string, selectFields string, filters []storage.Filter, result interface{}) error
 }
 
 // EndpointUnavailable sends a minimal inference request to every endpoint on
 // our clusters through the gateway, the path users take, and reads no cluster
-// API. When the gateway itself is unreachable it raises one global
-// GatewayUnreachable instead of counting endpoint failures.
+// API. An endpoint that makes no promise to serve such a request is left out,
+// because its failure would say nothing. When the gateway itself is
+// unreachable it raises one global GatewayUnreachable instead of counting
+// endpoint failures.
 type EndpointUnavailable struct {
 	storage EndpointProbeStorage
 	// gatewayURL is the gateway proxy as reachable from neutree-core.
@@ -174,9 +177,20 @@ func (r *EndpointUnavailable) Evaluate(ctx context.Context, report func([]alert.
 		return errors.Wrap(err, "failed to list endpoints")
 	}
 
+	optedOut, err := r.enginesWithoutInference()
+	if err != nil {
+		// Neither probe nor resolve on a guess about what the engines serve.
+		report(alerts)
+		return err
+	}
+
 	targets := make(map[string]*probeTarget)
 
 	for i := range endpoints {
+		if optedOut[engineVersionOf(&endpoints[i])] {
+			continue
+		}
+
 		if t := targetOf(&endpoints[i]); t != nil {
 			targets[t.key()] = t
 		}
@@ -305,6 +319,52 @@ func (r *EndpointUnavailable) wait(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// engineVersionRef names one version of a workspace's engine.
+type engineVersionRef struct {
+	workspace, engine, version string
+}
+
+func engineVersionOf(ep *v1.Endpoint) engineVersionRef {
+	if ep.Metadata == nil || ep.Spec == nil || ep.Spec.Engine == nil {
+		return engineVersionRef{}
+	}
+
+	return engineVersionRef{workspace: ep.Metadata.Workspace, engine: ep.Spec.Engine.Engine, version: ep.Spec.Engine.Version}
+}
+
+// playgroundDisabled matches engines with a version that declares no Playground.
+// The full list carries every deploy template, too much to read each round.
+const playgroundDisabled = `[{"capabilities":{"playground":{"enabled":false}}}]`
+
+// enginesWithoutInference returns the engine versions that declare no
+// Playground, i.e. do not promise the inference API a probe calls, such as one
+// that runs arbitrary HTTP workloads. The model task cannot tell: every engine
+// has to declare one.
+func (r *EndpointUnavailable) enginesWithoutInference() (map[engineVersionRef]bool, error) {
+	engines, err := r.storage.ListEngine(storage.ListOption{
+		Filters: []storage.Filter{{Column: "spec->versions", Operator: "cs", Value: playgroundDisabled}},
+	})
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to list engines")
+	}
+
+	refs := make(map[engineVersionRef]bool)
+
+	for i := range engines {
+		if engines[i].Metadata == nil || engines[i].Spec == nil {
+			continue
+		}
+
+		for _, version := range engines[i].Spec.Versions {
+			if version != nil && !version.ResolvePlayground().Enabled {
+				refs[engineVersionRef{engines[i].Metadata.Workspace, engines[i].Metadata.Name, version.Version}] = true
+			}
+		}
+	}
+
+	return refs, nil
+}
+
 // targetOf returns the probe of an endpoint that has been Running (ServiceURL is set), or nil. It stays a
 // target in every phase but paused or deleted: a controller cut off from its cluster may report any phase.
 func targetOf(ep *v1.Endpoint) *probeTarget {
@@ -325,6 +385,11 @@ func targetOf(ep *v1.Endpoint) *probeTarget {
 	model := ep.Spec.Model.Name
 	if len(ep.Status.ServedModels) > 0 && ep.Status.ServedModels[0] != "" {
 		model = ep.Status.ServedModels[0]
+	}
+
+	// Every inference request names a model.
+	if model == "" {
+		return nil
 	}
 
 	path, body, ok := probeRequest(ep.Spec.Model.Task, model)

@@ -62,6 +62,28 @@ func TestClusterResources_Serialization(t *testing.T) {
 	}
 }
 
+func TestNodeLabelObservationJSON(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		labels map[string]string
+		want   string
+	}{
+		{"not reported", nil, `{}`},
+		{"no custom labels", map[string]string{}, `{"labels":{}}`},
+		{"empty label value", map[string]string{"team": ""}, `{"labels":{"team":""}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			data, err := json.Marshal(NodeResourceStatus{Labels: test.labels})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != test.want {
+				t.Errorf("got %s, want %s", data, test.want)
+			}
+		})
+	}
+}
+
 func TestClusterResources_NodeDevicesOnlySerializeUnderNodeResources(t *testing.T) {
 	clusterResources := &ClusterResources{
 		ResourceStatus: ResourceStatus{

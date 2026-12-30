@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -261,6 +262,22 @@ func decodeMessage(wire ID, raw json.RawMessage) (Message, error) {
 	parts, err := decodeParts(wire, it.Content, false)
 	if err != nil {
 		return Message{}, err
+	}
+
+	if wire == AnthropicMessages {
+		for i := range parts {
+			if parts[i].Kind != blockCall {
+				continue
+			}
+
+			var compact bytes.Buffer
+
+			if err := json.Compact(&compact, parts[i].Data); err != nil {
+				return Message{}, err
+			}
+
+			parts[i].Data = compact.Bytes()
+		}
 	}
 
 	switch it.Role {

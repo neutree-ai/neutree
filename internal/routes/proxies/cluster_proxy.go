@@ -159,7 +159,7 @@ func newClusterRequestValidator(deps *Dependencies) gin.HandlerFunc {
 			return
 		}
 
-		if err := validateClusterCordons(deps.AcceleratorManager, input.Current, input.Patch.Spec); err != nil {
+		if err := validateClusterNodeConfigurations(deps.AcceleratorManager, input.Current, input.Patch.Spec); err != nil {
 			c.AbortWithStatusJSON(http.StatusBadRequest, clusterConfigurationUpdateError(err))
 			return
 		}
@@ -765,18 +765,18 @@ func validateClusterAcceleratorVirtualizationDisable(s storage.Storage, currentC
 
 	workspace, name := currentCluster.Metadata.Workspace, currentCluster.Metadata.Name
 
-	vGPUEndpointCount, err := countClusterEndpoints(s, workspace, name, endpointRequestsVirtualization)
+	dependentEndpoints, err := countClusterEndpoints(s, workspace, name, (*v1.Endpoint).RequiresAcceleratorVirtualization)
 	if err != nil {
 		return internalServerValidationError()
 	}
 
-	if vGPUEndpointCount > 0 {
+	if dependentEndpoints > 0 {
 		return &validationError{
 			Code:    "10211",
 			Message: fmt.Sprintf("cannot disable accelerator virtualization for cluster '%s/%s'", workspace, name),
 			Hint: fmt.Sprintf(
-				"%d vGPU endpoint(s) still reference this cluster; delete the vGPU endpoints before disabling accelerator virtualization",
-				vGPUEndpointCount,
+				"%d endpoint(s) still require accelerator virtualization; remove virtual device requests and device selection before disabling it",
+				dependentEndpoints,
 			),
 		}
 	}

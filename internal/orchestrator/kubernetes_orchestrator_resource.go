@@ -70,7 +70,66 @@ type DeploymentManifestVariables struct {
 }
 
 func buildDeploymentObjects(deployTemplate string, renderVars DeploymentManifestVariables) (*unstructured.UnstructuredList, error) {
-	return util.RenderKubernetesManifest(deployTemplate, renderVars)
+	nodeSelector, annotations := renderVars.NodeSelector, renderVars.Annotations
+	renderVars.NodeSelector, renderVars.Annotations = nil, nil
+
+	objects, err := util.RenderKubernetesManifest(deployTemplate, renderVars)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(nodeSelector) == 0 && len(annotations) == 0 {
+		return objects, nil
+	}
+
+	target, err := findEndpointDeployment(objects, renderVars.Namespace, renderVars.EndpointName)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := mergePodTemplateFields(target, "spec", "nodeSelector", nodeSelector); err != nil {
+		return nil, err
+	}
+
+	if err := mergePodTemplateFields(target, "metadata", "annotations", annotations); err != nil {
+		return nil, err
+	}
+
+	return objects, nil
+}
+
+func mergePodTemplateFields(deployment *unstructured.Unstructured, section, field string, values map[string]string) error {
+	if len(values) == 0 {
+		return nil
+	}
+
+	current, _, err := unstructured.NestedFieldNoCopy(deployment.Object, "spec", "template", section, field)
+	if err != nil {
+		return err
+	}
+
+	if current == nil {
+		return unstructured.SetNestedStringMap(deployment.Object, values, "spec", "template", section, field)
+	}
+
+	fields, ok := current.(map[string]interface{})
+	if !ok {
+		return errors.Errorf("Pod template %s must be a map", field)
+	}
+
+	for key, value := range values {
+		if existing, found := fields[key]; found && existing != value {
+			if field == "nodeSelector" {
+				key = strings.TrimPrefix(key, util.CustomNodeLabelPrefix)
+			}
+
+			return errors.Errorf("Pod template %s key %q conflicts with endpoint resource requirements", field, key)
+		}
+
+		fields[key] = value
+	}
+
+	return nil
 }
 
 // setBasicVariables initializes the basic deployment variables
@@ -306,9 +365,10 @@ func escapeForYAMLDoubleQuote(s string) string {
 // setResourceVariables sets resource specifications and node selector
 func (k *kubernetesOrchestrator) setResourceVariables(data *DeploymentManifestVariables, endpoint *v1.Endpoint, deployedCluster *v1.Cluster) error {
 	resourceSpec, err := accelerator.ConvertToKubernetes(k.acceleratorMgr, accpkg.ConvertInput{
-		Cluster:  deployedCluster,
-		Endpoint: endpoint,
-		Spec:     endpoint.Spec.Resources,
+		Cluster:   deployedCluster,
+		Endpoint:  endpoint,
+		Spec:      endpoint.Spec.Resources,
+		Placement: endpoint.Spec.Placement.Sorted(),
 	})
 	if err != nil {
 		return errors.Wrapf(err, "failed to convert resources for endpoint %s", endpoint.Metadata.Name)

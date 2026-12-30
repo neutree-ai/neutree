@@ -1457,13 +1457,12 @@ func testValidateClusterAcceleratorVirtualizationDisable(t *testing.T) {
 	}
 	nonVGPUEndpoint := v1.Endpoint{
 		Spec: &v1.EndpointSpec{
-			Resources: &v1.ResourceSpec{
-				Accelerator: map[string]string{
-					v1.AcceleratorTypeKey: "nvidia_gpu",
-				},
-			},
+			Placement: &v1.Placement{NodeSelector: map[string]string{"pool": "blue"}},
+			Resources: vgpuResources("1", "Tesla-T4", nil),
 		},
 	}
+	selectedDevice := *nonVGPUEndpoint.Spec
+	selectedDevice.Placement = &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "worker", IDs: []string{"card-a"}}}}
 
 	tests := []struct {
 		name        string
@@ -1478,7 +1477,13 @@ func testValidateClusterAcceleratorVirtualizationDisable(t *testing.T) {
 			endpoints:   []v1.Endpoint{vGPUEndpoint},
 			wantCode:    "10211",
 			wantMessage: "cannot disable accelerator virtualization",
-			wantHint:    "1 vGPU endpoint(s) still reference this cluster",
+			wantHint:    "1 endpoint(s) still require accelerator virtualization",
+		},
+		{
+			name:      "rejects disabling when a whole device is selected",
+			endpoints: []v1.Endpoint{{Spec: &selectedDevice}},
+			wantCode:  "10211",
+			wantHint:  "device selection",
 		},
 		{
 			name:      "allows disabling when only non-vGPU endpoint references cluster",
@@ -1713,11 +1718,8 @@ func TestValidateClusterModeSwitchToTemplateAllowedWithoutVGPUEndpoints(t *testi
 		},
 		{
 			Spec: &v1.EndpointSpec{
-				Resources: &v1.ResourceSpec{
-					Accelerator: map[string]string{
-						"nvidia.com/gpu": "1",
-					},
-				},
+				Placement: &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "worker", IDs: []string{"card-a"}}}},
+				Resources: vgpuResources("1", "Tesla-T4", nil),
 			},
 		},
 	}, nil).Once()
@@ -2260,7 +2262,7 @@ func testValidateClusterAcceleratorVirtualizationMiddleware(t *testing.T) {
 		assert.False(t, proxyCalled)
 		assert.Equal(t, http.StatusBadRequest, recorder.Code)
 		assert.Contains(t, recorder.Body.String(), `"code":"10211"`)
-		assert.Contains(t, recorder.Body.String(), "vGPU endpoint(s) still reference this cluster")
+		assert.Contains(t, recorder.Body.String(), "endpoint(s) still require accelerator virtualization")
 		mockStorage.AssertExpectations(t)
 	})
 
