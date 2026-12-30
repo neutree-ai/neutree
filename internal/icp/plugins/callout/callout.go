@@ -317,6 +317,16 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 		return out, ErrBusy
 	}
 
+	generation, err := c.gate.enter(p.MaxInflight)
+	if err != nil {
+		return out, err
+	}
+
+	attempted := false
+	defer func() {
+		c.gate.leave(generation, attempted && err != nil && !errors.Is(err, errLocalPolicy), attempted && parent.Err() != nil)
+	}()
+
 	b, err := protocol.MarshalNoEscape(payload)
 	if err != nil || len(b) > calloutRequestLimit(p, payload.Stage) {
 		return out, ErrUnavailable
@@ -347,14 +357,7 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 		}
 	}
 
-	generation, err := c.gate.enter(p.MaxInflight)
-
-	if err != nil {
-		return out, err
-	}
-
-	defer func() { c.gate.leave(generation, err != nil && !errors.Is(err, errLocalPolicy), parent.Err() != nil) }()
-
+	attempted = true
 	res, err := c.runtime.http.Do(req)
 	if err != nil {
 		return out, ErrUnavailable

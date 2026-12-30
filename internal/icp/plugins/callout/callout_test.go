@@ -154,6 +154,43 @@ func TestConcurrencyDoesNotTripBreaker(t *testing.T) {
 		}
 	}
 }
+func TestCalloutAdmissionPrecedesPayloadEncoding(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Fatal("request reached policy service")
+	}))
+	defer s.Close()
+
+	c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
+	generation, err := c.gate.enter(c.item.MaxInflight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.gate.leave(generation, false, false)
+
+	_, err = c.Do(context.Background(), Request{Params: json.RawMessage("{")}, nil)
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("Do() error = %v, want %v", err, ErrBusy)
+	}
+}
+
+func TestCalloutLocalEncodingFailureDoesNotTripBreaker(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Fatal("request reached policy service")
+	}))
+	defer s.Close()
+
+	c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
+	_, err := c.Do(context.Background(), Request{Principal: func() {}}, nil)
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Do() error = %v, want %v", err, ErrUnavailable)
+	}
+	c.gate.Lock()
+	defer c.gate.Unlock()
+	if c.gate.failures != 0 {
+		t.Fatalf("local encoding failure polluted breaker: %d", c.gate.failures)
+	}
+}
+
 func TestResponseFailures(t *testing.T) {
 	for _, mode := range []string{"redirect", "status", "bad decision", "invalid mutations", "revision"} {
 		t.Run(mode, func(t *testing.T) {
