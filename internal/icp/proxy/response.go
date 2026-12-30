@@ -159,6 +159,51 @@ func (chain streamChain) configureFlush(rc *RequestContext, ioState *streamHeart
 	}
 }
 
+func (x *exchange) recordHookErr(err error) {
+	if err != nil && x.hookErr == nil && x.downstreamErr == nil && x.Request.Context().Err() == nil {
+		x.hookErr = err
+	}
+}
+
+func (x *exchange) routeStreamEvent(chain streamChain, ioState *streamHeartbeat, sink func(protocol.Event) error, ev protocol.Event) error {
+	switch ev.Kind {
+	case streamEnd:
+		if err := chain.finish(&x.RequestContext, sink); err != nil {
+			x.recordHookErr(err)
+			return err
+		}
+	case errorType:
+		x.FinishReason = errorType
+	default:
+		if err := chain.push(&x.RequestContext, ev, sink); err != nil {
+			x.recordHookErr(err)
+			return err
+		}
+
+		return nil
+	}
+
+	if err := sink(ev); err != nil {
+		return err
+	}
+
+	x.terminal = true
+	x.termSignal = ev.Signal
+
+	if ev.Kind == streamEnd {
+		x.streamCompleted = true
+		if x.termSignal == "" {
+			x.termSignal = "done"
+		}
+	} else if x.termSignal == "" {
+		x.termSignal = "provider_error"
+	}
+
+	ioState.stop()
+
+	return nil
+}
+
 func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameReader, cancel context.CancelCauseFunc,
 	deliver func([]byte, bool) error, keepAlive time.Duration, native protocol.Codec,
 ) error {
@@ -197,9 +242,7 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 	sink := func(ev protocol.Event) error {
 		if encoder != nil {
 			err := encoder.Push(ev, write)
-			if err != nil && x.hookErr == nil && x.downstreamErr == nil && x.Request.Context().Err() == nil {
-				x.hookErr = err
-			}
+			x.recordHookErr(err)
 
 			return err
 		}
@@ -226,9 +269,7 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 	if prevFlush := ioState.onFlush; prevFlush != nil { //nolint:wsl // the closure must capture the previous flush hook
 		ioState.onFlush = func() error {
 			err := prevFlush()
-			if err != nil && x.hookErr == nil && x.downstreamErr == nil && x.Request.Context().Err() == nil {
-				x.hookErr = err
-			}
+			x.recordHookErr(err)
 
 			return err
 		}
@@ -237,45 +278,7 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 	defer ioState.stop()
 
 	route := func(ev protocol.Event) error {
-		switch ev.Kind {
-		case streamEnd:
-			if err := chain.finish(&x.RequestContext, sink); err != nil {
-				if x.hookErr == nil && x.downstreamErr == nil && x.Request.Context().Err() == nil {
-					x.hookErr = err
-				}
-
-				return err
-			}
-		case errorType:
-			x.FinishReason = errorType
-		default:
-			err := chain.push(&x.RequestContext, ev, sink)
-			if err != nil && x.hookErr == nil && x.downstreamErr == nil && x.Request.Context().Err() == nil {
-				x.hookErr = err
-			}
-
-			return err
-		}
-
-		if err := sink(ev); err != nil {
-			return err
-		}
-
-		x.terminal = true
-		x.termSignal = ev.Signal
-
-		if ev.Kind == streamEnd {
-			x.streamCompleted = true
-			if x.termSignal == "" {
-				x.termSignal = "done"
-			}
-		} else if x.termSignal == "" {
-			x.termSignal = "provider_error"
-		}
-
-		ioState.stop()
-
-		return nil
+		return x.routeStreamEvent(chain, &ioState, sink, ev)
 	}
 	observe := func(ev protocol.Event) {
 		x.metadata(ev.ID, ev.Model, ev.FinishReason, ev.Usage)

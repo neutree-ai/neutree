@@ -55,6 +55,7 @@ func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange,
 	resp, err := s.transport.RoundTrip(req)
 	if err != nil {
 		x.connectErr = true
+
 		if cause := context.Cause(ctx); cause != nil {
 			err = cause
 		}

@@ -438,6 +438,7 @@ func (d *streamDecoder) responses(f Frame) ([]Event, error) {
 		if r.Type == responseIncomplete {
 			sig = "response_incomplete"
 			reason := r.Response.IncompleteDetails.Reason
+
 			if reason == "" {
 				reason = statusIncomplete
 			}

@@ -38,12 +38,49 @@ func subset(n *int64, total int64) *int64 {
 	return &v
 }
 
+func decodeAnthropicUsage(prior *Usage, input, output, cacheRead, cacheWrite *int64, cost *float64) Usage {
+	u := Usage{Cost: cost}
+	if prior != nil {
+		u = *prior
+		if cost != nil {
+			u.Cost = cost
+		}
+	}
+
+	uncached := count(u.Prompt) - count(u.CacheRead) - count(u.CacheWrite)
+	if input != nil {
+		uncached = count(input)
+	}
+
+	if output != nil {
+		u.Completion = nonNeg(output)
+	}
+
+	if cacheRead != nil {
+		u.CacheRead = cacheRead
+	}
+
+	if cacheWrite != nil {
+		u.CacheWrite = cacheWrite
+	}
+
+	if input != nil || cacheRead != nil || cacheWrite != nil || u.Prompt != nil {
+		prompt := uncached + count(u.CacheRead) + count(u.CacheWrite)
+		u.Prompt = &prompt
+	}
+
+	u.Total = count(u.Prompt) + count(u.Completion)
+
+	return u
+}
+
 // Anthropic updates individual cumulative counters in message_delta. Retain each
 // missing counter, including the uncached input from the initial message_start.
 func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, error) {
 	if isNull(raw) {
 		return prior, nil
 	}
+
 	var v struct {
 		Input             *int64       `json:"input_tokens"`
 		Output            *int64       `json:"output_tokens"`
@@ -74,41 +111,13 @@ func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, error) {
 		return prior, nil
 	}
 
-	u := Usage{Cost: v.Cost}
+	var u Usage
 
 	switch wire {
 	case AnthropicMessages:
-		if prior != nil {
-			u = *prior
-			if v.Cost != nil {
-				u.Cost = v.Cost
-			}
-		}
-
-		uncached := count(u.Prompt) - count(u.CacheRead) - count(u.CacheWrite)
-		if v.Input != nil {
-			uncached = count(v.Input)
-		}
-
-		if v.Output != nil {
-			u.Completion = nonNeg(v.Output)
-		}
-
-		if v.CacheRead != nil {
-			u.CacheRead = v.CacheRead
-		}
-
-		if v.CacheWrite != nil {
-			u.CacheWrite = v.CacheWrite
-		}
-
-		if v.Input != nil || v.CacheRead != nil || v.CacheWrite != nil || u.Prompt != nil {
-			prompt := uncached + count(u.CacheRead) + count(u.CacheWrite)
-			u.Prompt = &prompt
-		}
-
-		u.Total = count(u.Prompt) + count(u.Completion)
+		u = decodeAnthropicUsage(prior, v.Input, v.Output, v.CacheRead, v.CacheWrite, v.Cost)
 	default:
+		u = Usage{Cost: v.Cost}
 		input, output, details, outDetails := v.Input, v.Output, v.InputDetails, v.OutputDetails
 		if wire == OpenAIChat && (v.Prompt != nil || v.Completion != nil) {
 			input, output, details, outDetails = v.Prompt, v.Completion, v.PromptDetails, v.CompletionDetails
