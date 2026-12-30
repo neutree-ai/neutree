@@ -58,6 +58,8 @@ func Detect(path string) ID {
 	return ""
 }
 
+// Envelope holds read-only field slices backed by Raw. Replace field values
+// rather than changing their bytes in place.
 type Envelope struct {
 	Raw         []byte
 	Fields      map[string]json.RawMessage
@@ -85,6 +87,16 @@ func MarshalNoEscape(v any) ([]byte, error) {
 	}
 
 	return bytes.TrimSuffix(b.Bytes(), []byte{'\n'}), nil
+}
+
+// The decoder owns the bytes passed to UnmarshalJSON. Keep only the length
+// so we can locate the validated value in the original request.
+type valueLength int64
+
+func (n *valueLength) UnmarshalJSON(data []byte) error {
+	*n = valueLength(len(data))
+
+	return nil
 }
 
 func Inspect(raw []byte) (Envelope, error) {
@@ -115,12 +127,13 @@ func Inspect(raw []byte) (Envelope, error) {
 			return e, fmt.Errorf("invalid field spelling %q", k)
 		}
 
-		var val json.RawMessage
-		if err = d.Decode(&val); err != nil {
+		var size valueLength
+		if err = d.Decode(&size); err != nil {
 			return e, err
 		}
 
-		e.Fields[k] = val
+		end := d.InputOffset()
+		e.Fields[k] = raw[end-int64(size) : end : end]
 	}
 
 	if _, err = d.Token(); err != nil {

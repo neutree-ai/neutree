@@ -6,6 +6,20 @@ import (
 	"testing"
 )
 
+func TestInspectFieldBoundaries(t *testing.T) {
+	raw := []byte(`{ "model" : "m" , "a" : [ {"text":"a,}\"b"} ]  , "b": null , "c": -1.20e+2 }`)
+	env, err := Inspect(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"a": `[ {"text":"a,}\"b"} ]`, "b": "null", "c": "-1.20e+2"} {
+		got := env.Fields[key]
+		if string(got) != want || cap(got) != len(got) || &got[0] != &raw[bytes.Index(raw, got)] {
+			t.Fatalf("%s: expected bounded view of %s, got %s", key, want, got)
+		}
+	}
+}
+
 func TestInspectAndRewrite(t *testing.T) {
 	for _, raw := range []string{`{"mo\u0064el":"a","model":"b"}`, `{"Model":"a","model":"b"}`, `{"messages":[],"messages":[]}`, `{}{}`} {
 		if _, err := Inspect([]byte(raw)); err == nil {
