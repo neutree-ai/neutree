@@ -6,8 +6,26 @@ import (
 	v1 "github.com/neutree-ai/neutree/api/v1"
 	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/accelerator"
+	"github.com/stretchr/testify/require"
 	"k8s.io/utils/pointer"
 )
+
+func TestVirtualGPUPlacementUsesParentDevice(t *testing.T) {
+	spec := &v1.ResourceSpec{GPU: pointer.String("1"), Accelerator: map[string]string{
+		v1.AcceleratorTypeKey:                    string(v1.AcceleratorTypeNVIDIAGPU),
+		v1.AcceleratorProductKey:                 "Tesla-T4",
+		v1.AcceleratorVirtualizationMemoryMiBKey: "4096",
+	}}
+	deviceID := "GPU-11111111-1111-1111-1111-111111111111"
+	resources, err := NewGPUConverter().ConvertToKubernetes(accelerator.ConvertInput{
+		Spec:      spec,
+		Placement: &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "worker", IDs: []string{deviceID}}}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, deviceID, resources.Annotations["nvidia.com/use-gpuuuid"])
+	require.Equal(t, "true", resources.NodeSelector[NvidiaGPUVirtualizationLabelKey])
+	require.Equal(t, "4096", resources.Limits[NvidiaGPUMemoryResource.String()])
+}
 
 func TestNVIDIAGPU_ConvertToKubernetes(t *testing.T) {
 	tests := []struct {

@@ -61,7 +61,10 @@ func TestGrafanaProxyAccessAndSystemInfo(t *testing.T) {
 	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &info))
 	assert.Equal(t, "/api/v1/grafana", info.GrafanaURL)
 	accelerators := info.Capabilities.Accelerators
-	assert.JSONEq(t, `{"device_cordon":{"cluster_types":["kubernetes"],"min_cluster_version":"1.3.1-0","requires":["accelerator_virtualization"]}}`, string(accelerators["nvidia_gpu"]))
+	assert.JSONEq(t, `{
+		"device_cordon":{"cluster_types":["kubernetes"],"min_cluster_version":"1.3.1-0","requires":["accelerator_virtualization"]},
+		"device_placement":{"cluster_types":["kubernetes"],"min_cluster_version":"v1.3.0","requires":["accelerator_virtualization"]}
+	}`, string(accelerators["nvidia_gpu"]))
 	assert.JSONEq(t, `{}`, string(accelerators["amd_gpu"]))
 }
 

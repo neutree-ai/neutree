@@ -134,7 +134,9 @@ var endpointValidationConfigs = map[endpointValidationOperation]endpointValidati
 	endpointValidationSoftDelete: {},
 }
 
-func validateEndpoint(storageURL string, providers ...kvcache.Providers) gin.HandlerFunc {
+func validateEndpoint(deps *Dependencies) gin.HandlerFunc {
+	storageURL := deps.StorageAccessURL
+
 	return func(c *gin.Context) {
 		if c.Request.Method != http.MethodPost && c.Request.Method != http.MethodPatch {
 			c.Next()
@@ -168,12 +170,14 @@ func validateEndpoint(storageURL string, providers ...kvcache.Providers) gin.Han
 			}
 		}
 
-		if input.Operation != endpointValidationSoftDelete && input.New.Spec.KVCache != nil {
-			var provider kvcache.Providers
-			if len(providers) > 0 {
-				provider = providers[0]
+		if input.Operation != endpointValidationSoftDelete && input.Patch.Spec != nil && !input.New.Spec.Placement.IsZero() {
+			if validationErr := validateEndpointPlacement(store, input, deps.AcceleratorManager); validationErr != nil {
+				c.AbortWithStatusJSON(validationErrStatus(validationErr), validationErr)
+				return
 			}
+		}
 
+		if input.Operation != endpointValidationSoftDelete && input.New.Spec != nil && input.New.Spec.KVCache != nil {
 			cluster, resolveErr := resolveEndpointCluster(store, input.New)
 			if resolveErr != nil {
 				c.JSON(validationErrStatus(resolveErr), resolveErr)
@@ -182,7 +186,7 @@ func validateEndpoint(storageURL string, providers ...kvcache.Providers) gin.Han
 				return
 			}
 
-			if err := kvcache.Validate(input.New, cluster, provider); err != nil {
+			if err := kvcache.Validate(input.New, cluster, deps.KVCacheProviders); err != nil {
 				c.JSON(http.StatusBadRequest, providerValidationError(err, "INVALID_CACHE_CONFIGURATION"))
 				c.Abort()
 
@@ -222,6 +226,7 @@ func readEndpointValidationInput(c *gin.Context) (*endpointValidationInput, *val
 		QueryParams: c.Request.URL.Query(),
 		Operation:   endpointValidationOperationFor(c.Request.Method),
 	}
+
 	if len(bytes.TrimSpace(body)) == 0 {
 		return input, nil
 	}

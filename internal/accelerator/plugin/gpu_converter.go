@@ -3,6 +3,7 @@ package plugin
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -87,6 +88,12 @@ func (c *GPUConverter) ConvertToKubernetes(input accelerator.ConvertInput) (*v1.
 	// Set GPU product model as nodeSelector
 	if product := spec.GetAcceleratorProduct(); product != "" {
 		k8s.NodeSelector[c.nodeSelectorKey] = product
+	}
+
+	// HAMi selects physical GPUs from the same allowlist for whole and virtual requests.
+	if input.Placement != nil && len(input.Placement.DeviceSelector) > 0 {
+		k8s.NodeSelector[NvidiaGPUVirtualizationLabelKey] = nvidiaVirtualizationEnabled
+		k8s.Annotations["nvidia.com/use-gpuuuid"] = strings.Join(input.Placement.DeviceIDs(), ",")
 	}
 
 	if spec.HasAcceleratorVirtualization() {

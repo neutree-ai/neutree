@@ -96,6 +96,7 @@ func TestGetUsageByDimensionWorkspaceFilter(t *testing.T) {
 					NULL,
 					NULL,
 					NULL,
+					NULL,
 					NULL
 				)::api.endpoint_spec,
 				ROW($1::text, NULL, $2::text, NULL, now(), now(), '{}'::json, '{}'::json)::api.metadata

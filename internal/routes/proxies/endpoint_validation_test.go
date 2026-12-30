@@ -13,11 +13,45 @@ import (
 
 	"github.com/gin-gonic/gin"
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/accelerator"
 	"github.com/neutree-ai/neutree/pkg/callerlookup"
 	"github.com/neutree-ai/neutree/pkg/storage"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestEndpointPlacementAdmission(t *testing.T) {
+	const id = "GPU-11111111-1111-1111-1111-111111111111"
+	endpoint := endpointWithVGPU("cluster-a", "team-a")
+	endpoint.Spec.Placement = &v1.Placement{DeviceSelector: []v1.DeviceSelector{{Node: "node-0", IDs: []string{id}}}}
+	count := 10
+	endpoint.Spec.Replicas.Num = &count
+	body, err := json.Marshal(endpoint)
+	require.NoError(t, err)
+
+	for _, test := range []struct {
+		name    string
+		version string
+		want    int
+	}{
+		{"unsupported running version", "v1.3.0-rc.1", http.StatusBadRequest},
+		{"capacity is left to scheduling", "v1.3.0", http.StatusNoContent},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cluster := clusterWithNVIDIAGPUProduct("Tesla-T4", 16384, []*v1.DeviceResource{healthyDevice(id, "Tesla-T4", 16384, 100)})
+			markClusterVGPUReady(cluster, "cluster-a", "team-a")
+			cluster.Status.Version = test.version
+			store := &fakeClusterStorage{clusters: []v1.Cluster{*cluster}}
+			response, forwarded := runEndpointVGPUValidationWithHandler(http.MethodPost, string(body), store)
+			require.Equal(t, test.want, response.Code, response.Body.String())
+			require.Equal(t, test.want == http.StatusNoContent, forwarded)
+			if !forwarded {
+				require.Contains(t, response.Body.String(), "v1.3.0")
+			}
+		})
+	}
+}
 
 func TestValidateEndpointVGPUResourceShape(t *testing.T) {
 	t.Run("allows non vGPU endpoint resources", func(t *testing.T) {
@@ -1597,7 +1631,7 @@ func TestValidateEndpointSoftDelete(t *testing.T) {
 			router := gin.New()
 			router.PATCH(
 				"/endpoints",
-				validateEndpoint("http://lookup.invalid"),
+				validateEndpoint(&Dependencies{StorageAccessURL: "http://lookup.invalid"}),
 				func(c *gin.Context) {
 					handlerCalled = true
 
@@ -1704,7 +1738,7 @@ func runEndpointVGPUValidationWithHandlerAndPath(
 	router.Handle(
 		method,
 		"/endpoints",
-		validateEndpoint(upstream.URL),
+		validateEndpoint(&Dependencies{StorageAccessURL: upstream.URL, AcceleratorManager: accelerator.NewManager()}),
 		func(c *gin.Context) {
 			handlerCalled = true
 			c.Status(http.StatusNoContent)

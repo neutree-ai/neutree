@@ -12,8 +12,9 @@ import (
 type Capability string
 
 const (
-	CapabilityDeviceCordon   Capability = "device_cordon"
-	CapabilityVirtualization Capability = "accelerator_virtualization"
+	CapabilityDeviceCordon    Capability = "device_cordon"
+	CapabilityDevicePlacement Capability = "device_placement"
+	CapabilityVirtualization  Capability = "accelerator_virtualization"
 )
 
 // Capabilities without a cluster switch need no opt-in. Plugin support is separate.
