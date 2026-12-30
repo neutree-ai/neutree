@@ -288,11 +288,40 @@ func prepareContentGuardrail(stage string, raw json.RawMessage, dst *state.Polic
 		dst.AllowMutations = []string{"text", "audit_tags"}
 	}
 
-	if stage == state.StageResponseStream {
-		dst.WindowBytes, dst.HoldbackBytes, dst.ContextTailBytes, dst.WindowMaxWaitMS = 256, 128, 128, 80
+	config, err := normalizeContentGuardrailConfig(raw)
+	if err != nil {
+		return nil, err
 	}
 
-	return normalizeContentGuardrailConfig(raw)
+	if stage == state.StageResponseStream {
+		var normalized contentGuardrailConfig
+		if err := decodeObject(config, &normalized); err != nil {
+			return nil, err
+		}
+
+		dst.WindowBytes = 256
+		dst.HoldbackBytes = contentGuardrailHoldbackBytes(normalized)
+		dst.ContextTailBytes = 128
+		dst.WindowMaxWaitMS = 80
+	}
+
+	return config, nil
+}
+
+// contentGuardrailHoldbackBytes keeps enough suffix bytes to detect a rule
+// split across two response windows. PII detectors use the conservative
+// historical value because their formats have different boundary lengths.
+func contentGuardrailHoldbackBytes(config contentGuardrailConfig) int {
+	if len(config.PIITypes) > 0 {
+		return 128
+	}
+
+	maxKeywordBytes := 0
+	for _, keyword := range config.Keywords {
+		maxKeywordBytes = max(maxKeywordBytes, len([]byte(keyword)))
+	}
+
+	return max(0, maxKeywordBytes-1)
 }
 
 func normalizeContentGuardrailConfig(raw json.RawMessage) (json.RawMessage, error) {

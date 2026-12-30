@@ -53,6 +53,48 @@ func TestNormalizeAndCompileBuiltins(t *testing.T) {
 	}
 }
 
+func TestContentGuardrailStreamHoldbackFollowsRules(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		want         int
+	}{
+		{
+			name:   "longest keyword in bytes",
+			config: `{"keywords":["go","private","秘密"],"keyword_action":"audit"}`,
+			want:   6,
+		},
+		{
+			name:   "single byte keyword",
+			config: `{"keywords":["x"],"keyword_action":"deny"}`,
+			want:   0,
+		},
+		{
+			name:   "pii keeps conservative holdback",
+			config: `{"keywords":["private"],"keyword_action":"audit","pii_types":["cn_phone"],"pii_action":"mask"}`,
+			want:   128,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := intentItem{
+				PolicyItem: state.PolicyItem{ID: "guard"},
+				Builtin:    builtinContentGuardrail,
+				Config:     json.RawMessage(tc.config),
+			}
+			chain := apiChain[intentItem]{
+				Response:       []intentItem{item},
+				ResponseStream: []intentItem{item},
+			}
+			_, compiled, err := NormalizeAndCompile("http://neutree-callout:8090/", "global", chain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := compiled.ResponseStream[0].HoldbackBytes; got != tc.want {
+				t.Fatalf("holdback = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuiltinIntentAndResponseOmitEmptyURL(t *testing.T) {
 	chain := apiChain[intentItem]{
 		Request: []intentItem{{PolicyItem: state.PolicyItem{ID: "prompt"}, Builtin: builtinSystemPrompt, Config: json.RawMessage(`{"prefix":"policy"}`)}},
