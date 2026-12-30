@@ -175,7 +175,7 @@ func largeConversationFixture(t testing.TB, messages, textBytes int) (json.RawMe
 		if i > 0 {
 			raw.WriteByte(',')
 		}
-		fmt.Fprintf(&raw, `{"role":"user","content":[{"type":"text","text":"%s"},{"type":"tool_use","id":"call-%d","name":"keep","input":{"z": 1, "a": 2}}]}`, text, i)
+		fmt.Fprintf(&raw, `{"role":"user","content":[{"type":"text","text":"%s"},{"type":"tool_use","id":"call-%d","name":"keep","input":{"z":1,"a":2}}]}`, text, i)
 	}
 	raw.WriteString("]}")
 	env, err := protocol.Inspect([]byte(raw.String()))
@@ -229,7 +229,7 @@ func TestConversationEditManyMessagesBatchesRootTraversal(t *testing.T) {
 		if message.Content[0].Text != fmt.Sprintf("edited-%d", i) {
 			t.Fatalf("message %d was not edited: %q", i, message.Content[0].Text)
 		}
-		if string(message.Content[1].Input) != `{"z": 1, "a": 2}` {
+		if string(message.Content[1].Input) != `{"z":1,"a":2}` {
 			t.Fatalf("message %d changed untouched tool input: %s", i, message.Content[1].Input)
 		}
 	}
