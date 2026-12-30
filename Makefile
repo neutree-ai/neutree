@@ -11,6 +11,7 @@ IMAGE_PREFIX ?= ${IMAGE_REPO}/${IMAGE_PROJECT}/
 IMAGE_TAG ?= ${shell echo $(VERSION) | awk -F '/' '{print $$NF}'}
 NEUTREE_CORE_IMAGE := $(IMAGE_PREFIX)neutree-core
 NEUTREE_API_IMAGE := $(IMAGE_PREFIX)neutree-api
+NEUTREE_CALLOUT_IMAGE := $(IMAGE_PREFIX)neutree-callout
 NEUTREE_GATEWAY_IMAGE := $(IMAGE_PREFIX)neutree-gateway
 NEUTREE_DB_SCRIPTS_IMAGE := $(IMAGE_PREFIX)neutree-db-scripts
 NEUTREE_RUNTIME_IMAGE := $(IMAGE_PREFIX)neutree-runtime
@@ -84,7 +85,7 @@ install-hooks: ## Enable .githooks as local git hooks (run once per worktree)
 	chmod +x scripts/check-boundaries.sh scripts/check-migrations.sh scripts/builder/sync-controlplane-images.sh
 	@echo "Git hooks installed for this worktree. Pre-commit will run on every 'git commit'."
 
-build: test build-neutree-core build-neutree-cli build-neutree-api build-neutree-gateway build-all-packages
+build: test build-neutree-core build-neutree-cli build-neutree-api build-neutree-gateway build-neutree-callout build-all-packages
 
 .PHONY: build-all-packages
 build-all-packages: prepare-build-cli ## Check that every package compiles outside the test build
@@ -107,11 +108,14 @@ build-neutree-api:
 build-neutree-gateway:
 	$(GO) build ${GO_BUILD_ARGS} -o bin/neutree-gateway ./cmd/neutree-gateway/main.go
 
+build-neutree-callout:
+	$(GO) build ${GO_BUILD_ARGS} -o bin/neutree-callout ./cmd/neutree-callout/neutree-callout.go
+
 build-neutree-node-agent:
 	$(GO) build ${NODE_AGENT_GO_BUILD_ARGS} -o bin/neutree-node-agent ./cmd/neutree-node-agent/main.go
 
 # Choice of images to build/push
-ALL_DOCKER_BUILD ?= core api gateway db-scripts
+ALL_DOCKER_BUILD ?= core api gateway callout db-scripts
 CLUSTER_DOCKER_BUILD ?= runtime node-agent
 
 .PHONY: docker-build-all ## Build all the architecture docker images
@@ -131,6 +135,10 @@ docker-build-core: # build core docker image
 .PHONY: docker-build-api
 docker-build-api: # build api docker image
 	docker build --build-arg ARCH=$(ARCH) --build-arg DEFAULT_CLUSTER_VERSION=$(CLUSTER_VERSION) --build-arg UI_VERSION=$(UI_VERSION) --build-arg GO_BUILD_ARGS=$(GO_BUILD_ARGS) . -t $(NEUTREE_API_IMAGE)-$(ARCH):$(IMAGE_TAG) -f Dockerfile.api
+
+.PHONY: docker-build-callout
+docker-build-callout: # build callout docker image
+	docker build --build-arg ARCH=$(ARCH) --build-arg GO_BUILD_ARGS=$(GO_BUILD_ARGS) . -t $(NEUTREE_CALLOUT_IMAGE)-$(ARCH):$(IMAGE_TAG) -f Dockerfile.callout
 
 .PHONY: docker-build-gateway
 docker-build-gateway: # build gateway docker image
@@ -174,6 +182,10 @@ docker-push-core: # push core docker image
 .PHONY: docker-push-api
 docker-push-api: # push api docker image
 	docker push $(NEUTREE_API_IMAGE)-$(ARCH):$(IMAGE_TAG)
+
+.PHONY: docker-push-callout
+docker-push-callout: # push callout docker image
+	docker push $(NEUTREE_CALLOUT_IMAGE)-$(ARCH):$(IMAGE_TAG)
 
 .PHONY: docker-push-gateway
 docker-push-gateway: # push gateway docker image
@@ -221,6 +233,10 @@ docker-push-manifest-core: ## Push the core manifest docker image.
 .PHONY: docker-push-manifest-api
 docker-push-manifest-api: ## Push the api manifest docker image.
 	docker buildx imagetools create -t $(NEUTREE_API_IMAGE):$(IMAGE_TAG) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(NEUTREE_API_IMAGE)\-&:$(IMAGE_TAG)~g")
+
+.PHONY: docker-push-manifest-callout
+docker-push-manifest-callout: ## Push the callout manifest docker image.
+	docker buildx imagetools create -t $(NEUTREE_CALLOUT_IMAGE):$(IMAGE_TAG) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(NEUTREE_CALLOUT_IMAGE)\-&:$(IMAGE_TAG)~g")
 
 .PHONY: docker-push-manifest-gateway
 docker-push-manifest-gateway: ## Push the gateway manifest docker image.

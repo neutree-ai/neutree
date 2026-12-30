@@ -58,6 +58,7 @@ spec:
             {{- end }}
             - --kong-url=http://{{ include "neutree.fullname" . }}-kong-internal:8000
             - --vector-url=http://{{ include "neutree.fullname" . }}-vector:30122
+            - --callout-trusted-host={{ include "neutree.callout.addr" . }}
             {{- with .Values.gateway.callout.allowCIDRs }}
             {{- if gt (len .) 0 }}
             - --callout-allow-cidrs={{ join "," . }}

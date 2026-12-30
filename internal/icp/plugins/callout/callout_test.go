@@ -8,11 +8,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/neutree-ai/neutree/internal/icp/proxy"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
@@ -326,6 +328,60 @@ func TestNetworkRestrictions(t *testing.T) {
 	}
 	if _, err := restrictedDialer(NetworkOptions{AllowCIDRs: []string{"127.0.0.1/32"}, DenyCIDRs: []string{"127.0.0.1/32"}})(context.Background(), "tcp", "127.0.0.1:1"); err == nil || !strings.Contains(err.Error(), "restricted") {
 		t.Fatalf("deny CIDR did not override loopback allow: %v", err)
+	}
+}
+
+func TestTrustedHostValidation(t *testing.T) {
+	for _, addr := range []string{"", "neutree-callout:8090", "service.local.:1", "10.96.0.1:65535", "[fd00::1]:8090"} {
+		if err := (NetworkOptions{TrustedHost: addr}).Validate(); err != nil {
+			t.Errorf("valid address %q: %v", addr, err)
+		}
+	}
+	for _, addr := range []string{
+		"callout", ":8090", "callout:", "callout:0", "callout:65536", "callout:http",
+		"http://callout:8090", "bad host:80", "host/path:80", "host?q:80", "host#x:80", "user@host:80", "[fd00::1%eth0]:80",
+	} {
+		if err := (NetworkOptions{TrustedHost: addr}).Validate(); err == nil {
+			t.Errorf("accepted invalid address %q", addr)
+		}
+	}
+}
+
+func TestTrustedHostAddressFilter(t *testing.T) {
+	var opts Options
+	_, err := proxy.ParseOptions([]string{
+		"--callout-trusted-host=callout:8090",
+		"--callout-allow-cidrs=10.0.0.0/8,127.0.0.1/32,::1/128",
+		"--callout-deny-cidrs=10.96.0.0/12,::1/128",
+	}, &opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter := newAddressFilter(opts.network())
+	for _, tc := range []struct {
+		host, port, ip string
+		want           bool
+	}{
+		{"callout", "8090", "10.96.0.5", true},
+		{"CALLOUT", "8090", "172.18.0.5", true},
+		{"callout", "8090", "fd00::5", true},
+		{"other", "8090", "10.96.0.5", false},
+		{"callout.", "8090", "172.18.0.5", false},
+		{"callout", "8091", "172.18.0.5", false},
+		{"callout", "8090", "127.0.0.1", true},
+		{"callout", "8090", "127.0.0.2", false},
+		{"callout", "8090", "::1", false},
+		{"callout", "8090", "169.254.169.254", false},
+		{"callout", "8090", "0.0.0.0", false},
+		{"callout", "8090", "::", false},
+		{"callout", "8090", "ff02::1", false},
+		{"callout", "8090", "fd00::5%eth0", false},
+		{"callout", "8090", "::ffff:10.96.0.5%eth0", false},
+	} {
+		allowed := filter(tc.host, tc.port, []netip.Addr{netip.MustParseAddr(tc.ip)})
+		if (len(allowed) != 0) != tc.want {
+			t.Errorf("%s:%s resolved to %s: allowed = %v, want %t", tc.host, tc.port, tc.ip, allowed, tc.want)
+		}
 	}
 }
 

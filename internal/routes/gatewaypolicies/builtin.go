@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"github.com/neutree-ai/neutree/internal/calloutbuiltin"
 	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
@@ -289,11 +290,40 @@ func prepareContentGuardrail(stage string, raw json.RawMessage, dst *state.Polic
 		dst.AllowMutations = []string{"text", "audit_tags"}
 	}
 
-	if stage == state.StageResponseStream {
-		dst.WindowBytes, dst.HoldbackBytes, dst.ContextTailBytes, dst.WindowMaxWaitMS = 256, 128, 128, 80
+	config, err := normalizeContentGuardrailConfig(raw)
+	if err != nil {
+		return nil, err
 	}
 
-	return normalizeContentGuardrailConfig(raw)
+	if stage == state.StageResponseStream {
+		var normalized contentGuardrailConfig
+		if err := decodeObject(config, &normalized); err != nil {
+			return nil, err
+		}
+
+		dst.WindowBytes = 256
+		dst.HoldbackBytes = contentGuardrailHoldbackBytes(normalized)
+		dst.ContextTailBytes = 128
+		dst.WindowMaxWaitMS = 80
+	}
+
+	return config, nil
+}
+
+// contentGuardrailHoldbackBytes keeps enough suffix bytes to detect a rule
+// split across two response windows. PII detectors use the conservative
+// historical value because their formats have different boundary lengths.
+func contentGuardrailHoldbackBytes(config contentGuardrailConfig) int {
+	if len(config.PIITypes) > 0 {
+		return 128
+	}
+
+	maxKeywordBytes := 0
+	for _, keyword := range config.Keywords {
+		maxKeywordBytes = max(maxKeywordBytes, len([]byte(keyword)))
+	}
+
+	return max(0, maxKeywordBytes-1)
 }
 
 func normalizeContentGuardrailConfig(raw json.RawMessage) (json.RawMessage, error) {
@@ -302,7 +332,7 @@ func normalizeContentGuardrailConfig(raw json.RawMessage) (json.RawMessage, erro
 		return nil, err
 	}
 
-	if len(config.Keywords) > 32 || len(config.PIITypes) > 2 || len(config.Keywords) == 0 && len(config.PIITypes) == 0 {
+	if len(config.Keywords) > 32 || len(config.PIITypes) > len(calloutbuiltin.SupportedPIITypes()) || len(config.Keywords) == 0 && len(config.PIITypes) == 0 {
 		return nil, errors.New("content_guardrail requires bounded keywords or pii_types")
 	}
 
@@ -318,7 +348,7 @@ func normalizeContentGuardrailConfig(raw json.RawMessage) (json.RawMessage, erro
 		seen := map[string]bool{}
 
 		for _, typ := range config.PIITypes {
-			if typ != "cn_phone" && typ != "cn_id_card" || seen[typ] {
+			if !calloutbuiltin.IsSupportedPIIType(typ) || seen[typ] {
 				return nil, errors.New("invalid or duplicate pii_type")
 			}
 

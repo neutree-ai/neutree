@@ -17,6 +17,7 @@ import (
 // its own tests.
 var haDeployments = map[string]struct{ deployment, component string }{
 	"api":       {"neutree-api", "neutree-api"},
+	"callout":   {"neutree-callout", "neutree-callout"},
 	"auth":      {"neutree-auth", "neutree-auth"},
 	"postgrest": {"neutree-postgrest", "neutree-postgrest"},
 	"core":      {"neutree-core", "neutree-core"},

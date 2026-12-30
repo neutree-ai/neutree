@@ -6,15 +6,30 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 )
 
 type NetworkOptions struct {
+	TrustedHost           string
 	AllowCIDRs, DenyCIDRs []string
 	MaxInflightTotal      int
 }
 
 func (o NetworkOptions) Validate() error {
+	if o.TrustedHost != "" {
+		host, port, err := net.SplitHostPort(o.TrustedHost)
+		if err != nil || host == "" || strings.ContainsAny(host, "/?#@%") || strings.IndexFunc(host, unicode.IsSpace) >= 0 {
+			return fmt.Errorf("invalid callout trusted host %q", o.TrustedHost)
+		}
+
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return fmt.Errorf("invalid callout trusted port %q", port)
+		}
+	}
+
 	for _, entries := range [][]string{o.AllowCIDRs, o.DenyCIDRs} {
 		for _, s := range entries {
 			if _, err := netip.ParsePrefix(s); err != nil {
@@ -25,7 +40,8 @@ func (o NetworkOptions) Validate() error {
 
 	return nil
 }
-func restrictedDialer(o NetworkOptions) func(context.Context, string, string) (net.Conn, error) {
+
+func newAddressFilter(o NetworkOptions) func(host, port string, ips []netip.Addr) []netip.Addr {
 	parse := func(ss []string) []netip.Prefix {
 		var out []netip.Prefix
 
@@ -46,6 +62,37 @@ func restrictedDialer(o NetworkOptions) func(context.Context, string, string) (n
 
 		return false
 	}
+	trustedHost, trustedPort, _ := net.SplitHostPort(o.TrustedHost)
+
+	return func(host, port string, ips []netip.Addr) []netip.Addr {
+		// A trailing dot changes DNS search behavior, so keep it in the comparison.
+		trusted := trustedHost != "" && strings.EqualFold(host, trustedHost) && port == trustedPort
+		allowed := make([]netip.Addr, 0, len(ips))
+
+		for _, ip := range ips {
+			if ip.Zone() != "" {
+				continue
+			}
+
+			ip = ip.Unmap()
+			if trusted && ip.IsGlobalUnicast() {
+				allowed = append(allowed, ip)
+				continue
+			}
+
+			permitted := !matches(ip, deny) &&
+				(ip.IsGlobalUnicast() && (len(allow) == 0 || matches(ip, allow)) || ip.IsLoopback() && matches(ip, allow))
+			if permitted {
+				allowed = append(allowed, ip)
+			}
+		}
+
+		return allowed
+	}
+}
+
+func restrictedDialer(o NetworkOptions) func(context.Context, string, string) (net.Conn, error) {
+	filter := newAddressFilter(o)
 	dialer := net.Dialer{Timeout: 2 * time.Second}
 
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -63,18 +110,7 @@ func restrictedDialer(o NetworkOptions) func(context.Context, string, string) (n
 			return nil, errors.New("empty DNS answer")
 		}
 
-		allowed := make([]netip.Addr, 0, len(ips))
-
-		for _, ip := range ips {
-			ip = ip.Unmap()
-
-			permitted := ip.Zone() == "" && !matches(ip, deny) &&
-				(ip.IsGlobalUnicast() && (len(allow) == 0 || matches(ip, allow)) || ip.IsLoopback() && matches(ip, allow))
-			if permitted {
-				allowed = append(allowed, ip)
-			}
-		}
-
+		allowed := filter(host, port, ips)
 		if len(allowed) == 0 {
 			return nil, errors.New("restricted callout address")
 		}

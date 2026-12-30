@@ -4,12 +4,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	appsv1 "k8s.io/api/apps/v1"
 )
 
-func TestGatewayCalloutFlagsAreOptional(t *testing.T) {
-	var deployment appsv1.Deployment
-	renderedObject(t, renderChart(t, map[string]interface{}{
+func TestGatewayCalloutFlags(t *testing.T) {
+	resources := renderChart(t, map[string]interface{}{
+		"fullnameOverride": "custom",
 		"gateway": map[string]interface{}{
 			"callout": map[string]interface{}{
 				"allowCIDRs":          []interface{}{"10.0.0.0/8"},
@@ -18,9 +17,13 @@ func TestGatewayCalloutFlagsAreOptional(t *testing.T) {
 				"maxInspectedStreams": 32,
 			},
 		},
-	}), "Deployment", "neutree-gateway", &deployment)
+	})
 
-	args := deployment.Spec.Template.Spec.Containers[0].Args
+	api := podSpec(t, resources, "Deployment", "custom-api")
+	require.Contains(t, api.Containers[0].Args, "--callout-builtin-base-url=http://custom-callout-service:8090")
+
+	args := podSpec(t, resources, "Deployment", "custom-gateway").Containers[0].Args
+	require.Contains(t, args, "--callout-trusted-host=custom-callout-service:8090")
 	require.Contains(t, args, "--callout-allow-cidrs=10.0.0.0/8")
 	require.Contains(t, args, "--callout-deny-cidrs=169.254.0.0/16")
 	require.Contains(t, args, "--callout-max-inflight-total=64")

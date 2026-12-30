@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "neutree.fullname" . }}-callout-service
+  labels:
+    {{- include "neutree.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.callout.service.type | default "ClusterIP" }}
+  ports:
+    - port: 8090
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/component: neutree-callout
