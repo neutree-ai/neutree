@@ -37,3 +37,6 @@ dependencies:
     repository: https://cloudnative-pg.github.io/charts
     version: 0.29.1
     condition: cnpg.enabled
+  - name: dashboards
+    version: 0.1.0
+    condition: grafana.enabled

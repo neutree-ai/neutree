@@ -8,5 +8,8 @@ dependencies:
 - name: cloudnative-pg
   repository: https://cloudnative-pg.github.io/charts
   version: 0.29.1
-digest: sha256:318c4cfd1c26a4d41702bfea0d617c45c4892bfa95eded17f05b8ea097858d6a
-generated: "2026-11-02T15:30:00.000000+08:00"
+- name: dashboards
+  repository: ""
+  version: 0.1.0
+digest: sha256:811987b0d4dc5a483a75fc86dbc34bc540b49f6128284e63c0051cedc17b55e0
+generated: "2026-12-30T02:14:54Z"

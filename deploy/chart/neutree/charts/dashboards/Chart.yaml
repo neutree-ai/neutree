@@ -1,0 +1,4 @@
+apiVersion: v2
+name: dashboards
+description: Bundled Grafana dashboard files for the Neutree chart
+version: 0.1.0

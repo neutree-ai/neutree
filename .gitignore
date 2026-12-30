@@ -28,6 +28,7 @@ deploy/chart/neutree/gateway
 # grafana dashboards
 deploy/docker/obs-stack/grafana/dashboards
 deploy/chart/neutree/grafana-dashboards
+deploy/chart/neutree/charts/dashboards/grafana-dashboards
 
 # vmagent config files
 deploy/docker/neutree-core/vmagent

@@ -1,6 +1,7 @@
 {{- if .Values.grafana.enabled }}
 {{- include "neutree.grafana.validateDashboardMounts" . }}
-{{- range $path, $_ := .Files.Glob "grafana-dashboards/*" }}
+{{- /* Keep JSON in a subchart so Helm stores only the rendered dashboards in the release. */ -}}
+{{- range $path, $data := .Subcharts.dashboards.Files.Glob "grafana-dashboards/*.json" }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -10,6 +11,6 @@ metadata:
     {{- include "neutree.labels" $ | nindent 4 }}
 data:
   {{ base $path }}: |
-{{ $.Files.Get $path | indent 4 }}
+{{ $data | toString | indent 4 }}
 {{- end }}
 {{- end }}
