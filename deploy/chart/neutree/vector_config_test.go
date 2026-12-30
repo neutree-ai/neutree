@@ -24,6 +24,9 @@ func TestVectorTraceSinkDropsWhenBufferFull(t *testing.T) {
 	require.NotEmpty(t, vectorYAML, "vector ConfigMap not rendered")
 
 	var config struct {
+		Transforms map[string]struct {
+			Source string `json:"source"`
+		} `json:"transforms"`
 		Sinks map[string]struct {
 			Inputs []string               `json:"inputs"`
 			Buffer map[string]interface{} `json:"buffer"`
@@ -38,4 +41,11 @@ func TestVectorTraceSinkDropsWhenBufferFull(t *testing.T) {
 	usage, ok := config.Sinks["postgrest_rpc"]
 	require.True(t, ok, "usage sink not rendered")
 	require.NotContains(t, usage.Buffer, "when_full", "usage sink must keep the default blocking buffer")
+
+	for _, field := range []string{"p_usage_source", "p_stream_state", "p_provider_request_id"} {
+		require.Contains(t, config.Transforms["prepare_postgrest_payload"].Source, field)
+	}
+	for _, field := range []string{"stream_state", "termination_signal", "usage_source", "estimated_total_tokens", "provider_request_id"} {
+		require.Contains(t, config.Transforms["prepare_trace_payload"].Source, field)
+	}
 }

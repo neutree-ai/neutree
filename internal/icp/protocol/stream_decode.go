@@ -119,13 +119,15 @@ func (o wireStreamObserver) Push(f Frame, emit func(Event) error) (bool, error) 
 	return true, nil
 }
 
-func (d *streamDecoder) terminal(message string) Event {
+func (d *streamDecoder) terminal(message, signal string) Event {
 	d.ended = true
 	ev := d.meta
 	ev.Kind = evEnd
+	ev.Signal = signal
 
 	if message != "" {
 		ev.Kind = evError
+		ev.Signal = "provider_error"
 		ev.FinishReason = evError
 		ev.Err = message
 	} else if ev.FinishReason == "" {
@@ -202,7 +204,7 @@ type chatDelta struct {
 
 func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 	if bytes.Equal(f.Data, []byte(chatDone)) {
-		return []Event{d.terminal("")}, nil
+		return []Event{d.terminal("", "done")}, nil
 	}
 	var chunk struct {
 		ID, Model string
@@ -288,7 +290,7 @@ func (d *streamDecoder) failed(msg string) Event {
 		msg = "upstream stream failed"
 	}
 
-	return d.terminal(msg)
+	return d.terminal(msg, "provider_error")
 }
 
 type streamHeader struct {
@@ -330,11 +332,21 @@ func (d *streamDecoder) anthropic(f Frame) ([]Event, error) {
 	switch a.Type {
 	case "message_start":
 		ev, err = d.metadata(a.Message.ID, a.Message.Model, a.Message.Usage, false)
+		if err == nil && d.meta.Usage != nil {
+			// Anthropic message_start carries an initial output_tokens placeholder (0 or 1);
+			// authoritative output tokens arrive only in message_delta.
+			u := *d.meta.Usage
+			u.Completion = nil
+			u.Reasoning = nil
+			u.Total = count(u.Prompt)
+			d.meta.Usage = &u
+			ev.Usage = d.meta.Usage
+		}
 	case "message_delta":
 		d.meta.FinishReason = decodeFinish(a.Delta.Finish)
 		ev, err = d.metadata("", "", a.Usage, true)
 	case "message_stop":
-		ev = d.terminal("")
+		ev = d.terminal("", "message_stop")
 	case evError:
 		ev = d.failed(a.Error.Message)
 	case "content_block_start":
@@ -422,7 +434,9 @@ func (d *streamDecoder) responses(f Frame) ([]Event, error) {
 			return nil, err
 		}
 
+		sig := "response_completed"
 		if r.Type == responseIncomplete {
+			sig = "response_incomplete"
 			reason := r.Response.IncompleteDetails.Reason
 			if reason == "" {
 				reason = statusIncomplete
@@ -431,7 +445,7 @@ func (d *streamDecoder) responses(f Frame) ([]Event, error) {
 			d.meta.FinishReason = decodeFinish(reason)
 		}
 
-		return []Event{d.terminal("")}, nil
+		return []Event{d.terminal("", sig)}, nil
 	case evError, responseFailed:
 		msg := r.Response.Error.Message
 		if msg == "" {

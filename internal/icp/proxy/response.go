@@ -196,19 +196,43 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 	}
 	sink := func(ev protocol.Event) error {
 		if encoder != nil {
-			return encoder.Push(ev, write)
+			err := encoder.Push(ev, write)
+			if err != nil && x.hookErr == nil && x.downstreamErr == nil && x.Request.Context().Err() == nil {
+				x.hookErr = err
+			}
+
+			return err
 		}
 
 		frame, err := x.nativeFrame(ev)
 		if err != nil {
+			if x.hookErr == nil {
+				x.hookErr = err
+			}
+
 			return err
 		}
 
 		return write(frame)
 	}
 	chain := streamChain(x.streamHooks)
-	ioState = streamHeartbeat{interval: keepAlive}
-	chain.configureFlush(&x.RequestContext, &ioState, sink)
+	ioState = streamHeartbeat{
+		interval:   keepAlive,
+		onWriteErr: func(err error) { x.recordDownstreamErr(err) },
+	}
+	chain.configureFlush(&x.RequestContext, &ioState, func(ev protocol.Event) error {
+		return sink(ev)
+	})
+	if prevFlush := ioState.onFlush; prevFlush != nil {
+		ioState.onFlush = func() error {
+			err := prevFlush()
+			if err != nil && x.hookErr == nil && x.downstreamErr == nil && x.Request.Context().Err() == nil {
+				x.hookErr = err
+			}
+
+			return err
+		}
+	}
 
 	defer ioState.stop()
 
@@ -216,12 +240,21 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 		switch ev.Kind {
 		case streamEnd:
 			if err := chain.finish(&x.RequestContext, sink); err != nil {
+				if x.hookErr == nil && x.downstreamErr == nil && x.Request.Context().Err() == nil {
+					x.hookErr = err
+				}
+
 				return err
 			}
 		case errorType:
 			x.FinishReason = errorType
 		default:
-			return chain.push(&x.RequestContext, ev, sink)
+			err := chain.push(&x.RequestContext, ev, sink)
+			if err != nil && x.hookErr == nil && x.downstreamErr == nil && x.Request.Context().Err() == nil {
+				x.hookErr = err
+			}
+
+			return err
 		}
 
 		if err := sink(ev); err != nil {
@@ -229,6 +262,16 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 		}
 
 		x.terminal = true
+		x.termSignal = ev.Signal
+
+		if ev.Kind == streamEnd {
+			x.streamCompleted = true
+			if x.termSignal == "" {
+				x.termSignal = "done"
+			}
+		} else if x.termSignal == "" {
+			x.termSignal = "provider_error"
+		}
 
 		ioState.stop()
 
@@ -298,7 +341,10 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 		}
 	}
 
-	if err != nil && x.committed && !x.terminal && x.downstream.Err() == nil {
+	x.streamErr = err
+	downstreamBroken := x.downstreamErr != nil || x.downstream.Err() != nil
+
+	if err != nil && x.committed && !x.terminal && !downstreamBroken {
 		x.FinishReason = errorType
 		code, message := "upstream_error", "upstream stream interrupted"
 		var terminal *HTTPError
@@ -307,10 +353,18 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 			code, message = terminal.Code, terminal.Message
 		}
 
+		prevDownstreamErr := x.downstreamErr
 		_ = deliver(protocol.ErrorFrameWithCode(x.Wire, sequence, code, message), true)
+		x.downstreamErr = prevDownstreamErr
 	}
 
 	return err
+}
+
+func (x *exchange) recordDownstreamErr(err error) {
+	if err != nil && x.downstreamErr == nil {
+		x.downstreamErr = err
+	}
 }
 
 const streamEnd = "end"

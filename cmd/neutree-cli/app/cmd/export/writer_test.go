@@ -151,9 +151,21 @@ func TestUsageUnsupportedFormat(t *testing.T) {
 func TestCSVDestination(t *testing.T) {
 	var buf bytes.Buffer
 	cached := 8
+	estTotal := 55
 	w, err := newTraceWriter("csv", &buf)
 	require.NoError(t, err)
-	require.NoError(t, w.Write(client.AITrace{RequestID: "a", Upstream: "provider", UpstreamModel: "model", CacheReadTokens: &cached}))
+	require.NoError(t, w.Write(client.AITrace{
+		RequestID:            "a",
+		Upstream:             "provider",
+		UpstreamModel:        "model",
+		CacheReadTokens:      &cached,
+		StreamState:          "downstream_interrupted",
+		TerminationSignal:    "downstream_cancelled",
+		UsageSource:          "gateway_estimate",
+		EstimatedTotalTokens: &estTotal,
+		MessageID:            "gen-1",
+		ProviderRequestID:    "prov-1",
+	}))
 	require.NoError(t, w.Close())
 	rows, err := csv.NewReader(&buf).ReadAll()
 	require.NoError(t, err)
@@ -167,10 +179,21 @@ func TestCSVDestination(t *testing.T) {
 			require.Equal(t, "8", rows[1][i])
 		case "cache_creation_tokens":
 			require.Empty(t, rows[1][i])
+		case "stream_state":
+			require.Equal(t, "downstream_interrupted", rows[1][i])
+		case "termination_signal":
+			require.Equal(t, "downstream_cancelled", rows[1][i])
+		case "usage_source":
+			require.Equal(t, "gateway_estimate", rows[1][i])
+		case "estimated_total_tokens":
+			require.Equal(t, "55", rows[1][i])
+		case "message_id":
+			require.Equal(t, "gen-1", rows[1][i])
+		case "provider_request_id":
+			require.Equal(t, "prov-1", rows[1][i])
 		}
 	}
-	require.Contains(t, rows[0], "upstream")
-	require.Contains(t, rows[0], "upstream_model")
-	require.Contains(t, rows[0], "cache_read_tokens")
-	require.Contains(t, rows[0], "cache_creation_tokens")
+	require.Contains(t, rows[0], "stream_state")
+	require.Contains(t, rows[0], "estimated_total_tokens")
+	require.Contains(t, rows[0], "provider_request_id")
 }

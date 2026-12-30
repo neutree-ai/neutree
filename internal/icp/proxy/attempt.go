@@ -24,6 +24,18 @@ func deadline(d time.Duration, cancel context.CancelCauseFunc) func() {
 	return func() { t.Stop() }
 }
 
+func providerRequestID(h http.Header, gatewayID string) string {
+	if v := strings.TrimSpace(h.Get("X-Request-Id")); v != "" && v != gatewayID {
+		return v
+	}
+
+	if v := strings.TrimSpace(h.Get("Request-Id")); v != "" && v != gatewayID {
+		return v
+	}
+
+	return strings.TrimSpace(h.Get("X-Request-Id"))
+}
+
 func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange, path, suffix string, route state.Route) error {
 	ctx, cancel := context.WithCancelCause(out.Context())
 	defer cancel(nil)
@@ -42,6 +54,7 @@ func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange,
 
 	resp, err := s.transport.RoundTrip(req)
 	if err != nil {
+		x.connectErr = true
 		if cause := context.Cause(ctx); cause != nil {
 			err = cause
 		}
@@ -56,6 +69,7 @@ func (s *Server) dispatch(w http.ResponseWriter, out *http.Request, x *exchange,
 		x.Upstream = resp.Header.Get(internal + "Selected-Upstream")
 		x.UpstreamModel = resp.Header.Get(internal + "Upstream-Model")
 		x.Unmetered = resp.Header.Get(internal+"Unmetered") == "1"
+		x.ProviderRequestID = providerRequestID(resp.Header, x.ID)
 	}
 
 	cleanHop(resp.Header)
@@ -120,11 +134,21 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, resp *http.Re
 		}
 
 		if _, err := w.Write(data); err != nil {
+			if x.downstreamErr == nil {
+				x.downstreamErr = err
+			}
+
 			return err
 		}
 
 		if flush {
-			return http.NewResponseController(w).Flush()
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				if x.downstreamErr == nil {
+					x.downstreamErr = err
+				}
+
+				return err
+			}
 		}
 
 		return nil
@@ -139,6 +163,7 @@ func (s *Server) relayResponse(w http.ResponseWriter, x *exchange, resp *http.Re
 
 		releases, err := x.openStreamHooks()
 		if err != nil {
+			x.hookErr = err
 			return err
 		}
 

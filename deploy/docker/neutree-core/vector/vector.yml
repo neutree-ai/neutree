@@ -40,8 +40,31 @@ transforms:
           .extracted_data.endpoint_name = decode_percent(.extracted_data.url_split[4]) ?? .extracted_data.url_split[4]  # endpoint name from /workspace/{workspace}/{type}/{endpoint_name}
       }
 
-      if exists(.ai) && exists(.ai."statistics") && exists(.ai."statistics".usage) {
+      if exists(.ai) && exists(.ai."statistics") && .ai."statistics".metered == true {
+          .extracted_data.usage_amount = .ai."statistics".usage_amount
+          .extracted_data.usage_source = .ai."statistics".usage_source
+          if exists(.ai."statistics".usage) {
+              .extracted_data.total_tokens = .ai."statistics".usage.total_tokens
+              .extracted_data.prompt_tokens = .ai."statistics".usage.prompt_tokens
+              .extracted_data.completion_tokens = .ai."statistics".usage.completion_tokens
+              .extracted_data.cache_read_tokens = .ai."statistics".usage.cache_read_tokens
+              .extracted_data.cache_creation_tokens = .ai."statistics".usage.cache_creation_tokens
+              .extracted_data.reasoning_tokens = .ai."statistics".usage.reasoning_tokens
+              .extracted_data.cost_usd = .ai."statistics".usage.cost
+          }
+
+          if exists(.ai."statistics".meta) {
+              .extracted_data.model_name = .ai."statistics".meta.request_model
+              .extracted_data.message_id = .ai."statistics".meta.message_id
+              .extracted_data.provider_request_id = .ai."statistics".meta.provider_request_id
+              .extracted_data.stream_state = .ai."statistics".meta.stream_state
+          }
+
+          ._has_usage = true
+      } else if exists(.ai) && exists(.ai."statistics") && exists(.ai."statistics".usage) {
           .extracted_data.total_tokens = .ai."statistics".usage.total_tokens
+          .extracted_data.usage_amount = .ai."statistics".usage.total_tokens
+          .extracted_data.usage_source = "provider_final"
           .extracted_data.prompt_tokens = .ai."statistics".usage.prompt_tokens
           .extracted_data.completion_tokens = .ai."statistics".usage.completion_tokens
           .extracted_data.cache_read_tokens = .ai."statistics".usage.cache_read_tokens
@@ -57,7 +80,7 @@ transforms:
               .extracted_data.message_id = .ai."statistics".meta.message_id
           }
 
-          if to_int!(.extracted_data.total_tokens) > 0 {
+          if (to_int(.extracted_data.total_tokens) ?? 0) > 0 {
               ._has_usage = true
           } else {
               ._has_usage = false
@@ -86,7 +109,7 @@ transforms:
       . = {
           "p_api_key_id": .extracted_data.api_key_id,
           "p_request_id": .extracted_data.request_id,
-          "p_usage_amount": .extracted_data.total_tokens,
+          "p_usage_amount": .extracted_data.usage_amount,
           "p_endpoint_name": .extracted_data.endpoint_name,
           "p_endpoint_type": .extracted_data.endpoint_type,
           "p_model_name": .extracted_data.model_name,
@@ -96,7 +119,10 @@ transforms:
           "p_cache_creation_tokens": .extracted_data.cache_creation_tokens,
           "p_reasoning_tokens": .extracted_data.reasoning_tokens,
           "p_cost_usd": .extracted_data.cost_usd,
-          "p_message_id": .extracted_data.message_id
+          "p_message_id": .extracted_data.message_id,
+          "p_usage_source": .extracted_data.usage_source || "provider_final",
+          "p_stream_state": .extracted_data.stream_state,
+          "p_provider_request_id": .extracted_data.provider_request_id
       }
   filter_trace_logs:
     type: filter
@@ -115,6 +141,19 @@ transforms:
       rid = to_string(rid) ?? "ai-trace"
       req_body = to_string(.ai."trace".request_body) ?? ""
       resp_body = to_string(.ai."trace".response_body) ?? ""
+
+      prompt_tokens = .ai."statistics".usage.prompt_tokens
+      completion_tokens = .ai."statistics".usage.completion_tokens
+      total_tokens = .ai."statistics".usage.total_tokens
+      cache_read_tokens = .ai."statistics".usage.cache_read_tokens
+      cache_creation_tokens = .ai."statistics".usage.cache_creation_tokens
+      if exists(.ai."trace".usage) {
+          prompt_tokens = .ai."trace".usage.prompt_tokens
+          completion_tokens = .ai."trace".usage.completion_tokens
+          total_tokens = .ai."trace".usage.total_tokens
+          cache_read_tokens = .ai."trace".usage.cache_read_tokens
+          cache_creation_tokens = .ai."trace".usage.cache_creation_tokens
+      }
 
       rec = {
           # VictoriaLogs rejects records without a non-empty `_msg`. Failed
@@ -139,17 +178,25 @@ transforms:
           "request_model":  .ai."trace".request_model || .ai."statistics".meta.request_model || "",
           "response_model": .ai."trace".response_model || .ai."statistics".meta.response_model || "",
           "response_status": .response.status,
-          "prompt_tokens":     .ai."statistics".usage.prompt_tokens,
-          "completion_tokens": .ai."statistics".usage.completion_tokens,
-          "total_tokens":      .ai."statistics".usage.total_tokens,
-          "cache_read_tokens":     .ai."statistics".usage.cache_read_tokens,
-          "cache_creation_tokens": .ai."statistics".usage.cache_creation_tokens,
-          "finish_reason":  .ai."trace".finish_reason || "",
-          "stream":         .ai."trace".stream || false,
-          "user_agent":     .request.headers."user-agent" || "",
-          "duration_ms":    .latencies.request,
-          "request_body":   req_body,
-          "response_body":  resp_body,
+          "prompt_tokens":               prompt_tokens,
+          "completion_tokens":           completion_tokens,
+          "total_tokens":                total_tokens,
+          "cache_read_tokens":           cache_read_tokens,
+          "cache_creation_tokens":       cache_creation_tokens,
+          "estimated_prompt_tokens":     .ai."trace".estimated_usage.prompt_tokens,
+          "estimated_completion_tokens": .ai."trace".estimated_usage.completion_tokens,
+          "estimated_total_tokens":      .ai."trace".estimated_usage.total_tokens,
+          "finish_reason":               .ai."trace".finish_reason || "",
+          "stream_state":                .ai."trace".stream_state || "",
+          "termination_signal":          .ai."trace".termination_signal || "",
+          "usage_source":                .ai."trace".usage_source || "",
+          "message_id":                  .ai."trace".message_id || .ai."statistics".meta.message_id || "",
+          "provider_request_id":         .ai."trace".provider_request_id || .ai."statistics".meta.provider_request_id || "",
+          "stream":                      .ai."trace".stream || false,
+          "user_agent":                  .request.headers."user-agent" || "",
+          "duration_ms":                 .latencies.request,
+          "request_body":                req_body,
+          "response_body":               resp_body,
       }
 
       if exists(.ai.policy) { rec.policy = encode_json(.ai.policy) }

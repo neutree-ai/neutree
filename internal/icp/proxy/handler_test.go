@@ -206,17 +206,21 @@ func TestFrontInterruptedFrame(t *testing.T) {
 	const interim = `data: {"choices":[{"delta":{"content":"answer"}}],"usage":{"prompt_tokens":%d,"completion_tokens":0,"total_tokens":%d}}` + "\n\n"
 	const auth = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"total_tokens\":15}}\n\n"
 	for _, tc := range []struct {
-		name, visible, hidden string
-		status                int
-		prompt, completion    int64
+		name, visible, hidden          string
+		status                         int
+		wantState, wantTraceSource     string
+		wantLedgerSource               string
+		wantExactPrompt, wantExactComp *int64
+		wantLedgerAmount               *int64
+		wantEstComp                    int64
 	}{
-		{"comment", "", ":live\n\n", 502, 0, 0},
-		{"partial", delta, "", 200, 1, 2},
-		{"reported prompt", delta, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11}}\n\n", 200, 11, 2},
-		{"interim usage", fmt.Sprintf(interim, 11, 11), "", 200, 11, 2},
-		{"interim zeros", fmt.Sprintf(interim, 0, 0), "", 200, 1, 2},
-		{"authoritative", delta, auth, 200, 12, 3},
-		{"withheld", "", delta, 502, 0, 0},
+		{"comment", "", ":live\n\n", 502, "gateway_failed", "", "", nil, nil, nil, 0},
+		{"partial", delta, "", 200, "upstream_incomplete", "gateway_estimate", "unsettled", nil, nil, nil, 2},
+		{"reported prompt", delta, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11}}\n\n", 200, "upstream_incomplete", "provider_partial", "provider_partial", i64(11), nil, i64(11), 2},
+		{"interim usage", fmt.Sprintf(interim, 11, 11), "", 200, "upstream_incomplete", "provider_partial", "provider_partial", i64(11), nil, i64(11), 2},
+		{"interim zeros", fmt.Sprintf(interim, 0, 0), "", 200, "upstream_incomplete", "gateway_estimate", "unsettled", nil, nil, nil, 2},
+		{"authoritative", delta, auth, 200, "upstream_incomplete", "provider_final", "provider_final", i64(12), i64(3), i64(15), 0},
+		{"withheld", "", delta, 502, "gateway_failed", "", "", nil, nil, nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -235,15 +239,39 @@ func TestFrontInterruptedFrame(t *testing.T) {
 			s.Sink = records
 			s.ServeHTTP(rec, post(chatPath, `{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
 			ai := (<-records)["ai"].(Record)
+			trace := ai["trace"].(Record)
+			if rec.Code != tc.status || trace["stream_state"] != tc.wantState || trace["usage_source"] != tc.wantTraceSource {
+				t.Fatalf("code=%d trace=%+v", rec.Code, trace)
+			}
 			stats, ok := ai["statistics"].(Record)
-			if rec.Code != tc.status || ok != (tc.completion > 0) {
+			if ok != (tc.wantLedgerSource != "") {
 				t.Fatal(rec.Code, ai)
 			}
 			if ok {
-				u := stats["usage"].(*protocol.Usage)
 				want := tc.visible + string(protocol.ErrorFrame(protocol.OpenAIChat, 0, "upstream stream interrupted"))
-				if u.Prompt == nil || *u.Prompt != tc.prompt || u.Completion == nil || *u.Completion != tc.completion || u.Total != tc.prompt+tc.completion || rec.Body.String() != want {
-					t.Fatal(u, rec.Body.String())
+				if rec.Body.String() != want || stats["usage_source"] != tc.wantLedgerSource {
+					t.Fatalf("stats=%+v body=%q want=%q", stats, rec.Body.String(), want)
+				}
+				amt := stats["usage_amount"].(*int64)
+				if (amt == nil) != (tc.wantLedgerAmount == nil) || (amt != nil && *amt != *tc.wantLedgerAmount) {
+					t.Fatalf("usage_amount=%v want %v", amt, tc.wantLedgerAmount)
+				}
+				if tc.wantExactPrompt != nil {
+					u := stats["usage"].(*RecordedUsage)
+					if u.Prompt == nil || *u.Prompt != *tc.wantExactPrompt {
+						t.Fatalf("exact prompt=%+v", u)
+					}
+					if (u.Completion == nil) != (tc.wantExactComp == nil) || (u.Completion != nil && *u.Completion != *tc.wantExactComp) {
+						t.Fatalf("exact completion=%+v", u)
+					}
+				} else if stats["usage"] != nil {
+					t.Fatalf("unexpected exact usage on unsettled record: %+v", stats["usage"])
+				}
+			}
+			if tc.wantEstComp > 0 {
+				est := trace["estimated_usage"].(*EstimatedUsage)
+				if est.Completion != tc.wantEstComp {
+					t.Fatalf("estimated=%+v", est)
 				}
 			}
 		})
@@ -360,8 +388,15 @@ func TestFrontManagedInferenceRoutes(t *testing.T) {
 					t.Fatal(trace)
 				}
 				stats, billed := ai["statistics"].(Record)
-				if billed != (tc.reply == usage) || billed && (stats["usage"].(*protocol.Usage).Total != 12 || trace["response_model"] != "served") {
+				if billed != (tc.reply == usage) {
 					t.Fatal(ai)
+				}
+				if billed {
+					u := stats["usage"].(*RecordedUsage)
+					amt := stats["usage_amount"].(*int64)
+					if u.Total == nil || *u.Total != 12 || amt == nil || *amt != 12 || stats["usage_source"] != "provider_final" || trace["response_model"] != "served" {
+						t.Fatal(ai)
+					}
 				}
 			default:
 				t.Fatal("missing AI trace")

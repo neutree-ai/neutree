@@ -70,9 +70,12 @@ func TestConvertedStreamMeteringAndTermination(t *testing.T) {
 		ai := log["ai"].(Record)
 		trace := ai["trace"].(Record)
 		if strings.Contains(tc.path, "cut") {
-			u := ai["statistics"].(Record)["usage"].(*protocol.Usage)
-			if u.Prompt == nil || *u.Prompt != 11 || u.Completion == nil || *u.Completion != 2 || u.Total != 13 {
-				t.Fatal(u)
+			stats := ai["statistics"].(Record)
+			u := stats["usage"].(*RecordedUsage)
+			amt := stats["usage_amount"].(*int64)
+			est := trace["estimated_usage"].(*EstimatedUsage)
+			if stats["usage_source"] != "provider_partial" || amt == nil || *amt != 11 || u.Prompt == nil || *u.Prompt != 11 || u.Completion != nil || u.Total != nil || est.Completion != 2 {
+				t.Fatalf("stats=%+v u=%+v est=%+v", stats, u, est)
 			}
 			if !strings.Contains(data, `"answer"`) || strings.Contains(data, "event: response.completed") || strings.Contains(data, "event: message_stop") {
 				t.Fatal(data)
@@ -80,7 +83,7 @@ func TestConvertedStreamMeteringAndTermination(t *testing.T) {
 			continue
 		}
 		stats, ok := ai["statistics"].(Record)
-		if !ok || trace["response_model"] != "served" || trace["finish_reason"] != "stop" || stats["meta"].(Record)["message_id"] != "up-id" || stats["usage"].(*protocol.Usage).Total != 10 {
+		if !ok || trace["response_model"] != "served" || trace["finish_reason"] != "stop" || trace["stream_state"] != "completed" || stats["meta"].(Record)["message_id"] != "up-id" || stats["usage"].(*RecordedUsage).Total == nil || *stats["usage"].(*RecordedUsage).Total != 10 {
 			t.Fatal(ai)
 		}
 	}
@@ -302,13 +305,19 @@ func TestProtocolHookDelivery(t *testing.T) {
 }
 
 func TestAnthropicInterruptedUsage(t *testing.T) {
-	const start = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3,\"cache_read_input_tokens\":5}}}\n\n"
+	const start = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_p1\",\"usage\":{\"input_tokens\":3,\"cache_read_input_tokens\":5,\"output_tokens\":1}}}\n\n"
 	const text = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n"
 	for _, tc := range []struct {
-		name, frames string
-		completion   int64
+		name, frames     string
+		wantSource       string
+		wantCompletion   *int64
+		wantTotal        *int64
+		wantLedgerAmount int64
+		wantEstComp      int64
 	}{
-		{"start", start, 0}, {"partial", start + text, 2}, {"reported", start + text + "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":17}}\n\n", 17},
+		{"start preserves partial prompt even with zero output bytes", start, "provider_partial", nil, nil, 8, 0},
+		{"partial keeps exact prompt and isolates char estimate", start + text, "provider_partial", nil, nil, 8, 2},
+		{"reported message_delta before missing message_stop is provider_final", start + text + "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":17}}\n\n", "provider_final", i64(17), i64(25), 25, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -327,15 +336,35 @@ func TestAnthropicInterruptedUsage(t *testing.T) {
 			rec := httptest.NewRecorder()
 			s.ServeHTTP(rec, post(prefix+"/v1/messages", `{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
 			ai := (<-sink)["ai"].(Record)
+			trace := ai["trace"].(Record)
 			stats, ok := ai["statistics"].(Record)
-			if !strings.Contains(rec.Body.String(), "event: error") || ok != (tc.completion > 0) {
+			if !strings.Contains(rec.Body.String(), "event: error") || !ok {
 				t.Fatal(rec.Body.String(), ai)
 			}
-			if ok {
-				u := stats["usage"].(*protocol.Usage)
-				if u.Prompt == nil || *u.Prompt != 8 || u.Completion == nil || *u.Completion != tc.completion || u.Total != 8+tc.completion || u.CacheRead == nil || *u.CacheRead != 5 {
-					t.Fatal(u)
+			if trace["stream_state"] != "upstream_incomplete" || trace["usage_source"] != tc.wantSource || stats["usage_source"] != tc.wantSource || trace["message_id"] != "msg_p1" {
+				t.Fatalf("trace=%+v stats=%+v", trace, stats)
+			}
+			amt := stats["usage_amount"].(*int64)
+			if amt == nil || *amt != tc.wantLedgerAmount {
+				t.Fatalf("usage_amount=%v want %d", amt, tc.wantLedgerAmount)
+			}
+			u := stats["usage"].(*RecordedUsage)
+			if u.Prompt == nil || *u.Prompt != 8 || u.CacheRead == nil || *u.CacheRead != 5 {
+				t.Fatalf("unexpected prompt/cache usage: %+v", u)
+			}
+			if (u.Completion == nil) != (tc.wantCompletion == nil) || (u.Completion != nil && *u.Completion != *tc.wantCompletion) {
+				t.Fatalf("completion=%v want %v", u.Completion, tc.wantCompletion)
+			}
+			if (u.Total == nil) != (tc.wantTotal == nil) || (u.Total != nil && *u.Total != *tc.wantTotal) {
+				t.Fatalf("total=%v want %v", u.Total, tc.wantTotal)
+			}
+			if tc.wantEstComp > 0 {
+				est := trace["estimated_usage"].(*EstimatedUsage)
+				if est.Completion != tc.wantEstComp {
+					t.Fatalf("estimated=%+v", est)
 				}
+			} else if trace["estimated_usage"] != nil {
+				t.Fatalf("unexpected estimated_usage=%+v", trace["estimated_usage"])
 			}
 		})
 	}
@@ -449,12 +478,13 @@ func TestNativeResponsesFailed(t *testing.T) {
 			record := <-logs
 			ai := record["ai"].(Record)
 			require.Equal(t, "failed", ai["trace"].(Record)["finish_reason"])
-			u := ai["statistics"].(Record)["usage"].(*protocol.Usage)
+			u := ai["statistics"].(Record)["usage"].(*RecordedUsage)
 			require.NotNil(t, u.Prompt)
 			require.NotNil(t, u.Completion)
+			require.NotNil(t, u.Total)
 			require.Equal(t, int64(5), *u.Prompt)
 			require.Equal(t, int64(2), *u.Completion)
-			require.Equal(t, int64(7), u.Total)
+			require.Equal(t, int64(7), *u.Total)
 		})
 	}
 

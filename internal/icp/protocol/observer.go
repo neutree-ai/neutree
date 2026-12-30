@@ -126,8 +126,10 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 	switch {
 	case f.Name == streamError || f.Name == responseFailed:
 		ev.Kind = streamError
+		ev.Signal = "provider_error"
 	case bytes.Equal(f.Data, []byte("[DONE]")):
 		ev.Kind = "end"
+		ev.Signal = "done"
 	default:
 		if err := json.Unmarshal(f.Data, &chunk); err != nil {
 			if s.strictJSON && !json.Valid(f.Data) {
@@ -171,6 +173,7 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 
 		if chunk.Type == streamError || chunk.Type == responseFailed || !isNull(chunk.Error) {
 			ev.Kind = streamError
+			ev.Signal = "provider_error"
 		}
 
 		hide = s.hideUsage && chunk.Choices != nil && len(chunk.Choices) == 0 && ev.Usage != nil && ev.Kind == "chunk"

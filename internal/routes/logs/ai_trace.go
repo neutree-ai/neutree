@@ -50,6 +50,17 @@ type AITrace struct {
 	CacheReadTokens     *int `json:"cache_read_tokens,omitempty"`
 	CacheCreationTokens *int `json:"cache_creation_tokens,omitempty"`
 
+	// Stream delivery outcome, usage provenance, character-based ops estimates,
+	// and provider correlation IDs for interrupted-stream accounting.
+	StreamState               string `json:"stream_state,omitempty"`
+	TerminationSignal         string `json:"termination_signal,omitempty"`
+	UsageSource               string `json:"usage_source,omitempty"`
+	EstimatedPromptTokens     *int   `json:"estimated_prompt_tokens,omitempty"`
+	EstimatedCompletionTokens *int   `json:"estimated_completion_tokens,omitempty"`
+	EstimatedTotalTokens      *int   `json:"estimated_total_tokens,omitempty"`
+	MessageID                 string `json:"message_id,omitempty"`
+	ProviderRequestID         string `json:"provider_request_id,omitempty"`
+
 	// BodyTruncated marks a record whose bodies exceeded the ingestion cap and
 	// were cut off by Vector; the stored bodies are a prefix of the originals.
 	BodyTruncated bool `json:"body_truncated,omitempty"`
@@ -421,6 +432,7 @@ func traceListQuery(c *gin.Context) (traceFilters, timeWindow) {
 		Status:       strings.TrimSpace(c.Query("status")),
 		APIKeyID:     strings.TrimSpace(c.Query("api_key_id")),
 		FinishReason: strings.TrimSpace(c.Query("finish_reason")),
+		StreamState:  strings.TrimSpace(c.Query("stream_state")),
 		Model:        strings.TrimSpace(c.Query("model")),
 	}
 

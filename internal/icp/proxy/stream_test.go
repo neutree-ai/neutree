@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/neutree-ai/neutree/internal/icp/protocol"
+	"github.com/neutree-ai/neutree/internal/icp/state"
 )
 
 type windowHook struct {
@@ -216,6 +217,14 @@ func TestStreamDeadlines(t *testing.T) {
 				if resp.StatusCode != 504 {
 					t.Fatal(resp.Status)
 				}
+				rec := <-sink
+				trace := rec["ai"].(Record)["trace"].(Record)
+				if trace["stream_state"] != "gateway_failed" || trace["termination_signal"] != "upstream_timeout" {
+					t.Fatalf("unexpected pre-commit timeout trace: %+v", trace)
+				}
+				if _, ok := rec["ai"].(Record)["statistics"]; ok {
+					t.Fatalf("pre-commit 504 must not emit usage statistics: %+v", rec["ai"])
+				}
 				return
 			}
 			br := bufio.NewReader(resp.Body)
@@ -237,12 +246,24 @@ func TestStreamDeadlines(t *testing.T) {
 			select {
 			case rec := <-sink:
 				ai := rec["ai"].(Record)
-				if _, ok := ai["statistics"]; !ok {
+				trace := ai["trace"].(Record)
+				if strings.Contains(trace["response_body"].(string), ": ping") {
 					t.Fatal(ai)
 				}
-				u := ai["statistics"].(Record)["usage"].(*protocol.Usage)
-				if u.Prompt == nil || *u.Prompt != 1 || u.Completion == nil || *u.Completion != 2 || strings.Contains(ai["trace"].(Record)["response_body"].(string), ": ping") {
-					t.Fatal(ai)
+				est, ok := trace["estimated_usage"].(*EstimatedUsage)
+				if !ok || est.Prompt != 1 || est.Completion != 2 || est.Total != 3 || trace["usage_source"] != "gateway_estimate" || trace["usage"] != nil {
+					t.Fatalf("expected isolated gateway estimate on trace, got %+v", trace)
+				}
+				wantState := "upstream_incomplete"
+				if mode == "client cancel" {
+					wantState = "downstream_interrupted"
+				}
+				if trace["stream_state"] != wantState {
+					t.Fatalf("stream_state=%v want %s (trace=%+v)", trace["stream_state"], wantState, trace)
+				}
+				stats, ok := ai["statistics"].(Record)
+				if !ok || stats["usage_source"] != "unsettled" || stats["usage_amount"] != (*int64)(nil) || stats["usage"] != nil {
+					t.Fatalf("expected unsettled ledger record without estimated tokens, got %+v", ai)
 				}
 			case <-time.After(time.Second):
 				t.Fatal("missing completion")
@@ -289,34 +310,54 @@ func TestDelayedHeaderAndFirstSSEData(t *testing.T) {
 
 func TestInterruptedUsageKeepsReported(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		chunk          string
-		wantPrompt     int64
-		wantCompletion int64
+		name              string
+		chunk             string
+		wantTraceSource   string
+		wantLedgerSource  string
+		wantExactPrompt   *int64
+		wantExactComp     *int64
+		wantLedgerAmount  *int64
+		wantEstPrompt     int64
+		wantEstCompletion int64
+		wantMessageID     string
 	}{
 		{
-			name:           "reported larger than estimate",
-			chunk:          `data: {"choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":100,"completion_tokens":50,"total_tokens":150}}` + "\n\n",
-			wantPrompt:     100,
-			wantCompletion: 50,
+			name:              "partial provider usage preserved without estimate overwrite",
+			chunk:             `data: {"choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":100,"completion_tokens":50,"total_tokens":150}}` + "\n\n",
+			wantTraceSource:   "provider_partial",
+			wantLedgerSource:  "provider_partial",
+			wantExactPrompt:   i64(100),
+			wantExactComp:     i64(50),
+			wantLedgerAmount:  i64(150),
+			wantEstPrompt:     1,
+			wantEstCompletion: 1,
 		},
 		{
-			name:           "estimate larger than reported",
-			chunk:          `data: {"choices":[{"delta":{"content":"` + strings.Repeat("a", 400) + `"}}],"usage":{"prompt_tokens":100,"completion_tokens":1,"total_tokens":101}}` + "\n\n",
-			wantPrompt:     100,
-			wantCompletion: 100,
+			name:              "larger estimate stays in estimated_usage and never overwrites partial provider usage",
+			chunk:             `data: {"choices":[{"delta":{"content":"` + strings.Repeat("a", 400) + `"}}],"usage":{"prompt_tokens":100,"completion_tokens":1,"total_tokens":101}}` + "\n\n",
+			wantTraceSource:   "provider_partial",
+			wantLedgerSource:  "provider_partial",
+			wantExactPrompt:   i64(100),
+			wantExactComp:     i64(1),
+			wantLedgerAmount:  i64(101),
+			wantEstPrompt:     1,
+			wantEstCompletion: 100,
 		},
 		{
-			name:           "without usage falls back to estimate",
-			chunk:          `data: {"choices":[{"delta":{"content":"hello"}}],"id":"1"}` + "\n\n",
-			wantPrompt:     1,
-			wantCompletion: 2,
+			name:              "without provider usage records gateway_estimate on trace and unsettled in ledger",
+			chunk:             `data: {"choices":[{"delta":{"content":"hello"}}],"id":"gen-1"}` + "\n\n",
+			wantTraceSource:   "gateway_estimate",
+			wantLedgerSource:  "unsettled",
+			wantEstPrompt:     1,
+			wantEstCompletion: 2,
+			wantMessageID:     "gen-1",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.Header().Set(internal+"Consumer-Id", "key")
+				w.Header().Set("X-Request-Id", "prov-req-99")
 				io.WriteString(w, tc.chunk)
 				w.(http.Flusher).Flush()
 			}))
@@ -331,12 +372,181 @@ func TestInterruptedUsageKeepsReported(t *testing.T) {
 
 			select {
 			case record := <-logs:
-				u := record["ai"].(Record)["statistics"].(Record)["usage"].(*protocol.Usage)
-				if u.Prompt == nil || *u.Prompt != tc.wantPrompt || u.Completion == nil || *u.Completion != tc.wantCompletion || u.Total != tc.wantPrompt+tc.wantCompletion {
-					t.Fatalf("usage=%+v want prompt=%d completion=%d", u, tc.wantPrompt, tc.wantCompletion)
+				ai := record["ai"].(Record)
+				trace := ai["trace"].(Record)
+				if trace["stream_state"] != "upstream_incomplete" || trace["termination_signal"] != "upstream_eof" {
+					t.Fatalf("unexpected stream state: %+v", trace)
+				}
+				if trace["usage_source"] != tc.wantTraceSource || trace["provider_request_id"] != "prov-req-99" || trace["message_id"] != tc.wantMessageID {
+					t.Fatalf("unexpected trace metadata: %+v", trace)
+				}
+				est := trace["estimated_usage"].(*EstimatedUsage)
+				if est.Prompt != tc.wantEstPrompt || est.Completion != tc.wantEstCompletion || est.Total != tc.wantEstPrompt+tc.wantEstCompletion {
+					t.Fatalf("estimated=%+v", est)
+				}
+				stats := ai["statistics"].(Record)
+				if stats["usage_source"] != tc.wantLedgerSource {
+					t.Fatalf("ledger usage_source=%v want %s", stats["usage_source"], tc.wantLedgerSource)
+				}
+				gotAmt := stats["usage_amount"].(*int64)
+				if (gotAmt == nil) != (tc.wantLedgerAmount == nil) || (gotAmt != nil && *gotAmt != *tc.wantLedgerAmount) {
+					t.Fatalf("ledger usage_amount=%v want %v", gotAmt, tc.wantLedgerAmount)
+				}
+				if tc.wantExactPrompt == nil {
+					if trace["usage"] != nil || stats["usage"] != nil {
+						t.Fatalf("expected nil exact usage, got trace=%v stats=%v", trace["usage"], stats["usage"])
+					}
+				} else {
+					u := stats["usage"].(*RecordedUsage)
+					if u.Prompt == nil || *u.Prompt != *tc.wantExactPrompt || u.Completion == nil || *u.Completion != *tc.wantExactComp || u.Total != nil {
+						t.Fatalf("exact usage=%+v", u)
+					}
 				}
 			case <-time.After(time.Second):
 				t.Fatal("missing completion record")
+			}
+		})
+	}
+}
+
+func i64(v int64) *int64 { return &v }
+
+type failingStreamWriter struct {
+	header  http.Header
+	status  int
+	writes  int
+	failAt  int
+	written bytes.Buffer
+}
+
+func (w *failingStreamWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *failingStreamWriter) WriteHeader(code int) { w.status = code }
+
+func (w *failingStreamWriter) Write(b []byte) (int, error) {
+	w.writes++
+	if w.writes >= w.failAt {
+		return 0, io.ErrClosedPipe
+	}
+	return w.written.Write(b)
+}
+
+func (w *failingStreamWriter) Flush() {}
+
+func TestStreamOutcomesAndWriteErrors(t *testing.T) {
+	t.Run("downstream write failure suppresses synthetic error frame", func(t *testing.T) {
+		kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set(internal+"Consumer-Id", "key")
+			io.WriteString(w, "data: {\"id\":\"chat-1\",\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n")
+			io.WriteString(w, "data: {\"id\":\"chat-1\",\"choices\":[{\"delta\":{\"content\":\"second\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+		}))
+		defer kong.Close()
+
+		s := appFor(t, kong.URL)
+		logs := make(recordSink, 1)
+		s.Sink = logs
+
+		fw := &failingStreamWriter{failAt: 2}
+		s.ServeHTTP(fw, post(chatPath, `{"model":"m","stream":true,"prompt":"hi"}`))
+
+		if strings.Contains(fw.written.String(), "upstream_error") {
+			t.Fatalf("wrote synthetic error frame to broken downstream: %s", fw.written.String())
+		}
+		record := <-logs
+		trace := record["ai"].(Record)["trace"].(Record)
+		if trace["stream_state"] != "downstream_interrupted" || trace["termination_signal"] != "downstream_write_error" {
+			t.Fatalf("unexpected trace state: %+v", trace)
+		}
+	})
+
+	for _, tc := range []struct {
+		name, path, proto, frames string
+		status                    int
+		streamReq                 bool
+		wantState, wantSignal     string
+		wantTraceUsage            string
+		wantLedgerUsage           string
+	}{
+		{
+			name: "openai completed", path: chatPath, proto: "openai.chat", streamReq: true, status: 200,
+			frames:    "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6}}\n\ndata: [DONE]\n\n",
+			wantState: "completed", wantSignal: "done",
+			wantTraceUsage: "provider_final", wantLedgerUsage: "provider_final",
+		},
+		{
+			name: "responses incomplete is protocol completed", path: "/workspace/ws/endpoint/ep/v1/responses", proto: "openai.responses", streamReq: true, status: 200,
+			frames:    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"m\"}}\n\ndata: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"input_tokens\":5,\"output_tokens\":10}}}\n\n",
+			wantState: "completed", wantSignal: "response_incomplete",
+			wantTraceUsage: "provider_final", wantLedgerUsage: "provider_final",
+		},
+		{
+			name: "upstream sse error event", path: chatPath, proto: "openai.chat", streamReq: true, status: 200,
+			frames:    "data: {\"error\":{\"message\":\"rate_limit_midstream\"}}\n\n",
+			wantState: "upstream_incomplete", wantSignal: "provider_error",
+			wantTraceUsage: "unsettled", wantLedgerUsage: "unsettled",
+		},
+		{
+			name: "zero output interrupted stream is unsettled", path: chatPath, proto: "openai.chat", streamReq: true, status: 200,
+			frames:    "data: {\"id\":\"c0\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+			wantState: "upstream_incomplete", wantSignal: "upstream_eof",
+			wantTraceUsage: "unsettled", wantLedgerUsage: "unsettled",
+		},
+		{
+			name: "non-streaming text 200 without usage is unsettled", path: chatPath, proto: "openai.chat", streamReq: false, status: 200,
+			frames:    `{"id":"ns-1","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`,
+			wantState: "", wantSignal: "",
+			wantTraceUsage: "unsettled", wantLedgerUsage: "unsettled",
+		},
+		{
+			name: "pre-commit 400 rejection keeps empty stream_state and no ledger", path: chatPath, proto: "openai.chat", streamReq: true, status: 400,
+			frames:    `{"error":{"message":"bad prompt"}}`,
+			wantState: "", wantSignal: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(internal+"Consumer-Id", "key")
+				w.Header().Set("Request-Id", "req_provider_42")
+				if tc.streamReq && tc.status == 200 {
+					w.Header().Set("Content-Type", "text/event-stream")
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.frames)
+			}))
+			defer kong.Close()
+
+			s := appFor(t, kong.URL)
+			_ = s.Store.Apply(state.RouteUpsertEvent("/workspace/ws/endpoint/ep", state.Route{SupportedProtocols: []string{tc.proto}}))
+			logs := make(recordSink, 1)
+			s.Sink = logs
+
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, post(tc.path, fmt.Sprintf(`{"model":"m","stream":%t,"input":"hi","messages":[{"role":"user","content":"hi"}]}`, tc.streamReq)))
+
+			record := <-logs
+			ai := record["ai"].(Record)
+			trace := ai["trace"].(Record)
+			if trace["stream_state"] != tc.wantState || trace["termination_signal"] != tc.wantSignal || trace["usage_source"] != tc.wantTraceUsage {
+				t.Fatalf("trace=%+v", trace)
+			}
+			if trace["provider_request_id"] != "req_provider_42" {
+				t.Fatalf("provider_request_id=%v", trace["provider_request_id"])
+			}
+			stats, hasStats := ai["statistics"].(Record)
+			if hasStats != (tc.wantLedgerUsage != "") {
+				t.Fatalf("hasStats=%v want=%v ai=%+v", hasStats, tc.wantLedgerUsage != "", ai)
+			}
+			if hasStats && stats["usage_source"] != tc.wantLedgerUsage {
+				t.Fatalf("stats=%+v", stats)
 			}
 		})
 	}

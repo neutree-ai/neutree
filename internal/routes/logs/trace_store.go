@@ -50,7 +50,9 @@ func newTraceStore(deps *Dependencies) *traceStore {
 const listProjection = "_time, request_id, workspace, endpoint_type, " +
 	"endpoint_name, api_key_id, request_uri, request_model, response_model, " +
 	"response_status, prompt_tokens, completion_tokens, total_tokens, " +
-	"finish_reason, stream, user_agent, duration_ms, body_truncated, upstream, upstream_model, " +
+	"finish_reason, stream_state, termination_signal, usage_source, " +
+	"estimated_prompt_tokens, estimated_completion_tokens, estimated_total_tokens, " +
+	"message_id, provider_request_id, stream, user_agent, duration_ms, body_truncated, upstream, upstream_model, " +
 	"cache_read_tokens, cache_creation_tokens, policy"
 
 // fullProjection extends listProjection with the large request/response body
@@ -97,6 +99,7 @@ type traceFilters struct {
 	Status       string
 	APIKeyID     string
 	FinishReason string
+	StreamState  string
 	Model        string
 
 	// GenerationOnly keeps text generation requests only, which leaves out
@@ -107,6 +110,10 @@ type traceFilters struct {
 // generationURIPattern matches the request URI of the text generation APIs:
 // chat and text completions, Anthropic messages and OpenAI responses.
 const generationURIPattern = `/(completions|messages|responses)/?([?]|$)`
+
+// completedOrLegacyStreamClause matches completed streams, non-streaming traces
+// (stored with empty stream_state), and pre-upgrade traces without stream_state.
+const completedOrLegacyStreamClause = `(stream_state:="completed" OR stream_state:="" OR NOT stream_state:*)`
 
 // clauses renders the filters as LogsQL AND-clauses, in a fixed order.
 func (f traceFilters) clauses() []string {
@@ -130,6 +137,10 @@ func (f traceFilters) clauses() []string {
 
 	if f.FinishReason != "" {
 		out = append(out, fmt.Sprintf("finish_reason:=%s", logsQLQuoteValue(f.FinishReason)))
+	}
+
+	if f.StreamState != "" {
+		out = append(out, fmt.Sprintf("stream_state:=%s", logsQLQuoteValue(f.StreamState)))
 	}
 
 	if f.Model != "" {
@@ -157,7 +168,7 @@ func (f traceFilters) clauses() []string {
 	}
 
 	if f.GenerationOnly {
-		out = append(out, "request_uri:~"+logsQLQuoteValue(generationURIPattern))
+		out = append(out, "request_uri:~"+logsQLQuoteValue(generationURIPattern), completedOrLegacyStreamClause)
 	}
 
 	return out
@@ -499,15 +510,17 @@ func (s *traceStore) DayCounts(scope string, start, end time.Time) (map[string]i
 // KeyStats returns per-API-key aggregates (request count, tokens, success
 // count, average latency) since the given instant.
 func (s *traceStore) KeyStats(scope string, since time.Time) ([]AITraceKeyStat, error) {
-	// Success = 2xx/3xx response_status (regex match, robust to the field being
-	// stored as a string); tokens sums total_tokens (missing => 0); avg latency
-	// over duration_ms. Empty api_key_id rows (untagged traffic) are dropped by
-	// the parser.
+	// Success requires 2xx/3xx AND either completed streaming or a non-streaming /
+	// pre-upgrade trace without a non-completed stream_state. Token totals sum exact
+	// provider final totals plus known partial provider tokens (never estimates).
 	query := fmt.Sprintf(
 		"%s | stats by (api_key_id) count() requests, "+
-			"sum(total_tokens) tokens, avg(duration_ms) avg_duration_ms, "+
-			"count() if (response_status:~\"^[23]\") success",
-		s.baseQuery(scope),
+			"sum(total_tokens) if (NOT usage_source:=\"provider_partial\") tokens, "+
+			"sum(prompt_tokens) if (usage_source:=\"provider_partial\") partial_prompt, "+
+			"sum(completion_tokens) if (usage_source:=\"provider_partial\") partial_completion, "+
+			"avg(duration_ms) avg_duration_ms, "+
+			"count() if ((response_status:~\"^[23]\") %s) success",
+		s.baseQuery(scope), completedOrLegacyStreamClause,
 	)
 
 	params := url.Values{}
@@ -740,11 +753,13 @@ func (s *traceStore) queryKeyStats(query string, params url.Values) ([]AITraceKe
 		}
 
 		var r struct {
-			APIKeyID      string `json:"api_key_id"`
-			Requests      string `json:"requests"`
-			Tokens        string `json:"tokens"`
-			AvgDurationMs string `json:"avg_duration_ms"`
-			Success       string `json:"success"`
+			APIKeyID          string `json:"api_key_id"`
+			Requests          string `json:"requests"`
+			Tokens            string `json:"tokens"`
+			PartialPrompt     string `json:"partial_prompt"`
+			PartialCompletion string `json:"partial_completion"`
+			AvgDurationMs     string `json:"avg_duration_ms"`
+			Success           string `json:"success"`
 		}
 
 		if err := json.Unmarshal(line, &r); err != nil {
@@ -762,7 +777,7 @@ func (s *traceStore) queryKeyStats(query string, params url.Values) ([]AITraceKe
 		stat := AITraceKeyStat{
 			APIKeyID:      r.APIKeyID,
 			Requests:      parseIntLoose(r.Requests),
-			Tokens:        parseIntLoose(r.Tokens),
+			Tokens:        parseIntLoose(r.Tokens) + parseIntLoose(r.PartialPrompt) + parseIntLoose(r.PartialCompletion),
 			Success:       parseIntLoose(r.Success),
 			AvgDurationMs: parseFloatLoose(r.AvgDurationMs),
 		}
@@ -837,6 +852,15 @@ type vlRecord struct {
 
 	CacheReadTokens     string `json:"cache_read_tokens"`
 	CacheCreationTokens string `json:"cache_creation_tokens"`
+
+	StreamState               string `json:"stream_state"`
+	TerminationSignal         string `json:"termination_signal"`
+	UsageSource               string `json:"usage_source"`
+	EstimatedPromptTokens     string `json:"estimated_prompt_tokens"`
+	EstimatedCompletionTokens string `json:"estimated_completion_tokens"`
+	EstimatedTotalTokens      string `json:"estimated_total_tokens"`
+	MessageID                 string `json:"message_id"`
+	ProviderRequestID         string `json:"provider_request_id"`
 }
 
 func decodeVLRecord(line []byte) (AITrace, bool) {
@@ -846,22 +870,27 @@ func decodeVLRecord(line []byte) (AITrace, bool) {
 	}
 
 	t := AITrace{
-		RequestID:     r.RequestID,
-		Upstream:      r.Upstream,
-		UpstreamModel: r.UpstreamModel,
-		Time:          r.Time,
-		Workspace:     r.Workspace,
-		EndpointType:  r.EndpointType,
-		EndpointName:  r.EndpointName,
-		APIKeyID:      r.APIKeyID,
-		RequestURI:    r.RequestURI,
-		RequestModel:  r.RequestModel,
-		ResponseModel: r.ResponseModel,
-		FinishReason:  r.FinishReason,
-		Stream:        r.IsStream == stringTrue,
-		UserAgent:     r.UserAgent,
-		RequestBody:   r.RequestBody,
-		ResponseBody:  r.ResponseBody,
+		RequestID:         r.RequestID,
+		Upstream:          r.Upstream,
+		UpstreamModel:     r.UpstreamModel,
+		Time:              r.Time,
+		Workspace:         r.Workspace,
+		EndpointType:      r.EndpointType,
+		EndpointName:      r.EndpointName,
+		APIKeyID:          r.APIKeyID,
+		RequestURI:        r.RequestURI,
+		RequestModel:      r.RequestModel,
+		ResponseModel:     r.ResponseModel,
+		FinishReason:      r.FinishReason,
+		StreamState:       r.StreamState,
+		TerminationSignal: r.TerminationSignal,
+		UsageSource:       r.UsageSource,
+		MessageID:         r.MessageID,
+		ProviderRequestID: r.ProviderRequestID,
+		Stream:            r.IsStream == stringTrue,
+		UserAgent:         r.UserAgent,
+		RequestBody:       r.RequestBody,
+		ResponseBody:      r.ResponseBody,
 
 		BodyTruncated: r.BodyTruncated == stringTrue,
 		bodyChunked:   r.BodyChunked == stringTrue,
@@ -911,6 +940,24 @@ func decodeVLRecord(line []byte) (AITrace, bool) {
 
 	if n, err := strconv.Atoi(r.CacheCreationTokens); err == nil {
 		t.CacheCreationTokens = &n
+	}
+
+	if r.EstimatedPromptTokens != "" {
+		if n, err := strconv.Atoi(r.EstimatedPromptTokens); err == nil {
+			t.EstimatedPromptTokens = &n
+		}
+	}
+
+	if r.EstimatedCompletionTokens != "" {
+		if n, err := strconv.Atoi(r.EstimatedCompletionTokens); err == nil {
+			t.EstimatedCompletionTokens = &n
+		}
+	}
+
+	if r.EstimatedTotalTokens != "" {
+		if n, err := strconv.Atoi(r.EstimatedTotalTokens); err == nil {
+			t.EstimatedTotalTokens = &n
+		}
 	}
 
 	if r.DurationMs != "" {

@@ -16,7 +16,10 @@ var Header = []string{
 	"response_status", "prompt_tokens", "completion_tokens", "total_tokens",
 	"finish_reason", "stream", "user_agent", "duration_ms",
 	"request_body", "response_body", "body_truncated", "body_incomplete", "upstream", "upstream_model",
-	"cache_read_tokens", "cache_creation_tokens", "policy",
+	"cache_read_tokens", "cache_creation_tokens",
+	"stream_state", "termination_signal", "usage_source",
+	"estimated_prompt_tokens", "estimated_completion_tokens", "estimated_total_tokens",
+	"message_id", "provider_request_id", "policy",
 }
 
 // Row renders a trace as a CSV row. Body columns are empty when the trace was
@@ -30,7 +33,10 @@ func Row(t client.AITrace) []string {
 		t.FinishReason, strconv.FormatBool(t.Stream), t.UserAgent, intPtrStr(t.DurationMs),
 		t.RequestBody, t.ResponseBody,
 		strconv.FormatBool(t.BodyTruncated), strconv.FormatBool(t.BodyIncomplete), t.Upstream, t.UpstreamModel,
-		intPtrStr(t.CacheReadTokens), intPtrStr(t.CacheCreationTokens), string(t.Policy),
+		intPtrStr(t.CacheReadTokens), intPtrStr(t.CacheCreationTokens),
+		t.StreamState, t.TerminationSignal, t.UsageSource,
+		intPtrStr(t.EstimatedPromptTokens), intPtrStr(t.EstimatedCompletionTokens), intPtrStr(t.EstimatedTotalTokens),
+		t.MessageID, t.ProviderRequestID, string(t.Policy),
 	}
 }
 

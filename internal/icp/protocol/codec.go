@@ -79,7 +79,7 @@ type Response struct {
 
 type Event struct {
 	ID, Model, FinishReason string
-	Kind                    string
+	Kind, Signal            string
 	Index                   int
 	Delta                   Delta
 	Err                     string

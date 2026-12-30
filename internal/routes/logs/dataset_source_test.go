@@ -180,7 +180,7 @@ func TestDatasetSourceScopeComesFromSpec(t *testing.T) {
 		"user_agent":"curl","request_body":"{\"messages\":[]}","body_truncated":false,"body_incomplete":false}]}`, w.Body.String())
 }
 
-const generationClause = `request_uri:~"/(completions|messages|responses)/?([?]|$)"`
+const generationClause = `request_uri:~"/(completions|messages|responses)/?([?]|$)" (stream_state:="completed" OR stream_state:="" OR NOT stream_state:*)`
 
 func TestDatasetSourceFilters(t *testing.T) {
 	const key = "6f1c2d3e-0000-4000-8000-000000000001"

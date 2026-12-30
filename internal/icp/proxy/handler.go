@@ -103,6 +103,9 @@ func (x *exchange) fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &typed):
 		f = typed
+		if f.Status >= 500 && x.hookErr == nil {
+			x.hookErr = f
+		}
 	case errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err):
 		f = &HTTPError{Status: 504, Code: "upstream_timeout", Message: "upstream timed out"}
 	}

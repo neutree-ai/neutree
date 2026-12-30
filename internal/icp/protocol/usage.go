@@ -66,6 +66,14 @@ func decodeUsage(wire ID, raw json.RawMessage, prior *Usage) (*Usage, error) {
 		return nil, err
 	}
 
+	if v.Input == nil && v.Output == nil && v.Prompt == nil && v.Completion == nil && v.Total == nil &&
+		v.CacheRead == nil && v.CacheWrite == nil && v.FlatRead == nil && v.FlatWrite == nil &&
+		v.FlatReasoning == nil && v.Cost == nil &&
+		v.InputDetails == (tokenDetails{}) && v.OutputDetails == (tokenDetails{}) &&
+		v.PromptDetails == (tokenDetails{}) && v.CompletionDetails == (tokenDetails{}) {
+		return prior, nil
+	}
+
 	u := Usage{Cost: v.Cost}
 
 	switch wire {

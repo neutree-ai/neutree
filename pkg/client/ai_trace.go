@@ -62,6 +62,17 @@ type AITrace struct {
 	CacheReadTokens     *int `json:"cache_read_tokens,omitempty"`
 	CacheCreationTokens *int `json:"cache_creation_tokens,omitempty"`
 
+	// Stream delivery outcome, usage provenance, character-based ops estimates,
+	// and provider correlation IDs for interrupted-stream accounting.
+	StreamState               string `json:"stream_state,omitempty"`
+	TerminationSignal         string `json:"termination_signal,omitempty"`
+	UsageSource               string `json:"usage_source,omitempty"`
+	EstimatedPromptTokens     *int   `json:"estimated_prompt_tokens,omitempty"`
+	EstimatedCompletionTokens *int   `json:"estimated_completion_tokens,omitempty"`
+	EstimatedTotalTokens      *int   `json:"estimated_total_tokens,omitempty"`
+	MessageID                 string `json:"message_id,omitempty"`
+	ProviderRequestID         string `json:"provider_request_id,omitempty"`
+
 	// BodyTruncated marks a record whose bodies exceeded the server's storage
 	// cap and were cut off at ingestion; BodyIncomplete marks one for which
 	// part of the stored body could not be read back. In both cases the bodies
@@ -83,6 +94,7 @@ type TraceListFilters struct {
 	Status       string
 	APIKeyID     string
 	FinishReason string
+	StreamState  string
 	Model        string
 	Start        string // RFC3339 lower time bound (inclusive)
 	End          string // RFC3339 upper time bound
@@ -127,6 +139,7 @@ func (s *TracesService) ListPage(workspace string, filters TraceListFilters, bef
 	setIfNotEmpty(params, "status", filters.Status)
 	setIfNotEmpty(params, "api_key_id", filters.APIKeyID)
 	setIfNotEmpty(params, "finish_reason", filters.FinishReason)
+	setIfNotEmpty(params, "stream_state", filters.StreamState)
 	setIfNotEmpty(params, "model", filters.Model)
 	setIfNotEmpty(params, "request_id", filters.RequestID)
 	setIfNotEmpty(params, "request_model", filters.RequestModel)

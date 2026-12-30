@@ -429,8 +429,56 @@ func TestDestinationCompatibility(t *testing.T) {
 	require.True(t, ok)
 	require.Empty(t, old.Upstream)
 	require.Empty(t, old.UpstreamModel)
+	require.Empty(t, old.StreamState)
+	require.Empty(t, old.UsageSource)
+	require.Nil(t, old.EstimatedTotalTokens)
 	previous, ok := decodeVLRecord([]byte(`{"request_id":"previous","upstream":"provider","upstream_model":"model","routing":"broken"}`))
 	require.True(t, ok)
 	require.Equal(t, "provider", previous.Upstream)
 	require.Equal(t, "model", previous.UpstreamModel)
+}
+
+func TestInterruptedStreamDecodeFilterAndKeyStats(t *testing.T) {
+	rec, ok := decodeVLRecord([]byte(`{
+		"request_id":"req-int","response_status":"200","stream":"true",
+		"stream_state":"downstream_interrupted","termination_signal":"downstream_cancelled",
+		"usage_source":"gateway_estimate","estimated_prompt_tokens":"12","estimated_completion_tokens":"34","estimated_total_tokens":"46",
+		"message_id":"gen-abc","provider_request_id":"prov-xyz"
+	}`))
+	require.True(t, ok)
+	assert.Equal(t, "downstream_interrupted", rec.StreamState)
+	assert.Equal(t, "downstream_cancelled", rec.TerminationSignal)
+	assert.Equal(t, "gateway_estimate", rec.UsageSource)
+	assert.Nil(t, rec.TotalTokens)
+	require.NotNil(t, rec.EstimatedPromptTokens)
+	require.NotNil(t, rec.EstimatedCompletionTokens)
+	require.NotNil(t, rec.EstimatedTotalTokens)
+	assert.Equal(t, 12, *rec.EstimatedPromptTokens)
+	assert.Equal(t, 34, *rec.EstimatedCompletionTokens)
+	assert.Equal(t, 46, *rec.EstimatedTotalTokens)
+	assert.Equal(t, "gen-abc", rec.MessageID)
+	assert.Equal(t, "prov-xyz", rec.ProviderRequestID)
+
+	fake := &fakeVL{responses: []string{
+		"",
+		`{"api_key_id":"k1","requests":"4","tokens":"1000","partial_prompt":"5000","partial_completion":"25","avg_duration_ms":"120.5","success":"2"}` + "\n",
+	}}
+	server := fake.server(t)
+	defer server.Close()
+
+	store := newTestStore(server.URL)
+	_, err := store.List(`workspace:="ws1"`, traceFilters{StreamState: "downstream_interrupted"}, 10, false, timeWindow{})
+	require.NoError(t, err)
+	assert.Contains(t, fake.queries[0], `stream_state:="downstream_interrupted"`)
+	assert.Contains(t, fake.queries[0], "estimated_total_tokens")
+	assert.Contains(t, fake.queries[0], "provider_request_id")
+
+	stats, err := store.KeyStats(`workspace:="ws1"`, timeMustParse(t, "2026-07-01T00:00:00Z"))
+	require.NoError(t, err)
+	assert.Contains(t, fake.queries[1], `count() if ((response_status:~"^[23]") (stream_state:="completed" OR stream_state:="" OR NOT stream_state:*)) success`)
+	assert.Contains(t, fake.queries[1], `sum(total_tokens) if (NOT usage_source:="provider_partial") tokens`)
+	assert.Contains(t, fake.queries[1], `sum(prompt_tokens) if (usage_source:="provider_partial") partial_prompt`)
+	require.Len(t, stats, 1)
+	assert.Equal(t, int64(6025), stats[0].Tokens)
+	assert.Equal(t, int64(2), stats[0].Success)
 }

@@ -295,5 +295,14 @@ func toClientTrace(t AITrace) client.AITrace {
 
 		CacheReadTokens:     t.CacheReadTokens,
 		CacheCreationTokens: t.CacheCreationTokens,
+
+		StreamState:               t.StreamState,
+		TerminationSignal:         t.TerminationSignal,
+		UsageSource:               t.UsageSource,
+		EstimatedPromptTokens:     t.EstimatedPromptTokens,
+		EstimatedCompletionTokens: t.EstimatedCompletionTokens,
+		EstimatedTotalTokens:      t.EstimatedTotalTokens,
+		MessageID:                 t.MessageID,
+		ProviderRequestID:         t.ProviderRequestID,
 	}
 }

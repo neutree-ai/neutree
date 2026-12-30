@@ -17,6 +17,7 @@ type streamHeartbeat struct {
 	flushTimer *time.Timer
 	flushTick  <-chan time.Time
 	onFlush    func() error
+	onWriteErr func(error)
 }
 
 func (h *streamHeartbeat) reset() {
@@ -140,10 +141,18 @@ func (h *streamHeartbeat) scan(w http.ResponseWriter, reader *protocol.FrameRead
 			h.resetFlush()
 		case <-h.tick:
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+				if h.onWriteErr != nil {
+					h.onWriteErr(err)
+				}
+
 				return err
 			}
 
 			if err := http.NewResponseController(w).Flush(); err != nil {
+				if h.onWriteErr != nil {
+					h.onWriteErr(err)
+				}
+
 				return err
 			}
 

@@ -3,8 +3,10 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
+	"os"
 	"time"
 	"unicode/utf8"
 
@@ -112,26 +114,46 @@ type StreamFlushHook interface {
 	FlushStream(*RequestContext, func(protocol.Event) error) error
 }
 
+type RecordedUsage struct {
+	Prompt     *int64   `json:"prompt_tokens,omitempty"`
+	Completion *int64   `json:"completion_tokens,omitempty"`
+	Total      *int64   `json:"total_tokens,omitempty"`
+	CacheRead  *int64   `json:"cache_read_tokens,omitempty"`
+	CacheWrite *int64   `json:"cache_creation_tokens,omitempty"`
+	Reasoning  *int64   `json:"reasoning_tokens,omitempty"`
+	Cost       *float64 `json:"cost,omitempty"`
+}
+
+type EstimatedUsage struct {
+	Prompt     int64 `json:"prompt_tokens"`
+	Completion int64 `json:"completion_tokens"`
+	Total      int64 `json:"total_tokens"`
+}
+
 type exchange struct {
 	RequestContext
 	Upstream, UpstreamModel                string
 	ResponseModel, MessageID, FinishReason string
+	ProviderRequestID                      string
 	Usage                                  *protocol.Usage
 	Status                                 int
 	Unmetered                              bool
 
-	downstream                   context.Context
-	streamHooks                  []StreamHook
-	responseHooks                []ResponseHook
-	outputBytes                  int64
-	usageFinal, streaming        bool
-	clientCodec, upstreamCodec   protocol.Codec
-	hooks                        []any
-	observer                     protocol.Observer
-	managed, committed, terminal bool
-	requestBody, responseBody    []byte
-	started                      time.Time
-	traceLimit                   int
+	downstream                        context.Context
+	downstreamErr, streamErr, hookErr error
+	termSignal                        string
+	streamHooks                       []StreamHook
+	responseHooks                     []ResponseHook
+	outputBytes                       int64
+	usageFinal, streaming             bool
+	connectErr, streamCompleted       bool
+	clientCodec, upstreamCodec        protocol.Codec
+	hooks                             []any
+	observer                          protocol.Observer
+	managed, committed, terminal      bool
+	requestBody, responseBody         []byte
+	started                           time.Time
+	traceLimit                        int
 }
 
 const defaultTraceBodyLimit = 2 << 20
@@ -160,11 +182,198 @@ func (x *exchange) captureResponse(b []byte) {
 	x.responseBody = append(x.responseBody, b[:min(len(b), x.traceLimit-len(x.responseBody))]...)
 }
 
+func countTokens(n *int64) int64 {
+	if n == nil || *n <= 0 {
+		return 0
+	}
+
+	return *n
+}
+
+func (x *exchange) classifyStream() (string, string) {
+	if !x.streaming && !x.Envelope.Stream {
+		return "", ""
+	}
+
+	if x.streamCompleted {
+		return "completed", x.termSignal
+	}
+
+	if x.downstreamErr != nil {
+		return "downstream_interrupted", "downstream_write_error"
+	}
+
+	if x.downstream.Err() != nil || x.Status == 499 {
+		return "downstream_interrupted", "downstream_cancelled"
+	}
+
+	if !x.committed {
+		if x.Status >= 400 && x.Status < 500 {
+			return "", ""
+		}
+
+		if x.Status == http.StatusGatewayTimeout || errors.Is(x.Request.Context().Err(), context.DeadlineExceeded) {
+			return "gateway_failed", "upstream_timeout"
+		}
+
+		if x.hookErr != nil || (x.streaming && !x.connectErr) {
+			return "gateway_failed", "gateway_error"
+		}
+
+		if x.Status >= 500 || x.connectErr {
+			return "gateway_failed", "connect_error"
+		}
+
+		return "", ""
+	}
+
+	if !x.streaming {
+		if x.Status >= 500 {
+			return "gateway_failed", "connect_error"
+		}
+
+		return "", ""
+	}
+
+	if x.termSignal == "provider_error" {
+		return "upstream_incomplete", "provider_error"
+	}
+
+	if x.hookErr != nil {
+		return "gateway_failed", "gateway_error"
+	}
+
+	if errors.Is(x.streamErr, context.DeadlineExceeded) || os.IsTimeout(x.streamErr) || errors.Is(x.Request.Context().Err(), context.DeadlineExceeded) {
+		return "upstream_incomplete", "upstream_timeout"
+	}
+
+	if x.streamErr != nil {
+		return "upstream_incomplete", "upstream_eof"
+	}
+
+	return "incomplete_unknown", "unknown"
+}
+
+type usageResolution struct {
+	traceSource  string
+	ledgerSource string
+	exact        *RecordedUsage
+	estimated    *EstimatedUsage
+	ledgerAmount *int64
+}
+
+func hasReportedUsage(u *protocol.Usage) bool {
+	return u != nil && (u.Prompt != nil || u.Completion != nil || u.Total > 0 ||
+		u.CacheRead != nil || u.CacheWrite != nil || u.Reasoning != nil || u.Cost != nil)
+}
+
+func (x *exchange) classifyUsage() usageResolution {
+	var res usageResolution
+
+	if x.Unmetered || x.Status != http.StatusOK {
+		return res
+	}
+
+	if x.streaming && !x.usageFinal && x.outputBytes > 0 {
+		estPrompt := (x.Envelope.PromptBytes() + 3) / 4
+		estComp := (x.outputBytes + 3) / 4
+		res.estimated = &EstimatedUsage{
+			Prompt:     estPrompt,
+			Completion: estComp,
+			Total:      estPrompt + estComp,
+		}
+	}
+
+	if (!x.streaming && hasReportedUsage(x.Usage)) || (x.streaming && x.usageFinal && hasReportedUsage(x.Usage)) {
+		total := x.Usage.Total
+		res.exact = &RecordedUsage{
+			Prompt:     x.Usage.Prompt,
+			Completion: x.Usage.Completion,
+			Total:      &total,
+			CacheRead:  x.Usage.CacheRead,
+			CacheWrite: x.Usage.CacheWrite,
+			Reasoning:  x.Usage.Reasoning,
+			Cost:       x.Usage.Cost,
+		}
+		res.traceSource = "provider_final"
+		if total > 0 || (x.Usage.Cost != nil && *x.Usage.Cost > 0) {
+			res.ledgerSource = "provider_final"
+			res.ledgerAmount = &total
+		}
+
+		return res
+	}
+
+	if x.streaming && !x.usageFinal && x.Usage != nil {
+		var prompt, completion *int64
+		if x.Usage.Prompt != nil && *x.Usage.Prompt > 0 {
+			v := *x.Usage.Prompt
+			prompt = &v
+		}
+
+		if x.Usage.Completion != nil && *x.Usage.Completion > 0 {
+			v := *x.Usage.Completion
+			completion = &v
+		}
+
+		if prompt != nil || completion != nil || (x.Usage.Cost != nil && *x.Usage.Cost > 0) {
+			var reasoning *int64
+			if completion != nil {
+				reasoning = x.Usage.Reasoning
+			}
+
+			lowerBound := countTokens(prompt) + countTokens(completion)
+			res.exact = &RecordedUsage{
+				Prompt:     prompt,
+				Completion: completion,
+				CacheRead:  x.Usage.CacheRead,
+				CacheWrite: x.Usage.CacheWrite,
+				Reasoning:  reasoning,
+				Cost:       x.Usage.Cost,
+			}
+			res.traceSource = "provider_partial"
+			res.ledgerSource = "provider_partial"
+			res.ledgerAmount = &lowerBound
+
+			return res
+		}
+	}
+
+	if res.estimated != nil {
+		res.traceSource = "gateway_estimate"
+		if x.Wire != "" {
+			res.ledgerSource = "unsettled"
+		}
+
+		return res
+	}
+
+	if x.Wire != "" {
+		res.traceSource = "unsettled"
+		res.ledgerSource = "unsettled"
+	}
+
+	return res
+}
+
 func (x *exchange) record() Record {
+	streamState, termSignal := x.classifyStream()
+	usage := x.classifyUsage()
+
 	trace := Record{
 		"request_model": x.Model, "response_model": x.ResponseModel, "stream": x.Envelope.Stream,
-		"finish_reason": x.FinishReason, "request_body": traceText(x.requestBody, x.traceLimit), "response_body": traceText(x.responseBody, x.traceLimit),
+		"finish_reason": x.FinishReason, "stream_state": streamState, "termination_signal": termSignal,
+		"usage_source": usage.traceSource, "message_id": x.MessageID, "provider_request_id": x.ProviderRequestID,
+		"request_body": traceText(x.requestBody, x.traceLimit), "response_body": traceText(x.responseBody, x.traceLimit),
 		"upstream": x.Upstream, "upstream_model": x.UpstreamModel,
+	}
+
+	if usage.exact != nil {
+		trace["usage"] = usage.exact
+	}
+
+	if usage.estimated != nil {
+		trace["estimated_usage"] = usage.estimated
 	}
 
 	ai := maps.Clone(x.AuditAI)
@@ -176,11 +385,25 @@ func (x *exchange) record() Record {
 	delete(ai, "statistics")
 	ai["trace"] = trace
 
-	if x.Status == 200 && x.Consumer != "" && x.Usage != nil && x.Usage.Total > 0 {
-		ai["statistics"] = Record{
-			"meta":  Record{"request_model": x.Model, "response_model": x.ResponseModel, "message_id": x.MessageID},
-			"usage": x.Usage,
+	if x.Status == http.StatusOK && x.Consumer != "" && !x.Unmetered && usage.ledgerSource != "" {
+		stats := Record{
+			"metered":      true,
+			"usage_amount": usage.ledgerAmount,
+			"usage_source": usage.ledgerSource,
+			"meta": Record{
+				"request_model":       x.Model,
+				"response_model":      x.ResponseModel,
+				"message_id":          x.MessageID,
+				"provider_request_id": x.ProviderRequestID,
+				"stream_state":        streamState,
+			},
 		}
+
+		if usage.exact != nil {
+			stats["usage"] = usage.exact
+		}
+
+		ai["statistics"] = stats
 	}
 
 	return Record{
@@ -256,31 +479,6 @@ func (x *exchange) initHooks(plugins []Plugin) error {
 }
 
 func (x *exchange) complete(sink UsageSink) {
-	if x.streaming && !x.usageFinal && (!x.terminal || x.FinishReason == errorType) {
-		if x.outputBytes == 0 {
-			x.Usage = nil
-		} else {
-			var u protocol.Usage
-			if x.Usage != nil {
-				u = *x.Usage
-			}
-
-			if u.Prompt == nil || *u.Prompt == 0 {
-				prompt := (x.Envelope.PromptBytes() + 3) / 4
-				u.Prompt = &prompt
-			}
-
-			completion := (x.outputBytes + 3) / 4
-			if u.Completion != nil && *u.Completion > completion {
-				completion = *u.Completion
-			}
-
-			u.Completion = &completion
-			u.Total = *u.Prompt + *u.Completion
-			x.Usage = &u
-		}
-	}
-
 	runCleanup(x.cleanup)
 
 	if (x.managed || x.AuditRequired) && !x.Unmetered && sink != nil {
