@@ -70,6 +70,7 @@ func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, ic *proxy.IngressCont
 	}
 
 	var plugins []any
+	var requests requestCallouts
 	var budget streamBudget
 	guard := newStreamSlotGuard(runtime)
 
@@ -94,7 +95,8 @@ func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, ic *proxy.IngressCont
 				case state.StageIngress:
 					hook = ingressCallout{h}
 				case state.StageRequest:
-					hook = requestCallout{h}
+					requests = append(requests, h)
+					continue
 				case state.StageResponse:
 					hook = responseCallout{h}
 				case state.StageResponseStream:
@@ -104,6 +106,10 @@ func newHooks(cfg *state.ConfigSnapshot, runtime *Runtime, ic *proxy.IngressCont
 				plugins = append(plugins, hook)
 			}
 		}
+	}
+
+	if len(requests) > 0 {
+		plugins = append(plugins, requests)
 	}
 
 	return plugins
@@ -448,9 +454,22 @@ func (p ingressCallout) OnIngress(ic *proxy.IngressContext) error {
 	}}, false, nil)
 }
 
-type requestCallout struct{ *policyHook }
+type requestCallouts []*policyHook
 
-func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
+func (chain requestCallouts) OnRequest(rc *proxy.RequestContext) error {
+	// Keep the projection local to the request stage, even for long-lived streams.
+	var projection conversationProjection
+
+	for _, p := range chain {
+		if err := p.onRequest(rc, &projection); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (p *policyHook) onRequest(rc *proxy.RequestContext, projection *conversationProjection) error {
 	data := Request{Model: rc.Model}
 	var view *conversationView
 
@@ -460,7 +479,7 @@ func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
 		}
 		var err error
 
-		view, err = projectConversation(rc.Envelope, rc.Wire, p.item)
+		view, err = projection.get(rc.Envelope, rc.Wire, p.item)
 		if err != nil {
 			if e, ok := err.(*proxy.HTTPError); ok && e.Status == 413 {
 				p.audit(&rc.IngressContext, "error_close", "", nil)
@@ -513,6 +532,8 @@ func (p requestCallout) OnRequest(rc *proxy.RequestContext) error {
 		}
 
 		maps.Copy(fields, updates)
+
+		projection.view = nil
 
 		return rc.RewriteRequest(fields)
 	})

@@ -397,6 +397,78 @@ func TestChainedCalloutEditsPreserveCrossTurnPrefixes(t *testing.T) {
 	}
 }
 
+func TestChainedConversationLimits(t *testing.T) {
+	var calls atomic.Int32
+	svc := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var req Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		calls.Add(1)
+		switch req.PolicyID {
+		case "global/short", "global/again":
+			if !req.Truncated || req.Messages[0].Parts[0].Text != "abc" {
+				t.Errorf("expected truncated text, got %+v", req.Messages)
+			}
+		case "global/full":
+			if req.Truncated || req.Messages[0].Parts[0].Text != "abcdef" {
+				t.Errorf("expected full text, got %+v", req.Messages)
+			}
+		default:
+			t.Errorf("unexpected call to %s", req.PolicyID)
+		}
+		io.WriteString(w, `{"decision":"allow"}`)
+	})
+	item := func(id string, limit int, action string) state.PolicyItem {
+		return state.PolicyItem{ID: id, URL: svc.URL, Input: state.InputConversation, MaxRequestBytes: limit, OnOversize: action}
+	}
+	app := calloutApp(t, "http://unused.invalid", svc, state.PolicyChain{Request: []state.PolicyItem{
+		item("full", 6, "truncate"), item("short", 3, "truncate"), item("again", 3, "truncate"), item("reject", 3, "reject"),
+	}})
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(chatPath, `{"model":"m","messages":[{"role":"user","content":"abcdef"}]}`))
+	if rec.Code != http.StatusRequestEntityTooLarge || calls.Load() != 3 {
+		t.Fatalf("status=%d calls=%d body=%s", rec.Code, calls.Load(), rec.Body)
+	}
+}
+
+type allowTransport struct{}
+
+func (allowTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r.Body.Close()
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"decision":"allow"}`))}, nil
+}
+
+func BenchmarkConversationPolicies(b *testing.B) {
+	env, err := protocol.Inspect([]byte(`{"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","content":"` + strings.Repeat("x", 4<<20) + `"}]}]}`))
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, n := range []int{1, 3} {
+		b.Run(fmt.Sprintf("%d", n), func(b *testing.B) {
+			rt := NewRuntime(NetworkOptions{})
+			rt.http.Transport = allowTransport{}
+			var chain state.PolicyChain
+			for i := range n {
+				chain.Request = append(chain.Request, state.PolicyItem{ID: fmt.Sprintf("policy%d", i), URL: "http://policy.invalid", Input: state.InputConversation, MaxRequestBytes: state.MaxMaxRequestBytes})
+			}
+			cfg := &state.ConfigSnapshot{Policies: map[string]state.PolicyChain{"global": chain}}
+			ic := proxy.IngressContext{Request: post("/v1/messages", ""), Wire: protocol.AnthropicMessages}
+			m := &Metrics{}
+			b.ReportAllocs()
+			for b.Loop() {
+				rc := proxy.RequestContext{IngressContext: ic, Envelope: env, Model: env.Model}
+				for _, hook := range newHooks(cfg, rt, &rc.IngressContext, m) {
+					if err := hook.(proxy.RequestHook).OnRequest(&rc); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestCalloutAdmission(t *testing.T) {
 	for _, stage := range []string{"ingress", "request"} {
 		for _, mode := range []string{"deny", "error_open", "error_close"} {
