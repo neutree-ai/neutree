@@ -1,2 +1,9 @@
 # Development-only chart render tests.
 *_test.go
+
+# Kong test fixtures are not loaded by the runtime plugins.
+gateway/kong/cluster_events/spec/
+gateway/kong/plugins/*/spec/
+
+# Older vendir runs may have left a second copy in the root chart.
+/grafana-dashboards/

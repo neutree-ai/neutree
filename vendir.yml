@@ -17,7 +17,7 @@ directories:
   - path: .
     directory:
       path: observability/grafana/dashboards/
-- path: deploy/chart/neutree/grafana-dashboards/
+- path: deploy/chart/neutree/charts/dashboards/grafana-dashboards/
   contents:
   - path: .
     directory:

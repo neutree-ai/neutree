@@ -382,7 +382,9 @@ release-chart: sync-deploy-manifests ## Build the chart to publish with a releas
 	else \
 		echo "Skipping chart version update because VERSION (${VERSION}) is not a valid semver."; \
 	fi
-	helm package ./deploy/chart/neutree -d $(RELEASE_DIR)
+	helm package ./deploy/chart/neutree -d "$(RELEASE_DIR)"
+	@version=$$(awk '/^version:/ {print $$2}' deploy/chart/neutree/Chart.yaml); \
+		bash scripts/builder/check-chart-size.sh "$(RELEASE_DIR)/neutree-$$version.tgz"
 
 MOCKERY := $(shell pwd)/bin/mockery
 mockery: ## Download mockery if not yet.
