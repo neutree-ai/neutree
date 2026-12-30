@@ -249,6 +249,15 @@ func TestCalloutSameWireStreamRewritePreservesUnescapedChars(t *testing.T) {
 	}
 }
 
+func compactRaw(t *testing.T, raw json.RawMessage) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func assertRequestPrefix(t *testing.T, previous, next string) {
 	t.Helper()
 	old, err := protocol.Inspect([]byte(previous))
@@ -259,47 +268,75 @@ func assertRequestPrefix(t *testing.T, previous, next string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"system", "tools"} {
-		if old.Fields[key] != nil && !bytes.Equal(old.Fields[key], now.Fields[key]) {
+	for _, key := range []string{"system", "instructions", "tools"} {
+		if old.Fields[key] != nil && !bytes.Equal(compactRaw(t, old.Fields[key]), compactRaw(t, now.Fields[key])) {
 			t.Fatalf("%s changed across turns: %s -> %s", key, old.Fields[key], now.Fields[key])
 		}
 	}
-	var oldMessages, newMessages []json.RawMessage
-	if err := json.Unmarshal(old.Fields["messages"], &oldMessages); err != nil {
+	listKey := "messages"
+	if old.Fields["input"] != nil {
+		listKey = "input"
+	}
+	var oldItems, newItems []json.RawMessage
+	if err := json.Unmarshal(old.Fields[listKey], &oldItems); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(now.Fields["messages"], &newMessages); err != nil {
+	if err := json.Unmarshal(now.Fields[listKey], &newItems); err != nil {
 		t.Fatal(err)
 	}
-	if len(newMessages) < len(oldMessages) {
-		t.Fatalf("messages shrank: %d -> %d", len(oldMessages), len(newMessages))
+	if len(newItems) < len(oldItems) {
+		t.Fatalf("%s shrank: %d -> %d", listKey, len(oldItems), len(newItems))
 	}
-	for i := range oldMessages {
-		if !bytes.Equal(oldMessages[i], newMessages[i]) {
-			t.Fatalf("messages[%d] changed across turns: %s -> %s", i, oldMessages[i], newMessages[i])
+	for i := range oldItems {
+		if !bytes.Equal(compactRaw(t, oldItems[i]), compactRaw(t, newItems[i])) {
+			t.Fatalf("%s[%d] changed across turns: %s -> %s", listKey, i, oldItems[i], newItems[i])
 		}
 	}
 }
 
 func TestChainedCalloutEditsPreserveCrossTurnPrefixes(t *testing.T) {
-	const inputTool = `{"z": 1, "command": "echo  hello && ls > /tmp/x", "a": 2}`
+	const (
+		prefix    = "/workspace/ws/external-endpoint/ep"
+		inputTool = `{"z": 1, "command": "echo  hello && ls > /tmp/x", "a": 2}`
+		chatResp  = `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`
+		anthResp  = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
+		respResp  = `{"id":"resp_1","object":"response","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`
+	)
 	for _, tc := range []struct {
-		name, path, body1, body2 string
-		wire                     protocol.ID
+		name, path, body1, body2, upstreamResp string
+		upstreamWire                           protocol.ID
 	}{
 		{
-			name:  "anthropic to chat",
-			path:  "/workspace/ws/external-endpoint/ep/anthropic/v1/messages",
-			wire:  protocol.AnthropicMessages,
-			body1: `{"model":"m","system":[{"type":"text","text":"rules"}],"tools":[{"name":"shell","description":"run commands","input_schema":{"type":"object"}}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":` + inputTool + `}]},{"role":"user","content":"history"}]}`,
-			body2: `{"model":"m","system":[{"type":"text","text":"rules"}],"tools":[{"name":"shell","description":"run commands","input_schema":{"type":"object"}}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":` + inputTool + `}]},{"role":"user","content":"history"},{"role":"user","content":"seed"}]}`,
+			name:         "anthropic to chat",
+			path:         prefix + "/anthropic/v1/messages",
+			upstreamWire: protocol.OpenAIChat,
+			upstreamResp: chatResp,
+			body1:        `{"model":"m","system":[{"type":"text","text":"rules"}],"tools":[{"name":"shell","description":"run commands","input_schema":{"type":"object"}}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":` + inputTool + `}]},{"role":"user","content":"history"}]}`,
+			body2:        `{"model":"m","system":[{"type":"text","text":"rules"}],"tools":[{"name":"shell","description":"run commands","input_schema":{"type":"object"}}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":` + inputTool + `}]},{"role":"user","content":"history"},{"role":"user","content":"seed"}]}`,
 		},
 		{
-			name:  "chat to chat",
-			path:  chatPath,
-			wire:  protocol.OpenAIChat,
-			body1: `{"model":"m","messages":[{"role":"system","content":"rules"},{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"shell","arguments":"{\"z\": 1, \"command\": \"echo  hello && ls > /tmp/x\", \"a\": 2}"}}]},{"role":"user","content":"history"}],"tools":[{"type":"function","function":{"name":"shell","description":"run commands","parameters":{"type":"object"}}}]}`,
-			body2: `{"model":"m","messages":[{"role":"system","content":"rules"},{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"shell","arguments":"{\"z\": 1, \"command\": \"echo  hello && ls > /tmp/x\", \"a\": 2}"}}]},{"role":"user","content":"history"},{"role":"user","content":"seed"}],"tools":[{"type":"function","function":{"name":"shell","description":"run commands","parameters":{"type":"object"}}}]}`,
+			name:         "anthropic to anthropic",
+			path:         prefix + "/anthropic/v1/messages",
+			upstreamWire: protocol.AnthropicMessages,
+			upstreamResp: anthResp,
+			body1:        `{"model":"m","max_tokens":8,"system":[{"type":"text","text":"rules"}],"tools":[{"name":"shell","description":"run commands","input_schema":{"type":"object"}}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":` + inputTool + `}]},{"role":"user","content":"history"}]}`,
+			body2:        `{"model":"m","max_tokens":8,"system":[{"type":"text","text":"rules"}],"tools":[{"name":"shell","description":"run commands","input_schema":{"type":"object"}}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"shell","input":` + inputTool + `}]},{"role":"user","content":"history"},{"role":"user","content":"seed"}]}`,
+		},
+		{
+			name:         "chat to chat",
+			path:         chatPath,
+			upstreamWire: protocol.OpenAIChat,
+			upstreamResp: chatResp,
+			body1:        `{"model":"m","messages":[{"role":"system","content":"rules"},{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"shell","arguments":"{\"z\": 1, \"command\": \"echo  hello && ls > /tmp/x\", \"a\": 2}"}}]},{"role":"user","content":"history"}],"tools":[{"type":"function","function":{"name":"shell","description":"run commands","parameters":{"type":"object"}}}]}`,
+			body2:        `{"model":"m","messages":[{"role":"system","content":"rules"},{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"shell","arguments":"{\"z\": 1, \"command\": \"echo  hello && ls > /tmp/x\", \"a\": 2}"}}]},{"role":"user","content":"history"},{"role":"user","content":"seed"}],"tools":[{"type":"function","function":{"name":"shell","description":"run commands","parameters":{"type":"object"}}}]}`,
+		},
+		{
+			name:         "responses to responses",
+			path:         prefix + "/v1/responses",
+			upstreamWire: protocol.OpenAIResponses,
+			upstreamResp: respResp,
+			body1:        `{"model":"m","instructions":"rules","tools":[{"type":"function","name":"shell","description":"run commands","parameters":{"type":"object"}}],"input":[{"type":"function_call","call_id":"call-1","name":"shell","arguments":"{\"z\": 1, \"command\": \"echo  hello && ls > /tmp/x\", \"a\": 2}"},{"type":"function_call_output","call_id":"call-1","output":"history"}]}`,
+			body2:        `{"model":"m","instructions":"rules","tools":[{"type":"function","name":"shell","description":"run commands","parameters":{"type":"object"}}],"input":[{"type":"function_call","call_id":"call-1","name":"shell","arguments":"{\"z\": 1, \"command\": \"echo  hello && ls > /tmp/x\", \"a\": 2}"},{"type":"function_call_output","call_id":"call-1","output":"history"},{"role":"user","content":"seed"}]}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -332,17 +369,15 @@ func TestChainedCalloutEditsPreserveCrossTurnPrefixes(t *testing.T) {
 				body, _ := io.ReadAll(r.Body)
 				upstreamBodies = append(upstreamBodies, string(body))
 				w.Header().Set("Content-Type", "application/json")
-				io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+				io.WriteString(w, tc.upstreamResp)
 			}))
 			defer upstream.Close()
 			app := calloutApp(t, upstream.URL, policy, state.PolicyChain{Request: []state.PolicyItem{
 				{ID: "A", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}},
 				{ID: "B", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}},
 			}})
-			if tc.wire == protocol.AnthropicMessages {
-				if err := app.Store.Apply(state.RouteUpsertEvent("/workspace/ws/external-endpoint/ep", state.Route{SupportedProtocols: []string{string(protocol.OpenAIChat)}})); err != nil {
-					t.Fatal(err)
-				}
+			if err := app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(tc.upstreamWire)}})); err != nil {
+				t.Fatal(err)
 			}
 			for _, body := range []string{tc.body1, tc.body2} {
 				rec := httptest.NewRecorder()
