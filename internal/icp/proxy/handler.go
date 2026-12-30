@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -441,6 +440,25 @@ func readBounded(r io.Reader, n int64, status int, msg string) ([]byte, error) {
 	return b, err
 }
 
+// The transport can retain the request throughout a streaming response.
+// Drop the encoded bytes on the last read. Close may run concurrently.
+type upstreamJSONBody []byte
+
+func (body *upstreamJSONBody) Read(p []byte) (int, error) {
+	if len(*body) == 0 {
+		return 0, io.EOF
+	}
+
+	n := copy(p, *body)
+	if n == len(*body) {
+		*body = nil
+	} else {
+		*body = (*body)[n:]
+	}
+
+	return n, nil
+}
+
 func upstreamRequest(out *http.Request, ctx context.Context, base, path string, body []byte) (*http.Request, error) {
 	u, err := url.Parse(strings.TrimSuffix(base, "/") + path)
 	if err != nil {
@@ -454,7 +472,8 @@ func upstreamRequest(out *http.Request, ctx context.Context, base, path string, 
 	req.RequestURI = ""
 
 	if body != nil {
-		req.Body = io.NopCloser(bytes.NewReader(body))
+		reader := upstreamJSONBody(body)
+		req.Body = io.NopCloser(&reader)
 		req.ContentLength = int64(len(body))
 		req.Header.Del("Content-Length")
 	}
