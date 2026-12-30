@@ -2,6 +2,7 @@ package calloutbuiltin
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -118,6 +119,24 @@ func TestContentGuardrailStreamDropsOverlappingCardAuditMatch(t *testing.T) {
 	}
 	if _, found := tags["pii_match"]; found {
 		t.Fatalf("unexpected pii_match tag: %+v", tags)
+	}
+}
+
+func BenchmarkCreditCardNumericRows(b *testing.B) {
+	for _, sep := range []struct{ name, value string }{{"space", " "}, {"hyphen", "-"}} {
+		for _, n := range []int{256, 1024, 2048} {
+			b.Run(fmt.Sprintf("%s/%d", sep.name, n), func(b *testing.B) {
+				// Four-digit groups exercise the scan limit even after the first-group check.
+				row := strings.Repeat("0000"+sep.value, n-1) + "0000"
+				b.SetBytes(int64(len(row)))
+				b.ReportAllocs()
+				for b.Loop() {
+					if len(findCreditCardMatches(row)) != 0 {
+						b.Fatal("unexpected card match")
+					}
+				}
+			})
+		}
 	}
 }
 

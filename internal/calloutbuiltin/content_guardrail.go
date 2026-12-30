@@ -436,16 +436,19 @@ func scanHyphenCard(text string, start int) (int, bool) {
 		for position < len(text) && asciiDigit(text[position]) {
 			position++
 		}
-		if position == groupStart {
+		if len(groups) == 0 && position-groupStart != 4 {
 			return 0, false
 		}
 		groups = append(groups, text[groupStart:position])
 		if position >= len(text) || text[position] != '-' || position+1 >= len(text) || !asciiDigit(text[position+1]) {
 			break
 		}
+		if len(groups) == 5 {
+			return 0, false
+		}
 		position++
 	}
-	if len(groups) < 3 || len(groups) > 5 || len(groups[0]) != 4 || !validCardGroups(groups[1:]) {
+	if len(groups) < 3 || !validCardGroups(groups[1:]) {
 		return 0, false
 	}
 
@@ -459,16 +462,16 @@ func scanHyphenCard(text string, start int) (int, bool) {
 
 //nolint:wsl
 func scanSpaceCards(text string, start int) (int, bool) {
-	groups := make([]string, 0, 6)
-	ends := make([]int, 0, 6)
+	groups := make([]string, 0, 5)
+	ends := make([]int, 0, 5)
 	position := start
-	for {
+	for len(groups) < 5 {
 		groupStart := position
 		for position < len(text) && asciiDigit(text[position]) {
 			position++
 		}
-		if position == groupStart {
-			break
+		if len(groups) == 0 && position-groupStart != 4 {
+			return 0, false
 		}
 		groups = append(groups, text[groupStart:position])
 		ends = append(ends, position)
@@ -478,11 +481,7 @@ func scanSpaceCards(text string, start int) (int, bool) {
 		position++
 	}
 
-	if len(groups) < 3 || len(groups[0]) != 4 {
-		return 0, false
-	}
-
-	for count := min(len(groups), 5); count >= 3; count-- {
+	for count := len(groups); count >= 3; count-- {
 		if !validCardGroups(groups[1:count]) {
 			continue
 		}
