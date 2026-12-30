@@ -811,6 +811,10 @@ func parseIntLoose(s string) int64 {
 	}
 
 	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		if f <= -9.22e18 {
+			return 0
+		}
+
 		return int64(f)
 	}
 
