@@ -23,6 +23,7 @@ type StreamObserver interface {
 
 const streamError = "error"
 const responseFailed = "response.failed"
+const providerErrorSignal = "provider_error"
 
 // RawJSONObserver reads provider metadata without imposing a content schema.
 type RawJSONObserver struct{}
@@ -126,7 +127,7 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 	switch {
 	case f.Name == streamError || f.Name == responseFailed:
 		ev.Kind = streamError
-		ev.Signal = "provider_error"
+		ev.Signal = providerErrorSignal
 	case bytes.Equal(f.Data, []byte("[DONE]")):
 		ev.Kind = "end"
 		ev.Signal = "done"
@@ -173,7 +174,7 @@ func (s *nativeStream) Push(f Frame, emit func(Event) error) (bool, error) {
 
 		if chunk.Type == streamError || chunk.Type == responseFailed || !isNull(chunk.Error) {
 			ev.Kind = streamError
-			ev.Signal = "provider_error"
+			ev.Signal = providerErrorSignal
 		}
 
 		hide = s.hideUsage && chunk.Choices != nil && len(chunk.Choices) == 0 && ev.Usage != nil && ev.Kind == "chunk"

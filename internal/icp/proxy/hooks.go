@@ -16,6 +16,12 @@ import (
 
 type Record map[string]any
 
+const (
+	providerErrorSignal   = "provider_error"
+	providerFinalSource   = "provider_final"
+	providerPartialSource = "provider_partial"
+)
+
 type UsageSink interface {
 	Enqueue(Record) bool
 	Drain(context.Context) error
@@ -235,8 +241,8 @@ func (x *exchange) classifyStream() (string, string) {
 		return "", ""
 	}
 
-	if x.termSignal == "provider_error" {
-		return "upstream_incomplete", "provider_error"
+	if x.termSignal == providerErrorSignal {
+		return "upstream_incomplete", providerErrorSignal
 	}
 
 	if x.hookErr != nil {
@@ -295,9 +301,10 @@ func (x *exchange) classifyUsage() usageResolution {
 			Reasoning:  x.Usage.Reasoning,
 			Cost:       x.Usage.Cost,
 		}
-		res.traceSource = "provider_final"
+		res.traceSource = providerFinalSource
+
 		if total > 0 || (x.Usage.Cost != nil && *x.Usage.Cost > 0) {
-			res.ledgerSource = "provider_final"
+			res.ledgerSource = providerFinalSource
 			res.ledgerAmount = &total
 		}
 
@@ -306,6 +313,7 @@ func (x *exchange) classifyUsage() usageResolution {
 
 	if x.streaming && !x.usageFinal && x.Usage != nil {
 		var prompt, completion *int64
+
 		if x.Usage.Prompt != nil && *x.Usage.Prompt > 0 {
 			v := *x.Usage.Prompt
 			prompt = &v
@@ -331,8 +339,8 @@ func (x *exchange) classifyUsage() usageResolution {
 				Reasoning:  reasoning,
 				Cost:       x.Usage.Cost,
 			}
-			res.traceSource = "provider_partial"
-			res.ledgerSource = "provider_partial"
+			res.traceSource = providerPartialSource
+			res.ledgerSource = providerPartialSource
 			res.ledgerAmount = &lowerBound
 
 			return res
