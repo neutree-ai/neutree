@@ -17,52 +17,97 @@ on:
         type: string
         default: "ray-2.53.0-neutree"
       accelerators:
-        description: "accelerator types to build (e.g : gpu, amd-gpu)"
+        description: "Space-separated accelerator types to build (gpu, amd-gpu)"
         required: false
         type: string
         default: "gpu"
+      arch:
+        description: "Architectures to publish. Selecting one replaces the public tag with that architecture only."
+        type: choice
+        default: all
+        options: [all, amd64, arm64]
+
+env:
+  IMAGE_PROJECT: ${{ secrets.RELEASE_SERVE_IMAGE_PROJECT }}
+  IMAGE_REPO: ${{ secrets.SERVE_IMAGE_REPO }}
+  VERSION: ${{ inputs.version }}
+  RAY_VERSION: ${{ inputs.ray_version }}
 
 jobs:
-  build-amd64-image:
-    runs-on: ["serve-builder","X64"]
-    name: build amd64 image
+  select-targets:
+    runs-on: ["serve-builder", "X64"]
+    outputs:
+      builds: ${{ steps.select.outputs.builds }}
+      manifests: ${{ steps.select.outputs.manifests }}
     steps:
-      - uses: actions/checkout@v2
-      - name: Check out specific tag when manually triggered
-        if: github.event_name == 'workflow_dispatch'
-        run: git fetch --all && git checkout ${{ github.event.inputs.tag }}
+      - name: Select Serve targets
+        id: select
+        shell: bash
+        env:
+          ACCELERATORS: ${{ inputs.accelerators }}
+          ARCH: ${{ inputs.arch }}
+        run: |
+          read -ra targets <<< "$ACCELERATORS"
+          [[ ${#targets[@]} -gt 0 ]] || { echo "Select at least one accelerator" >&2; exit 1; }
+          manifests=()
+          for target in "${targets[@]}"; do
+            case "$target:$ARCH" in
+              gpu:all) arches="amd64 arm64" ;;
+              gpu:arm64) arches=arm64 ;;
+              gpu:amd64|amd-gpu:amd64|amd-gpu:all) arches=amd64 ;;
+              *) echo "Unsupported Serve target: $target/$ARCH" >&2; exit 1 ;;
+            esac
+            manifests+=("$(jq -cn --arg target "$target" --arg arches "$arches" '{target: $target, arches: $arches}')")
+          done
+          # Build on native runners, then merge the same platforms for each tag.
+          printf '%s\n' "${manifests[@]}" | jq -sr '
+            unique | "manifests=" + tojson,
+            ("builds=" + ([.[] | {target, arch: (.arches | split(" ")[])}] | tojson))
+          ' >> "$GITHUB_OUTPUT"
+
+  build-image:
+    needs: select-targets
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.select-targets.outputs.builds) }}
+    runs-on: ["serve-builder", "${{ matrix.arch == 'arm64' && 'ARM64' || 'X64' }}"]
+    name: build ${{ matrix.target }} ${{ matrix.arch }} image
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
       - name: Login docker
-        uses: docker/login-action@v2
+        uses: docker/login-action@v3
         with:
           registry: ${{ secrets.SERVE_IMAGE_REPO }}
           username: ${{ secrets.SERVE_IMAGE_PUSH_USERNAME }}
           password: ${{ secrets.SERVE_IMAGE_PUSH_TOKEN }}
-      - name: build amd64 image
-        run: cd cluster-image-builder; export ARCH=amd64 VERSION=${{ github.event.inputs.version }} RAY_VERSION=${{ github.event.inputs.ray_version }} ACCELERATORS="${{ github.event.inputs.accelerators }}"; make docker-build && make docker-push
+      - name: Build and push images
+        working-directory: cluster-image-builder
         env:
-          IMAGE_PROJECT: ${{ secrets.RELEASE_SERVE_IMAGE_PROJECT }}
-          IMAGE_REPO: ${{ secrets.SERVE_IMAGE_REPO }}
+          ARCH: ${{ matrix.arch }}
+          ACCELERATORS: ${{ matrix.target }}
+        run: make docker-build && make docker-push
   push-manifests:
     runs-on: ["serve-builder","X64"]
-    name: merge and push manifests
-    needs:
-      - build-amd64-image
+    name: merge and push ${{ matrix.target }} manifest
+    needs: [select-targets, build-image]
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.select-targets.outputs.manifests) }}
     steps:
-      - uses: actions/checkout@v2
-      - name: Check out specific tag when manually triggered
-        if: github.event_name == 'workflow_dispatch'
-        run: git fetch --all && git checkout ${{ github.event.inputs.tag }}
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
       - name: Login docker
-        uses: docker/login-action@v2
+        uses: docker/login-action@v3
         with:
           registry: ${{ secrets.SERVE_IMAGE_REPO }}
           username: ${{ secrets.SERVE_IMAGE_PUSH_USERNAME }}
           password: ${{ secrets.SERVE_IMAGE_PUSH_TOKEN }}
       - name: push manifests
-        run: |
-          cd cluster-image-builder
-          export VERSION=${{ github.event.inputs.version }} RAY_VERSION=${{ github.event.inputs.ray_version }} ALL_ARCH=amd64 ACCELERATORS="${{ github.event.inputs.accelerators }}"; make docker-push-manifest
-
+        working-directory: cluster-image-builder
         env:
-          IMAGE_PROJECT: ${{ secrets.RELEASE_SERVE_IMAGE_PROJECT }}
-          IMAGE_REPO: ${{ secrets.SERVE_IMAGE_REPO }}
+          ACCELERATORS: ${{ matrix.target }}
+          ALL_ARCH: ${{ matrix.arches }}
+        run: make docker-push-manifest
