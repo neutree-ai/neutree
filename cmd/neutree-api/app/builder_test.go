@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
-	"github.com/neutree-ai/neutree/internal/accelerator/plugin"
 	"github.com/neutree-ai/neutree/internal/middleware"
 	storagemocks "github.com/neutree-ai/neutree/pkg/storage/mocks"
 )
@@ -56,13 +55,11 @@ func TestGrafanaProxyAccessAndSystemInfo(t *testing.T) {
 	var info struct {
 		GrafanaURL   string `json:"grafana_url"`
 		Capabilities struct {
-			Accelerators       map[string]json.RawMessage `json:"accelerators"`
-			ReservedNodeLabels []string                   `json:"reserved_node_labels"`
+			Accelerators map[string]json.RawMessage `json:"accelerators"`
 		} `json:"capabilities"`
 	}
 	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &info))
 	assert.Equal(t, "/api/v1/grafana", info.GrafanaURL)
-	assert.Contains(t, info.Capabilities.ReservedNodeLabels, plugin.NvidiaGPUVirtualizationLabelKey)
 	accelerators := info.Capabilities.Accelerators
 	assert.JSONEq(t, `{"device_cordon":{"cluster_types":["kubernetes"],"min_cluster_version":"1.3.1-0","requires":["accelerator_virtualization"]}}`, string(accelerators["nvidia_gpu"]))
 	assert.JSONEq(t, `{}`, string(accelerators["amd_gpu"]))

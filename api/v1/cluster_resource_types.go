@@ -55,7 +55,7 @@ type ResourceStatus struct {
 type NodeResourceStatus struct {
 	ResourceStatus `json:",inline"`
 
-	Labels        map[string]string `json:"labels,omitempty"`
+	Labels        map[string]string `json:"labels,omitzero"`
 	Ready         *bool             `json:"ready,omitempty"`
 	ControlPlane  *bool             `json:"control_plane,omitempty"`
 	Unschedulable *bool             `json:"unschedulable,omitempty"`

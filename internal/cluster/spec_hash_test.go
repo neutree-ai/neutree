@@ -30,12 +30,12 @@ func TestComputeClusterSpecHashIncludesSchedulingPolicies(t *testing.T) {
 func TestComputeClusterSpecHashIncludesNodeLabels(t *testing.T) {
 	spec := &v1.ClusterSpec{Type: v1.KubernetesClusterType}
 	original := ComputeClusterSpecHash(spec)
-	spec.Nodes = []v1.ClusterNodeSpec{{Name: "worker", Labels: map[string]string{"neutree.ai/team": "blue"}}}
+	spec.Nodes = []v1.ClusterNodeSpec{{Name: "worker", Labels: map[string]string{"team": "blue"}}}
 	labeled := ComputeClusterSpecHash(spec)
 	require.NotEqual(t, original, labeled)
-	require.Equal(t, "blue", spec.Nodes[0].Labels["neutree.ai/team"])
+	require.Equal(t, "blue", spec.Nodes[0].Labels["team"])
 
-	spec.Nodes[0].Labels["neutree.ai/team"] = "green"
+	spec.Nodes[0].Labels["team"] = "green"
 	require.NotEqual(t, labeled, ComputeClusterSpecHash(spec))
 
 	spec.Nodes[0].Disable = true

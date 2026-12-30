@@ -585,6 +585,7 @@ func TestK8sResourceClientListNodesReportsNodeFacts(t *testing.T) {
 			require.NotNil(t, nodes[0].Status.ControlPlane)
 			assert.Equal(t, testCase.wantReady, *nodes[0].Status.Ready)
 			assert.Equal(t, testCase.wantControl, *nodes[0].Status.ControlPlane)
+			require.Equal(t, map[string]string{}, nodes[0].Status.Labels)
 			require.NotNil(t, nodes[0].Status.Unschedulable)
 			assert.False(t, *nodes[0].Status.Unschedulable)
 		})
@@ -1004,7 +1005,9 @@ func TestK8sResourceClientListNodesSubtractsGPURequestsWhenGPUCountLabelExists(t
 			Name: "gpu-node",
 			Labels: map[string]string{
 				corev1.LabelHostname:                      "gpu-node",
-				"neutree.ai/team":                         "blue",
+				"node.neutree.ai/team":                    "blue",
+				"neutree.ai/team":                         "external",
+				"node.neutree.ai/empty":                   "",
 				"example.com/worker":                      "",
 				plugin.NvidiaGPUKubernetesNodeSelectorKey: "NVIDIA-L20",
 				plugin.NvidiaGPUCountResource:             "2",
@@ -1053,7 +1056,7 @@ func TestK8sResourceClientListNodesSubtractsGPURequestsWhenGPUCountLabelExists(t
 
 	require.NoError(t, err)
 	require.Len(t, nodes, 1)
-	require.Equal(t, node.Labels, nodes[0].Status.Labels)
+	require.Equal(t, map[string]string{"team": "blue", "empty": ""}, nodes[0].Status.Labels)
 
 	allocatable := nodes[0].Status.Allocatable.AcceleratorGroups[v1.AcceleratorTypeNVIDIAGPU]
 	require.Equal(t, float64(2), allocatable.Quantity)

@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"strconv"
+	"strings"
 
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
@@ -14,6 +15,7 @@ import (
 	"github.com/neutree-ai/neutree/internal/gateway"
 	"github.com/neutree-ai/neutree/internal/observability/manager"
 	"github.com/neutree-ai/neutree/internal/observability/monitoring"
+	"github.com/neutree-ai/neutree/internal/util"
 	"github.com/neutree-ai/neutree/pkg/clustercache"
 	"github.com/neutree-ai/neutree/pkg/storage"
 )
@@ -261,7 +263,7 @@ func (controller *ClusterController) updateStatus(obj *v1.Cluster, phase v1.Clus
 	}
 
 	if err != nil {
-		newStatus.ErrorMessage = err.Error()
+		newStatus.ErrorMessage = strings.ReplaceAll(err.Error(), util.CustomNodeLabelPrefix, "")
 	}
 
 	return controller.storage.UpdateCluster(strconv.Itoa(obj.ID), &v1.Cluster{Status: newStatus})

@@ -106,15 +106,10 @@ type GPUAcceleratorPlugin struct {
 }
 
 var (
-	_ accelerator.ReservedNodeLabelProvider = (*GPUAcceleratorPlugin)(nil)
-	_ accelerator.DeviceCordon              = (*GPUAcceleratorPlugin)(nil)
-	_ accelerator.NodeMatcher               = (*GPUAcceleratorPlugin)(nil)
-	_ accelerator.CapabilityProvider        = (*GPUAcceleratorPlugin)(nil)
+	_ accelerator.DeviceCordon       = (*GPUAcceleratorPlugin)(nil)
+	_ accelerator.NodeMatcher        = (*GPUAcceleratorPlugin)(nil)
+	_ accelerator.CapabilityProvider = (*GPUAcceleratorPlugin)(nil)
 )
-
-func (*GPUAcceleratorPlugin) ReservedNodeLabelKeys() []string {
-	return []string{NvidiaGPUVirtualizationLabelKey}
-}
 
 func (p *GPUAcceleratorPlugin) NewKubernetesOperator(_ *v1.Cluster, _ accelerator.PluginProvider) (accelerator.AcceleratorOperator, error) {
 	return operator.NewNvidiaAcceleratorOperator(), nil

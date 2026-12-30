@@ -21,7 +21,6 @@ func validateClusterNodeConfigurations(acceleratorManager accelerator.Capability
 		return errors.New("node configurations are only supported on Kubernetes clusters")
 	}
 
-	var reservedLabelKeys sets.Set[string]
 	var hasDeviceCordons bool
 
 	nodeNames := sets.New[string]()
@@ -32,12 +31,8 @@ func validateClusterNodeConfigurations(acceleratorManager accelerator.Capability
 
 		nodeNames.Insert(nodeSpec.Name)
 
-		if len(nodeSpec.Labels) > 0 && reservedLabelKeys == nil {
-			reservedLabelKeys = acceleratorManager.GetReservedNodeLabelKeys()
-		}
-
-		if err := validateNodeLabels(nodeSpec.Name, nodeSpec.Labels, reservedLabelKeys); err != nil {
-			return err
+		if err := validateNodeLabels(nodeSpec.Labels); err != nil {
+			return fmt.Errorf("node %q: %w", nodeSpec.Name, err)
 		}
 
 		hasDeviceCordons = hasDeviceCordons || len(nodeSpec.CordonDevices) > 0
@@ -50,22 +45,18 @@ func validateClusterNodeConfigurations(acceleratorManager accelerator.Capability
 	return nil
 }
 
-func validateNodeLabels(nodeName string, labels map[string]string, reservedLabelKeys sets.Set[string]) error {
+func validateNodeLabels(labels map[string]string) error {
 	for key, value := range labels {
-		if !strings.HasPrefix(key, v1.ManagedNodeLabelPrefix) {
-			return fmt.Errorf("node label key %q on %s must start with %s", key, nodeName, v1.ManagedNodeLabelPrefix)
-		}
-
-		if reservedLabelKeys.Has(key) {
-			return fmt.Errorf("node label key %q on %s is reserved", key, nodeName)
+		if strings.Contains(key, "/") {
+			return errors.New("node label keys must not contain '/'")
 		}
 
 		if reasons := validation.IsQualifiedName(key); len(reasons) > 0 {
-			return fmt.Errorf("invalid node label key %q on %s: %s", key, nodeName, strings.Join(reasons, "; "))
+			return fmt.Errorf("invalid node label key %q: %s", key, strings.Join(reasons, "; "))
 		}
 
 		if reasons := validation.IsValidLabelValue(value); len(reasons) > 0 {
-			return fmt.Errorf("invalid value for node label %q on %s: %s", key, nodeName, strings.Join(reasons, "; "))
+			return fmt.Errorf("invalid value for node label %q: %s", key, strings.Join(reasons, "; "))
 		}
 	}
 

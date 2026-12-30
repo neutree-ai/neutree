@@ -9,11 +9,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/neutree-ai/neutree/api/v1"
+	"github.com/neutree-ai/neutree/internal/util"
 )
 
 const (
@@ -21,9 +21,7 @@ const (
 	nodeSchedulerManagedAnnotationValue = "true"
 )
 
-type nodeManager struct {
-	reservedLabelKeys sets.Set[string]
-}
+type nodeManager struct{}
 
 func (manager *nodeManager) Sync(reconcileCtx *ReconcileContext, nodes []corev1.Node) error {
 	return manager.apply(reconcileCtx, nodes, reconcileCtx.Cluster.Spec.Nodes)
@@ -34,7 +32,7 @@ func (manager *nodeManager) Cleanup(reconcileCtx *ReconcileContext, nodes []core
 	return manager.apply(reconcileCtx, nodes, nil)
 }
 
-func (manager *nodeManager) apply(
+func (*nodeManager) apply(
 	reconcileCtx *ReconcileContext, nodes []corev1.Node, nodeSpecs []v1.ClusterNodeSpec,
 ) error {
 	nodeSpecsByName := make(map[string]v1.ClusterNodeSpec, len(nodeSpecs))
@@ -54,7 +52,7 @@ func (manager *nodeManager) apply(
 		managed := node.Annotations[nodeSchedulerManagedAnnotation] == nodeSchedulerManagedAnnotationValue
 		cordonChanged := disable != managed || (disable && !node.Spec.Unschedulable)
 
-		labels := manager.desiredNodeLabels(node.Labels, nodeSpec.Labels)
+		labels := desiredNodeLabels(node.Labels, nodeSpec.Labels)
 		if !cordonChanged && maps.Equal(node.Labels, labels) {
 			continue
 		}
@@ -88,16 +86,18 @@ func (manager *nodeManager) apply(
 	return errors.Join(errs...)
 }
 
-func (manager *nodeManager) desiredNodeLabels(current, configured map[string]string) map[string]string {
+func desiredNodeLabels(current, configured map[string]string) map[string]string {
 	labels := make(map[string]string, len(current))
 
 	for key, value := range current {
-		if !strings.HasPrefix(key, v1.ManagedNodeLabelPrefix) || manager.reservedLabelKeys.Has(key) {
+		if !strings.HasPrefix(key, util.CustomNodeLabelPrefix) {
 			labels[key] = value
 		}
 	}
 
-	maps.Copy(labels, configured)
+	for key, value := range configured {
+		labels[util.CustomNodeLabelPrefix+key] = value
+	}
 
 	return labels
 }

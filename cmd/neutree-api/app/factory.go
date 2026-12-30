@@ -5,7 +5,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/supabase-community/gotrue-go"
-	"k8s.io/apimachinery/pkg/util/sets"
 
 	"github.com/neutree-ai/neutree/cmd/neutree-api/app/config"
 	"github.com/neutree-ai/neutree/internal/accelerator"
@@ -109,7 +108,6 @@ func SystemRouteFactory(register SystemRegisterFunc) RouteFactory {
 
 		systemDeps := &system.Dependencies{
 			AcceleratorCapabilities: deps.AcceleratorManager.GetCapabilities(),
-			ReservedNodeLabelKeys:   sets.List(deps.AcceleratorManager.GetReservedNodeLabelKeys()),
 			ClusterCacheProviders:   deps.Config.ClusterCacheProviders,
 			Version:                 deps.Config.Version,
 			AuthConfig:              deps.Config.AuthConfig,
