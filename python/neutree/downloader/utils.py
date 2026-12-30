@@ -13,19 +13,23 @@ def ensure_dir(path: str) -> None:
     os.makedirs(path, exist_ok=True)
 
 
+# Formats that hold the whole model in one file, or in shards of one.
+SELF_CONTAINED_SUFFIXES = (".gguf", ".strata")
+
+
 def resolve_allow_pattern(metadata: Optional[Dict[str, Any]]) -> Optional[str]:
     """Extract and normalize the file filter pattern from metadata.
 
-    Only GGUF patterns are applied as filters because GGUF files are
-    self-contained. Non-GGUF models need the full directory (config,
-    tokenizer, weights, etc.), so non-GGUF patterns are ignored.
+    Only patterns of self-contained formats are applied as filters. Other
+    models need the full directory (config, tokenizer, weights, etc.), so
+    their patterns are ignored.
     """
     if not metadata:
         return None
     allow_pattern = metadata.get("file")
     if not allow_pattern or not isinstance(allow_pattern, str):
         return None
-    if ".gguf" not in allow_pattern.lower():
+    if not any(suffix in allow_pattern.lower() for suffix in SELF_CONTAINED_SUFFIXES):
         return None
     return allow_pattern
 

@@ -2527,7 +2527,7 @@ func TestPrepareEngineArgsForTemplate_VLLMListSemantics(t *testing.T) {
 }
 
 func TestBuildDeployment_VLLMLargeIntegerUsesDecimalNotation(t *testing.T) {
-	cases := []string{"vllm-v0.24.0-p3", "vllm-v0.32.0-p1"}
+	cases := []string{"vllm-v0.24.0-p3", "vllm-v0.32.0-p1", "vllm-v0.36.0"}
 
 	for _, templateKey := range cases {
 		t.Run(templateKey, func(t *testing.T) {
@@ -4130,6 +4130,7 @@ func TestBuildDeployment_BooleanEngineArgs(t *testing.T) {
 	}{
 		{v1.EngineNameVLLM, "v0.24.0-p3"},
 		{v1.EngineNameVLLM, "v0.32.0-p1"},
+		{v1.EngineNameVLLM, "v0.36.0"},
 		{v1.EngineNameSGLang, "v0.5.10-p4"},
 	}
 

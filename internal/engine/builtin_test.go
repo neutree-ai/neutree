@@ -14,8 +14,8 @@ func TestGetBuiltinEngines(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if len(engines) != 3 {
-		t.Fatalf("expected 3 built-in engines, got %d", len(engines))
+	if len(engines) != 4 {
+		t.Fatalf("expected 4 built-in engines, got %d", len(engines))
 	}
 
 	engineNames := make(map[string]bool)
@@ -46,6 +46,10 @@ func TestGetBuiltinEngines(t *testing.T) {
 		t.Error("expected sglang engine to be registered")
 	}
 
+	if !engineNames["strata"] {
+		t.Error("expected strata engine to be registered")
+	}
+
 	// Verify the maintained vLLM versions and their registered images.
 	for _, e := range engines {
 		if e.Metadata.Name != "vllm" {
@@ -62,7 +66,7 @@ func TestGetBuiltinEngines(t *testing.T) {
 		}
 
 		sort.Strings(gotVersions)
-		if want := []string{"v0.24.0-p3", "v0.32.0-p1"}; !reflect.DeepEqual(gotVersions, want) {
+		if want := []string{"v0.24.0-p3", "v0.32.0-p1", "v0.36.0"}; !reflect.DeepEqual(gotVersions, want) {
 			t.Errorf("vllm builtin versions: got %v, want %v", gotVersions, want)
 		}
 	}

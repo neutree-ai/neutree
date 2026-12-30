@@ -19,13 +19,14 @@ const (
 	EngineNameVLLM     = "vllm"
 	EngineNameLlamaCpp = "llama-cpp"
 	EngineNameSGLang   = "sglang"
+	EngineNameStrata   = "strata"
 )
 
 // IsBuiltInModelDownloaderEngine reports whether engine uses Neutree's
 // built-in model downloader.
 func IsBuiltInModelDownloaderEngine(name string) bool {
 	switch name {
-	case EngineNameVLLM, EngineNameLlamaCpp, EngineNameSGLang:
+	case EngineNameVLLM, EngineNameLlamaCpp, EngineNameSGLang, EngineNameStrata:
 		return true
 	default:
 		return false

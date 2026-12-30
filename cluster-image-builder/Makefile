@@ -46,7 +46,17 @@ ENGINE_SGLANG_VERSION ?= v0.5.10
 ENGINE_SGLANG_BASE_IMAGE_TAG ?= $(ENGINE_SGLANG_VERSION)
 ENGINE_SGLANG_ROCM_TAG ?= $(ENGINE_SGLANG_VERSION)-rocm720-mi30x
 ENGINE_SGLANG_DIR_VERSION ?= $(shell echo $(ENGINE_SGLANG_VERSION) | sed 's/-.*//' | tr '.' '_')
+# Strata publishes one image per CUDA major version.
+ENGINE_STRATA_BASE_IMAGE_REPO ?= ghcr.io/niko1221/strata
+ENGINE_STRATA_VERSION ?= v0.2.44
+ENGINE_STRATA_BASE_IMAGE_TAG ?= $(patsubst v%,%,$(ENGINE_STRATA_VERSION))-cuda13
+ENGINE_STRATA_DIR_VERSION ?= $(shell echo $(ENGINE_STRATA_VERSION) | sed 's/-.*//' | tr '.' '_')
 RAY_SHORT_VERSION ?= ray2.53.0
+
+# From this version on vLLM ships a Python that differs from the cluster image's,
+# so the engine runs as its own process (Dockerfile.engine-process).
+ENGINE_VLLM_PROCESS_SINCE := v0.36.0
+ENGINE_VLLM_DOCKERFILE ?= $(if $(filter $(ENGINE_VLLM_PROCESS_SINCE),$(firstword $(shell printf '%s\n' $(ENGINE_VLLM_PROCESS_SINCE) $(ENGINE_VLLM_VERSION) | sort -V))),Dockerfile.engine-process,Dockerfile.engine-vllm)
 
 # Optional raw patch suffix appended only to the output image tag.
 # Empty (default) keeps the upstream tag unchanged. Setting e.g. "custom1"
@@ -79,12 +89,17 @@ docker-build-amd-gpu: prepare ## Build the AMD GPU cluster image
 .PHONY: docker-build-engine-vllm
 docker-build-engine-vllm: prepare ## Build the vLLM engine image (NVIDIA)
 	docker build --build-arg ENGINE_BASE_IMAGE=$(ENGINE_VLLM_BASE_IMAGE_REPO):$(ENGINE_VLLM_BASE_IMAGE_TAG) --build-arg ENGINE_VERSION_DIR=$(ENGINE_VLLM_DIR_VERSION) --build-arg RAY_COMMIT=$(RAY_COMMIT) --build-arg RAY_REPO=$(RAY_REPO) \
-		-f Dockerfile.engine-vllm -t $(NEUTREE_ENGINE_IMAGE)-vllm:$(ENGINE_VLLM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION) .
+		-f $(ENGINE_VLLM_DOCKERFILE) -t $(NEUTREE_ENGINE_IMAGE)-vllm:$(ENGINE_VLLM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION) .
 
 .PHONY: docker-build-engine-vllm-rocm
 docker-build-engine-vllm-rocm: prepare ## Build the vLLM engine image (ROCm)
 	docker build --build-arg ENGINE_BASE_IMAGE=$(ENGINE_VLLM_ROCM_BASE_IMAGE_REPO):$(ENGINE_VLLM_ROCM_BASE_IMAGE_TAG) --build-arg ENGINE_VERSION_DIR=$(ENGINE_VLLM_DIR_VERSION) --build-arg RAY_COMMIT=$(RAY_COMMIT) --build-arg RAY_REPO=$(RAY_REPO) \
-		-f Dockerfile.engine-vllm -t $(NEUTREE_ENGINE_IMAGE)-vllm-rocm:$(ENGINE_VLLM_ROCM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION) .
+		-f $(ENGINE_VLLM_DOCKERFILE) -t $(NEUTREE_ENGINE_IMAGE)-vllm-rocm:$(ENGINE_VLLM_ROCM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION) .
+
+.PHONY: docker-build-engine-strata
+docker-build-engine-strata: prepare ## Build the Strata engine image (NVIDIA)
+	docker build --build-arg ENGINE_BASE_IMAGE=$(ENGINE_STRATA_BASE_IMAGE_REPO):$(ENGINE_STRATA_BASE_IMAGE_TAG) --build-arg ENGINE_NAME=strata --build-arg ENGINE_VERSION_DIR=$(ENGINE_STRATA_DIR_VERSION) --build-arg RAY_COMMIT=$(RAY_COMMIT) --build-arg RAY_REPO=$(RAY_REPO) \
+		-f Dockerfile.engine-process -t $(NEUTREE_ENGINE_IMAGE)-strata:$(ENGINE_STRATA_VERSION)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION) .
 
 .PHONY: docker-build-engine-llama-cpp
 docker-build-engine-llama-cpp: prepare ## Build the llama-cpp-python engine image
@@ -133,6 +148,10 @@ docker-push-engine-sglang: ## Push the SGLang engine image (NVIDIA)
 docker-push-engine-sglang-rocm: ## Push the SGLang engine image (AMD ROCm, MI300x)
 	docker push $(NEUTREE_ENGINE_IMAGE)-sglang:$(ENGINE_SGLANG_ROCM_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION)
 
+.PHONY: docker-push-engine-strata
+docker-push-engine-strata: ## Push the Strata engine image
+	docker push $(NEUTREE_ENGINE_IMAGE)-strata:$(ENGINE_STRATA_VERSION)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION)
+
 .PHONY: docker-push-manifest-engine-vllm
 docker-push-manifest-engine-vllm: ## Push the vLLM engine manifest image
 	docker buildx imagetools create -t $(NEUTREE_ENGINE_IMAGE)-vllm:$(ENGINE_VLLM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(NEUTREE_ENGINE_IMAGE)\-vllm:$(ENGINE_VLLM_BASE_IMAGE_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION)~g")
@@ -152,6 +171,10 @@ docker-push-manifest-engine-sglang: ## Push the SGLang engine manifest image (NV
 .PHONY: docker-push-manifest-engine-sglang-rocm
 docker-push-manifest-engine-sglang-rocm: ## Push the SGLang engine manifest image (AMD ROCm)
 	docker buildx imagetools create -t $(NEUTREE_ENGINE_IMAGE)-sglang:$(ENGINE_SGLANG_ROCM_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(NEUTREE_ENGINE_IMAGE)\-sglang:$(ENGINE_SGLANG_ROCM_TAG)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION)~g")
+
+.PHONY: docker-push-manifest-engine-strata
+docker-push-manifest-engine-strata: ## Push the Strata engine manifest image
+	docker buildx imagetools create -t $(NEUTREE_ENGINE_IMAGE)-strata:$(ENGINE_STRATA_VERSION)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION) $(shell echo $(ALL_ARCH) | sed -e "s~[^ ]*~$(NEUTREE_ENGINE_IMAGE)\-strata:$(ENGINE_STRATA_VERSION)$(ENGINE_PATCH_TAG)-$(RAY_SHORT_VERSION)~g")
 
 .PHONY: docker-push-manifest
 docker-push-manifest: $(addprefix docker-push-manifest-,$(ACCELERATORS))

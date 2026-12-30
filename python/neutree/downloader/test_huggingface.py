@@ -52,6 +52,18 @@ class TestHuggingFaceDownloaderGGUFFilter(unittest.TestCase):
         self.assertEqual(call_kwargs.kwargs.get("allow_patterns") or call_kwargs[1].get("allow_patterns"), "*q4_0.gguf")
 
     @mock.patch("neutree.downloader.huggingface.should_skip_verification", return_value=True)
+    def test_strata_pattern_passed_to_snapshot_download(self, _mock_skip):
+        """Strata pattern should be forwarded as allow_patterns."""
+        dl = HuggingFaceDownloader()
+        fake_hf = mock.MagicMock()
+        with mock.patch.object(dl, "_ensure_hf", return_value=fake_hf):
+            dl.download("org/model", self.dest_dir, metadata={"file": "m-SQ-10.strata"})
+
+        fake_hf.snapshot_download.assert_called_once()
+        call_kwargs = fake_hf.snapshot_download.call_args
+        self.assertEqual(call_kwargs.kwargs.get("allow_patterns") or call_kwargs[1].get("allow_patterns"), "m-SQ-10.strata")
+
+    @mock.patch("neutree.downloader.huggingface.should_skip_verification", return_value=True)
     def test_non_gguf_pattern_ignored(self, _mock_skip):
         """Non-GGUF pattern should result in allow_patterns=None."""
         dl = HuggingFaceDownloader()

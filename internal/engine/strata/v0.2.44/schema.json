@@ -1,0 +1,110 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "title": "Strata v0.2.44 Engine Arguments",
+  "description": "JSON schema for Strata v0.2.44 engine arguments supported by Neutree.",
+  "properties": {
+    "context": {
+      "type": [
+        "integer",
+        "string"
+      ],
+      "description": "Context length in tokens, or 32k, 64k, 128k or 256k. When it is not set, Strata uses the largest that fits",
+      "pattern": "^[0-9]+[kK]?$",
+      "minimum": 1
+    },
+    "draft_vocab": {
+      "type": "string",
+      "description": "Tokens the drafter may guess",
+      "enum": [
+        "cjk",
+        "en",
+        "cyrillic",
+        "fr",
+        "latin",
+        "arabic"
+      ]
+    },
+    "drafting": {
+      "type": "string",
+      "description": "Drafter for speculative decoding. mtp and dflash2 download their files at the first start",
+      "enum": [
+        "auto",
+        "mtp",
+        "dflash2",
+        "off"
+      ],
+      "default": "auto"
+    },
+    "family": {
+      "type": "string",
+      "description": "Model family, for example qwen, swift, coder, unsloth, qwen36, inkling-2-mini or hy4-flash. Required when several families offer the same build"
+    },
+    "gpu_roles": {
+      "type": "string",
+      "description": "Role of each GPU, for example 0=main,1=helper"
+    },
+    "kv": {
+      "type": "string",
+      "description": "Format of the KV cache",
+      "enum": [
+        "int8",
+        "q4_0",
+        "k8v4",
+        "k8v8",
+        "fp16",
+        "fp8"
+      ]
+    },
+    "loop": {
+      "type": "string",
+      "description": "Run the recurrent pass twice per token. Qwen4-35B-A3B only",
+      "enum": [
+        "on",
+        "off"
+      ]
+    },
+    "model": {
+      "type": "string",
+      "description": "Build of the model, for example IQ3_XXS, UD-Q4_K_XL or SQ-10. It must match the files in the model registry"
+    },
+    "parallel": {
+      "type": "integer",
+      "description": "Number of requests decoded at the same time. When it is not set, Strata fits it to the GPU",
+      "minimum": 1,
+      "maximum": 64
+    },
+    "settings": {
+      "type": "object",
+      "description": "Advanced engine settings, passed to strata launch as --set KEY=VALUE",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number"
+        ]
+      }
+    },
+    "tune": {
+      "type": "string",
+      "description": "Tune the engine at the first start. quick can take 20 minutes, thorough 2 hours",
+      "enum": [
+        "skip",
+        "quick",
+        "thorough"
+      ],
+      "default": "skip"
+    },
+    "vision": {
+      "type": "string",
+      "description": "Image input, and the device that reads the images",
+      "enum": [
+        "off",
+        "on",
+        "gpu",
+        "cpu"
+      ],
+      "default": "off"
+    }
+  },
+  "additionalProperties": false
+}

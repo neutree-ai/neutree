@@ -7,3 +7,6 @@ starlette<1
 fastapi
 httpx
 opentelemetry-api<1.46  # 1.46.0 breaks fastapi telemetry: get_logger() signature change
+aiohttp
+prometheus-client
+pyyaml

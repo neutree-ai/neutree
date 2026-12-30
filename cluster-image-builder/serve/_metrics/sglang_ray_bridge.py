@@ -95,19 +95,24 @@ class PromToRayBridge:
     interval_s:
         Poll cadence. The default of 5s matches Ray's prometheus scrape
         granularity.
+    registry:
+        Any object with ``collect()``. Defaults to the multiprocess registry.
     """
 
     def __init__(
         self,
         prefix_allowlist: Tuple[str, ...] = ("sglang",),
         interval_s: float = 5.0,
+        registry=None,
     ) -> None:
-        # Lazy import: PROMETHEUS_MULTIPROC_DIR must be set before
-        # ``prometheus_client`` is loaded for multiprocess mode to take effect.
-        from prometheus_client import CollectorRegistry, multiprocess
+        if registry is None:
+            # Lazy import: PROMETHEUS_MULTIPROC_DIR must be set before
+            # ``prometheus_client`` is loaded for multiprocess mode to take effect.
+            from prometheus_client import CollectorRegistry, multiprocess
 
-        self.registry = CollectorRegistry()
-        multiprocess.MultiProcessCollector(self.registry)
+            registry = CollectorRegistry()
+            multiprocess.MultiProcessCollector(registry)
+        self.registry = registry
         self.allowlist = tuple(prefix_allowlist)
         self.interval = float(interval_s)
         self._extra_tags = _replica_tags()

@@ -32,6 +32,11 @@ func TestVLLMTemplateTaskTranslation(t *testing.T) {
 			version:  "v0.32.0",
 			template: vllmV0_32_0DeployTemplate,
 		},
+		{
+			name:     "vllm v0.36.0",
+			version:  "v0.36.0",
+			template: vllmV0_36_0DeployTemplate,
+		},
 	}
 
 	tests := []struct {
@@ -137,8 +142,16 @@ func TestBuiltInKubernetesTemplatesPreserveNumericEndpointName(t *testing.T) {
 			template: vllmV0_32_0DeployTemplate,
 		},
 		{
+			name:     "vllm v0.36.0",
+			template: vllmV0_36_0DeployTemplate,
+		},
+		{
 			name:     "sglang v0.5.10",
 			template: sglangV0_5_10DeployTemplate,
+		},
+		{
+			name:     "strata v0.2.44",
+			template: strataV0_2_44DeployTemplate,
 		},
 		{
 			name:     "llama.cpp v0.3.7",
@@ -177,8 +190,16 @@ func TestBuiltInKubernetesTemplatesPreserveStringMetadata(t *testing.T) {
 			template: vllmV0_32_0DeployTemplate,
 		},
 		{
+			name:     "vllm v0.36.0",
+			template: vllmV0_36_0DeployTemplate,
+		},
+		{
 			name:     "sglang v0.5.10",
 			template: sglangV0_5_10DeployTemplate,
+		},
+		{
+			name:     "strata v0.2.44",
+			template: strataV0_2_44DeployTemplate,
 		},
 		{
 			name:     "llama.cpp v0.3.7",
@@ -217,6 +238,7 @@ func TestVLLMTemplatePreservesListEngineArgs(t *testing.T) {
 	}{
 		{version: "v0.24.0", template: vllmV0_24_0DeployTemplate},
 		{version: "v0.32.0", template: vllmV0_32_0DeployTemplate},
+		{version: "v0.36.0", template: vllmV0_36_0DeployTemplate},
 	}
 
 	for _, tmpl := range templates {
@@ -237,6 +259,33 @@ func TestVLLMTemplatePreservesListEngineArgs(t *testing.T) {
 			assert.NotContains(t, cmd, `["test-model","neu-vllm-list-alias"]`, "full cmd=%v", cmd)
 		})
 	}
+}
+
+func TestStrataTemplatePassesEngineArgsAsJSON(t *testing.T) {
+	vars := newTestVLLMVars("v0.2.44", "text-generation")
+	vars["EngineArgs"] = map[string]any{
+		"family":   "qwen",
+		"context":  32768,
+		"settings": map[string]any{"prefill": 65536, "quote": `a"b`},
+	}
+
+	objs, err := util.RenderKubernetesManifest(strataV0_2_44DeployTemplate, vars)
+	require.NoError(t, err)
+
+	deploy := mustFindRenderedObject(t, objs.Items, "Deployment", "ep-test")
+	cmd := mustExtractContainerCommand(t, deploy.Object, "vllm-engine")
+
+	assert.Equal(t, "/tmp/model", flagValue(cmd, "--model-path"))
+	assert.Equal(t, "test-model", flagValue(cmd, "--serve-name"))
+	assert.JSONEq(t, `{"family":"qwen","context":32768,"settings":{"prefill":65536,"quote":"a\"b"}}`, flagValue(cmd, "--engine-args"))
+
+	delete(vars, "EngineArgs")
+
+	objs, err = util.RenderKubernetesManifest(strataV0_2_44DeployTemplate, vars)
+	require.NoError(t, err)
+
+	deploy = mustFindRenderedObject(t, objs.Items, "Deployment", "ep-test")
+	assert.JSONEq(t, "{}", flagValue(mustExtractContainerCommand(t, deploy.Object, "vllm-engine"), "--engine-args"))
 }
 
 // newTestVLLMVars returns the minimum render variables the current vLLM
