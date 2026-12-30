@@ -248,17 +248,33 @@ func (p *conversationProjector) addRoot(key string, root any) {
 	p.addItems(key, root)
 }
 
+type conversationProjection struct {
+	view       *conversationView
+	limit      int
+	onOversize string
+}
+
+func (p *conversationProjection) get(env protocol.Envelope, wire protocol.ID, policy state.PolicyItem) (*conversationView, error) {
+	limit := effectiveRequestBytes(policy)
+	if p.view != nil && p.limit == limit && p.onOversize == policy.OnOversize {
+		return p.view, nil
+	}
+
+	view, err := projectConversation(env, wire, policy)
+	if err != nil {
+		return nil, err
+	}
+
+	*p = conversationProjection{view: view, limit: limit, onOversize: policy.OnOversize}
+
+	return view, nil
+}
+
 // Work on native message fields so an edit preserves extensions, media and
 // number precision in a same-wire request.
 func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.PolicyItem) (*conversationView, error) {
 	v := &conversationView{roots: map[string]json.RawMessage{}, messages: []Message{}, media: []MediaPart{}}
-
-	limit := policy.MaxRequestBytes
-	if limit == 0 {
-		limit = state.DefaultMaxRequestBytes
-	}
-
-	projector := &conversationProjector{view: v, limit: limit}
+	projector := &conversationProjector{view: v, limit: effectiveRequestBytes(policy)}
 
 	keys := []string{fieldSystem, "messages"}
 	if wire == protocol.OpenAIResponses {
