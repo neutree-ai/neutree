@@ -296,8 +296,6 @@ $$ LANGUAGE plpgsql;
 GRANT EXECUTE ON FUNCTION api.aggregate_usage_records(TIMESTAMP WITH TIME ZONE) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION api.cleanup_aggregated_records(INTERVAL, INTEGER) TO PUBLIC;
 
-NOTIFY pgrst, 'reload schema';
-
 DELETE FROM api.api_usage_records WHERE usage_amount IS NULL;
 
 ALTER TABLE api.api_usage_records DROP CONSTRAINT IF EXISTS api_usage_records_settlement_check;
