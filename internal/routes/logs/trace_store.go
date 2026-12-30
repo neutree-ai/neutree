@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -811,7 +812,7 @@ func parseIntLoose(s string) int64 {
 	}
 
 	if f, err := strconv.ParseFloat(s, 64); err == nil {
-		if f <= -9.22e18 {
+		if math.IsNaN(f) || f <= -9.22e18 {
 			return 0
 		}
 
