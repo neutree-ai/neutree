@@ -204,7 +204,7 @@ func conversationEdits(messages, edits int) json.RawMessage {
 }
 
 func TestConversationEditManyMessagesBatchesRootTraversal(t *testing.T) {
-	raw, view := largeConversationFixture(t, 1000, 900)
+	raw, view := largeConversationFixture(t, 1000, 950)
 	if len(raw) < 1<<20 {
 		t.Fatalf("fixture is too small: %d bytes", len(raw))
 	}

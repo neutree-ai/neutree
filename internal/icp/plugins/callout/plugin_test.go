@@ -315,9 +315,9 @@ func TestChainedCalloutEditsPreserveCrossTurnPrefixes(t *testing.T) {
 				}
 				text := ""
 				switch {
-				case request.PolicyID == "A" && last.Text == "seed":
+				case strings.HasSuffix(request.PolicyID, "/A") && last.Text == "seed":
 					text = "A:seed"
-				case request.PolicyID == "B" && last.Text == "A:seed":
+				case strings.HasSuffix(request.PolicyID, "/B") && last.Text == "A:seed":
 					text = "B:A:seed"
 				}
 				if text == "" {
