@@ -799,6 +799,14 @@ func (s *traceStore) queryKeyStats(query string, params url.Values) ([]AITraceKe
 func parseIntLoose(s string) int64 {
 	s = strings.TrimSpace(s)
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		// VictoriaLogs represents sum() over an all-null field with the
+		// signed-int minimum sentinel. Treat that as no contribution so a
+		// provider_partial row with a missing completion count cannot overflow
+		// the aggregate when its known prompt count is added.
+		if n == -1<<63 {
+			return 0
+		}
+
 		return n
 	}
 
