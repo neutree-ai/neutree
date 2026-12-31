@@ -361,6 +361,7 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 	}
 
 	attempted = true
+
 	res, err := c.runtime.http.Do(req)
 	if err != nil {
 		return out, ErrUnavailable
