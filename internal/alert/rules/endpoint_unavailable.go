@@ -365,8 +365,9 @@ func (r *EndpointUnavailable) enginesWithoutInference() (map[engineVersionRef]bo
 	return refs, nil
 }
 
-// targetOf returns the probe of an endpoint that has been Running (ServiceURL is set), or nil. It stays a
-// target in every phase but paused or deleted: a controller cut off from its cluster may report any phase.
+// targetOf returns the probe of an endpoint that has been Running since it was deployed or last resumed
+// (ServiceURL is set), or nil. It stays a target in every phase but paused or deleted: a controller cut off
+// from its cluster may report any phase.
 func targetOf(ep *v1.Endpoint) *probeTarget {
 	if ep.Metadata == nil || ep.Metadata.DeletionTimestamp != "" || ep.Spec == nil || ep.Spec.Model == nil ||
 		ep.Status == nil || ep.Status.ServiceURL == "" {

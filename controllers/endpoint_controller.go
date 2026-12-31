@@ -344,7 +344,8 @@ func (c *EndpointController) prepareStatusForUpdate(obj *v1.Endpoint, status *v1
 	status.ErrorMessage = strings.ReplaceAll(status.ErrorMessage, util.CustomNodeLabelPrefix, "")
 
 	// If the new service URL is empty, use the old service URL to avoid it being set to empty.
-	if status.ServiceURL == "" && obj.Status != nil && obj.Status.ServiceURL != "" {
+	// A paused endpoint drops it: until it runs again it is not expected to serve, as on a first deployment.
+	if status.ServiceURL == "" && status.Phase != v1.EndpointPhasePAUSED && obj.Status != nil && obj.Status.ServiceURL != "" {
 		status.ServiceURL = obj.Status.ServiceURL
 	}
 
