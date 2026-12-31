@@ -276,7 +276,7 @@ func (g *gate) enter(limit int) (uint64, error) {
 
 	return g.generation, nil
 }
-func (g *gate) leave(generation uint64, failed, cancelled bool) {
+func (g *gate) leave(generation uint64, failed, neutral bool) {
 	g.Lock()
 	defer g.Unlock()
 
@@ -288,7 +288,7 @@ func (g *gate) leave(generation uint64, failed, cancelled bool) {
 	probe := g.probing
 	g.probing = false
 
-	if cancelled {
+	if neutral {
 		return
 	}
 
@@ -316,6 +316,19 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 	default:
 		return out, ErrBusy
 	}
+
+	generation, err := c.gate.enter(p.MaxInflight)
+	if err != nil {
+		return out, err
+	}
+
+	attempted := false
+	defer func() {
+		neutral := !attempted || parent.Err() != nil
+		failed := attempted && err != nil && !errors.Is(err, errLocalPolicy)
+
+		c.gate.leave(generation, failed, neutral)
+	}()
 
 	b, err := protocol.MarshalNoEscape(payload)
 	if err != nil || len(b) > calloutRequestLimit(p, payload.Stage) {
@@ -347,13 +360,7 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 		}
 	}
 
-	generation, err := c.gate.enter(p.MaxInflight)
-
-	if err != nil {
-		return out, err
-	}
-
-	defer func() { c.gate.leave(generation, err != nil && !errors.Is(err, errLocalPolicy), parent.Err() != nil) }()
+	attempted = true
 
 	res, err := c.runtime.http.Do(req)
 	if err != nil {
