@@ -119,13 +119,16 @@ type AITraceKeyStatsResponse struct {
 }
 
 // AITraceFilterOptions lists the values the list filters can pick from: the
-// endpoints and models that appear in the caller's traces within the window.
+// endpoints, models and API keys that appear in the caller's traces within the
+// window. Key names come from the api.get_api_key_names RPC.
 // A *Truncated flag means the list was cut at maxTraceFilterOptions.
 type AITraceFilterOptions struct {
 	Endpoints          []AITraceEndpointOption `json:"endpoints"`
 	EndpointsTruncated bool                    `json:"endpoints_truncated"`
 	Models             []string                `json:"models"`
 	ModelsTruncated    bool                    `json:"models_truncated"`
+	APIKeyIDs          []string                `json:"api_key_ids"`
+	APIKeyIDsTruncated bool                    `json:"api_key_ids_truncated"`
 }
 
 // AITraceEndpointOption is one endpoint seen in traces. The type is part of the
@@ -696,9 +699,10 @@ func handleAITraceKeyStats(deps *Dependencies) gin.HandlerFunc {
 // names, so the distinct request_model set has no natural bound.
 const maxTraceFilterOptions = 1000
 
-// handleAITraceFilterOptions returns the distinct endpoints and models in the
-// caller's traces, for filter dropdowns. It takes the same start/end window and
-// endpoint_type and api_key_id filters as the list.
+// handleAITraceFilterOptions returns the distinct endpoints, models and API key
+// ids in the caller's traces, for filter dropdowns. It takes the same start/end
+// window and endpoint_type and api_key_id filters as the list; api_key_id does
+// not narrow the API key ids.
 func handleAITraceFilterOptions(deps *Dependencies) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		store := requireTraceStore(c, deps)

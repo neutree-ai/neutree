@@ -61,7 +61,7 @@ func chunkLine(requestID, kind string, seq int, rawData string) string {
 func TestBaseQuery_ExcludesChunkRecords(t *testing.T) {
 	// Every query the store issues must filter out chunk records; forgetting
 	// this on any path would leak storage internals into lists and stats.
-	fake := &fakeVL{responses: []string{"", "", "", "", "", "", ""}}
+	fake := &fakeVL{responses: []string{"", "", "", "", "", "", "", ""}}
 	server := fake.server(t)
 
 	defer server.Close()
@@ -83,7 +83,7 @@ func TestBaseQuery_ExcludesChunkRecords(t *testing.T) {
 	_, err = store.FilterOptions(`workspace:="ws1"`, traceFilters{}, timeWindow{}, 10)
 	require.NoError(t, err)
 
-	require.Len(t, fake.queries, 7)
+	require.Len(t, fake.queries, 8)
 
 	for i, q := range fake.queries {
 		assert.Containsf(t, q, `NOT record_type:*`, "query %d: %s", i, q)
@@ -99,6 +99,7 @@ func TestFilterOptions_MergesAndSorts(t *testing.T) {
 			`{"endpoint_type":"endpoint","endpoint_name":"alpha"}` + "\n",
 		`{"request_model":"qwen"}` + "\n" + `{"request_model":"gpt-x"}` + "\n",
 		`{"response_model":"qwen"}` + "\n" + `{"response_model":"qwen-2"}` + "\n",
+		`{"api_key_id":"k2"}` + "\n" + `{"api_key_id":"k1"}` + "\n",
 	}}
 	server := fake.server(t)
 
@@ -117,8 +118,10 @@ func TestFilterOptions_MergesAndSorts(t *testing.T) {
 	assert.Equal(t, []string{"gpt-x", "qwen", "qwen-2"}, opts.Models)
 	assert.False(t, opts.EndpointsTruncated)
 	assert.False(t, opts.ModelsTruncated)
+	assert.Equal(t, []string{"k1", "k2"}, opts.APIKeyIDs)
+	assert.False(t, opts.APIKeyIDsTruncated)
 
-	require.Len(t, fake.queries, 3)
+	require.Len(t, fake.queries, 4)
 
 	for _, q := range fake.queries {
 		assert.Contains(t, q, `endpoint_type:="endpoint"`)
@@ -127,6 +130,7 @@ func TestFilterOptions_MergesAndSorts(t *testing.T) {
 	assert.Contains(t, fake.queries[0], `endpoint_name:* | uniq by (endpoint_type, endpoint_name) limit 11`)
 	assert.Contains(t, fake.queries[1], `request_model:* | uniq by (request_model) limit 11`)
 	assert.Contains(t, fake.queries[2], `response_model:* | uniq by (response_model) limit 11`)
+	assert.Contains(t, fake.queries[3], `api_key_id:* | uniq by (api_key_id) limit 11`)
 }
 
 func TestFilterOptions_Truncates(t *testing.T) {
@@ -171,6 +175,7 @@ func TestFilterOptions_Truncates(t *testing.T) {
 				rows("endpoint_name", "e3", "e1", "e2"),
 				rows("request_model", tc.requestModels...),
 				rows("response_model", tc.responseModels...),
+				rows("api_key_id", "k3", "k1", "k2"),
 			}}
 			server := fake.server(t)
 
@@ -184,6 +189,8 @@ func TestFilterOptions_Truncates(t *testing.T) {
 			assert.True(t, opts.EndpointsTruncated)
 			assert.Equal(t, tc.wantModels, opts.Models)
 			assert.Equal(t, tc.wantTruncated, opts.ModelsTruncated)
+			assert.Equal(t, []string{"k1", "k2"}, opts.APIKeyIDs)
+			assert.True(t, opts.APIKeyIDsTruncated)
 		})
 	}
 }
