@@ -187,6 +187,9 @@ services:
 {{ if .AlertWebhookAllowCIDRs }}
       - --alert-webhook-allow-cidrs={{ .AlertWebhookAllowCIDRs }}
 {{ end }}
+{{ if .EnableBuiltinEngines }}
+      - --enable-builtin-engines={{ .EnableBuiltinEngines }}
+{{ end }}
 {{ if .BuiltinPublicModelRegistries }}
       - --enable-builtin-public-model-registries
       - --hugging-face-endpoint={{ .HuggingFaceEndpoint }}

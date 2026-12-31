@@ -19,6 +19,7 @@ type WorkspaceController struct {
 	storage     storage.Storage
 	syncHandler func(workspace *v1.Workspace) error // Added syncHandler field
 
+	disableBuiltinEngines bool
 	// builtinEngines returns the engines provisioned into every workspace.
 	builtinEngines func() ([]*v1.Engine, error)
 	// builtinRegistries is what this deployment provisions into every workspace.
@@ -29,6 +30,8 @@ type WorkspaceController struct {
 
 type WorkspaceControllerOption struct {
 	Storage storage.Storage
+	// DisableBuiltinEngines leaves engine creation and updates to the user.
+	DisableBuiltinEngines bool
 	// BuiltinEngines overrides the engine source; nil means engine.GetBuiltinEngines.
 	BuiltinEngines func() ([]*v1.Engine, error)
 	// BuiltinRegistries configures the built-in model registries. The zero value
@@ -40,10 +43,11 @@ type WorkspaceControllerOption struct {
 
 func NewWorkspaceController(option *WorkspaceControllerOption) (*WorkspaceController, error) {
 	c := &WorkspaceController{
-		storage:           option.Storage,
-		builtinEngines:    option.BuiltinEngines,
-		builtinRegistries: option.BuiltinRegistries,
-		builtinDatasets:   option.BuiltinDatasets,
+		storage:               option.Storage,
+		disableBuiltinEngines: option.DisableBuiltinEngines,
+		builtinEngines:        option.BuiltinEngines,
+		builtinRegistries:     option.BuiltinRegistries,
+		builtinDatasets:       option.BuiltinDatasets,
 	}
 
 	if c.builtinEngines == nil {
@@ -200,6 +204,11 @@ func (c *WorkspaceController) updateStatus(obj *v1.Workspace, phase v1.Workspace
 }
 
 func (c *WorkspaceController) syncWorkspaceEngine(workspace v1.Workspace) error {
+	// Merging built-ins can overwrite versions imported under the same engine name.
+	if c.disableBuiltinEngines {
+		return nil
+	}
+
 	engines, err := c.builtinEngines()
 	if err != nil {
 		return errors.Wrapf(err, "failed to get engines for workspace %s", workspace.Metadata.Name)

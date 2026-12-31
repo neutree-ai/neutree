@@ -100,6 +100,33 @@ func TestNewNeutreeCoreInstallCmd(t *testing.T) {
 	}
 }
 
+func TestLaunchCoreBuiltinEngines(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"inherit core default", nil, ""},
+		{"enable", []string{"--enable-builtin-engines=true"}, "--enable-builtin-engines=true"},
+		{"disable", []string{"--enable-builtin-engines=false"}, "--enable-builtin-engines=false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := NewLaunchCmd()
+			args := []string{"neutree-core", "--dry-run", "--node-ip=192.0.2.1", "--jwt-secret=test-secret"}
+			cmd.SetArgs(append(args, tc.args...))
+
+			output := captureStdout(t, func() {
+				require.NoError(t, cmd.Execute())
+			})
+			if tc.want == "" {
+				require.NotContains(t, output, "--enable-builtin-engines")
+				return
+			}
+			require.Contains(t, output, "- "+tc.want+"\n")
+		})
+	}
+}
+
 func TestNewNeutreeCoreInstallCmdRejectsInvalidKongWorkerProcesses(t *testing.T) {
 	cmd := NewNeutreeCoreInstallCmd(&mocks.MockExecutor{}, &commonOptions{
 		workDir:    t.TempDir(),

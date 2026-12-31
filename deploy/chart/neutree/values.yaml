@@ -41,6 +41,9 @@ ha:
   enabled: false
 
 system:
+  # Automatically create and update built-in engines in every workspace.
+  # Leave commented to use the neutree-core default.
+  # enableBuiltinEngines: true
   grafana:
     # API-reachable base URL without /api/v1/grafana. Empty uses the bundled Service.
     url: ""

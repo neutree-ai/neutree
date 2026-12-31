@@ -254,7 +254,8 @@ func (o *NeutreeCoreOptions) Config(scheme *scheme.Scheme) (*config.CoreConfig, 
 	}
 
 	c.ControllerConfig = &config.ControllerConfig{
-		Workers: o.Controller.Workers,
+		Workers:              o.Controller.Workers,
+		EnableBuiltinEngines: o.Controller.EnableBuiltinEngines,
 	}
 	c.JobControllerConfig = &config.JobControllerConfig{
 		JwtSecret:      o.Storage.JwtSecret,

@@ -156,8 +156,9 @@ func NewRoleAssignmentControllerFactory() ControllerFactory {
 func NewWorkspaceControllerFactory() ControllerFactory {
 	return func(opts *ControllerOptions) (controllers.Controller, error) {
 		workspaceController, err := controllers.NewWorkspaceController(&controllers.WorkspaceControllerOption{
-			Storage:           opts.config.Storage,
-			BuiltinRegistries: builtinModelRegistryConfig(opts),
+			Storage:               opts.config.Storage,
+			DisableBuiltinEngines: !opts.config.ControllerConfig.EnableBuiltinEngines,
+			BuiltinRegistries:     builtinModelRegistryConfig(opts),
 		})
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed to create workspace controller")
