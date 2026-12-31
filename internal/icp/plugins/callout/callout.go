@@ -276,7 +276,7 @@ func (g *gate) enter(limit int) (uint64, error) {
 
 	return g.generation, nil
 }
-func (g *gate) leave(generation uint64, failed, cancelled bool) {
+func (g *gate) leave(generation uint64, failed, neutral bool) {
 	g.Lock()
 	defer g.Unlock()
 
@@ -288,7 +288,7 @@ func (g *gate) leave(generation uint64, failed, cancelled bool) {
 	probe := g.probing
 	g.probing = false
 
-	if cancelled {
+	if neutral {
 		return
 	}
 
@@ -324,7 +324,10 @@ func (c *Client) Do(parent context.Context, payload Request, apply func(Response
 
 	attempted := false
 	defer func() {
-		c.gate.leave(generation, attempted && err != nil && !errors.Is(err, errLocalPolicy), attempted && parent.Err() != nil)
+		neutral := !attempted || parent.Err() != nil
+		failed := attempted && err != nil && !errors.Is(err, errLocalPolicy)
+
+		c.gate.leave(generation, failed, neutral)
 	}()
 
 	b, err := protocol.MarshalNoEscape(payload)

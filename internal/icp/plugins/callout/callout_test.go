@@ -154,40 +154,64 @@ func TestConcurrencyDoesNotTripBreaker(t *testing.T) {
 		}
 	}
 }
-func TestCalloutAdmissionPrecedesPayloadEncoding(t *testing.T) {
-	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Fatal("request reached policy service")
-	}))
-	defer s.Close()
 
-	c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
+func TestCalloutAdmissionPrecedesPayloadEncoding(t *testing.T) {
+	c, err := NewRuntime(NetworkOptions{}).Client("p", state.PolicyItem{URL: "https://policy.example", MaxInflight: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
 	generation, err := c.gate.enter(c.item.MaxInflight)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.gate.leave(generation, false, false)
 
-	_, err = c.Do(context.Background(), Request{Params: json.RawMessage("{")}, nil)
+	_, err = c.Do(context.Background(), Request{Principal: func() {}}, nil)
 	if !errors.Is(err, ErrBusy) {
 		t.Fatalf("Do() error = %v, want %v", err, ErrBusy)
 	}
 }
 
-func TestCalloutLocalEncodingFailureDoesNotTripBreaker(t *testing.T) {
-	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Fatal("request reached policy service")
-	}))
-	defer s.Close()
+func TestCalloutLocalEncodingFailurePreservesBreaker(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failures int
+		reopen   time.Time
+	}{
+		{name: "closed", failures: 4},
+		{name: "half-open", failures: 5, reopen: time.Now().Add(-time.Second)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewRuntime(NetworkOptions{}).Client("p", state.PolicyItem{URL: "https://policy.example", MaxInflight: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := c.gate
+			g.failures, g.reopen = tc.failures, tc.reopen
 
-	c := testClient(t, NewRuntime(NetworkOptions{}), s, "p")
-	_, err := c.Do(context.Background(), Request{Principal: func() {}}, nil)
-	if !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("Do() error = %v, want %v", err, ErrUnavailable)
-	}
-	c.gate.Lock()
-	defer c.gate.Unlock()
-	if c.gate.failures != 0 {
-		t.Fatalf("local encoding failure polluted breaker: %d", c.gate.failures)
+			_, err = c.Do(context.Background(), Request{Principal: func() {}}, nil)
+			if !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("Do() error = %v, want %v", err, ErrUnavailable)
+			}
+			if g.active != 0 || g.probing || g.failures != tc.failures || !g.reopen.Equal(tc.reopen) {
+				t.Errorf("after local failure: active=%d probing=%t failures=%d reopen=%v", g.active, g.probing, g.failures, g.reopen)
+			}
+			if tc.reopen.IsZero() {
+				return
+			}
+
+			generation, err := g.enter(c.item.MaxInflight)
+			if err != nil {
+				t.Fatalf("next probe rejected: %v", err)
+			}
+			defer g.leave(generation, false, true)
+			if !g.probing {
+				t.Error("next request did not acquire the probe")
+			}
+			if _, err := g.enter(c.item.MaxInflight); !errors.Is(err, ErrOpen) {
+				t.Fatalf("concurrent enter() error = %v, want %v", err, ErrOpen)
+			}
+		})
 	}
 }
 
