@@ -636,7 +636,7 @@ func TestHandleAITraceFilterOptions_ScopeWindowAndType(t *testing.T) {
 		queries = append(queries, r.URL.Query().Get("query"))
 		windows = append(windows, url.Values{"start": {r.URL.Query().Get("start")}, "end": {r.URL.Query().Get("end")}})
 		w.Header().Set("Content-Type", "application/x-ndjson")
-		_, _ = w.Write([]byte(`{"endpoint_name":"e1","endpoint_type":"endpoint","request_model":"m1","response_model":"m1"}` + "\n"))
+		_, _ = w.Write([]byte(`{"endpoint_name":"e1","endpoint_type":"endpoint","request_model":"m1","response_model":"m1","api_key_id":"k1"}` + "\n"))
 	}))
 	defer server.Close()
 
@@ -653,8 +653,9 @@ func TestHandleAITraceFilterOptions_ScopeWindowAndType(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Equal(t, []AITraceEndpointOption{{Name: "e1", Type: "endpoint"}}, resp.Endpoints)
 	assert.Equal(t, []string{"m1"}, resp.Models)
+	assert.Equal(t, []string{"k1"}, resp.APIKeyIDs)
 
-	require.Len(t, queries, 3)
+	require.Len(t, queries, 4)
 
 	for i, q := range queries {
 		assert.Contains(t, q, `workspace:="ws1"`)
@@ -744,10 +745,17 @@ func TestHandleAITraceFilterOptions_APIKey(t *testing.T) {
 			handleAITraceFilterOptions(deps)(c)
 
 			require.Equal(t, http.StatusOK, w.Code)
-			require.Len(t, requests, 3)
+			require.Len(t, requests, 4)
+			assert.Contains(t, w.Body.String(), `"api_key_ids":[]`)
 
-			for i, field := range []string{"endpoint_name", "request_model", "response_model"} {
-				query, found := strings.CutPrefix(requests[i].Get("query"), tc.wantPrefix)
+			for i, field := range []string{"endpoint_name", "request_model", "response_model", "api_key_id"} {
+				wantPrefix := tc.wantPrefix
+				if field == "api_key_id" {
+					// The key list ignores the key filter, the last clause.
+					wantPrefix, _, _ = strings.Cut(wantPrefix, "api_key_id:=")
+				}
+
+				query, found := strings.CutPrefix(requests[i].Get("query"), wantPrefix)
 				require.Truef(t, found, "query: %s", requests[i].Get("query"))
 				assert.Truef(t, strings.HasPrefix(query, field+":* | uniq by ("), "query: %s", query)
 				assert.Equal(t, tc.wantStart, requests[i].Get("start"))

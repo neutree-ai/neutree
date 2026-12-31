@@ -516,25 +516,58 @@ func (s *traceStore) KeyStats(scope string, since time.Time) ([]AITraceKeyStat, 
 	return s.queryKeyStats(query, params)
 }
 
-// FilterOptions returns the distinct endpoints and models of the traces in
-// scope, each list sorted and capped at limit. Models are the union of
-// request_model and response_model, the two fields the list's model filter
-// matches.
+// FilterOptions returns the distinct endpoints, models and API key ids of the
+// traces in scope, each list sorted and capped at limit. Models are the union
+// of request_model and response_model, the two fields the list's model filter
+// matches. The API key ids ignore f.APIKeyID, so a caller that has picked a key
+// can still switch to another one.
 func (s *traceStore) FilterOptions(scope string, f traceFilters, w timeWindow, limit int) (*AITraceFilterOptions, error) {
-	base := strings.Join(append([]string{s.baseQuery(scope)}, f.clauses()...), " ")
 	// One row over the limit tells a list that was cut from one that fits.
-	uniq := func(field, by string) string {
+	uniq := func(f traceFilters, field, by string) string {
+		base := strings.Join(append([]string{s.baseQuery(scope)}, f.clauses()...), " ")
 		return fmt.Sprintf("%s %s:* | uniq by (%s) limit %d", base, field, by, limit+1)
 	}
 
-	endpointRows, err := s.queryRows(uniq("endpoint_name", "endpoint_type, endpoint_name"), w.params())
+	// distinct returns the sorted union of the fields' values, capped at limit,
+	// and whether the list was cut. An empty list is not nil: it encodes as [].
+	distinct := func(f traceFilters, fields ...string) ([]string, bool, error) {
+		seen := map[string]struct{}{}
+		truncated := false
+
+		for _, field := range fields {
+			rows, err := s.queryRows(uniq(f, field, field), w.params())
+			if err != nil {
+				return nil, false, err
+			}
+
+			truncated = truncated || len(rows) > limit
+
+			for _, r := range rows {
+				seen[r[field]] = struct{}{}
+			}
+		}
+
+		values := make([]string, 0, len(seen))
+		for v := range seen {
+			values = append(values, v)
+		}
+
+		sort.Strings(values)
+
+		if len(values) > limit {
+			return values[:limit], true, nil
+		}
+
+		return values, truncated, nil
+	}
+
+	endpointRows, err := s.queryRows(uniq(f, "endpoint_name", "endpoint_type, endpoint_name"), w.params())
 	if err != nil {
 		return nil, err
 	}
 
 	opts := &AITraceFilterOptions{
 		Endpoints: make([]AITraceEndpointOption, 0, len(endpointRows)),
-		Models:    []string{},
 	}
 
 	for _, r := range endpointRows {
@@ -555,32 +588,15 @@ func (s *traceStore) FilterOptions(scope string, f traceFilters, w timeWindow, l
 		opts.EndpointsTruncated = true
 	}
 
-	models := map[string]struct{}{}
-
-	for _, field := range []string{"request_model", "response_model"} {
-		rows, err := s.queryRows(uniq(field, field), w.params())
-		if err != nil {
-			return nil, err
-		}
-
-		if len(rows) > limit {
-			opts.ModelsTruncated = true
-		}
-
-		for _, r := range rows {
-			models[r[field]] = struct{}{}
-		}
+	if opts.Models, opts.ModelsTruncated, err = distinct(f, "request_model", "response_model"); err != nil {
+		return nil, err
 	}
 
-	for m := range models {
-		opts.Models = append(opts.Models, m)
-	}
+	anyKey := f
+	anyKey.APIKeyID = ""
 
-	sort.Strings(opts.Models)
-
-	if len(opts.Models) > limit {
-		opts.Models = opts.Models[:limit]
-		opts.ModelsTruncated = true
+	if opts.APIKeyIDs, opts.APIKeyIDsTruncated, err = distinct(anyKey, "api_key_id"); err != nil {
+		return nil, err
 	}
 
 	return opts, nil
