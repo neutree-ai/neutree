@@ -302,6 +302,7 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 		}
 
 		var chunk string
+
 		if ev.Kind == eventBlock && s.inspects(ev.Delta.Kind) && ev.Delta.Kind != blockToolUse {
 			text := prefixBytes(e.output, drainChunkBytes)
 			if len(text) == 0 && len(e.output) != 0 {
