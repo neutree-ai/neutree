@@ -149,20 +149,9 @@ func TestGetAPIKeyNames_Unauthenticated(t *testing.T) {
 	})
 
 	t.Run("a token without a user lists nothing", func(t *testing.T) {
-		tx, err := db.Begin()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback() }()
-
-		mustTxExec(t, tx, `SET LOCAL ROLE api_user`)
-
-		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM api.get_api_key_names()`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		if n != 0 {
-			t.Errorf("listed %d keys, want 0", n)
+		asAPIUser := func(tx *sql.Tx) { mustTxExec(t, tx, `SET LOCAL ROLE api_user`) }
+		if !checkIn(t, db, asAPIUser, `SELECT NOT EXISTS (SELECT 1 FROM api.get_api_key_names())`) {
+			t.Error("listed keys, want none")
 		}
 	})
 }

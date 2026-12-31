@@ -528,6 +528,39 @@ func (s *traceStore) FilterOptions(scope string, f traceFilters, w timeWindow, l
 		return fmt.Sprintf("%s %s:* | uniq by (%s) limit %d", base, field, by, limit+1)
 	}
 
+	// distinct returns the sorted union of the fields' values, capped at limit,
+	// and whether the list was cut. An empty list is not nil: it encodes as [].
+	distinct := func(f traceFilters, fields ...string) ([]string, bool, error) {
+		seen := map[string]struct{}{}
+		truncated := false
+
+		for _, field := range fields {
+			rows, err := s.queryRows(uniq(f, field, field), w.params())
+			if err != nil {
+				return nil, false, err
+			}
+
+			truncated = truncated || len(rows) > limit
+
+			for _, r := range rows {
+				seen[r[field]] = struct{}{}
+			}
+		}
+
+		values := make([]string, 0, len(seen))
+		for v := range seen {
+			values = append(values, v)
+		}
+
+		sort.Strings(values)
+
+		if len(values) > limit {
+			return values[:limit], true, nil
+		}
+
+		return values, truncated, nil
+	}
+
 	endpointRows, err := s.queryRows(uniq(f, "endpoint_name", "endpoint_type, endpoint_name"), w.params())
 	if err != nil {
 		return nil, err
@@ -535,8 +568,6 @@ func (s *traceStore) FilterOptions(scope string, f traceFilters, w timeWindow, l
 
 	opts := &AITraceFilterOptions{
 		Endpoints: make([]AITraceEndpointOption, 0, len(endpointRows)),
-		Models:    []string{},
-		APIKeyIDs: []string{},
 	}
 
 	for _, r := range endpointRows {
@@ -557,51 +588,15 @@ func (s *traceStore) FilterOptions(scope string, f traceFilters, w timeWindow, l
 		opts.EndpointsTruncated = true
 	}
 
-	models := map[string]struct{}{}
-
-	for _, field := range []string{"request_model", "response_model"} {
-		rows, err := s.queryRows(uniq(f, field, field), w.params())
-		if err != nil {
-			return nil, err
-		}
-
-		if len(rows) > limit {
-			opts.ModelsTruncated = true
-		}
-
-		for _, r := range rows {
-			models[r[field]] = struct{}{}
-		}
-	}
-
-	for m := range models {
-		opts.Models = append(opts.Models, m)
-	}
-
-	sort.Strings(opts.Models)
-
-	if len(opts.Models) > limit {
-		opts.Models = opts.Models[:limit]
-		opts.ModelsTruncated = true
+	if opts.Models, opts.ModelsTruncated, err = distinct(f, "request_model", "response_model"); err != nil {
+		return nil, err
 	}
 
 	anyKey := f
 	anyKey.APIKeyID = ""
 
-	keyRows, err := s.queryRows(uniq(anyKey, "api_key_id", "api_key_id"), w.params())
-	if err != nil {
+	if opts.APIKeyIDs, opts.APIKeyIDsTruncated, err = distinct(anyKey, "api_key_id"); err != nil {
 		return nil, err
-	}
-
-	for _, r := range keyRows {
-		opts.APIKeyIDs = append(opts.APIKeyIDs, r["api_key_id"])
-	}
-
-	sort.Strings(opts.APIKeyIDs)
-
-	if len(opts.APIKeyIDs) > limit {
-		opts.APIKeyIDs = opts.APIKeyIDs[:limit]
-		opts.APIKeyIDsTruncated = true
 	}
 
 	return opts, nil

@@ -19,20 +19,17 @@ AS $$
     -- The rule depends on the owner and the workspace only, so it runs once per
     -- pair. MATERIALIZED keeps the planner from pushing it down to every key.
     WITH owners AS MATERIALIZED (
-        SELECT ak.user_id, ak.service_account_id, (ak.metadata).workspace AS workspace,
-               array_agg(ak.id) AS key_ids
+        SELECT array_agg(ak.id) AS key_ids,
+               api.can_read_key_usage(ak.user_id, ak.service_account_id, (ak.metadata).workspace) AS readable
         FROM api.api_keys ak
         WHERE p_workspace IS NULL OR (ak.metadata).workspace = p_workspace
         GROUP BY ak.user_id, ak.service_account_id, (ak.metadata).workspace
-    ), readable AS MATERIALIZED (
-        SELECT o.key_ids
-        FROM owners o
-        WHERE api.can_read_key_usage(o.user_id, o.service_account_id, o.workspace) IS TRUE
     )
     SELECT ak.id, (ak.metadata).workspace, (ak.metadata).name, (ak.metadata).display_name
-    FROM readable r
-    CROSS JOIN LATERAL unnest(r.key_ids) AS k(id)
+    FROM owners o
+    CROSS JOIN LATERAL unnest(o.key_ids) AS k(id)
     JOIN api.api_keys ak ON ak.id = k.id
+    WHERE o.readable
     ORDER BY (ak.metadata).workspace, (ak.metadata).name, ak.id;
 $$;
 
