@@ -47,7 +47,6 @@ RUN apt-get update -y \
     tmux screen \
     libjemalloc-dev \
     util-linux nfs-common \
-    docker.io podman \
     && for i in 1 2 3; do \
         add-apt-repository -y ppa:deadsnakes/ppa && break || \
         { echo "Attempt $i failed, retrying in 5s..."; sleep 5; }; \
@@ -64,13 +63,16 @@ RUN apt-get update -y \
     && python3 --version && python3 -m pip --version
 
 # Install ROCm SMI packages for GPU detection (rocm-smi-lib provides librocm_smi64.so, rocminfo for Neutree accelerator detection)
-RUN ROCM_APT_VERSION=$(echo ${ROCM_VERSION} | cut -d. -f1,2) \
+RUN --mount=type=bind,source=install-container-tools.sh,target=/install-container-tools.sh \
+    ROCM_APT_VERSION=$(echo ${ROCM_VERSION} | cut -d. -f1,2) \
     && curl -fsSL https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor -o /etc/apt/keyrings/rocm.gpg \
     && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/${ROCM_APT_VERSION} jammy main" > /etc/apt/sources.list.d/rocm.list \
     && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/graphics/${ROCM_APT_VERSION}/ubuntu jammy main" >> /etc/apt/sources.list.d/rocm.list \
     && printf 'Package: *\nPin: release o=repo.radeon.com\nPin-Priority: 600\n' > /etc/apt/preferences.d/rocm-pin-600 \
     && apt-get update && apt-get install -y --no-install-recommends \
     rocm-smi-lib rocminfo kmod \
+    && apt-get install -y --only-upgrade --no-install-recommends libexpat1 libdbus-1-3 \
+    && bash /install-container-tools.sh \
     && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p ${HOME}

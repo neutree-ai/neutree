@@ -37,7 +37,8 @@ ENV HOME=/home/ray
 ARG PYTHON_VERSION
 
 # System packages + Python 3.12 (via deadsnakes PPA)
-RUN apt-get update -y \
+RUN --mount=type=bind,source=install-container-tools.sh,target=/install-container-tools.sh \
+    apt-get update -y \
     && apt-get install -y --no-install-recommends \
     curl ca-certificates software-properties-common gnupg \
     sudo tzdata git wget \
@@ -45,7 +46,6 @@ RUN apt-get update -y \
     tmux screen \
     libjemalloc-dev \
     util-linux nfs-common \
-    docker.io podman \
     && for i in 1 2 3; do \
         add-apt-repository -y ppa:deadsnakes/ppa && break || \
         { echo "Attempt $i failed, retrying in 5s..."; sleep 5; }; \
@@ -53,6 +53,8 @@ RUN apt-get update -y \
     && apt-get update -y \
     && apt-get install -y --no-install-recommends \
     python${PYTHON_VERSION} python${PYTHON_VERSION}-dev python${PYTHON_VERSION}-venv \
+    && apt-get install -y --only-upgrade --no-install-recommends libexpat1 libdbus-1-3 \
+    && bash /install-container-tools.sh \
     && rm -rf /var/lib/apt/lists/* \
     && update-alternatives --install /usr/bin/python3 python3 /usr/bin/python${PYTHON_VERSION} 1 \
     && update-alternatives --set python3 /usr/bin/python${PYTHON_VERSION} \
