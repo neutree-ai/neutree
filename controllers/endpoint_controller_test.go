@@ -592,6 +592,32 @@ func Test_ShouldUpdateStatus(t *testing.T) {
 	}
 }
 
+// A resumed endpoint must look like a first deployment until it runs again:
+// the alert rule probes whatever has a service URL.
+func TestEndpointControllerServiceURLIsDroppedByPause(t *testing.T) {
+	c := &EndpointController{}
+	ep := &v1.Endpoint{Status: &v1.EndpointStatus{Phase: v1.EndpointPhaseRUNNING, ServiceURL: "url"}}
+
+	for _, step := range []struct {
+		phase v1.EndpointPhase
+		want  string
+	}{
+		{v1.EndpointPhaseDEPLOYING, "url"},
+		{v1.EndpointPhaseFAILED, "url"},
+		{v1.EndpointPhasePAUSED, ""},
+		{v1.EndpointPhaseDEPLOYING, ""},
+	} {
+		status := &v1.EndpointStatus{Phase: step.phase}
+		c.prepareStatusForUpdate(ep, status)
+		assert.Equal(t, step.want, status.ServiceURL, "phase %s", step.phase)
+		ep.Status = status
+	}
+
+	// One paused before the URL was dropped is cleaned up on its next reconcile.
+	ep.Status = &v1.EndpointStatus{Phase: v1.EndpointPhasePAUSED, ServiceURL: "url"}
+	assert.True(t, c.shouldUpdateStatus(ep, &v1.EndpointStatus{Phase: v1.EndpointPhasePAUSED}))
+}
+
 func TestEndpointControllerPrepareStatusForUpdatePreservesResourcesWhenNewStatusOmitsThem(t *testing.T) {
 	oldResources := endpointResourcesForTest(8192, 50)
 	oldResources.ReadyReplicas = 2
