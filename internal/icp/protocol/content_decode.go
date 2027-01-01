@@ -36,6 +36,7 @@ type contentPart struct {
 	Type, Text, Thinking, Signature, Data, Refusal, ID, Name, Detail string
 	Input, Content                                                   json.RawMessage
 	UseID                                                            string          `json:"tool_use_id"`
+	ToolName                                                         string          `json:"tool_name"`
 	IsError                                                          bool            `json:"is_error"`
 	ImageURL                                                         json.RawMessage `json:"image_url"`
 	Source                                                           struct {
@@ -187,10 +188,14 @@ func (d *contentDecoder) loadTools(it messageItem) (Message, error) {
 
 	text := "No tools found."
 	if len(names) > 0 {
-		text = "Tools now available: " + strings.Join(names, ", ")
+		text = toolsFound(names)
 	}
 
 	return Message{roleUser, []Block{{Kind: blockResult, ID: it.CallID, Content: []Block{{Kind: blockText, Text: text}}}}}, nil
+}
+
+func toolsFound(names []string) string {
+	return "Tools now available: " + strings.Join(names, ", ")
 }
 
 func (d *contentDecoder) drop(feature string) {
@@ -282,8 +287,14 @@ func (d *contentDecoder) parts(raw json.RawMessage, nested bool) ([]Block, error
 		return nil, err
 	}
 	var blocks []Block
+	var found []string
 
 	for _, p := range parts {
+		if nested && p.Type == "tool_reference" && p.ToolName != "" {
+			found = append(found, p.ToolName)
+			continue
+		}
+
 		b := Block{Kind: p.Type, Opaque: Opaque{Wire: wire}}
 
 		switch p.Type {
@@ -334,6 +345,15 @@ func (d *contentDecoder) parts(raw json.RawMessage, nested bool) ([]Block, error
 		}
 
 		blocks = append(blocks, b)
+	}
+
+	if len(found) > 0 {
+		text := toolsFound(found)
+		if len(blocks) > 0 {
+			text = "\n" + text
+		}
+
+		blocks = append(blocks, Block{Kind: blockText, Text: text})
 	}
 
 	return blocks, nil
