@@ -74,3 +74,25 @@ func TestNativeResponsesDefaults(t *testing.T) {
 		t.Fatal(string(out), err)
 	}
 }
+
+func TestInspectLocatesFields(t *testing.T) {
+	raw := " {\"mod\\u0065l\" : \"m\" ,\r\n\t\"a\\\\\":\"}\\\\\\\",\\\\\", \"b\":[{\"]\":[\"[\"]},-1.5e3 ]\n,\"c\" : { } , \"stream\":true } "
+	e, err := Inspect([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"model": `"m"`, `a\`: `"}\\\",\\"`, "b": `[{"]":["["]},-1.5e3 ]`, "c": "{ }", "stream": "true"}
+	if len(e.Fields) != len(want) || e.Model != "m" || !e.Stream {
+		t.Fatalf("%+v", e)
+	}
+	for k, v := range want {
+		if got := e.Fields[k]; string(got) != v || cap(got) != len(got) {
+			t.Errorf("%q = %q, want %q", k, got, v)
+		}
+	}
+	for _, bad := range []string{"", "[]", "{", `{"a":1,}`, `{"a":1}{`, `{"a":1,"\u0061":2}`, `{"Model":"m"}`, `{"a":"`} {
+		if _, err := Inspect([]byte(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
