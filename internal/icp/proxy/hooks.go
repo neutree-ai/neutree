@@ -126,6 +126,7 @@ type exchange struct {
 	outputBytes                  int64
 	usageFinal, streaming        bool
 	clientCodec, upstreamCodec   protocol.Codec
+	tools                        []protocol.Tool
 	hooks                        []any
 	observer                     protocol.Observer
 	managed, committed, terminal bool

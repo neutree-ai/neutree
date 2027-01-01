@@ -3,7 +3,6 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -31,6 +30,8 @@ type streamDecoder struct {
 	items           map[int]*decodedItem
 	next, chatIndex int
 	chatKind        string
+	customCalls     []int        // open Chat custom calls, whose JSON arguments still need an end
+	skipped         map[int]bool // Anthropic blocks the IR cannot carry
 }
 
 type decodedItem struct {
@@ -84,7 +85,7 @@ func (d *streamDecoder) decode(f Frame) ([]Event, error) {
 	}
 }
 
-// Native relays keep unknown provider blocks on the wire. Hook errors still propagate.
+// Native relays keep unknown provider blocks on the wire.
 type wireStreamObserver struct{ *streamDecoder }
 
 func (c wireCodec) NewStreamObserver(StreamOptions) StreamObserver {
@@ -93,11 +94,6 @@ func (c wireCodec) NewStreamObserver(StreamOptions) StreamObserver {
 func (o wireStreamObserver) Push(f Frame, emit func(Event) error) (bool, error) {
 	events, err := o.decode(f)
 	if err != nil {
-		var extension *UnsupportedError
-		if errors.As(err, &extension) {
-			return true, nil
-		}
-
 		return false, err
 	}
 
@@ -197,6 +193,7 @@ type chatDelta struct {
 		Index    int
 		ID       string
 		Function struct{ Name, Arguments string }
+		Custom   *struct{ Name, Input string }
 	} `json:"tool_calls"`
 }
 
@@ -271,10 +268,27 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 
 		for _, call := range delta.ToolCalls {
 			b := Delta{Kind: blockCall, ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments}
-			out = append(out, d.block(d.part(0, call.Index), b))
+			index := d.part(0, call.Index)
+
+			if call.Custom != nil {
+				b.Name, b.Tool = call.Custom.Name, ToolRef{Type: toolCustom, Name: call.Custom.Name}
+				b.Arguments = escapeString(call.Custom.Input)
+
+				if !slices.Contains(d.customCalls, index) {
+					d.customCalls = append(d.customCalls, index)
+					b.Arguments = customOpen + b.Arguments
+				}
+			}
+
+			out = append(out, d.block(index, b))
 		}
 
 		if choice.Finish != "" {
+			for _, index := range d.customCalls {
+				out = append(out, d.block(index, Delta{Kind: blockCall, Arguments: customClose}))
+			}
+
+			d.customCalls = nil
 			d.meta.FinishReason = decodeFinish(choice.Finish)
 			out = append(out, d.meta)
 		}
@@ -350,11 +364,21 @@ func (d *streamDecoder) anthropic(f Frame) ([]Event, error) {
 				b.Arguments = string(a.Block.Input)
 			}
 		default:
-			return nil, &UnsupportedError{Feature: b.Kind}
+			if d.skipped == nil {
+				d.skipped = make(map[int]bool)
+			}
+
+			d.skipped[a.Index] = true
+
+			return nil, nil
 		}
 
 		ev = d.block(a.Index, b)
 	case "content_block_delta":
+		if d.skipped[a.Index] {
+			return nil, nil
+		}
+
 		var b Delta
 
 		switch a.Delta.Type {
@@ -370,6 +394,10 @@ func (d *streamDecoder) anthropic(f Frame) ([]Event, error) {
 
 		ev = d.block(a.Index, b)
 	case "content_block_stop":
+		if d.skipped[a.Index] {
+			return nil, nil
+		}
+
 		ev = Event{Kind: evBlockEnd, Index: a.Index}
 	default:
 		return nil, nil
@@ -383,13 +411,36 @@ type responseChunk struct {
 	Error                           struct{ Message string }
 	Response                        streamHeader
 	Item                            struct {
-		Type, Name, Arguments string
-		CallID                string `json:"call_id"`
-		Encrypted             string `json:"encrypted_content"`
+		Type, Name, Namespace, Input string
+		Arguments                    json.RawMessage // an object in tool_search_call
+		CallID                       string          `json:"call_id"`
+		Encrypted                    string          `json:"encrypted_content"`
 	}
 	Index   int `json:"output_index"`
 	Part    int `json:"content_index"`
 	Summary int `json:"summary_index"`
+}
+
+// call returns a zero Delta for an item that is not a client tool call.
+func (r responseChunk) call() Delta {
+	b := Delta{Kind: blockCall, ID: r.Item.CallID, Name: flatToolName(r.Item.Namespace, r.Item.Name)}
+
+	switch r.Item.Type {
+	case itemCall:
+		b.Tool = namespacedRef("", r.Item.Namespace, r.Item.Name)
+		// Keep an unexpected type visible instead of failing the relay.
+		if json.Unmarshal(r.Item.Arguments, &b.Arguments) != nil {
+			b.Arguments = string(r.Item.Arguments)
+		}
+	case itemCustomCall:
+		b.Tool = namespacedRef(toolCustom, r.Item.Namespace, r.Item.Name)
+	case itemSearchCall:
+		b.Name, b.Tool, b.Arguments = toolSearch, namespacedRef(toolSearch, "", toolSearch), string(r.Item.Arguments)
+	default:
+		return Delta{}
+	}
+
+	return b
 }
 
 func (d *streamDecoder) responses(f Frame) ([]Event, error) {
@@ -405,9 +456,13 @@ func (d *streamDecoder) responses(f Frame) ([]Event, error) {
 
 	if r.Type == responseItemAdded || (r.Type == responseItemDone && r.Item.Type != "") {
 		switch r.Item.Type {
-		case itemMessage, itemReason, itemCall:
+		case itemMessage, itemReason, itemCall, itemCustomCall:
+		case itemSearchCall:
+			if r.Item.CallID == "" {
+				return nil, nil
+			}
 		default:
-			return nil, &UnsupportedError{Feature: r.Item.Type}
+			return nil, nil
 		}
 	}
 
@@ -456,14 +511,19 @@ func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 
 	switch r.Type {
 	case responseItemAdded:
-		if r.Item.Type != itemCall {
-			return nil
-		}
+		b = r.call()
 
-		b = Delta{Kind: blockCall, Name: r.Item.Name, ID: r.Item.CallID}
-		if r.Item.Arguments != "{}" {
-			b.Arguments = r.Item.Arguments
+		switch {
+		case b.Kind == "":
+			return nil
+		case b.Tool.Type == toolCustom:
+			// hasArgs must stay false until the input arrives.
+			return []Event{d.block(d.part(r.Index, part), Delta{Kind: blockCall, ID: b.ID, Name: b.Name, Tool: b.Tool, Arguments: customOpen})}
+		case b.Tool.Type == toolSearch || b.Arguments == "{}":
+			b.Arguments = ""
 		}
+	case "response.custom_tool_call_input.delta":
+		b = Delta{Kind: blockCall, Arguments: escapeString(r.Delta)}
 	case "response.function_call_arguments.delta":
 		b = Delta{Kind: blockCall, Arguments: r.Delta}
 	case "response.function_call_arguments.done":
@@ -490,8 +550,19 @@ func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 			it = d.items[r.Index]
 		}
 
-		if r.Item.Type == itemCall && !hasArgs && (it == nil || r.Item.Arguments != "") {
-			b = Delta{Kind: blockCall, ID: r.Item.CallID, Name: r.Item.Name, Arguments: r.Item.Arguments}
+		if b = r.call(); b.Kind != "" && b.Tool.Type == toolCustom {
+			switch {
+			case it == nil:
+				b.Arguments = customArguments(r.Item.Input)
+			case hasArgs:
+				b.Arguments = customClose
+			default:
+				b.Arguments = escapeString(r.Item.Input) + customClose
+			}
+
+			events = append(events, d.block(d.part(r.Index, 0), b))
+			it = d.items[r.Index]
+		} else if b.Kind != "" && !hasArgs && (it == nil || b.Arguments != "") {
 			events = append(events, d.block(d.part(r.Index, 0), b))
 			it = d.items[r.Index]
 		}

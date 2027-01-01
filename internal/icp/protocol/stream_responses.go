@@ -1,5 +1,7 @@
 package protocol
 
+import "maps"
+
 func (e *streamEncoder) response(status string) wireObject {
 	output := make([]wireObject, 0, len(e.order))
 	for _, b := range e.order {
@@ -32,7 +34,7 @@ func (e *streamEncoder) responseItem(b *streamBlock, complete bool) wireObject {
 		status = "in_progress"
 	}
 
-	item := wireObject{"id": itemID(b.kind, e.id, b.position), "status": status}
+	item := wireObject{"id": itemID(b.itemKind(), e.id, b.position), "status": status}
 	var parts []wireObject
 
 	if complete {
@@ -47,10 +49,7 @@ func (e *streamEncoder) responseItem(b *streamBlock, complete bool) wireObject {
 
 	switch b.kind {
 	case blockCall:
-		item["type"] = itemCall
-		item["name"] = b.name
-		item["call_id"] = b.callID
-		item["arguments"] = b.text.String()
+		maps.Copy(item, responsesCallItem(b.tool, b.name, b.callID, b.text.String()))
 	case blockThink:
 		item["type"] = itemReason
 		item["summary"] = parts
@@ -68,7 +67,7 @@ func (e *streamEncoder) responseItem(b *streamBlock, complete bool) wireObject {
 }
 
 func (e *streamEncoder) coords(b *streamBlock) wireObject {
-	a := wireObject{"output_index": b.position, "item_id": itemID(b.kind, e.id, b.position)}
+	a := wireObject{"output_index": b.position, "item_id": itemID(b.itemKind(), e.id, b.position)}
 
 	switch b.kind {
 	case blockThink:
@@ -99,6 +98,8 @@ func (w *frameWriter) responseOpen(b *streamBlock) {
 
 func responseDeltaName(kind string) string {
 	switch kind {
+	case itemCustomCall:
+		return "response.custom_tool_call_input"
 	case blockCall:
 		return "response.function_call_arguments"
 	case blockThink:
@@ -110,16 +111,25 @@ func responseDeltaName(kind string) string {
 	}
 }
 
-func (w *frameWriter) responseDelta(b *streamBlock, delta string, generated int) {
+func (w *frameWriter) responseText(b *streamBlock, delta string, generated int) {
+	b.text.WriteString(delta)
+
+	// Responses has no argument events for a tool search.
+	if b.tool.Type == toolSearch {
+		return
+	}
+
 	args := w.coords(b)
 	args["delta"] = delta
-	w.sendDelta(responseDeltaName(b.kind)+".delta", args, generated)
+	w.sendDelta(responseDeltaName(b.itemKind())+".delta", args, generated)
 }
 
 func (w *frameWriter) responseClose(b *streamBlock) {
 	args := w.coords(b)
 
-	switch b.kind {
+	switch b.itemKind() {
+	case itemCustomCall:
+		args["input"] = b.text.String()
 	case blockCall:
 		args["arguments"] = b.text.String()
 		args["name"] = b.name
@@ -129,7 +139,9 @@ func (w *frameWriter) responseClose(b *streamBlock) {
 		args[blockText] = b.text.String()
 	}
 
-	w.send(responseDeltaName(b.kind)+".done", args)
+	if b.tool.Type != toolSearch {
+		w.send(responseDeltaName(b.itemKind())+".done", args)
+	}
 
 	if b.kind != blockCall {
 		args = w.coords(b)

@@ -64,9 +64,7 @@ func TestResponsesHostedToolStream(t *testing.T) {
 		if forward, err := c.NewStreamObserver(StreamOptions{}).Push(f, emit); !forward || err != nil {
 			t.Fatal(name, forward, err)
 		}
-		err := c.NewStreamDecoder().Push(f, emit)
-		var unsupported *UnsupportedError
-		if !errors.As(err, &unsupported) || unsupported.Feature != "web_search_call" {
+		if err := c.NewStreamDecoder().Push(f, emit); err != nil {
 			t.Fatal(name, err)
 		}
 	}

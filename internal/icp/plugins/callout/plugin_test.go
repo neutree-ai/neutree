@@ -1233,3 +1233,79 @@ func TestMetricsExposeCalloutConfigRejections(t *testing.T) {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
 }
+
+func TestCalloutInspectsConvertedClientTools(t *testing.T) {
+	const (
+		prefix    = "/workspace/ws/external-endpoint/ep"
+		codex     = `{"model":"m","stream":%t,"text":{"verbosity":"low"},"instructions":"base","tools":[{"type":"custom","name":"apply_patch"},{"type":"web_search"}],"input":[{"role":"user","content":"u"},{"type":"custom_tool_call","call_id":"c0","name":"apply_patch","input":"old"},{"type":"custom_tool_call_output","call_id":"c0","output":"secret"}]}`
+		claude    = `{"model":"m","max_tokens":8,"stream":%t,"context_management":{"edits":[]},"tools":[{"name":"apply_patch","input_schema":{"type":"object"}},{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"u"},{"role":"assistant","content":[{"type":"tool_use","id":"c0","name":"apply_patch","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"c0","content":"secret"}]}]}`
+		arguments = `{"input":"new\n"}`
+	)
+	for _, tc := range []struct {
+		name, path, body, want string
+		stream                 bool
+	}{
+		{"responses", "/v1/responses", codex, `"input":"new\n"`, false},
+		{"responses stream", "/v1/responses", codex, "event: response.custom_tool_call_input.delta", true},
+		{"messages", "/anthropic/v1/messages", claude, `"input":{"input":"new\n"}`, false},
+		{"messages stream", "/anthropic/v1/messages", claude, `"partial_json":"{\"input\"`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var inspected atomic.Int32
+			policy := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				if bytes.Contains(raw, []byte(`"stage":"request"`)) {
+					var req struct {
+						Messages []struct {
+							Parts []struct {
+								ID   int
+								Text string
+							}
+						}
+					}
+					if err := json.Unmarshal(raw, &req); err != nil {
+						t.Error(err)
+					}
+					last := req.Messages[len(req.Messages)-1].Parts[0]
+					if last.Text != "secret" {
+						t.Errorf("tool output was not inspected: %s", raw)
+					}
+					fmt.Fprintf(w, `{"decision":"allow","mutations":{"messages":[{"id":%d,"text":"masked"}]}}`, last.ID)
+					return
+				}
+				if bytes.Contains(raw, []byte(`apply_patch`)) && bytes.Contains(raw, []byte(`new\\n`)) {
+					inspected.Add(1)
+				}
+				io.WriteString(w, `{"decision":"allow"}`)
+			})
+			var upstreamBody string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				upstreamBody = string(raw)
+				if tc.stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"apply_patch\",\"arguments\":%q}}]}}]}\n\n", arguments)
+					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"apply_patch","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, arguments)
+			}))
+			defer upstream.Close()
+			item := state.PolicyItem{ID: "p", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}}
+			guard := state.PolicyItem{ID: "g", URL: policy.URL, InspectBlocks: []string{blockToolUse}, WindowBytes: 1024}
+			app := calloutApp(t, upstream.URL, policy, state.PolicyChain{Request: []state.PolicyItem{item}, Response: []state.PolicyItem{guard}, ResponseStream: []state.PolicyItem{guard}})
+			if err := app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(protocol.OpenAIChat)}})); err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			app.ServeHTTP(rec, post(prefix+tc.path, fmt.Sprintf(tc.body, tc.stream)))
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) || inspected.Load() != 1 {
+				t.Fatalf("status=%d inspected=%d body=%s", rec.Code, inspected.Load(), rec.Body)
+			}
+			if !strings.Contains(upstreamBody, "masked") || strings.Contains(upstreamBody, "secret") || strings.Contains(upstreamBody, "web_search") {
+				t.Fatal(upstreamBody)
+			}
+		})
+	}
+}

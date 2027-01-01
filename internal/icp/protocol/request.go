@@ -62,47 +62,6 @@ func validateStateless(e Envelope) error {
 	return nil
 }
 
-func parseTools(wire ID, raw json.RawMessage, dropped *Dropped) ([]Tool, error) {
-	if isNull(raw) {
-		return nil, nil
-	}
-	var defs []struct {
-		Tool
-		Type        string
-		Function    *Tool
-		InputSchema json.RawMessage `json:"input_schema"`
-	}
-
-	if err := json.Unmarshal(raw, &defs); err != nil {
-		return nil, err
-	}
-
-	tools := make([]Tool, 0, len(defs))
-
-	for _, d := range defs {
-		t := d.Tool
-
-		switch {
-		case wire == AnthropicMessages && (d.Type == "" || d.Type == "custom"):
-			t.Parameters = d.InputSchema
-		case wire == OpenAIResponses && d.Type == typeFunction:
-		case wire == OpenAIChat && (d.Type == "" || d.Type == typeFunction) && d.Function != nil:
-			t = *d.Function
-		default:
-			dropped.add("tools." + d.Type)
-			continue
-		}
-
-		if t.Name == "" {
-			return nil, errors.New("tool name is required")
-		}
-
-		tools = append(tools, t)
-	}
-
-	return tools, nil
-}
-
 // Same-wire forwarding preserves native content blocks. Inspect only the fields
 // which affect the gateway's stateless contract and the supported image sources.
 func ValidateRequest(wire ID, e Envelope) error {
@@ -287,13 +246,8 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 		return r, err
 	}
 
-	tools, err := parseTools(wire, e.Fields["tools"], r.Dropped)
-	if err != nil {
-		return r, err
-	}
-
-	r.Tools = tools
-	if err = r.readChoice(e.Fields); err != nil {
+	tools := toolSet{wire: wire, dropped: r.Dropped}
+	if _, err := tools.add(e.Fields["tools"], ""); err != nil {
 		return r, err
 	}
 
@@ -317,7 +271,7 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 		}
 	}
 
-	decoder := contentDecoder{wire: wire, dropped: r.Dropped}
+	decoder := contentDecoder{wire: wire, dropped: r.Dropped, tools: &tools}
 	system, items := e.Fields["system"], e.Fields["messages"]
 	if wire == OpenAIResponses {
 		system, items = e.Fields["instructions"], e.Fields["input"]
@@ -334,15 +288,24 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 
 	if len(items) > 0 && items[0] == '"' && wire == OpenAIResponses {
 		parts, err := decoder.parts(items, false)
-		r.Messages = append(r.Messages, Message{roleUser, parts})
+		if err != nil {
+			return r, err
+		}
 
-		return r, err
+		r.Messages = append(r.Messages, Message{roleUser, parts})
+	} else {
+		msgs, err := decoder.messages(items)
+		if err != nil {
+			return r, err
+		}
+
+		r.Messages = append(r.Messages, msgs...)
 	}
 
-	msgs, err := decoder.messages(items)
-	r.Messages = append(r.Messages, msgs...)
+	// Input items can declare tools too.
+	r.Tools = tools.tools
 
-	return r, err
+	return r, r.readChoice(e.Fields)
 }
 
 func (r *Request) readChoice(fields map[string]json.RawMessage) error {
@@ -369,22 +332,26 @@ func (r *Request) readChoice(fields map[string]json.RawMessage) error {
 		}
 	} else {
 		var c struct {
-			Type, Name, Mode string
-			Function         struct{ Name string }
-			Allowed          struct{ Mode string } `json:"allowed_tools"`
-			Disable          *bool                 `json:"disable_parallel_tool_use"`
+			Type, Name, Namespace, Mode string
+			Function, Custom            struct{ Name string }
+			Allowed                     struct{ Mode string } `json:"allowed_tools"`
+			Disable                     *bool                 `json:"disable_parallel_tool_use"`
 		}
 
 		if err := json.Unmarshal(raw, &c); err != nil {
 			return err
 		}
 
-		r.ToolChoice, r.ToolName = c.Type, c.Name
-		if c.Type == typeFunction && c.Function.Name != "" {
-			r.ToolName = c.Function.Name
-		}
+		r.ToolChoice, r.ToolName = c.Type, flatToolName(c.Namespace, c.Name)
 
-		if c.Type == "allowed_tools" {
+		switch c.Type {
+		case typeFunction:
+			r.ToolName = cmp.Or(c.Function.Name, r.ToolName)
+		case toolCustom:
+			r.ToolChoice, r.ToolName = typeFunction, cmp.Or(c.Custom.Name, r.ToolName)
+		case toolSearch:
+			r.ToolChoice, r.ToolName = typeFunction, toolSearch
+		case "allowed_tools":
 			r.Dropped.add("tool_choice.allowed_tools")
 			r.ToolChoice = cmp.Or(c.Mode, c.Allowed.Mode)
 		}

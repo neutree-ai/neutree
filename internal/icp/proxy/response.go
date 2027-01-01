@@ -91,7 +91,7 @@ func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode p
 			return raw, false, nil
 		}
 
-		encoded, err := encode.EncodeResponse(r, protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model})
+		encoded, err := encode.EncodeResponse(r, protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model, Tools: x.tools})
 
 		return encoded, true, err
 	}
@@ -170,7 +170,7 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 
 	if decode != nil {
 		decoder = decode.NewStreamDecoder()
-		encoder = encode.NewStreamEncoder(protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model, IncludeUsage: x.Envelope.ClientUsage})
+		encoder = encode.NewStreamEncoder(protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model, IncludeUsage: x.Envelope.ClientUsage, Tools: x.tools})
 		finish = decoder.Finish
 	} else {
 		observer = x.observer.NewStreamObserver(protocol.StreamOptions{IncludeUsage: x.Envelope.ClientUsage})

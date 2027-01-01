@@ -43,7 +43,7 @@ func TestProjectConversationProjectsToolResultsAndFunctionOutputs(t *testing.T) 
 			name:  "responses function outputs",
 			wire:  string(protocol.OpenAIResponses),
 			field: "input",
-			raw:   `{"input":[{"type":"function_call_output","call_id":"call-1","output":"result"},{"type":"function_call_output","call_id":"call-2","output":[{"type":"input_text","text":"array result"},{"type":"input_image","image_url":"https://images.example/i.png"}]},{"role":"user","content":"next"}]}`,
+			raw:   `{"input":[{"type":"function_call_output","call_id":"call-1","output":"result"},{"type":"custom_tool_call_output","call_id":"call-2","output":[{"type":"input_text","text":"array result"},{"type":"input_image","image_url":"https://images.example/i.png"}]},{"role":"user","content":"next"}]}`,
 			roles: []string{"tool", "tool", "user"}, wantTexts: []string{"result", "array result", "next"}, wantMedia: 1,
 		},
 	}

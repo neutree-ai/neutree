@@ -185,7 +185,11 @@ func renderChatMessage(m Message, toolImages *[]wireObject) []wireObject {
 				}
 			}
 		case blockCall:
-			calls = append(calls, wireObject{"type": typeFunction, "id": b.ID, "function": wireObject{"name": b.Name, "arguments": string(b.Data)}})
+			if b.Tool.Type == toolCustom {
+				calls = append(calls, wireObject{"type": toolCustom, "id": b.ID, toolCustom: wireObject{"name": b.Tool.Name, "input": customText(string(b.Data))}})
+			} else {
+				calls = append(calls, wireObject{"type": typeFunction, "id": b.ID, "function": wireObject{"name": b.Name, "arguments": string(b.Data)}})
+			}
 		case blockThink:
 			thinking.WriteString(b.Text)
 		case blockRedacted: // encrypted Anthropic data is meaningful only to Anthropic
@@ -199,6 +203,46 @@ func renderChatMessage(m Message, toolImages *[]wireObject) []wireObject {
 	flush()
 
 	return out
+}
+
+// responsesCallItem takes the raw text of a custom tool, or the arguments of any other tool.
+func responsesCallItem(ref ToolRef, name, callID, text string) wireObject {
+	item := wireObject{"type": itemCall, "name": name, "call_id": callID}
+	if ref != (ToolRef{}) {
+		item["name"] = ref.Name
+	}
+
+	if ref.Namespace != "" {
+		item["namespace"] = ref.Namespace
+	}
+
+	switch ref.Type {
+	case toolCustom:
+		item["type"], item["input"] = itemCustomCall, text
+	case toolSearch:
+		delete(item, "name")
+
+		item["type"], item["execution"] = itemSearchCall, "client"
+		item["arguments"] = objectArguments(json.RawMessage(text))
+	default:
+		item["arguments"] = text
+	}
+
+	return item
+}
+
+// objectArguments wraps malformed arguments. The client replays them in every later turn.
+func objectArguments(raw json.RawMessage) any {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return wireObject{}
+	}
+
+	if !json.Valid(trimmed) || trimmed[0] != '{' {
+		return wireObject{"raw": string(raw)}
+	}
+
+	return raw
 }
 
 func renderResponseItems(m Message) []wireObject {
@@ -215,7 +259,12 @@ func renderResponseItems(m Message) []wireObject {
 
 		switch b.Kind {
 		case blockCall:
-			item = wireObject{"type": itemCall, "name": b.Name, "arguments": string(b.Data), "call_id": b.ID}
+			text := string(b.Data)
+			if b.Tool.Type == toolCustom {
+				text = customText(text)
+			}
+
+			item = responsesCallItem(b.Tool, b.Name, b.ID, text)
 		case blockResult:
 			item = wireObject{"type": itemOutput, "call_id": b.ID, "output": toolOutput(OpenAIResponses, b)}
 		case blockThink:

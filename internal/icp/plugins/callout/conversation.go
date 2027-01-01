@@ -225,7 +225,7 @@ func (p *conversationProjector) addItems(key string, root any) {
 
 		if key == "input" {
 			typ, _ := msg["type"].(string)
-			if typ == "function_call_output" {
+			if typ == "function_call_output" || typ == "custom_tool_call_output" {
 				p.add("tool", msg["output"], key, i, "output")
 			}
 		}

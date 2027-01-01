@@ -13,6 +13,19 @@ type streamBlock struct {
 	position, toolIndex        int
 	text                       strings.Builder // final Responses items and pending parallel Anthropic calls
 	closed, hasArgs            bool
+	tool                       ToolRef
+	input                      customInput
+}
+
+func (b *streamBlock) itemKind() string {
+	switch b.tool.Type {
+	case toolCustom:
+		return itemCustomCall
+	case toolSearch:
+		return itemSearchCall
+	default:
+		return b.kind
+	}
 }
 
 type streamEncoder struct {
@@ -161,6 +174,8 @@ func (w *frameWriter) chunk(ev Event) {
 
 		if d.Kind == blockCall {
 			w.tools++
+
+			b.tool = toolRef(w.opts.Tools, d.Tool, d.Name)
 		}
 
 		w.blocks[ev.Index] = b
@@ -176,6 +191,10 @@ func (w *frameWriter) chunk(ev Event) {
 	if b.kind == blockCall {
 		delta = d.Arguments
 		b.hasArgs = b.hasArgs || delta != ""
+
+		if b.tool.Type == toolCustom {
+			delta = b.input.push(delta)
+		}
 	}
 
 	if sig != "" {
@@ -192,8 +211,7 @@ func (w *frameWriter) chunk(ev Event) {
 		}
 
 		if delta != "" {
-			w.responseDelta(b, delta, len(delta))
-			b.text.WriteString(delta)
+			w.responseText(b, delta, len(delta))
 		}
 	case AnthropicMessages:
 		// Chat can interleave parallel tool calls. Anthropic requires sequential blocks;
@@ -213,11 +231,19 @@ func (w *frameWriter) chunk(ev Event) {
 func (w *frameWriter) chatDelta(b *streamBlock, first bool, delta string, generated int) {
 	switch b.kind {
 	case blockCall:
-		fn := wireObject{"arguments": delta}
+		kind, fn := typeFunction, wireObject{"arguments": delta}
 
-		call := wireObject{"index": b.toolIndex, typeFunction: fn}
+		if b.tool.Type == toolCustom {
+			if !first && delta == "" {
+				return
+			}
+
+			kind, fn = toolCustom, wireObject{"input": delta}
+		}
+
+		call := wireObject{"index": b.toolIndex, kind: fn}
 		if first {
-			call["type"] = typeFunction
+			call["type"] = kind
 			call["id"] = b.callID
 			fn["name"] = b.name
 		}
@@ -271,13 +297,21 @@ func (w *frameWriter) anthDelta(b *streamBlock, delta, signature string) {
 func (w *frameWriter) closeBlock(b *streamBlock) {
 	b.closed = true
 
-	if b.kind == blockCall && !b.hasArgs {
-		switch w.wire {
-		case OpenAIChat:
-			w.chatDelta(b, false, "{}", 0)
-		case OpenAIResponses:
-			b.text.WriteString("{}")
-			w.responseDelta(b, "{}", 0)
+	if b.kind == blockCall {
+		rest := ""
+		if b.tool.Type == toolCustom {
+			rest = b.input.close()
+		} else if !b.hasArgs {
+			rest = "{}"
+		}
+
+		if rest != "" {
+			switch w.wire {
+			case OpenAIChat:
+				w.chatDelta(b, false, rest, 0)
+			case OpenAIResponses:
+				w.responseText(b, rest, 0)
+			}
 		}
 	}
 

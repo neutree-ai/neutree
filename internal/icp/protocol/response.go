@@ -187,6 +187,10 @@ func itemID(kind, id string, index int) string {
 		prefix = "fc"
 	case itemReason, blockThink:
 		prefix = "rs"
+	case itemCustomCall:
+		prefix = "ctc"
+	case itemSearchCall:
+		prefix = "tsc"
 	}
 
 	return fmt.Sprintf("%s_%s_%d", prefix, id, index)
@@ -203,7 +207,14 @@ func (c wireCodec) EncodeResponse(r Response, opts EncodeOpts) ([]byte, error) {
 		r.Model = opts.Model
 	}
 
-	msgs, err := renderMessages(wire, []Message{{Role: roleAssistant, Blocks: r.Blocks}}, false)
+	blocks := slices.Clone(r.Blocks)
+	for i, b := range blocks {
+		if b.Kind == blockCall {
+			blocks[i].Tool = toolRef(opts.Tools, b.Tool, b.Name)
+		}
+	}
+
+	msgs, err := renderMessages(wire, []Message{{Role: roleAssistant, Blocks: blocks}}, false)
 	if err != nil {
 		return nil, err
 	}

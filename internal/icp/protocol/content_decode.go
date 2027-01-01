@@ -132,6 +132,59 @@ type contentDecoder struct {
 	wire         ID
 	dropped      *Dropped
 	droppedCalls map[string]bool
+	tools        *toolSet // nil when decoding a response
+}
+
+// call keeps the client identity of a tool in a response. History reaches the upstream as functions.
+func (d *contentDecoder) call(id, kind, namespace, name string, arguments json.RawMessage) Block {
+	b := Block{Kind: blockCall, ID: id, Name: flatToolName(namespace, name), Data: arguments}
+	if d.tools == nil {
+		b.Tool = namespacedRef(kind, namespace, name)
+	}
+
+	return b
+}
+
+func (d *contentDecoder) responsesCall(it messageItem) (Block, error) {
+	switch it.Type {
+	case itemCustomCall:
+		return d.call(it.CallID, toolCustom, it.Namespace, it.Name, json.RawMessage(customArguments(it.Input))), nil
+	case itemSearchCall:
+		return d.call(it.CallID, toolSearch, "", toolSearch, toolArguments(it.Arguments)), nil
+	default:
+		var arguments string
+		if !isNull(it.Arguments) {
+			if err := json.Unmarshal(it.Arguments, &arguments); err != nil {
+				return Block{}, err
+			}
+		}
+
+		return d.call(it.CallID, "", it.Namespace, it.Name, toolArguments(json.RawMessage(arguments))), nil
+	}
+}
+
+// loadTools declares the tools that a conversation added after its start.
+func (d *contentDecoder) loadTools(it messageItem) (Message, error) {
+	if d.tools == nil {
+		return Message{}, nil
+	}
+
+	names, err := d.tools.add(it.Tools, "")
+	if err != nil || it.Type == itemMoreTools {
+		return Message{}, err
+	}
+
+	if it.CallID == "" || d.droppedCalls[it.CallID] {
+		d.dropped.add("input." + it.Type)
+		return Message{}, nil
+	}
+
+	text := "No tools found."
+	if len(names) > 0 {
+		text = "Tools now available: " + strings.Join(names, ", ")
+	}
+
+	return Message{roleUser, []Block{{Kind: blockResult, ID: it.CallID, Content: []Block{{Kind: blockText, Text: text}}}}}, nil
 }
 
 func (d *contentDecoder) dropCall(feature, id string) {
@@ -151,7 +204,10 @@ var (
 		blockText, "input_text", "output_text", blockImage, "image_url", inputImage,
 		blockRefusal, blockThink, blockRedacted, blockCall, blockResult,
 	}
-	knownItems = []string{"", itemMessage, itemCall, itemOutput, itemReason}
+	knownItems = []string{
+		"", itemMessage, itemCall, itemOutput, itemReason,
+		itemCustomCall, itemCustomOutput, itemSearchCall, itemSearchOutput, itemMoreTools,
+	}
 )
 
 func decodeContentParts(raw json.RawMessage) ([]contentPart, error) {
@@ -273,16 +329,17 @@ func (d *contentDecoder) parts(raw json.RawMessage, nested bool) ([]Block, error
 }
 
 type messageItem struct {
-	Type, Role, Name, Arguments, Reasoning, Refusal string
-	Content, Output                                 json.RawMessage
-	CallID                                          string `json:"call_id"`
-	ToolID                                          string `json:"tool_call_id"`
-	ReasonContent                                   string `json:"reasoning_content"`
-	Encrypted                                       string `json:"encrypted_content"`
-	Summary                                         []struct{ Text string }
-	Calls                                           []struct {
+	Type, Role, Name, Namespace, Input, Reasoning, Refusal string
+	Arguments, Content, Output, Tools                      json.RawMessage
+	CallID                                                 string `json:"call_id"`
+	ToolID                                                 string `json:"tool_call_id"`
+	ReasonContent                                          string `json:"reasoning_content"`
+	Encrypted                                              string `json:"encrypted_content"`
+	Summary                                                []struct{ Text string }
+	Calls                                                  []struct {
 		ID, Type string
 		Function struct{ Name, Arguments string }
+		Custom   struct{ Name, Input string }
 	} `json:"tool_calls"`
 }
 
@@ -297,9 +354,19 @@ func (d *contentDecoder) message(raw json.RawMessage) (Message, error) {
 
 	if wire == OpenAIResponses && it.Type != "" && it.Type != itemMessage {
 		switch it.Type {
-		case itemCall:
-			return Message{roleAssistant, []Block{{Kind: blockCall, ID: it.CallID, Name: it.Name, Data: toolArguments(json.RawMessage(it.Arguments))}}}, nil
-		case itemOutput:
+		case itemCall, itemCustomCall, itemSearchCall:
+			// A server runs its own tool search and gives it no call ID.
+			if it.Type == itemSearchCall && it.CallID == "" {
+				d.dropCall("input."+it.Type, "")
+				return Message{}, nil
+			}
+
+			call, err := d.responsesCall(it)
+
+			return Message{roleAssistant, []Block{call}}, err
+		case itemSearchOutput, itemMoreTools:
+			return d.loadTools(it)
+		case itemOutput, itemCustomOutput:
 			if it.CallID == "" || d.droppedCalls[it.CallID] {
 				d.dropped.add("input." + it.Type)
 				return Message{}, nil
@@ -371,12 +438,14 @@ func (d *contentDecoder) message(raw json.RawMessage) (Message, error) {
 	}
 
 	for _, call := range it.Calls {
-		if call.Type != "" && call.Type != typeFunction {
+		switch call.Type {
+		case "", typeFunction:
+			parts = append(parts, d.call(call.ID, "", "", call.Function.Name, toolArguments(json.RawMessage(call.Function.Arguments))))
+		case toolCustom:
+			parts = append(parts, d.call(call.ID, toolCustom, "", call.Custom.Name, json.RawMessage(customArguments(call.Custom.Input))))
+		default:
 			d.dropCall("tool_calls."+call.Type, call.ID)
-			continue
 		}
-
-		parts = append(parts, Block{Kind: blockCall, ID: call.ID, Name: call.Function.Name, Data: toolArguments(json.RawMessage(call.Function.Arguments))})
 	}
 
 	return Message{it.Role, parts}, nil

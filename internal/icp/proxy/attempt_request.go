@@ -103,6 +103,8 @@ func (s *Server) encodeRequest(x *exchange, wire protocol.ID, route state.Route)
 		return nil, bad(err)
 	}
 
+	x.tools = ir.Tools
+
 	body, err := x.upstreamCodec.EncodeRequest(ir, protocol.EncodeOpts{Model: x.Model, Defaults: defaults, IncludeUsage: x.Envelope.Stream})
 	if err != nil {
 		return nil, bad(err)

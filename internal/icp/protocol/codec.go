@@ -12,11 +12,13 @@ type Block struct {
 	Opaque               Opaque
 	Content              []Block // tool result content, including images
 	IsError              bool
+	Tool                 ToolRef
 }
 
 type Delta struct {
 	Kind, Text, ID, Name string
 	Arguments            string
+	Tool                 ToolRef
 	Opaque               Opaque
 }
 
@@ -89,6 +91,7 @@ type Tool struct {
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 	Strict      *bool           `json:"strict,omitempty"`
+	Client      ToolRef         `json:"-"`
 }
 
 type Response struct {
@@ -114,6 +117,7 @@ type EncodeOpts struct {
 	ID, Model    string
 	IncludeUsage bool
 	Defaults     map[string]json.RawMessage
+	Tools        []Tool // tools of the converted request, to restore client tool calls
 }
 
 type wireCodec ID
