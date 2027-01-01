@@ -34,7 +34,7 @@ func checkCrossOptions(wire ID, fields map[string]json.RawMessage, dropped *Drop
 }
 
 var convertedFields = []string{
-	"model", "stream", "stream_options", "messages", "input", "system", "instructions", "tools", "tool_choice", "parallel_tool_calls",
+	"model", "stream", "stream_options", fieldMessages, fieldInput, "system", "instructions", "tools", "tool_choice", "parallel_tool_calls",
 	"temperature", "top_p", maxTokens, completionMaxTokens, responsesMaxTokens, paramStop, stopSequences,
 	effortKey, responseFormat, itemReason, blockText, blockThink, outputConfig,
 }
@@ -196,13 +196,17 @@ func hintObject(raw json.RawMessage, path string, dropped *Dropped, known ...str
 		return nil, err
 	}
 
+	hintKeys(obj, path, dropped, known...)
+
+	return obj, nil
+}
+
+func hintKeys(obj map[string]json.RawMessage, path string, dropped *Dropped, known ...string) {
 	for _, k := range slices.Sorted(maps.Keys(obj)) {
 		if !isNull(obj[k]) && !slices.Contains(known, k) {
 			dropped.add(path + "." + k)
 		}
 	}
-
-	return obj, nil
 }
 
 // hintOption returns "" for a value outside allowed. Clients add effort levels, including

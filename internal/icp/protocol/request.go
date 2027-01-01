@@ -184,13 +184,18 @@ func validateNativeParts(wire ID, v json.RawMessage, nested bool) error {
 	}
 
 	for _, p := range parts {
-		if err := p.validateFileReference(wire); err != nil {
+		source, err := p.source(wire)
+		if err != nil {
+			return err
+		}
+
+		if err := p.validateFileReference(wire, source); err != nil {
 			return err
 		}
 
 		switch p.Type {
 		case blockImage, inputImage:
-			if err := p.validateImage(wire); err != nil {
+			if err := p.validateImage(wire, source); err != nil {
 				return err
 			}
 		case blockResult:
@@ -224,40 +229,28 @@ type validationSource struct {
 	MediaType string `json:"media_type"`
 }
 
-func (p validationPart) source() (s validationSource, err error) {
-	if !isNull(p.Source) {
+func (p validationPart) source(wire ID) (s validationSource, err error) {
+	if wire == AnthropicMessages && (p.Type == "document" || p.Type == blockImage) && !isNull(p.Source) {
 		err = json.Unmarshal(p.Source, &s)
 	}
 
 	return s, err
 }
 
-func (p validationPart) validateFileReference(wire ID) error {
+func (p validationPart) validateFileReference(wire ID, source validationSource) error {
 	switch {
 	case wire == OpenAIResponses && (p.Type == "input_file" || p.Type == inputImage) && p.FileID != "":
 		return &UnsupportedError{"file_id"}
-	case wire == AnthropicMessages && (p.Type == "document" || p.Type == blockImage):
-		source, err := p.source()
-		if err != nil {
-			return err
-		}
-
-		if source.FileID != "" || source.Type == "file" {
-			return &UnsupportedError{"source.file_id"}
-		}
+	case source.FileID != "" || source.Type == "file":
+		return &UnsupportedError{"source.file_id"}
 	}
 
 	return nil
 }
 
-func (p validationPart) validateImage(wire ID) error {
+func (p validationPart) validateImage(wire ID, source validationSource) error {
 	switch wire {
 	case AnthropicMessages:
-		source, err := p.source()
-		if err != nil {
-			return err
-		}
-
 		switch source.Type {
 		case "url":
 			return validateImageLink(source.URL)

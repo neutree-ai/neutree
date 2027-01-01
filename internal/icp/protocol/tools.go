@@ -25,18 +25,17 @@ const (
 // It is zero when the client declared the same function.
 type ToolRef struct{ Type, Namespace, Name string }
 
-func toolRef(tools []Tool, own ToolRef, name string) ToolRef {
-	if own != (ToolRef{}) {
-		return own
-	}
+// ToolRefs holds the declarations that differ from the upstream function, by upstream name.
+func (r Request) ToolRefs() map[string]ToolRef {
+	refs := make(map[string]ToolRef)
 
-	for _, t := range tools {
-		if t.Name == name {
-			return t.Client
+	for _, t := range r.Tools {
+		if t.Client != (ToolRef{}) {
+			refs[t.Name] = t.Client
 		}
 	}
 
-	return ToolRef{}
+	return refs
 }
 
 var invalidToolName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
@@ -121,19 +120,14 @@ func (s *toolSet) add(raw json.RawMessage, namespace string) ([]string, error) {
 		return nil, nil
 	}
 
-	var defs []json.RawMessage
-	if err := json.Unmarshal(raw, &defs); err != nil {
+	defs, err := decodeList[toolDef](raw, knownTools)
+	if err != nil {
 		return nil, err
 	}
 
 	names := make([]string, 0, len(defs))
 
-	for _, def := range defs {
-		var d toolDef
-		if err := decodeKnown(def, &d, knownTools); err != nil {
-			return nil, err
-		}
-
+	for _, d := range defs {
 		if s.wire == OpenAIResponses && d.Type == toolNamespace && namespace == "" {
 			if d.Name == "" {
 				return nil, errors.New("tool name is required")

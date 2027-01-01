@@ -32,28 +32,20 @@ func (f *OutputFormat) decode(wire ID, path string, raw json.RawMessage, dropped
 		return err
 	}
 
+	if wire == AnthropicMessages && f.Type != jsonSchema {
+		f.Type = ""
+
+		dropped.add(path + ".type")
+
+		return nil
+	}
+
 	switch f.Type {
 	case blockText, jsonObject:
-		if wire != AnthropicMessages {
-			return checkOptionKeys(spec, path, "type")
-		}
-
-		f.Type = ""
-
-		dropped.add(path + ".type")
-
-		return nil
+		return checkOptionKeys(spec, path, "type")
 	case jsonSchema:
 	default:
-		if wire != AnthropicMessages {
-			return &UnsupportedError{path + ".type"}
-		}
-
-		f.Type = ""
-
-		dropped.add(path + ".type")
-
-		return nil
+		return &UnsupportedError{path + ".type"}
 	}
 
 	var err error
@@ -69,7 +61,7 @@ func (f *OutputFormat) decode(wire ID, path string, raw json.RawMessage, dropped
 	case OpenAIResponses:
 		err = checkOptionKeys(spec, path, "type", "schema", "name", "description", "strict")
 	case AnthropicMessages:
-		spec, err = hintObject(raw, path, dropped, "type", "schema")
+		hintKeys(spec, path, dropped, "type", "schema")
 	}
 
 	if err != nil {

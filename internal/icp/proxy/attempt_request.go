@@ -36,16 +36,17 @@ func (s *Server) buildRequest(ctx context.Context, out *http.Request, x *exchang
 		wire = x.Wire
 	}
 
-	if wire == protocol.OpenAIChat && x.Wire == protocol.OpenAIChat &&
-		((!x.Envelope.Stream && len(x.responseHooks) > 0) || (x.Envelope.Stream && len(x.streamHooks) > 0)) {
-		if err := protocol.ValidateOpenAIChatN(x.Envelope, route.ModelDefaults[x.Model]); err != nil {
-			return nil, bad(err)
+	if wire == protocol.OpenAIChat && x.Wire == wire {
+		if (!x.Envelope.Stream && len(x.responseHooks) > 0) || (x.Envelope.Stream && len(x.streamHooks) > 0) {
+			if err := protocol.ValidateOpenAIChatN(x.Envelope, route.ModelDefaults[x.Model]); err != nil {
+				return nil, bad(err)
+			}
 		}
-	}
 
-	if wire == protocol.OpenAIChat && x.Wire == protocol.OpenAIChat && x.PromptInspected {
-		if err := protocol.ValidateChatReferences(x.Envelope); err != nil {
-			return nil, bad(err)
+		if x.PromptInspected {
+			if err := protocol.ValidateChatReferences(x.Envelope); err != nil {
+				return nil, bad(err)
+			}
 		}
 	}
 
@@ -109,7 +110,7 @@ func (s *Server) encodeRequest(x *exchange, wire protocol.ID, route state.Route)
 		return nil, bad(err)
 	}
 
-	x.tools = ir.Tools
+	x.toolRefs = ir.ToolRefs()
 
 	body, err := x.upstreamCodec.EncodeRequest(ir, protocol.EncodeOpts{Model: x.Model, Defaults: defaults, IncludeUsage: x.Envelope.Stream})
 	if err != nil {

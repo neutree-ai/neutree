@@ -591,7 +591,12 @@ func (d *streamDecoder) itemDone(r responseChunk, hasArgs bool) []Event {
 		it = d.items[r.Index]
 	}
 
-	if b := r.call(); b.Kind != "" && b.Tool.Type == toolCustom {
+	b := r.call()
+	emit := b.Kind != "" && !hasArgs && (it == nil || b.Arguments != "")
+
+	if b.Tool.Type == toolCustom {
+		emit = true
+
 		switch {
 		case it == nil:
 			b.Arguments = customArguments(r.Item.Input)
@@ -600,10 +605,9 @@ func (d *streamDecoder) itemDone(r responseChunk, hasArgs bool) []Event {
 		default:
 			b.Arguments = escapeString(r.Item.Input) + customClose
 		}
+	}
 
-		events = append(events, d.block(d.part(r.Index, 0), b))
-		it = d.items[r.Index]
-	} else if b.Kind != "" && !hasArgs && (it == nil || b.Arguments != "") {
+	if emit {
 		events = append(events, d.block(d.part(r.Index, 0), b))
 		it = d.items[r.Index]
 	}

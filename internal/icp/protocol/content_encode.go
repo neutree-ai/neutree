@@ -106,17 +106,7 @@ func anthropicHistoryBlock(b Block, history bool) wireObject {
 
 		return wireObject{"type": blockRedacted, "data": data}
 	case blockCall:
-		data := bytes.TrimSpace(b.Data)
-		var input any = b.Data
-
-		if len(data) == 0 && !history {
-			input = wireObject{}
-		} else if !json.Valid(data) || data[0] != '{' {
-			// A model can emit malformed arguments, and the client replays them in every later turn.
-			input = wireObject{"raw": string(b.Data)}
-		}
-
-		return wireObject{"type": blockCall, "id": b.ID, "name": b.Name, "input": input}
+		return wireObject{"type": blockCall, "id": b.ID, "name": b.Name, "input": objectArguments(b.Data)}
 	case blockResult:
 		o := wireObject{"type": blockResult, "tool_use_id": b.ID, "content": toolOutput(AnthropicMessages, b)}
 		if b.IsError {
@@ -238,18 +228,14 @@ func responsesCallItem(ref ToolRef, name, callID, text string) wireObject {
 }
 
 func callArguments(raw json.RawMessage, history bool) string {
-	if !history {
-		return string(raw)
+	if history {
+		if wrapped, ok := objectArguments(raw).(wireObject); ok {
+			b, _ := MarshalNoEscape(wrapped)
+			return string(b)
+		}
 	}
 
-	arguments := objectArguments(raw)
-	if _, ok := arguments.(json.RawMessage); ok {
-		return string(raw)
-	}
-
-	b, _ := MarshalNoEscape(arguments)
-
-	return string(b)
+	return string(raw)
 }
 
 // objectArguments wraps malformed arguments. The client replays them in every later turn.

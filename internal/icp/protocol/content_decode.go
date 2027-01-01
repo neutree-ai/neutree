@@ -228,29 +228,29 @@ var (
 	}
 )
 
-func decodeContentParts(raw json.RawMessage) ([]contentPart, error) {
-	var parts []contentPart
+func decodeList[T any](raw json.RawMessage, known []string) ([]T, error) {
+	var list []T
 
-	err := json.Unmarshal(raw, &parts)
+	err := json.Unmarshal(raw, &list)
 	if err == nil {
-		return parts, nil
+		return list, nil
 	}
 
-	// A block that will be dropped can reuse a field name with another type.
+	// An object that will be dropped can reuse a field name with another type.
 	var raws []json.RawMessage
 	if json.Unmarshal(raw, &raws) != nil {
 		return nil, err
 	}
 
-	parts = make([]contentPart, len(raws))
+	list = make([]T, len(raws))
 
-	for i, part := range raws {
-		if err := decodeKnown(part, &parts[i], knownParts); err != nil {
+	for i, item := range raws {
+		if err := decodeKnown(item, &list[i], known); err != nil {
 			return nil, err
 		}
 	}
 
-	return parts, nil
+	return list, nil
 }
 
 // decodeKnown ignores a field type mismatch when the object is not of a known type.
@@ -284,7 +284,7 @@ func (d *contentDecoder) parts(raw json.RawMessage, nested bool) ([]Block, error
 		return []Block{{Kind: blockText, Text: text}}, nil
 	}
 
-	parts, err := decodeContentParts(raw)
+	parts, err := decodeList[contentPart](raw, knownParts)
 	if err != nil {
 		return nil, err
 	}
@@ -469,7 +469,7 @@ func (d *contentDecoder) responsesItem(it messageItem) (Message, error) {
 	case itemCall, itemCustomCall, itemSearchCall:
 		// A server runs its own tool search and gives it no call ID.
 		if it.Type == itemSearchCall && it.CallID == "" {
-			d.dropCall("input."+it.Type, "")
+			d.drop("input." + it.Type)
 
 			return Message{}, nil
 		}
@@ -489,23 +489,19 @@ func (d *contentDecoder) responsesItem(it messageItem) (Message, error) {
 
 		return Message{roleUser, []Block{{Kind: blockResult, ID: it.CallID, Content: content}}}, err
 	case itemReason:
-		summary := make([]string, 0, len(it.Summary))
-		for _, s := range it.Summary {
-			summary = append(summary, s.Text)
-		}
-
-		if len(summary) == 0 && !isNull(it.Content) {
-			var content []struct{ Text string }
-			if err := json.Unmarshal(it.Content, &content); err != nil {
+		parts := it.Summary
+		if len(parts) == 0 && !isNull(it.Content) {
+			if err := json.Unmarshal(it.Content, &parts); err != nil {
 				return Message{}, err
 			}
-
-			for _, c := range content {
-				summary = append(summary, c.Text)
-			}
 		}
 
-		return Message{roleAssistant, []Block{{Kind: blockThink, Text: strings.Join(summary, "\n"), Opaque: Opaque{Wire: d.wire, Data: it.Encrypted}}}}, nil
+		texts := make([]string, 0, len(parts))
+		for _, p := range parts {
+			texts = append(texts, p.Text)
+		}
+
+		return Message{roleAssistant, []Block{{Kind: blockThink, Text: strings.Join(texts, "\n"), Opaque: Opaque{Wire: d.wire, Data: it.Encrypted}}}}, nil
 	case itemReference:
 		return Message{}, &UnsupportedError{it.Type}
 	default:

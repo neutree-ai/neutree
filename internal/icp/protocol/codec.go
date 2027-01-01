@@ -118,7 +118,7 @@ type EncodeOpts struct {
 	ID, Model    string
 	IncludeUsage bool
 	Defaults     map[string]json.RawMessage
-	Tools        []Tool // tools of the converted request, to restore client tool calls
+	ToolRefs     map[string]ToolRef // from the converted request, to restore client tool calls
 }
 
 type wireCodec ID
@@ -158,6 +158,10 @@ func ErrorFrame(id ID, sequence int, message string) []byte {
 }
 
 func ErrorFrameWithCode(id ID, sequence int, code, message string) []byte {
+	if code == overloadedError && id != AnthropicMessages {
+		code = upstreamError // only Messages defines this type
+	}
+
 	var body any
 
 	name := ""

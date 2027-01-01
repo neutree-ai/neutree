@@ -182,19 +182,21 @@ func (p *conversationProjector) addNested(parts *[]MessagePart, part map[string]
 	case []any:
 		for j, rawNested := range nested {
 			nestedPart, _ := rawNested.(map[string]any)
-			nestedType, _ := nestedPart["type"].(string)
-
-			switch nestedType {
-			case blockText, blockInputText, "output_text":
-				if text, ok := nestedPart[blockText].(string); ok {
-					p.leaf(parts, text, root, append(slices.Clone(path), j, blockText)...)
-				}
-			case blockSearchResult:
-				p.addSearchResult(parts, nestedPart, index, root, append(slices.Clone(path), j)...)
-			case "image", "image_url", "input_image", "input_audio", "input_file", "document":
-				p.recordMedia(nestedPart, index)
-			}
+			p.addPart(parts, nestedPart, index, root, append(slices.Clone(path), j)...)
 		}
+	}
+}
+
+func (p *conversationProjector) addPart(parts *[]MessagePart, part map[string]any, index int, root string, path ...any) {
+	switch part["type"] {
+	case blockText, blockInputText, "output_text":
+		if text, ok := part[blockText].(string); ok {
+			p.leaf(parts, text, root, append(slices.Clone(path), blockText)...)
+		}
+	case blockSearchResult:
+		p.addSearchResult(parts, part, index, root, path...)
+	case "image", "image_url", "input_image", "input_audio", "input_file", "document":
+		p.recordMedia(part, index)
 	}
 }
 
@@ -207,20 +209,12 @@ func (p *conversationProjector) add(role string, content any, root string, path 
 	case []any:
 		for i, raw := range value {
 			part, _ := raw.(map[string]any)
-			typ, _ := part["type"].(string)
-
-			switch typ {
-			case blockText, blockInputText, "output_text":
-				if text, ok := part[blockText].(string); ok {
-					p.leaf(&parts, text, root, append(slices.Clone(path), i, blockText)...)
-				}
-			case blockSearchResult:
-				p.addSearchResult(&parts, part, i, root, append(slices.Clone(path), i)...)
-			case "tool_result":
+			if part["type"] == "tool_result" {
 				p.addNested(&parts, part, i, root, append(slices.Clone(path), i, "content")...)
-			case "image", "image_url", "input_image", "input_audio", "input_file", "document":
-				p.recordMedia(part, i)
+				continue
 			}
+
+			p.addPart(&parts, part, i, root, append(slices.Clone(path), i)...)
 		}
 	}
 

@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -215,7 +216,7 @@ func (c wireCodec) EncodeResponse(r Response, opts EncodeOpts) ([]byte, error) {
 	blocks := slices.Clone(r.Blocks)
 	for i, b := range blocks {
 		if b.Kind == blockCall {
-			blocks[i].Tool = toolRef(opts.Tools, b.Tool, b.Name)
+			blocks[i].Tool = cmp.Or(b.Tool, opts.ToolRefs[b.Name])
 		}
 	}
 

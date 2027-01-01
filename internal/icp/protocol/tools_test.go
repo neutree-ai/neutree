@@ -118,13 +118,13 @@ func TestCustomInputDeltas(t *testing.T) {
 	}
 }
 
-func declaredTools(t *testing.T, wire ID, tools string) []Tool {
+func declaredTools(t *testing.T, wire ID, tools string) map[string]ToolRef {
 	t.Helper()
 	set := toolSet{wire: wire, dropped: new(Dropped)}
 	_, err := set.add(json.RawMessage(tools), "")
 	require.NoError(t, err)
 
-	return set.tools
+	return Request{Tools: set.tools}.ToolRefs()
 }
 
 func TestResponseRestoresClientTools(t *testing.T) {
@@ -137,7 +137,7 @@ func TestResponseRestoresClientTools(t *testing.T) {
 
 	decoded, err := wireCodec(OpenAIChat).DecodeResponse([]byte(upstream))
 	require.NoError(t, err)
-	body, err := wireCodec(OpenAIResponses).EncodeResponse(decoded, EncodeOpts{ID: "r", Tools: declaredTools(t, OpenAIResponses, codexTools)})
+	body, err := wireCodec(OpenAIResponses).EncodeResponse(decoded, EncodeOpts{ID: "r", ToolRefs: declaredTools(t, OpenAIResponses, codexTools)})
 	require.NoError(t, err)
 	const want = `[
 		{"id":"ctc_r_0","status":"completed","type":"custom_tool_call","call_id":"c1","name":"apply_patch","input":"p\n"},
@@ -218,7 +218,7 @@ func chatToolChunk(index int, id, name, arguments string) string {
 }
 
 func TestStreamRestoresClientTools(t *testing.T) {
-	opts := EncodeOpts{ID: "r", Tools: declaredTools(t, OpenAIResponses, codexTools)}
+	opts := EncodeOpts{ID: "r", ToolRefs: declaredTools(t, OpenAIResponses, codexTools)}
 	wantItems := []any{
 		map[string]any{"id": "ctc_r_0", "status": "completed", "type": "custom_tool_call", "call_id": "c1", "name": "apply_patch", "input": "*** \"é\"\n"},
 		map[string]any{"id": "fc_r_1", "status": "completed", "type": "function_call", "call_id": "c2", "namespace": "mcp__demo", "name": "lookup", "arguments": "{}"},
@@ -292,7 +292,7 @@ func TestChatCustomTools(t *testing.T) {
 	assert.JSONEq(t, `[{"type":"function_call","call_id":"c","name":"sql","arguments":"{\"input\":\"select 1\"}"},
 		{"type":"function_call_output","call_id":"c","output":"1"}]`, field(t, body, "input"))
 
-	opts := EncodeOpts{ID: "r", Tools: declaredTools(t, OpenAIChat, tools)}
+	opts := EncodeOpts{ID: "r", ToolRefs: declaredTools(t, OpenAIChat, tools)}
 	const call = `{"id":"c","type":"custom","custom":{"name":"sql","input":"a\n"}}`
 	response, err := wireCodec(OpenAIResponses).DecodeResponse([]byte(`{"id":"u","status":"completed","output":[{"type":"function_call","call_id":"c","name":"sql","arguments":"{\"input\":\"a\\n\"}"}]}`))
 	require.NoError(t, err)
@@ -389,7 +389,7 @@ func TestUpstreamToolNamesAreDistinct(t *testing.T) {
 
 		for _, tool := range req.Tools {
 			response := Response{FinishReason: finishTools, Blocks: []Block{{Kind: blockCall, ID: "c", Name: tool.Name, Data: json.RawMessage(`{}`)}}}
-			raw, err := wireCodec(OpenAIResponses).EncodeResponse(response, EncodeOpts{Tools: req.Tools})
+			raw, err := wireCodec(OpenAIResponses).EncodeResponse(response, EncodeOpts{ToolRefs: req.ToolRefs()})
 			require.NoError(t, err)
 			var out []struct{ Type, Namespace, Name string }
 			require.NoError(t, json.Unmarshal([]byte(field(t, string(raw), "output")), &out))
