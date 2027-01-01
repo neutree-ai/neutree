@@ -308,6 +308,7 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 
 func (d *streamDecoder) failed(e wireError) Event {
 	code := e.kind()
+
 	if e.Message == "" {
 		e.Message = "upstream stream failed"
 	}
@@ -547,49 +548,7 @@ func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 
 		b = Delta{Kind: blockCall, Arguments: r.Arguments}
 	case responseItemDone:
-		var events []Event
-
-		if r.Item.Type == itemReason && r.Item.Encrypted != "" {
-			b = Delta{Kind: blockThink, Opaque: Opaque{Data: r.Item.Encrypted}}
-			var index int
-
-			if it != nil && len(it.parts) > 0 {
-				parts := slices.Sorted(maps.Keys(it.parts))
-				index = it.parts[parts[0]]
-			} else {
-				index = d.part(r.Index, r.Summary)
-			}
-
-			events = append(events, d.block(index, b))
-			it = d.items[r.Index]
-		}
-
-		if b = r.call(); b.Kind != "" && b.Tool.Type == toolCustom {
-			switch {
-			case it == nil:
-				b.Arguments = customArguments(r.Item.Input)
-			case hasArgs:
-				b.Arguments = customClose
-			default:
-				b.Arguments = escapeString(r.Item.Input) + customClose
-			}
-
-			events = append(events, d.block(d.part(r.Index, 0), b))
-			it = d.items[r.Index]
-		} else if b.Kind != "" && !hasArgs && (it == nil || b.Arguments != "") {
-			events = append(events, d.block(d.part(r.Index, 0), b))
-			it = d.items[r.Index]
-		}
-
-		if it != nil {
-			for _, index := range slices.Sorted(maps.Values(it.parts)) {
-				events = append(events, Event{Kind: evBlockEnd, Index: index})
-			}
-
-			delete(d.items, r.Index)
-		}
-
-		return events
+		return d.itemDone(r, hasArgs)
 	case "response.output_text.delta":
 		b = Delta{Kind: blockText, Text: r.Delta}
 	case "response.refusal.delta":
@@ -608,4 +567,54 @@ func (d *streamDecoder) responseBlocks(r responseChunk) []Event {
 	}
 
 	return []Event{d.block(index, b)}
+}
+
+// itemDone emits what the deltas of a finished item did not carry, then ends its blocks.
+func (d *streamDecoder) itemDone(r responseChunk, hasArgs bool) []Event {
+	it := d.items[r.Index]
+
+	var events []Event
+
+	if r.Item.Type == itemReason && r.Item.Encrypted != "" {
+		b := Delta{Kind: blockThink, Opaque: Opaque{Data: r.Item.Encrypted}}
+
+		var index int
+
+		if it != nil && len(it.parts) > 0 {
+			parts := slices.Sorted(maps.Keys(it.parts))
+			index = it.parts[parts[0]]
+		} else {
+			index = d.part(r.Index, r.Summary)
+		}
+
+		events = append(events, d.block(index, b))
+		it = d.items[r.Index]
+	}
+
+	if b := r.call(); b.Kind != "" && b.Tool.Type == toolCustom {
+		switch {
+		case it == nil:
+			b.Arguments = customArguments(r.Item.Input)
+		case hasArgs:
+			b.Arguments = customClose
+		default:
+			b.Arguments = escapeString(r.Item.Input) + customClose
+		}
+
+		events = append(events, d.block(d.part(r.Index, 0), b))
+		it = d.items[r.Index]
+	} else if b.Kind != "" && !hasArgs && (it == nil || b.Arguments != "") {
+		events = append(events, d.block(d.part(r.Index, 0), b))
+		it = d.items[r.Index]
+	}
+
+	if it != nil {
+		for _, index := range slices.Sorted(maps.Values(it.parts)) {
+			events = append(events, Event{Kind: evBlockEnd, Index: index})
+		}
+
+		delete(d.items, r.Index)
+	}
+
+	return events
 }

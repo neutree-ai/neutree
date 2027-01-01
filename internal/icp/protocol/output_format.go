@@ -39,6 +39,7 @@ func (f *OutputFormat) decode(wire ID, path string, raw json.RawMessage, dropped
 		}
 
 		f.Type = ""
+
 		dropped.add(path + ".type")
 
 		return nil
@@ -49,6 +50,7 @@ func (f *OutputFormat) decode(wire ID, path string, raw json.RawMessage, dropped
 		}
 
 		f.Type = ""
+
 		dropped.add(path + ".type")
 
 		return nil

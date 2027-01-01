@@ -83,13 +83,13 @@ func toolOutput(wire ID, b Block) any {
 	return text.String()
 }
 
-func anthropicHistoryBlock(b Block, history bool) (wireObject, error) {
+func anthropicHistoryBlock(b Block, history bool) wireObject {
 	switch b.Kind {
 	case blockThink:
 		signature, signed := b.Opaque.For(AnthropicMessages)
 		// Some Messages upstreams require the thinking of a tool call in later turns. They accept it unsigned.
 		if history && !signed && b.Text == "" {
-			return nil, nil
+			return nil
 		}
 
 		o := wireObject{"type": blockThink, "thinking": b.Text}
@@ -97,14 +97,14 @@ func anthropicHistoryBlock(b Block, history bool) (wireObject, error) {
 			o["signature"] = signature
 		}
 
-		return o, nil
+		return o
 	case blockRedacted:
 		data, ok := b.Opaque.For(AnthropicMessages)
 		if !ok {
-			return nil, nil
+			return nil
 		}
 
-		return wireObject{"type": blockRedacted, "data": data}, nil
+		return wireObject{"type": blockRedacted, "data": data}
 	case blockCall:
 		data := bytes.TrimSpace(b.Data)
 		var input any = b.Data
@@ -116,16 +116,16 @@ func anthropicHistoryBlock(b Block, history bool) (wireObject, error) {
 			input = wireObject{"raw": string(b.Data)}
 		}
 
-		return wireObject{"type": blockCall, "id": b.ID, "name": b.Name, "input": input}, nil
+		return wireObject{"type": blockCall, "id": b.ID, "name": b.Name, "input": input}
 	case blockResult:
 		o := wireObject{"type": blockResult, "tool_use_id": b.ID, "content": toolOutput(AnthropicMessages, b)}
 		if b.IsError {
 			o["is_error"] = true
 		}
 
-		return o, nil
+		return o
 	default:
-		return mediaPart(AnthropicMessages, b, roleUser), nil
+		return mediaPart(AnthropicMessages, b, roleUser)
 	}
 }
 
@@ -345,11 +345,7 @@ func renderAnthropic(msgs []Message, history bool) ([]wireObject, error) {
 				continue
 			}
 
-			p, err := anthropicHistoryBlock(b, history)
-			if err != nil {
-				return nil, err
-			}
-
+			p := anthropicHistoryBlock(b, history)
 			if p == nil {
 				continue
 			}

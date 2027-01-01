@@ -27,6 +27,7 @@ const (
 	itemOutput    = "function_call_output"
 	itemReason    = "reasoning"
 	itemMessage   = "message"
+	itemReference = "item_reference"
 	typeFunction  = "function"
 
 	omittedContent = "[Unsupported content omitted]"
@@ -200,6 +201,7 @@ func toolsFound(names []string) string {
 
 func (d *contentDecoder) drop(feature string) {
 	d.dropped.add(feature)
+
 	d.omitted++
 }
 
@@ -335,7 +337,7 @@ func (d *contentDecoder) parts(raw json.RawMessage, nested bool) ([]Block, error
 
 			b.ID, b.IsError, b.Content = p.UseID, p.IsError, inside
 		default:
-			if p.Type == "item_reference" {
+			if p.Type == itemReference {
 				return nil, &UnsupportedError{p.Type}
 			}
 
@@ -384,51 +386,7 @@ func (d *contentDecoder) message(raw json.RawMessage) (Message, error) {
 	}
 
 	if wire == OpenAIResponses && it.Type != "" && it.Type != itemMessage {
-		switch it.Type {
-		case itemCall, itemCustomCall, itemSearchCall:
-			// A server runs its own tool search and gives it no call ID.
-			if it.Type == itemSearchCall && it.CallID == "" {
-				d.dropCall("input."+it.Type, "")
-				return Message{}, nil
-			}
-
-			call, err := d.responsesCall(it)
-
-			return Message{roleAssistant, []Block{call}}, err
-		case itemSearchOutput, itemMoreTools:
-			return d.loadTools(it)
-		case itemOutput, itemCustomOutput:
-			if d.tools == nil || it.CallID == "" || d.droppedCalls[it.CallID] {
-				d.dropped.add("input." + it.Type)
-				return Message{}, nil
-			}
-
-			content, err := d.parts(it.Output, true)
-			return Message{roleUser, []Block{{Kind: blockResult, ID: it.CallID, Content: content}}}, err
-		case itemReason:
-			summary := make([]string, 0, len(it.Summary))
-			for _, s := range it.Summary {
-				summary = append(summary, s.Text)
-			}
-
-			if len(summary) == 0 && !isNull(it.Content) {
-				var content []struct{ Text string }
-				if err := json.Unmarshal(it.Content, &content); err != nil {
-					return Message{}, err
-				}
-
-				for _, c := range content {
-					summary = append(summary, c.Text)
-				}
-			}
-
-			return Message{roleAssistant, []Block{{Kind: blockThink, Text: strings.Join(summary, "\n"), Opaque: Opaque{Wire: wire, Data: it.Encrypted}}}}, nil
-		case "item_reference":
-			return Message{}, &UnsupportedError{it.Type}
-		default:
-			d.dropCall("input."+it.Type, it.CallID)
-			return Message{}, nil
-		}
+		return d.responsesItem(it)
 	}
 
 	if it.Role == roleTool && d.droppedCalls[it.ToolID] {
@@ -503,6 +461,57 @@ func (d *contentDecoder) message(raw json.RawMessage) (Message, error) {
 	}
 
 	return Message{it.Role, parts}, nil
+}
+
+// responsesItem decodes a Responses item that is not a message.
+func (d *contentDecoder) responsesItem(it messageItem) (Message, error) {
+	switch it.Type {
+	case itemCall, itemCustomCall, itemSearchCall:
+		// A server runs its own tool search and gives it no call ID.
+		if it.Type == itemSearchCall && it.CallID == "" {
+			d.dropCall("input."+it.Type, "")
+
+			return Message{}, nil
+		}
+
+		call, err := d.responsesCall(it)
+
+		return Message{roleAssistant, []Block{call}}, err
+	case itemSearchOutput, itemMoreTools:
+		return d.loadTools(it)
+	case itemOutput, itemCustomOutput:
+		if d.tools == nil || it.CallID == "" || d.droppedCalls[it.CallID] {
+			d.dropped.add("input." + it.Type)
+			return Message{}, nil
+		}
+
+		content, err := d.parts(it.Output, true)
+
+		return Message{roleUser, []Block{{Kind: blockResult, ID: it.CallID, Content: content}}}, err
+	case itemReason:
+		summary := make([]string, 0, len(it.Summary))
+		for _, s := range it.Summary {
+			summary = append(summary, s.Text)
+		}
+
+		if len(summary) == 0 && !isNull(it.Content) {
+			var content []struct{ Text string }
+			if err := json.Unmarshal(it.Content, &content); err != nil {
+				return Message{}, err
+			}
+
+			for _, c := range content {
+				summary = append(summary, c.Text)
+			}
+		}
+
+		return Message{roleAssistant, []Block{{Kind: blockThink, Text: strings.Join(summary, "\n"), Opaque: Opaque{Wire: d.wire, Data: it.Encrypted}}}}, nil
+	case itemReference:
+		return Message{}, &UnsupportedError{it.Type}
+	default:
+		d.dropCall("input."+it.Type, it.CallID)
+		return Message{}, nil
+	}
 }
 
 func (d *contentDecoder) messages(items json.RawMessage) ([]Message, error) {

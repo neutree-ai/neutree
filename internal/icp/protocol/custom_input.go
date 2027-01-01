@@ -69,6 +69,7 @@ func (c *customInput) text() string {
 		}
 
 		out.WriteString(c.pending[:i])
+
 		c.pending = c.pending[i:]
 
 		if c.pending[0] == '"' {
@@ -82,6 +83,7 @@ func (c *customInput) text() string {
 		}
 
 		out.WriteString(text)
+
 		c.pending = c.pending[size:]
 	}
 }
@@ -162,7 +164,7 @@ func unescape(s string) (text string, size int) {
 	}
 
 	rest := s[6:]
-	if len(rest) < 6 && strings.HasPrefix(`\u`, rest[:min(len(rest), 2)]) {
+	if len(rest) < 6 && (rest == "" || rest == `\` || strings.HasPrefix(rest, `\u`)) {
 		return "", 0
 	}
 

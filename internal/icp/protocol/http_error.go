@@ -146,11 +146,13 @@ func UpstreamErrorEnvelope(client ID, status int, raw []byte, sameWire bool) []b
 	detail := map[string]string{"message": message, "type": kind}
 
 	body := map[string]any{"error": detail}
-	if client == AnthropicMessages {
+
+	switch {
+	case client == AnthropicMessages:
 		body["type"] = "error"
-	} else if overflow {
+	case overflow:
 		detail["code"] = ContextOverflow
-	} else if !isNull(upstream.Error.Code) {
+	case !isNull(upstream.Error.Code):
 		var code string
 		if json.Unmarshal(upstream.Error.Code, &code) == nil {
 			detail["code"] = code

@@ -178,6 +178,7 @@ func ErrorFrameWithCode(id ID, sequence int, code, message string) []byte {
 	case OpenAIResponses:
 		name = "event: error\n"
 		event := map[string]any{"type": "error", "code": code, "message": message, "param": nil, "sequence_number": sequence}
+
 		if code == ContextOverflow {
 			// Codex ignores the documented top-level code and reads only a nested error object.
 			event["error"] = map[string]string{"type": invalidRequest, "code": code, "message": message}

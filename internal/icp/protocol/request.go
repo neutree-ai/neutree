@@ -14,6 +14,8 @@ const (
 	optionNone          = "none"
 	inputImage          = "input_image"
 	responsesMaxTokens  = "max_output_tokens"
+	fieldMessages       = "messages"
+	fieldInput          = "input"
 	maxTokens           = "max_tokens"
 	completionMaxTokens = "max_completion_tokens"
 	stopSequences       = "stop_sequences"
@@ -36,8 +38,8 @@ func (e *UnsupportedError) Error() string {
 var nullableReferences = [...]string{"previous_response_id", "conversation"}
 
 func validateStateless(e Envelope) error {
-	if _, ok := e.Fields["item_reference"]; ok {
-		return &UnsupportedError{"item_reference"}
+	if _, ok := e.Fields[itemReference]; ok {
+		return &UnsupportedError{itemReference}
 	}
 
 	for _, k := range nullableReferences {
@@ -79,9 +81,9 @@ func ValidateRequest(wire ID, e Envelope) error {
 		Content, Output json.RawMessage
 	}
 
-	key := "messages"
+	key := fieldMessages
 	if wire == OpenAIResponses {
-		key = "input"
+		key = fieldInput
 	}
 
 	raw := e.Fields[key]
@@ -94,7 +96,7 @@ func ValidateRequest(wire ID, e Envelope) error {
 	}
 
 	for _, it := range items {
-		if it.Type == "item_reference" {
+		if it.Type == itemReference {
 			return &UnsupportedError{it.Type}
 		}
 
@@ -131,14 +133,14 @@ func ValidateChatReferences(e Envelope) error {
 		Content json.RawMessage
 	}
 
-	if raw := e.Fields["messages"]; !isNull(raw) {
+	if raw := e.Fields[fieldMessages]; !isNull(raw) {
 		if err := json.Unmarshal(raw, &items); err != nil {
 			return err
 		}
 	}
 
 	for _, it := range items {
-		if it.Type == "item_reference" {
+		if it.Type == itemReference {
 			return &UnsupportedError{it.Type}
 		}
 
@@ -158,7 +160,7 @@ func ValidateChatReferences(e Envelope) error {
 		}
 
 		for _, p := range parts {
-			if p.Type == "item_reference" {
+			if p.Type == itemReference {
 				return &UnsupportedError{p.Type}
 			}
 
@@ -197,7 +199,7 @@ func validateNativeParts(wire ID, v json.RawMessage, nested bool) error {
 					return err
 				}
 			}
-		case "item_reference":
+		case itemReference:
 			return &UnsupportedError{p.Type}
 		}
 	}
@@ -283,8 +285,8 @@ func (p validationPart) validateImage(wire ID) error {
 
 func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 	wire := ID(w)
-
 	r := Request{Dropped: new(Dropped), Model: e.Model, Stream: e.Stream, Params: make(map[string]json.RawMessage)}
+
 	if wire == OpenAIResponses {
 		if err := validateStateless(e); err != nil {
 			return r, err
@@ -325,9 +327,10 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 	}
 
 	decoder := contentDecoder{wire: wire, dropped: r.Dropped, tools: &tools}
-	system, items := e.Fields["system"], e.Fields["messages"]
+
+	system, items := e.Fields["system"], e.Fields[fieldMessages]
 	if wire == OpenAIResponses {
-		system, items = e.Fields["instructions"], e.Fields["input"]
+		system, items = e.Fields["instructions"], e.Fields[fieldInput]
 	}
 
 	if !isNull(system) {
@@ -622,10 +625,10 @@ func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 	}
 
 	if wire == OpenAIResponses {
-		out["input"] = body
+		out[fieldInput] = body
 		out["store"] = false
 	} else {
-		out["messages"] = body
+		out[fieldMessages] = body
 	}
 
 	r.writeTools(wire, out)
