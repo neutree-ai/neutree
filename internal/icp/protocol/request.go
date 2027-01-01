@@ -198,13 +198,24 @@ type validationPart struct {
 	Content  json.RawMessage
 	FileID   string          `json:"file_id"`
 	ImageURL json.RawMessage `json:"image_url"`
-	Source   struct {
-		Type      string
-		URL       string
-		Data      json.RawMessage
-		FileID    string `json:"file_id"`
-		MediaType string `json:"media_type"`
+	// Blocks other than images and documents give source another type.
+	Source json.RawMessage
+}
+
+type validationSource struct {
+	Type      string
+	URL       string
+	Data      json.RawMessage
+	FileID    string `json:"file_id"`
+	MediaType string `json:"media_type"`
+}
+
+func (p validationPart) source() (s validationSource, err error) {
+	if !isNull(p.Source) {
+		err = json.Unmarshal(p.Source, &s)
 	}
+
+	return s, err
 }
 
 func (p validationPart) validateFileReference(wire ID) error {
@@ -212,7 +223,12 @@ func (p validationPart) validateFileReference(wire ID) error {
 	case wire == OpenAIResponses && (p.Type == "input_file" || p.Type == inputImage) && p.FileID != "":
 		return &UnsupportedError{"file_id"}
 	case wire == AnthropicMessages && (p.Type == "document" || p.Type == blockImage):
-		if p.Source.FileID != "" || p.Source.Type == "file" {
+		source, err := p.source()
+		if err != nil {
+			return err
+		}
+
+		if source.FileID != "" || source.Type == "file" {
 			return &UnsupportedError{"source.file_id"}
 		}
 	}
@@ -223,16 +239,21 @@ func (p validationPart) validateFileReference(wire ID) error {
 func (p validationPart) validateImage(wire ID) error {
 	switch wire {
 	case AnthropicMessages:
-		switch p.Source.Type {
+		source, err := p.source()
+		if err != nil {
+			return err
+		}
+
+		switch source.Type {
 		case "url":
-			return validateImageLink(p.Source.URL)
+			return validateImageLink(source.URL)
 		case "base64":
-			data := bytes.TrimSpace(p.Source.Data)
-			if !strings.HasPrefix(p.Source.MediaType, "image/") || strings.Contains(p.Source.MediaType, ",") || len(data) <= 2 || data[0] != '"' || data[len(data)-1] != '"' {
+			data := bytes.TrimSpace(source.Data)
+			if !strings.HasPrefix(source.MediaType, "image/") || strings.Contains(source.MediaType, ",") || len(data) <= 2 || data[0] != '"' || data[len(data)-1] != '"' {
 				return validateImageLink("")
 			}
 
-			return validateImageLink("data:" + p.Source.MediaType + ";base64,x")
+			return validateImageLink("data:" + source.MediaType + ";base64,x")
 		default:
 			return validateImageLink("")
 		}

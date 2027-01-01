@@ -431,6 +431,8 @@ func TestNativeFileReferences(t *testing.T) {
 		{AnthropicMessages, "messages", `{"content":[{"type":"image","source":{"type":"file"}}]}`, "source.file_id"},
 		{OpenAIChat, "messages", `{"content":[{"type":"file","file":{"file_data":"data:application/pdf;base64,YQ=="}}]}`, ""},
 		{OpenAIResponses, "input", `{"content":[{"type":"input_file","file_url":"https://example.org/x.pdf"}]}`, ""},
+		{AnthropicMessages, "messages", `{"content":[{"type":"search_result","source":"https://x.example","title":"t","content":[]}]}`, ""},
+		{AnthropicMessages, "messages", `{"content":[{"type":"tool_result","content":[{"type":"search_result","source":"s","title":"t","content":[]}]}]}`, ""},
 		{AnthropicMessages, "messages", `{"content":[{"type":"tool_use","input":{"file_id":"business-id"}}]}`, ""},
 	} {
 		env, err := Inspect([]byte(`{"` + tc.field + `":[` + tc.item + `]}`))
