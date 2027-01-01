@@ -500,6 +500,68 @@ func (r Request) writeTools(wire ID, out wireObject) {
 	}
 }
 
+// splitSystem joins the leading system messages. Later ones keep their position, because moving them
+// to the front would change the prefix of a cached conversation. Chat templates can reject a system
+// message there and Anthropic has no such role, so both receive it as user text.
+func (r Request) splitSystem(wire ID) (string, []Message) {
+	n := 0
+	var instruction []string
+
+	for ; n < len(r.Messages) && r.Messages[n].Role == roleSystem; n++ {
+		for _, b := range r.Messages[n].Blocks {
+			switch {
+			case b.Kind != blockText:
+				r.Dropped.add("system." + b.Kind)
+			case b.Text != "":
+				instruction = append(instruction, b.Text)
+			}
+		}
+	}
+
+	msgs := r.Messages[n:]
+	if wire != OpenAIResponses {
+		msgs = systemAsUser(msgs)
+	}
+
+	return strings.Join(instruction, "\n\n"), msgs
+}
+
+// systemAsUser holds a message back while tool calls wait for their results, which must come first.
+func systemAsUser(in []Message) []Message {
+	var held []Message
+
+	msgs := make([]Message, 0, len(in))
+	waiting := map[string]bool{}
+
+	for _, m := range in {
+		if m.Role == roleSystem {
+			m.Role = roleUser
+			if len(waiting) > 0 {
+				held = append(held, m)
+				continue
+			}
+		}
+
+		for _, b := range m.Blocks {
+			switch b.Kind {
+			case blockCall:
+				waiting[b.ID] = true
+			case blockResult:
+				delete(waiting, b.ID)
+			}
+		}
+
+		msgs = append(msgs, m)
+
+		if len(waiting) == 0 {
+			msgs = append(msgs, held...)
+			held = nil
+		}
+	}
+
+	return append(msgs, held...)
+}
+
 func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 	wire := ID(w)
 
@@ -509,34 +571,16 @@ func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 	}
 
 	out := wireObject{"model": model, "stream": r.Stream}
-	msgs := r.Messages
+	instruction, msgs := r.splitSystem(wire)
 
-	if wire != OpenAIChat {
-		var instruction []string
-		msgs = make([]Message, 0, len(r.Messages))
-
-		for _, m := range r.Messages {
-			if m.Role == roleSystem {
-				for _, b := range m.Blocks {
-					if b.Kind != blockText {
-						r.Dropped.add("system." + b.Kind)
-						continue
-					}
-
-					instruction = append(instruction, b.Text)
-				}
-			} else {
-				msgs = append(msgs, m)
-			}
-		}
-
-		if len(instruction) > 0 {
-			key := "system"
-			if wire == OpenAIResponses {
-				key = "instructions"
-			}
-
-			out[key] = strings.Join(instruction, "\n\n")
+	if instruction != "" {
+		switch wire {
+		case OpenAIChat:
+			msgs = append([]Message{{roleSystem, []Block{{Kind: blockText, Text: instruction}}}}, msgs...)
+		case OpenAIResponses:
+			out["instructions"] = instruction
+		default:
+			out["system"] = instruction
 		}
 	}
 
