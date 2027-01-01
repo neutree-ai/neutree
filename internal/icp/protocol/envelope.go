@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -89,34 +88,68 @@ func MarshalNoEscape(v any) ([]byte, error) {
 	return bytes.TrimSuffix(b.Bytes(), []byte{'\n'}), nil
 }
 
-// The decoder owns the bytes passed to UnmarshalJSON. Keep only the length
-// so we can locate the validated value in the original request.
-type valueLength int64
+// valueEnd returns the offset of the comma or bracket that follows the value at i. The text around
+// it must be valid JSON.
+func valueEnd(raw []byte, i int) int {
+	for depth := 0; ; i++ {
+		switch raw[i] {
+		case '"':
+			i = stringEnd(raw, i)
+		case '{', '[':
+			depth++
+		case '}', ']', ',':
+			if depth == 0 {
+				return i
+			}
 
-func (n *valueLength) UnmarshalJSON(data []byte) error {
-	*n = valueLength(len(data))
-
-	return nil
+			if raw[i] != ',' {
+				depth--
+			}
+		}
+	}
 }
 
+// stringEnd returns the offset of the quote that closes the string that starts at i.
+func stringEnd(raw []byte, i int) int {
+	for {
+		i += 1 + bytes.IndexByte(raw[i+1:], '"')
+
+		first := i
+		for raw[first-1] == '\\' {
+			first--
+		}
+
+		if (i-first)%2 == 0 {
+			return i
+		}
+	}
+}
+
+// Inspect validates the whole body and then only locates its fields, because a json.Decoder
+// allocates more than twice the size of the body.
 func Inspect(raw []byte) (Envelope, error) {
 	e := Envelope{Raw: raw, Fields: map[string]json.RawMessage{}}
-	d := json.NewDecoder(bytes.NewReader(raw))
 
-	tok, err := d.Token()
-	if err != nil || tok != json.Delim('{') {
+	if start := bytes.TrimLeft(raw, " \t\r\n"); len(start) == 0 || start[0] != '{' {
 		return e, errors.New("expected JSON object")
 	}
 
-	for d.More() {
-		token, err := d.Token()
-		if err != nil {
-			return e, err
+	if !json.Valid(raw) {
+		return e, json.Unmarshal(raw, new(json.RawMessage))
+	}
+
+	for next := bytes.IndexByte(raw, '{'); ; {
+		quote := bytes.IndexByte(raw[next:], '"')
+		if quote < 0 {
+			break
 		}
 
-		k, ok := token.(string)
-		if !ok {
-			return e, errors.New("expected JSON field name")
+		quote += next
+		colon := stringEnd(raw, quote) + 1
+
+		var k string
+		if err := json.Unmarshal(raw[quote:colon], &k); err != nil {
+			return e, err
 		}
 
 		if _, exists := e.Fields[k]; exists {
@@ -127,21 +160,9 @@ func Inspect(raw []byte) (Envelope, error) {
 			return e, fmt.Errorf("invalid field spelling %q", k)
 		}
 
-		var size valueLength
-		if err = d.Decode(&size); err != nil {
-			return e, err
-		}
-
-		end := d.InputOffset()
-		e.Fields[k] = raw[end-int64(size) : end : end]
-	}
-
-	if _, err = d.Token(); err != nil {
-		return e, err
-	}
-
-	if _, err := d.Token(); err != io.EOF {
-		return e, errors.New("unexpected trailing input")
+		colon += bytes.IndexByte(raw[colon:], ':')
+		next = valueEnd(raw, colon+1)
+		e.Fields[k] = slices.Clip(bytes.TrimSpace(raw[colon+1 : next]))
 	}
 
 	if val := e.Fields["model"]; !isNull(val) {
