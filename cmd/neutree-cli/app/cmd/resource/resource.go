@@ -33,9 +33,13 @@ var KindPriority = map[string]int{
 }
 
 // ParseMultiDocYAML splits a multi-document YAML file and decodes each document
-// into the corresponding Go type via the scheme decoder.
-func ParseMultiDocYAML(data []byte, decoder scheme.Decoder) ([]scheme.Object, error) {
+// into the corresponding Go type via the scheme decoder. The returned set holds
+// the resources written with `spec: null`, which the decoded types cannot tell
+// apart from an omitted spec.
+func ParseMultiDocYAML(data []byte, decoder scheme.Decoder) ([]scheme.Object, map[scheme.Object]bool, error) {
 	var resources []scheme.Object
+
+	nullSpecs := map[scheme.Object]bool{}
 
 	yamlDecoder := yaml.NewDecoder(bytes.NewReader(data))
 
@@ -46,7 +50,7 @@ func ParseMultiDocYAML(data []byte, decoder scheme.Decoder) ([]scheme.Object, er
 				break
 			}
 
-			return nil, fmt.Errorf("failed to decode YAML document: %w", err)
+			return nil, nil, fmt.Errorf("failed to decode YAML document: %w", err)
 		}
 
 		if len(raw) == 0 {
@@ -63,18 +67,24 @@ func ParseMultiDocYAML(data []byte, decoder scheme.Decoder) ([]scheme.Object, er
 
 		jsonData, err := json.Marshal(raw)
 		if err != nil {
-			return nil, fmt.Errorf("failed to convert YAML to JSON: %w", err)
+			return nil, nil, fmt.Errorf("failed to convert YAML to JSON: %w", err)
 		}
 
 		obj, err := decoder.Decode(jsonData, "")
 		if err != nil {
-			return nil, fmt.Errorf("failed to decode resource: %w", err)
+			return nil, nil, fmt.Errorf("failed to decode resource: %w", err)
 		}
 
 		resources = append(resources, obj)
+
+		// GetSpec is nil only for a kind without a spec; otherwise it is a
+		// typed nil pointer, which does not compare equal to nil.
+		if spec, ok := raw["spec"]; ok && spec == nil && obj.GetSpec() != nil {
+			nullSpecs[obj] = true
+		}
 	}
 
-	return resources, nil
+	return resources, nullSpecs, nil
 }
 
 // SortByPriority sorts resources by their dependency priority (stable sort).
