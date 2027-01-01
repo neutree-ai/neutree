@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,12 +62,16 @@ func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode p
 				return raw, false, nil
 			}
 
-			msg := "upstream request failed"
-			if errors.As(err, &upErr) && upErr.Message != "" {
-				msg = upErr.Message
+			failure := &HTTPError{Status: http.StatusBadGateway, Code: "upstream_error", Message: "upstream request failed"}
+			if errors.As(err, &upErr) {
+				failure.Message = cmp.Or(upErr.Message, failure.Message)
+
+				if upErr.Code == protocol.ContextOverflow {
+					failure.Status, failure.Code = http.StatusBadRequest, upErr.Code
+				}
 			}
 
-			return nil, false, &HTTPError{Status: http.StatusBadGateway, Code: "upstream_error", Message: msg}
+			return nil, false, failure
 		}
 	} else {
 		r, err = x.observer.ObserveResponse(raw)

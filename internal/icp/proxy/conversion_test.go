@@ -217,6 +217,21 @@ func TestNativeResponsesInterrupted(t *testing.T) {
 	}
 }
 
+func TestContextOverflowInSuccessfulResponse(t *testing.T) {
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"r1","status":"failed","error":{"code":"context_length_exceeded","message":"too many tokens"},"output":[]}`)
+	}))
+	defer kong.Close()
+	app := appFor(t, kong.URL)
+	const prefix = "/workspace/ws/endpoint/ep"
+	require.NoError(t, app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(protocol.OpenAIResponses)}})))
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(prefix+"/anthropic/v1/messages", `{"model":"m","messages":[{"role":"user","content":"hi"}]}`))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.JSONEq(t, `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: too many tokens"}}`, rec.Body.String())
+}
+
 type textWindow struct{ pending *protocol.Event }
 
 func (h *textWindow) OnCanonicalResponse(_ *RequestContext, r *protocol.Response) error {

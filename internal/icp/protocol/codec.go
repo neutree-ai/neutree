@@ -106,6 +106,7 @@ type Event struct {
 	Index                   int
 	Delta                   Delta
 	Err                     string
+	ErrCode                 string // ContextOverflow, or empty for any other error
 	Usage                   *Usage
 	Raw                     []byte // Complete native SSE frame when no codec is selected.
 	GeneratedBytes          int
@@ -150,8 +151,10 @@ type Usage struct {
 	Cost       *float64 `json:"cost,omitempty"`
 }
 
+const upstreamError = "upstream_error"
+
 func ErrorFrame(id ID, sequence int, message string) []byte {
-	return ErrorFrameWithCode(id, sequence, "upstream_error", message)
+	return ErrorFrameWithCode(id, sequence, upstreamError, message)
 }
 
 func ErrorFrameWithCode(id ID, sequence int, code, message string) []byte {
@@ -162,12 +165,28 @@ func ErrorFrameWithCode(id ID, sequence int, code, message string) []byte {
 	switch id {
 	case AnthropicMessages:
 		name = "event: error\n"
-		body = map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": message}}
+		kind := "api_error"
+		if code == ContextOverflow {
+			kind, message = invalidRequest, anthropicOverflowMessage(message)
+		}
+
+		body = map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}}
 	case OpenAIResponses:
 		name = "event: error\n"
-		body = map[string]any{"type": "error", "code": code, "message": message, "param": nil, "sequence_number": sequence}
+		event := map[string]any{"type": "error", "code": code, "message": message, "param": nil, "sequence_number": sequence}
+		if code == ContextOverflow {
+			// Codex ignores the documented top-level code and reads only a nested error object.
+			event["error"] = map[string]string{"type": invalidRequest, "code": code, "message": message}
+		}
+
+		body = event
 	default:
-		body = map[string]any{"error": map[string]string{"type": "server_error", "code": code, "message": message}}
+		kind := "server_error"
+		if code == ContextOverflow {
+			kind = invalidRequest
+		}
+
+		body = map[string]any{"error": map[string]string{"type": kind, "code": code, "message": message}}
 	}
 
 	b, _ := json.Marshal(body)
@@ -177,13 +196,17 @@ func ErrorFrameWithCode(id ID, sequence int, code, message string) []byte {
 
 // ErrorEnvelope renders a local rejection in the client's protocol.
 func ErrorEnvelope(wire ID, status int, code, message string) []byte {
+	if wire == AnthropicMessages && code == ContextOverflow {
+		message = anthropicOverflowMessage(message)
+	}
+
 	detail := map[string]string{"code": code, "type": code, "message": message}
 	body := map[string]any{"error": detail}
 
 	if wire == AnthropicMessages {
 		body["type"] = evError
 
-		detail["type"] = httpErrorType(status, "invalid_request_error")
+		detail["type"] = httpErrorType(status, invalidRequest)
 		if code != "unsupported_feature" {
 			delete(detail, "code")
 		}

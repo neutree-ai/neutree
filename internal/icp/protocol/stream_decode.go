@@ -213,7 +213,7 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 	var chunk struct {
 		ID, Model string
 		Usage     json.RawMessage
-		Error     *struct{ Message string }
+		Error     *wireError
 		Choices   []struct {
 			Index  int
 			Delta  chatDelta
@@ -226,7 +226,7 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 	}
 
 	if chunk.Error != nil {
-		return []Event{d.failed(chunk.Error.Message)}, nil
+		return []Event{d.failed(*chunk.Error)}, nil
 	}
 
 	finished := len(chunk.Choices) == 0
@@ -306,18 +306,22 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 	return out, nil
 }
 
-func (d *streamDecoder) failed(msg string) Event {
-	if msg == "" {
-		msg = "upstream stream failed"
+func (d *streamDecoder) failed(e wireError) Event {
+	code := e.overflowCode()
+	if e.Message == "" {
+		e.Message = "upstream stream failed"
 	}
 
-	return d.terminal(msg)
+	ev := d.terminal(e.Message)
+	ev.ErrCode = code
+
+	return ev
 }
 
 type streamHeader struct {
 	ID, Model         string
 	Usage             json.RawMessage
-	Error             struct{ Message string }
+	Error             wireError
 	IncompleteDetails struct{ Reason string } `json:"incomplete_details"`
 }
 
@@ -327,7 +331,7 @@ func (d *streamDecoder) anthropic(f Frame) ([]Event, error) {
 		Index   int
 		Message streamHeader
 		Usage   json.RawMessage
-		Error   struct{ Message string }
+		Error   wireError
 		Block   struct {
 			Type, ID, Name, Text, Thinking, Signature, Data string
 			Input                                           json.RawMessage
@@ -359,7 +363,7 @@ func (d *streamDecoder) anthropic(f Frame) ([]Event, error) {
 	case "message_stop":
 		ev = d.terminal("")
 	case evError:
-		ev = d.failed(a.Error.Message)
+		ev = d.failed(a.Error)
 	case "content_block_start":
 		b := Delta{Kind: a.Block.Type, Text: a.Block.Text, ID: a.Block.ID, Name: a.Block.Name, Opaque: Opaque{Data: a.Block.Signature}}
 		switch b.Kind {
@@ -417,7 +421,8 @@ func (d *streamDecoder) anthropic(f Frame) ([]Event, error) {
 
 type responseChunk struct {
 	Type, Delta, Message, Arguments string
-	Error                           struct{ Message string }
+	Error                           wireError
+	Code                            json.RawMessage
 	Response                        streamHeader
 	Item                            struct {
 		Type, Name, Namespace, Input string
@@ -497,16 +502,16 @@ func (d *streamDecoder) responses(f Frame) ([]Event, error) {
 
 		return []Event{d.terminal("")}, nil
 	case evError, responseFailed:
-		msg := r.Response.Error.Message
-		if msg == "" {
-			msg = r.Error.Message
+		failure := r.Response.Error
+		if failure.Message == "" {
+			failure = r.Error
 		}
 
-		if msg == "" {
-			msg = r.Message
+		if failure.Message == "" {
+			failure = wireError{Code: r.Code, Message: r.Message}
 		}
 
-		return []Event{d.failed(msg)}, nil
+		return []Event{d.failed(failure)}, nil
 	default:
 		return d.responseBlocks(r), nil
 	}

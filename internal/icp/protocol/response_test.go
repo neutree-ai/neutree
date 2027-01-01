@@ -6,6 +6,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestResponseConversions(t *testing.T) {
@@ -285,6 +288,7 @@ func TestAnthropicErrorStatusMapping(t *testing.T) {
 		{404, "not_found_error"},
 		{413, "request_too_large"},
 		{429, "rate_limit_error"},
+		{529, "overloaded_error"},
 		{502, "api_error"},
 	} {
 		for name, raw := range map[string][]byte{
@@ -313,4 +317,91 @@ func TestStrictDecodeRejectsImage(t *testing.T) {
 			t.Fatalf("strict=%t: %v", strict, err)
 		}
 	}
+}
+
+func TestContextOverflowIsRecognizableInEveryDirection(t *testing.T) {
+	const openAI = "Your input exceeds the context window of this model."
+	const anthropic = "prompt is too long: 213462 tokens > 200000 maximum"
+	const vLLM = "This model's maximum context length is 262144 tokens. However, your prompt contains at least 262145 input tokens."
+
+	for _, tc := range []struct {
+		name, message    string
+		src              ID
+		http, body, data string
+	}{
+		{"chat", openAI, OpenAIChat, `{"error":{"message":"` + openAI + `","type":"invalid_request_error","code":"context_length_exceeded"}}`, "", ""},
+		{"vllm", vLLM, OpenAIChat, `{"error":{"message":"` + vLLM + `","type":"BadRequestError","param":"input_tokens","code":400}}`, "", ""},
+		{"messages", anthropic, AnthropicMessages, `{"type":"error","error":{"type":"invalid_request_error","message":"` + anthropic + `"}}`, "", ""},
+		{"responses", openAI, OpenAIResponses, `{"error":{"message":"` + openAI + `","type":"invalid_request_error","code":"context_length_exceeded"}}`,
+			`{"status":"failed","error":{"code":"context_length_exceeded","message":"` + openAI + `"}}`,
+			`{"type":"response.failed","response":{"error":{"code":"context_length_exceeded","message":"` + openAI + `"}}}`},
+		{"responses error event", openAI, OpenAIResponses, "", "", `{"type":"error","code":"context_length_exceeded","message":"` + openAI + `"}`},
+	} {
+		for dst := range streamFixtures {
+			if dst == tc.src {
+				continue
+			}
+
+			t.Run(tc.name+" to "+string(dst), func(t *testing.T) {
+				check := func(raw []byte) {
+					t.Helper()
+					var got struct {
+						Error struct{ Type, Code, Message string }
+					}
+					require.NoError(t, json.Unmarshal(raw, &got), string(raw))
+					want := tc.message
+					if dst == AnthropicMessages {
+						if want == openAI {
+							want = "prompt is too long: " + want
+						}
+						assert.Equal(t, "invalid_request_error", got.Error.Type)
+						assert.Empty(t, got.Error.Code)
+					} else {
+						assert.Equal(t, "context_length_exceeded", got.Error.Code)
+					}
+					assert.Equal(t, want, got.Error.Message)
+				}
+
+				if tc.http != "" {
+					check(UpstreamErrorEnvelope(dst, 400, []byte(tc.http), false))
+				}
+
+				body, data := tc.body, tc.data
+				if body == "" {
+					body = tc.http
+				}
+				if body != "" {
+					_, err := wireCodec(tc.src).DecodeResponse([]byte(body))
+					var upErr *UpstreamError
+					require.ErrorAs(t, err, &upErr)
+					assert.Equal(t, ContextOverflow, upErr.Code)
+					check(ErrorEnvelope(dst, 400, upErr.Code, upErr.Message))
+				}
+
+				if data == "" {
+					data = tc.http
+				}
+				enc := wireCodec(dst).NewStreamEncoder(EncodeOpts{})
+				err := wireCodec(tc.src).NewStreamDecoder().Push(Frame{Data: []byte(data), HasData: true}, func(ev Event) error {
+					return enc.Push(ev, func(f Frame) error {
+						frame, err := ParseFrame(f.Raw)
+						require.NoError(t, err)
+						check(frame.Data)
+						if dst == OpenAIResponses {
+							assert.JSONEq(t, `"context_length_exceeded"`, field(t, string(frame.Data), "code"))
+						}
+						return nil
+					})
+				})
+				require.NoError(t, err)
+			})
+		}
+	}
+}
+
+func TestOtherUpstreamErrorsAreNotContextOverflow(t *testing.T) {
+	// A smaller prompt does not fix an output limit that is larger than the context.
+	const raw = `{"error":{"message":"max_tokens=9999999 cannot be greater than max_model_len=262144.","type":"BadRequestError","param":"max_tokens","code":400}}`
+	assert.NotContains(t, string(UpstreamErrorEnvelope(OpenAIResponses, 400, []byte(raw), false)), ContextOverflow)
+	assert.NotContains(t, string(UpstreamErrorEnvelope(AnthropicMessages, 400, []byte(raw), false)), "prompt is too long")
 }

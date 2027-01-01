@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -107,7 +108,7 @@ func (e *streamEncoder) Push(ev Event, emit func(Frame) error) error {
 	}
 
 	if ev.Kind == evError {
-		return emit(Frame{Raw: ErrorFrame(e.wire, e.seq, ev.Err)})
+		return emit(Frame{Raw: ErrorFrameWithCode(e.wire, e.seq, cmp.Or(ev.ErrCode, upstreamError), ev.Err)})
 	}
 
 	w := frameWriter{streamEncoder: e, emit: emit}
