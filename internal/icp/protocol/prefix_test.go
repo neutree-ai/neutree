@@ -19,7 +19,7 @@ var conversationTurns = map[ID][][]string{
 	},
 	OpenAIChat: {
 		{`{"role":"system","content":"base"}`, `{"role":"user","content":"one"}`, `{"role":"developer","content":"reminder"}`},
-		{`{"role":"assistant","content":"a","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}`,
+		{`{"role":"assistant","content":"a","reasoning_content":"why","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}`,
 			`{"role":"tool","tool_call_id":"c","content":"r"}`, `{"role":"system","content":"later"}`},
 		{`{"role":"assistant","content":"b"}`, `{"role":"user","content":"three"}`},
 	},
@@ -27,7 +27,7 @@ var conversationTurns = map[ID][][]string{
 		{`{"role":"developer","content":"base"}`, `{"role":"developer","content":"more"}`, `{"role":"user","content":"one"}`},
 		{`{"type":"function_call","call_id":"c","name":"f","arguments":"{}"}`, `{"role":"developer","content":"early"}`,
 			`{"type":"function_call_output","call_id":"c","output":"r"}`},
-		{`{"type":"custom_tool_call","call_id":"p","name":"patch","input":"x"}`, `{"type":"custom_tool_call_output","call_id":"p","output":"ok"}`},
+		{`{"type":"reasoning","summary":[{"type":"summary_text","text":"why"}]}`, `{"type":"custom_tool_call","call_id":"p","name":"patch","input":"x"}`, `{"type":"custom_tool_call_output","call_id":"p","output":"ok"}`},
 		{`{"type":"web_search_call","status":"completed"}`, `{"type":"tool_search_call","call_id":"s","execution":"client","arguments":{"query":"q"}}`,
 			`{"type":"tool_search_output","call_id":"s","execution":"client","tools":[{"type":"function","name":"late"}]}`},
 		{`{"role":"assistant","content":"b"}`, `{"role":"developer","content":"later"}`, `{"role":"user","content":"three"}`},

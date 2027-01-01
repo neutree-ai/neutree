@@ -87,7 +87,8 @@ func anthropicHistoryBlock(b Block, history bool) (wireObject, error) {
 	switch b.Kind {
 	case blockThink:
 		signature, signed := b.Opaque.For(AnthropicMessages)
-		if history && !signed {
+		// Some Messages upstreams require the thinking of a tool call in later turns. They accept it unsigned.
+		if history && !signed && b.Text == "" {
 			return nil, nil
 		}
 
@@ -298,28 +299,39 @@ func renderAnthropic(msgs []Message, history bool) ([]wireObject, error) {
 	out := []wireObject{}
 	var content []wireObject
 	var prevRole string
+	var leading int // unsigned thinking blocks at the start of content
 	flush := func() {
 		if len(content) > 0 {
 			out = append(out, wireObject{"role": prevRole, "content": content})
-			content = nil
+			content, leading = nil, 0
 		}
 	}
 
 	for _, m := range msgs {
-		var parts []wireObject
+		var parts, unsigned []wireObject
 
 		for _, b := range m.Blocks {
+			if history && b.Kind == blockThink && m.Role != roleAssistant {
+				continue
+			}
+
 			p, err := anthropicHistoryBlock(b, history)
 			if err != nil {
 				return nil, err
 			}
 
-			if p != nil {
+			if p == nil {
+				continue
+			}
+
+			if history && b.Kind == blockThink && p["signature"] == nil {
+				unsigned = append(unsigned, p)
+			} else {
 				parts = append(parts, p)
 			}
 		}
 
-		if len(parts) == 0 {
+		if len(parts)+len(unsigned) == 0 {
 			continue
 		}
 
@@ -329,7 +341,8 @@ func renderAnthropic(msgs []Message, history bool) ([]wireObject, error) {
 			prevRole = m.Role
 		}
 
-		content = append(content, parts...)
+		content = append(slices.Insert(content, leading, unsigned...), parts...)
+		leading += len(unsigned)
 	}
 
 	flush()

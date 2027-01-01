@@ -52,7 +52,7 @@ func TestRequestConversions(t *testing.T) {
 					t.Fatalf("empty arguments: %s", wire)
 				}
 				if to == AnthropicMessages {
-					if strings.Contains(wire, "thinking") || !strings.Contains(wire, `"disable_parallel_tool_use":true`) || !strings.Contains(wire, `"max_tokens":4096`) {
+					if !strings.Contains(wire, `{"thinking":"thought","type":"thinking"}`) || strings.Contains(wire, "cipher") || !strings.Contains(wire, `"disable_parallel_tool_use":true`) || !strings.Contains(wire, `"max_tokens":4096`) {
 						t.Fatal(wire)
 					}
 				} else if !strings.Contains(wire, "thought") || !strings.Contains(wire, `"parallel_tool_calls":false`) {
@@ -120,12 +120,11 @@ func TestSignedThinkingHistory(t *testing.T) {
 		{Role: "user", Blocks: []Block{{Kind: "text", Text: "first"}}},
 		{Role: "assistant", Blocks: []Block{{Kind: "thinking", Opaque: Opaque{Wire: OpenAIResponses, Data: "foreign"}}}},
 		{Role: "user", Blocks: []Block{{Kind: "text", Text: "second"}}},
-		{Role: "assistant", Blocks: []Block{{Kind: "thinking", Opaque: Opaque{Wire: AnthropicMessages}, Text: "unsigned"},
-			{Kind: "thinking", Opaque: Opaque{Wire: AnthropicMessages, Data: "signature"}, Text: "trusted"},
+		{Role: "assistant", Blocks: []Block{{Kind: "thinking", Opaque: Opaque{Wire: AnthropicMessages, Data: "signature"}, Text: "trusted"},
 			{Kind: "redacted_thinking", Opaque: Opaque{Wire: AnthropicMessages, Data: "encrypted"}}, {Kind: "text", Text: "answer"}}},
 	}}
 	b, err := wireCodec(AnthropicMessages).EncodeRequest(req, EncodeOpts{})
-	if err != nil || bytes.Contains(b, []byte("foreign")) || bytes.Contains(b, []byte("unsigned")) || !bytes.Contains(b, []byte("trusted")) || !bytes.Contains(b, []byte("encrypted")) || !bytes.Contains(b, []byte("answer")) {
+	if err != nil || bytes.Contains(b, []byte("foreign")) || !bytes.Contains(b, []byte("trusted")) || !bytes.Contains(b, []byte("encrypted")) || !bytes.Contains(b, []byte("answer")) {
 		t.Fatal(string(b), err)
 	}
 	var got struct {

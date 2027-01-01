@@ -380,6 +380,17 @@ func (d *contentDecoder) message(raw json.RawMessage) (Message, error) {
 				summary = append(summary, s.Text)
 			}
 
+			if len(summary) == 0 && !isNull(it.Content) {
+				var content []struct{ Text string }
+				if err := json.Unmarshal(it.Content, &content); err != nil {
+					return Message{}, err
+				}
+
+				for _, c := range content {
+					summary = append(summary, c.Text)
+				}
+			}
+
 			return Message{roleAssistant, []Block{{Kind: blockThink, Text: strings.Join(summary, "\n"), Opaque: Opaque{Wire: wire, Data: it.Encrypted}}}}, nil
 		case "item_reference":
 			return Message{}, &UnsupportedError{it.Type}
