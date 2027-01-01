@@ -17,6 +17,7 @@ const (
 	blockSearchResult = "search_result"
 	fieldSystem       = "system"
 	fieldInstructions = "instructions"
+	fieldInput        = "input"
 )
 
 type leafTarget struct {
@@ -244,7 +245,7 @@ func (p *conversationProjector) addItems(key string, root any) {
 			continue
 		}
 
-		if key == "input" {
+		if key == fieldInput {
 			typ, _ := msg["type"].(string)
 			if typ == "function_call_output" || typ == "custom_tool_call_output" {
 				p.add("tool", msg["output"], key, i, "output")
@@ -259,7 +260,7 @@ func (p *conversationProjector) addRoot(key string, root any) {
 		return
 	}
 
-	if key == "input" {
+	if key == fieldInput {
 		if _, ok := root.(string); ok {
 			p.add("user", root, key)
 			return
@@ -299,7 +300,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 
 	keys := []string{fieldSystem, "messages"}
 	if wire == protocol.OpenAIResponses {
-		keys = []string{fieldInstructions, "input"}
+		keys = []string{fieldInstructions, fieldInput}
 	}
 
 	for _, key := range keys {

@@ -325,68 +325,39 @@ func ValidateOpenAIChatN(e Envelope, defaults map[string]json.RawMessage) error 
 
 // PromptBytes estimates input only from text-bearing fields of the client request.
 func (e Envelope) PromptBytes() int64 {
-	var n textBytes
+	var n int
 
-	for _, key := range []string{"system", "instructions", "messages", "input", "prompt"} {
-		var value textBytes
-		if json.Unmarshal(e.Fields[key], &value) == nil {
-			n += value
+	for _, key := range []string{"system", "instructions", fieldMessages, fieldInput, "prompt"} {
+		d := json.NewDecoder(bytes.NewReader(e.Fields[key]))
+		d.UseNumber() // a number can be out of range for float64
+
+		// Decoding once keeps the cost linear for deeply nested content.
+		var value any
+		if d.Decode(&value) == nil {
+			n += textBytes(value)
 		}
 	}
 
 	return int64(n)
 }
 
-type textBytes int64
+func textBytes(value any) int {
+	n := 0
 
-func (n *textBytes) UnmarshalJSON(b []byte) error {
-	b = bytes.TrimSpace(b)
-	if len(b) == 0 {
-		return errors.New("empty JSON value")
+	switch v := value.(type) {
+	case string:
+		return len(v)
+	case []any:
+		for _, item := range v {
+			n += textBytes(item)
+		}
+	case map[string]any:
+		for _, key := range []string{"content", "text", "thinking", "output", "arguments", "tool_calls", "function"} {
+			n += textBytes(v[key])
+		}
 	}
 
-	switch b[0] {
-	case '"':
-		var s string
-		if err := json.Unmarshal(b, &s); err != nil {
-			return err
-		}
-
-		*n = textBytes(len(s))
-	case '[':
-		var values []textBytes
-
-		if err := json.Unmarshal(b, &values); err != nil {
-			return err
-		}
-
-		var total textBytes
-		for _, value := range values {
-			total += value
-		}
-
-		*n = total
-	case '{':
-		var value struct {
-			Content   textBytes `json:"content"`
-			Text      textBytes `json:"text"`
-			Thinking  textBytes `json:"thinking"`
-			Output    textBytes `json:"output"`
-			Arguments textBytes `json:"arguments"`
-			ToolCalls textBytes `json:"tool_calls"`
-			Function  textBytes `json:"function"`
-		}
-
-		if err := json.Unmarshal(b, &value); err != nil {
-			return err
-		}
-
-		*n = value.Content + value.Text + value.Thinking + value.Output + value.Arguments + value.ToolCalls + value.Function
-	default:
-		*n = 0
-	}
-
-	return nil
+	return n
 }
 
 // Responses enables storage and strict function schemas when those flags are omitted.
