@@ -20,7 +20,7 @@ var (
 type customInput struct {
 	pending        string // arguments before the input text, then an incomplete escape
 	inside, closed bool
-	giveUp         bool
+	other          strings.Builder // all arguments, once they cannot have the usual shape
 }
 
 func customText(arguments string) string {
@@ -33,16 +33,20 @@ func (c *customInput) push(s string) string {
 		return ""
 	}
 
+	if c.other.Len() > 0 {
+		c.other.WriteString(s)
+		return ""
+	}
+
 	c.pending += s
 
 	if !c.inside {
-		if c.giveUp {
-			return ""
-		}
-
 		start := customInputStart.FindString(c.pending)
 		if start == "" {
-			c.giveUp = len(c.pending) > maxInputStart
+			if len(c.pending) > maxInputStart {
+				c.other.WriteString(c.pending)
+			}
+
 			return ""
 		}
 
@@ -88,11 +92,15 @@ func (c *customInput) close() string {
 	}
 
 	c.closed = true
-	if c.inside {
-		return c.pending
-	}
 
-	return looseCustomText(c.pending)
+	switch {
+	case c.inside:
+		return c.pending
+	case c.other.Len() > 0:
+		return looseCustomText(c.other.String())
+	default:
+		return looseCustomText(c.pending)
+	}
 }
 
 // looseCustomText accepts the shapes that a model can produce in place of {"input":"..."}.

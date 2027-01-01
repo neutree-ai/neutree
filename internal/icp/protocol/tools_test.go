@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -414,4 +415,21 @@ func TestToolNameConflictIsReported(t *testing.T) {
 
 	_, dropped = convertRequest(t, OpenAIResponses, OpenAIChat, fmt.Sprintf(raw, `{"type":"function","name":"q"}`))
 	assert.Empty(t, dropped)
+}
+
+func TestCustomInputOfAnotherShapeStaysLinear(t *testing.T) {
+	const size = 256 << 10
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	var c customInput
+	c.push(`{"patch":"`)
+	for range size / 4 {
+		c.push("abcd")
+	}
+	c.push(`"}`)
+	got := c.close()
+	runtime.ReadMemStats(&after)
+
+	assert.Equal(t, strings.Repeat("abcd", size/4), got)
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(32*size))
 }
