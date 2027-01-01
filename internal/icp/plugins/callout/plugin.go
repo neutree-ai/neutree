@@ -488,6 +488,7 @@ func (p *policyHook) onRequest(rc *proxy.RequestContext, projection *conversatio
 			return err
 		}
 
+		rc.PromptInspected = true
 		data.RequestPayload = &RequestPayload{Messages: view.messages, MediaParts: view.media, Truncated: view.truncated}
 	}
 

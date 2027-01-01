@@ -43,6 +43,12 @@ func (s *Server) buildRequest(ctx context.Context, out *http.Request, x *exchang
 		}
 	}
 
+	if wire == protocol.OpenAIChat && x.Wire == protocol.OpenAIChat && x.PromptInspected {
+		if err := protocol.ValidateChatReferences(x.Envelope); err != nil {
+			return nil, bad(err)
+		}
+	}
+
 	body, err := s.encodeRequest(x, wire, route)
 	if err != nil {
 		return nil, err

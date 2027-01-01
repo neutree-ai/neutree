@@ -301,3 +301,16 @@ func TestAnthropicErrorStatusMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestStrictDecodeRejectsImage(t *testing.T) {
+	raw := []byte(`{"id":"u","content":[{"type":"image","source":{"type":"url","url":"https://i.example/a.png"}}]}`)
+	for _, strict := range []bool{true, false} {
+		codec := Codec(wireCodec(AnthropicMessages))
+		if strict {
+			codec = Strict(codec)
+		}
+		if _, err := codec.DecodeResponse(raw); (err != nil) != strict {
+			t.Fatalf("strict=%t: %v", strict, err)
+		}
+	}
+}

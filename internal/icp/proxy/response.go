@@ -38,7 +38,7 @@ func (x *exchange) responseCodecs(transform bool, native protocol.Codec) (protoc
 	}
 
 	if transform {
-		return native, native
+		return protocol.Strict(native), native
 	}
 
 	return nil, nil

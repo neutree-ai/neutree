@@ -118,6 +118,59 @@ func ValidateRequest(wire ID, e Envelope) error {
 	return nil
 }
 
+// ValidateChatReferences rejects content that is stored at the upstream, which a request policy cannot read.
+func ValidateChatReferences(e Envelope) error {
+	for _, k := range nullableReferences {
+		if !isNull(e.Fields[k]) {
+			return &UnsupportedError{k}
+		}
+	}
+
+	var items []struct {
+		Type    string
+		Content json.RawMessage
+	}
+
+	if raw := e.Fields["messages"]; !isNull(raw) {
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return err
+		}
+	}
+
+	for _, it := range items {
+		if it.Type == "item_reference" {
+			return &UnsupportedError{it.Type}
+		}
+
+		if len(it.Content) == 0 || it.Content[0] != '[' {
+			continue
+		}
+
+		var parts []struct {
+			Type string
+			File struct {
+				ID string `json:"file_id"`
+			}
+		}
+
+		if err := json.Unmarshal(it.Content, &parts); err != nil {
+			return err
+		}
+
+		for _, p := range parts {
+			if p.Type == "item_reference" {
+				return &UnsupportedError{p.Type}
+			}
+
+			if p.File.ID != "" {
+				return &UnsupportedError{"file.file_id"}
+			}
+		}
+	}
+
+	return nil
+}
+
 func validateNativeParts(wire ID, v json.RawMessage, nested bool) error {
 	if len(v) == 0 || v[0] != '[' {
 		return nil

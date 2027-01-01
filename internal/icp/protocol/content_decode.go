@@ -132,7 +132,7 @@ type contentDecoder struct {
 	wire         ID
 	dropped      *Dropped
 	droppedCalls map[string]bool
-	tools        *toolSet // nil when decoding a response
+	tools        *toolSet // nil when decoding a response, where a tool result has no meaning
 }
 
 // call keeps the client identity of a tool in a response. History reaches the upstream as functions.
@@ -166,6 +166,7 @@ func (d *contentDecoder) responsesCall(it messageItem) (Block, error) {
 // loadTools declares the tools that a conversation added after its start.
 func (d *contentDecoder) loadTools(it messageItem) (Message, error) {
 	if d.tools == nil {
+		d.dropped.add("input." + it.Type)
 		return Message{}, nil
 	}
 
@@ -301,7 +302,7 @@ func (d *contentDecoder) parts(raw json.RawMessage, nested bool) ([]Block, error
 		case blockCall:
 			b.ID, b.Name, b.Data = p.ID, p.Name, toolArguments(p.Input)
 		case blockResult:
-			if nested {
+			if nested || d.tools == nil {
 				d.dropped.add("content.tool_result." + p.Type)
 				continue
 			}
@@ -367,7 +368,7 @@ func (d *contentDecoder) message(raw json.RawMessage) (Message, error) {
 		case itemSearchOutput, itemMoreTools:
 			return d.loadTools(it)
 		case itemOutput, itemCustomOutput:
-			if it.CallID == "" || d.droppedCalls[it.CallID] {
+			if d.tools == nil || it.CallID == "" || d.droppedCalls[it.CallID] {
 				d.dropped.add("input." + it.Type)
 				return Message{}, nil
 			}

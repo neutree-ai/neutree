@@ -32,6 +32,7 @@ type streamDecoder struct {
 	chatKind        string
 	customCalls     []int        // open Chat custom calls, whose JSON arguments still need an end
 	skipped         map[int]bool // Anthropic blocks the IR cannot carry
+	strict          bool         // fail on content the IR cannot carry
 }
 
 type decodedItem struct {
@@ -68,6 +69,14 @@ func (d *streamDecoder) Push(f Frame, emit func(Event) error) error {
 	}
 
 	return nil
+}
+
+func (d *streamDecoder) skip(feature string) ([]Event, error) {
+	if d.strict {
+		return nil, &UnsupportedError{feature}
+	}
+
+	return nil, nil
 }
 
 func (d *streamDecoder) decode(f Frame) ([]Event, error) {
@@ -370,7 +379,7 @@ func (d *streamDecoder) anthropic(f Frame) ([]Event, error) {
 
 			d.skipped[a.Index] = true
 
-			return nil, nil
+			return d.skip(b.Kind)
 		}
 
 		ev = d.block(a.Index, b)
@@ -459,10 +468,10 @@ func (d *streamDecoder) responses(f Frame) ([]Event, error) {
 		case itemMessage, itemReason, itemCall, itemCustomCall:
 		case itemSearchCall:
 			if r.Item.CallID == "" {
-				return nil, nil
+				return d.skip(r.Item.Type)
 			}
 		default:
-			return nil, nil
+			return d.skip(r.Item.Type)
 		}
 	}
 

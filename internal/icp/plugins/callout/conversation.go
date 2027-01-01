@@ -14,6 +14,7 @@ import (
 
 const (
 	blockInputText    = "input_text"
+	blockSearchResult = "search_result"
 	fieldSystem       = "system"
 	fieldInstructions = "instructions"
 )
@@ -164,6 +165,16 @@ func (p *conversationProjector) recordMedia(part map[string]any, index int) {
 	p.view.media = append(p.view.media, media)
 }
 
+func (p *conversationProjector) addSearchResult(parts *[]MessagePart, part map[string]any, index int, root string, path ...any) {
+	for _, key := range []string{"title", "source"} {
+		if text, ok := part[key].(string); ok {
+			p.leaf(parts, text, root, append(slices.Clone(path), key)...)
+		}
+	}
+
+	p.addNested(parts, part, index, root, append(slices.Clone(path), "content")...)
+}
+
 func (p *conversationProjector) addNested(parts *[]MessagePart, part map[string]any, index int, root string, path ...any) {
 	switch nested := part["content"].(type) {
 	case string:
@@ -178,6 +189,8 @@ func (p *conversationProjector) addNested(parts *[]MessagePart, part map[string]
 				if text, ok := nestedPart[blockText].(string); ok {
 					p.leaf(parts, text, root, append(slices.Clone(path), j, blockText)...)
 				}
+			case blockSearchResult:
+				p.addSearchResult(parts, nestedPart, index, root, append(slices.Clone(path), j)...)
 			case "image", "image_url", "input_image", "input_audio", "input_file", "document":
 				p.recordMedia(nestedPart, index)
 			}
@@ -201,6 +214,8 @@ func (p *conversationProjector) add(role string, content any, root string, path 
 				if text, ok := part[blockText].(string); ok {
 					p.leaf(&parts, text, root, append(slices.Clone(path), i, blockText)...)
 				}
+			case blockSearchResult:
+				p.addSearchResult(&parts, part, i, root, append(slices.Clone(path), i)...)
 			case "tool_result":
 				p.addNested(&parts, part, i, root, append(slices.Clone(path), i, "content")...)
 			case "image", "image_url", "input_image", "input_audio", "input_file", "document":

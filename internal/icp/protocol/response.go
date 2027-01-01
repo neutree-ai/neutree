@@ -116,6 +116,10 @@ func (c wireCodec) ObserveResponse(raw []byte) (Response, error) {
 }
 
 func (c wireCodec) DecodeResponse(raw []byte) (Response, error) {
+	return c.decodeResponse(raw, nil)
+}
+
+func (c wireCodec) decodeResponse(raw []byte, dropped *Dropped) (Response, error) {
 	var v struct {
 		responseHeader
 		Choices []struct {
@@ -141,7 +145,7 @@ func (c wireCodec) DecodeResponse(raw []byte) (Response, error) {
 		return r, upErr
 	}
 
-	content := contentDecoder{wire: wire}
+	content := contentDecoder{wire: wire, dropped: dropped}
 
 	switch wire {
 	case OpenAIChat:
