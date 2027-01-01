@@ -486,3 +486,11 @@ func TestCustomInputOfAnotherShapeStaysLinear(t *testing.T) {
 	assert.Equal(t, strings.Repeat("abcd", size/4), got)
 	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(32*size))
 }
+
+func TestToolNamespaceNameIsBounded(t *testing.T) {
+	for length, ok := range map[int]bool{maxNamespace: true, maxNamespace + 1: false} {
+		set := toolSet{wire: OpenAIResponses, dropped: new(Dropped)}
+		_, err := set.add(json.RawMessage(`[{"type":"namespace","name":"`+strings.Repeat("n", length)+`","tools":[{"type":"function","name":"f"}]}]`), "")
+		assert.Equal(t, ok, err == nil, length)
+	}
+}

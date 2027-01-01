@@ -19,6 +19,7 @@ const (
 	itemSearchOutput = "tool_search_output"
 	itemMoreTools    = "additional_tools"
 	maxToolName      = 64
+	maxNamespace     = 256
 )
 
 // ToolRef is the client's identity of a tool that reaches the upstream as a plain function.
@@ -131,6 +132,11 @@ func (s *toolSet) add(raw json.RawMessage, namespace string) ([]string, error) {
 		if s.wire == OpenAIResponses && d.Type == toolNamespace && namespace == "" {
 			if d.Name == "" {
 				return nil, errors.New("tool name is required")
+			}
+
+			// Each tool in it processes the whole name.
+			if len(d.Name) > maxNamespace {
+				return nil, errors.New("tool namespace name is too long")
 			}
 
 			inside, err := s.add(d.Tools, d.Name)
