@@ -683,6 +683,13 @@ func (r Request) encodeOptions(wire ID, fields, defaults map[string]json.RawMess
 
 	switch wire {
 	case OpenAIChat:
+		// Chat templates accept different effort levels and can reject the ones a Messages client sends by default.
+		if reasoning.source != "" && reasoning.Effort != optionNone {
+			r.Dropped.add(reasoning.source)
+
+			reasoning = Reasoning{}
+		}
+
 		if reasoning.Effort != "" {
 			fields[effortKey], _ = json.Marshal(reasoning.Effort)
 		} else if reasoning != (Reasoning{}) {

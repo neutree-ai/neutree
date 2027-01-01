@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -31,6 +32,8 @@ var reasoningBudgetLadder = [...]struct {
 type Reasoning struct {
 	Effort  string `json:"effort,omitempty"`
 	Summary string `json:"summary,omitempty"`
+	// source names the Messages field the value comes from. It is empty for other clients.
+	source string
 }
 
 var effortLevels = []string{optionNone, "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -106,6 +109,10 @@ func readAnthropicReasoning(fields map[string]json.RawMessage, effort json.RawMe
 	var err error
 
 	r.Effort, err = hintOption(effort, "output_config.effort", dropped, "low", "medium", "high", "xhigh", "max")
+	if r.Effort != "" {
+		r.source = "output_config.effort"
+	}
+
 	if err != nil || isNull(fields[blockThink]) {
 		return r, err
 	}
@@ -122,6 +129,7 @@ func readAnthropicReasoning(fields map[string]json.RawMessage, effort json.RawMe
 
 	if display == "summarized" {
 		r.Summary = optionAuto
+		r.source = cmp.Or(r.source, "thinking.display")
 	}
 
 	mode, err := hintOption(t["type"], "thinking.type", dropped, enabled, disabled, adaptive)
@@ -142,7 +150,7 @@ func readAnthropicReasoning(fields map[string]json.RawMessage, effort json.RawMe
 		r.Effort = optionNone
 	case adaptive:
 		if r.Effort == "" {
-			r.Effort = "high"
+			r.Effort, r.source = "high", "thinking.type"
 		}
 	case enabled:
 		if isNull(t["budget_tokens"]) {
@@ -155,7 +163,7 @@ func readAnthropicReasoning(fields map[string]json.RawMessage, effort json.RawMe
 		}
 
 		if r.Effort == "" {
-			r.Effort = effortForReasoningBudget(budget)
+			r.Effort, r.source = effortForReasoningBudget(budget), "thinking.budget_tokens"
 		}
 	}
 
