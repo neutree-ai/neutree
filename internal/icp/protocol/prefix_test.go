@@ -107,3 +107,38 @@ func TestSystemMessagePlacement(t *testing.T) {
 	assert.JSONEq(t, `[{"type":"message","role":"user","content":[{"type":"input_text","text":"u"}]},
 		{"type":"message","role":"system","content":[{"type":"input_text","text":"note"}]}]`, field(t, body, "input"))
 }
+
+func TestSystemMessageDoesNotWaitForLostResult(t *testing.T) {
+	const call = `{"role":"assistant","content":[{"type":"tool_use","id":"lost","name":"f","input":{}}]}`
+	const system = `{"role":"system","content":"SYS"}`
+
+	for _, tc := range []struct {
+		name  string
+		items []string
+		want  string
+	}{
+		{"user message", []string{`{"role":"user","content":"u1"}`, call, system, `{"role":"user","content":"u2"}`, `{"role":"assistant","content":"a2"}`, `{"role":"system","content":"SYS2"}`, `{"role":"user","content":"u3"}`},
+			"user:u1|assistant:<nil>|user:SYS|user:u2|assistant:a2|user:SYS2|user:u3"},
+		{"assistant message", []string{call, system, `{"role":"assistant","content":"a2"}`, `{"role":"user","content":"u2"}`},
+			"assistant:<nil>|user:SYS|assistant:a2|user:u2"},
+		{"partial results", []string{`{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"f","input":{}},{"type":"tool_use","id":"lost","name":"f","input":{}}]}`,
+			system, `{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"r"}]}`, `{"role":"assistant","content":"a2"}`},
+			"assistant:<nil>|tool:r|user:SYS|assistant:a2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, _ := convertRequest(t, AnthropicMessages, OpenAIChat, requestWith(AnthropicMessages, tc.items))
+			var chat struct {
+				Messages []struct {
+					Role    string
+					Content any
+				}
+			}
+			require.NoError(t, json.Unmarshal([]byte(body), &chat))
+			var got []string
+			for _, m := range chat.Messages[1:] {
+				got = append(got, fmt.Sprint(m.Role, ":", m.Content))
+			}
+			assert.Equal(t, tc.want, strings.Join(got, "|"))
+		})
+	}
+}

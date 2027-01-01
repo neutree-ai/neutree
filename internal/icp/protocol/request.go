@@ -553,6 +553,7 @@ func (r Request) splitSystem(wire ID) (string, []Message) {
 }
 
 // systemAsUser holds a message back while tool calls wait for their results, which must come first.
+// A message that is not a result ends the wait, because a call can lose its result.
 func systemAsUser(in []Message) []Message {
 	var held []Message
 
@@ -566,6 +567,11 @@ func systemAsUser(in []Message) []Message {
 				held = append(held, m)
 				continue
 			}
+		} else if m.Role == roleAssistant || !slices.ContainsFunc(m.Blocks, func(b Block) bool { return b.Kind == blockResult }) {
+			msgs = append(msgs, held...)
+			held = nil
+
+			clear(waiting)
 		}
 
 		for _, b := range m.Blocks {
