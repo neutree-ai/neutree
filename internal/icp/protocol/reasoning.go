@@ -192,14 +192,6 @@ func applyOpenAIReasoning(wire ID, fields, defaults map[string]json.RawMessage, 
 		}
 	}
 
-	if wire == OpenAIChat && !isNull(fields[key]) && !isNull(fields[maxTokens]) {
-		if isNull(fields[completionMaxTokens]) {
-			fields[completionMaxTokens] = fields[maxTokens]
-		}
-
-		delete(fields, maxTokens)
-	}
-
 	return nil
 }
 
