@@ -33,29 +33,13 @@ var KindPriority = map[string]int{
 }
 
 // ParseMultiDocYAML splits a multi-document YAML file and decodes each document
-// into the corresponding Go type via the scheme decoder.
-func ParseMultiDocYAML(data []byte, decoder scheme.Decoder) ([]scheme.Object, error) {
-	resources, _, err := ParseManifests(data, decoder)
-
-	return resources, err
-}
-
-// NullSpecs is the set of decoded resources whose document says `spec: null`.
-type NullSpecs map[scheme.Object]struct{}
-
-// Has reports whether the document of obj says `spec: null`.
-func (n NullSpecs) Has(obj scheme.Object) bool {
-	_, ok := n[obj]
-	return ok
-}
-
-// ParseManifests is ParseMultiDocYAML that also reports which documents carry
-// an explicit null spec. The decoded types drop it, so a request built from
-// them looks the same as one that omits spec.
-func ParseManifests(data []byte, decoder scheme.Decoder) ([]scheme.Object, NullSpecs, error) {
+// into the corresponding Go type via the scheme decoder. The returned set holds
+// the resources written with `spec: null`, which the decoded types cannot tell
+// apart from an omitted spec.
+func ParseMultiDocYAML(data []byte, decoder scheme.Decoder) ([]scheme.Object, map[scheme.Object]bool, error) {
 	var resources []scheme.Object
 
-	nullSpecs := NullSpecs{}
+	nullSpecs := map[scheme.Object]bool{}
 
 	yamlDecoder := yaml.NewDecoder(bytes.NewReader(data))
 
@@ -93,9 +77,10 @@ func ParseManifests(data []byte, decoder scheme.Decoder) ([]scheme.Object, NullS
 
 		resources = append(resources, obj)
 
-		// A Workspace has no spec, so a null one loses nothing.
-		if spec, ok := raw["spec"]; ok && spec == nil && obj.GetKind() != "Workspace" {
-			nullSpecs[obj] = struct{}{}
+		// GetSpec is nil only for a kind without a spec; otherwise it is a
+		// typed nil pointer, which does not compare equal to nil.
+		if spec, ok := raw["spec"]; ok && spec == nil && obj.GetSpec() != nil {
+			nullSpecs[obj] = true
 		}
 	}
 

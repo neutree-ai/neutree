@@ -161,7 +161,7 @@ func runDeleteFromFile(c *client.Client, opts *deleteOptions) error {
 		return fmt.Errorf("failed to read file %s: %w", opts.file, err)
 	}
 
-	resources, err := resource.ParseMultiDocYAML(data, decoder)
+	resources, _, err := resource.ParseMultiDocYAML(data, decoder)
 	if err != nil {
 		return err
 	}

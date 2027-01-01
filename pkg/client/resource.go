@@ -170,7 +170,8 @@ func (s *resourceService) update(id string, data interface{}) error {
 	}
 
 	if matchedNoRows(resp) {
-		return fmt.Errorf("%s %s was not updated: no such resource, it may have been deleted", s.resourceName, id)
+		return fmt.Errorf("%s %s was not updated: %w", s.resourceName, id,
+			&NotFoundError{Kind: s.resourceName, Name: id})
 	}
 
 	return nil

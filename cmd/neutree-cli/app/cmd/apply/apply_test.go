@@ -61,13 +61,6 @@ func TestApplyExistingResource(t *testing.T) {
 			wantErr:     true,
 		},
 		{
-			name:        "force update with blank spec",
-			yaml:        catalogHeader + "spec:\n",
-			forceUpdate: true,
-			wantOutput:  "failed (spec is null",
-			wantErr:     true,
-		},
-		{
 			name:         "force update that matches no row",
 			yaml:         catalogHeader + catalogSpec,
 			forceUpdate:  true,

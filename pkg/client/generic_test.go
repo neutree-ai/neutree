@@ -273,6 +273,7 @@ func TestGenericServiceUpdateReportsUnmatchedRows(t *testing.T) {
 			err := NewClient(server.URL).Generic.Update("ModelCatalog", "1", map[string]any{})
 			if tt.wantErr {
 				assert.ErrorContains(t, err, "was not updated")
+				assert.True(t, IsNotFound(err))
 			} else {
 				assert.NoError(t, err)
 			}
