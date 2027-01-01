@@ -92,6 +92,32 @@ func TestConversionLogsDroppedFeatureNames(t *testing.T) {
 	}
 }
 
+func TestChatPassthroughKeepsUpstreamFields(t *testing.T) {
+	var got string
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		got = string(raw)
+		io.WriteString(w, `{"choices":[]}`)
+	}))
+	defer kong.Close()
+	app := appFor(t, kong.URL)
+
+	for _, tc := range []struct{ name, body string }{
+		{"state fields", `{"model":"m","store":true,"background":true,"previous_response_id":"r","conversation":"c","messages":[]}`},
+		{"null references", `{"model":"m","previous_response_id":null,"conversation":null,"messages":[]}`},
+		{"file id", `{"model":"m","messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"f"}}]}]}`},
+		{"image source", `{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"asset://a"}},{"type":"image_url","image_url":"https://x.example/a.png"}]}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			app.ServeHTTP(rec, post(chatPath, tc.body))
+			if rec.Code != http.StatusOK || got != tc.body {
+				t.Fatalf("status=%d upstream=%s", rec.Code, got)
+			}
+		})
+	}
+}
+
 func TestSelectConversationalWire(t *testing.T) {
 	route := state.Route{
 		SupportedProtocols: []string{"openai.responses", "openai.chat"},

@@ -243,7 +243,7 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 		return nil, err
 	}
 
-	if wire.Path() != "" {
+	if wire == AnthropicMessages || wire == OpenAIResponses {
 		if err := ValidateRequest(wire, e); err != nil {
 			return nil, err
 		}

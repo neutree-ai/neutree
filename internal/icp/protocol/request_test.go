@@ -228,9 +228,6 @@ func TestUnsupportedRequestFeatures(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("%s %s: got %q (%v), want %q", tc.wire, tc.value, got, err, tc.want)
 		}
-		if tc.field == "store" {
-			continue
-		}
 		native, err := RewriteSame(tc.wire, env, nil)
 		if err != nil || !bytes.Contains(native, []byte(tc.value)) {
 			t.Fatal(tc, string(native), err)
@@ -427,7 +424,7 @@ func TestNativeFileReferences(t *testing.T) {
 		wire                 ID
 		field, item, feature string
 	}{
-		{OpenAIChat, "messages", `{"content":[{"type":"file","file":{"file_id":"f"}}]}`, "file.file_id"},
+		{OpenAIChat, "messages", `{"content":[{"type":"file","file":{"file_id":"f"}}]}`, ""},
 		{OpenAIResponses, "input", `{"content":[{"type":"input_image","file_id":"f"}]}`, "file_id"},
 		{OpenAIResponses, "input", `{"type":"function_call_output","output":[{"type":"input_file","file_id":"f"}]}`, "file_id"},
 		{AnthropicMessages, "messages", `{"content":[{"type":"tool_result","content":[{"type":"document","source":{"type":"file","file_id":"f"}}]}]}`, "source.file_id"},

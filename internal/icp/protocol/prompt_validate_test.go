@@ -85,16 +85,14 @@ func TestValidateRequestImageAndFileReferences(t *testing.T) {
 			body: `{"messages":[{"content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}}]}]}`,
 		},
 		{
-			name:    "chat file image rejected",
-			wire:    OpenAIChat,
-			body:    `{"messages":[{"content":[{"type":"image_url","image_url":{"url":"file:///tmp/image.png"}}]}]}`,
-			feature: "image",
+			name: "chat image source is left to the upstream",
+			wire: OpenAIChat,
+			body: `{"messages":[{"content":[{"type":"image_url","image_url":{"url":"file:///tmp/image.png"}}]}]}`,
 		},
 		{
-			name:    "chat file reference rejected",
-			wire:    OpenAIChat,
-			body:    `{"messages":[{"content":[{"type":"file","file":{"file_id":"f"}}]}]}`,
-			feature: "file.file_id",
+			name: "chat file reference is left to the upstream",
+			wire: OpenAIChat,
+			body: `{"messages":[{"content":[{"type":"file","file":{"file_id":"f"}}]}]}`,
 		},
 		{
 			name:    "responses file reference rejected",
@@ -130,12 +128,6 @@ func TestValidateRequestImageAndFileReferences(t *testing.T) {
 			}
 
 			var unsupported *UnsupportedError
-			if tc.feature == "image" {
-				if err == nil {
-					t.Fatal("ValidateRequest accepted file image URL")
-				}
-				return
-			}
 			if !errors.As(err, &unsupported) || unsupported.Feature != tc.feature {
 				t.Fatalf("ValidateRequest() error = %v, want feature %q", err, tc.feature)
 			}

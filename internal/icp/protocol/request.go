@@ -106,6 +106,11 @@ func parseTools(wire ID, raw json.RawMessage, dropped *Dropped) ([]Tool, error) 
 // Same-wire forwarding preserves native content blocks. Inspect only the fields
 // which affect the gateway's stateless contract and the supported image sources.
 func ValidateRequest(wire ID, e Envelope) error {
+	// A Chat upstream decides itself which references and image sources it accepts.
+	if wire == OpenAIChat {
+		return nil
+	}
+
 	if err := validateStateless(e); err != nil {
 		return err
 	}
@@ -170,7 +175,7 @@ func validateNativeParts(wire ID, v json.RawMessage, nested bool) error {
 		}
 
 		switch p.Type {
-		case blockImage, "image_url", inputImage:
+		case blockImage, inputImage:
 			if err := p.validateImage(wire); err != nil {
 				return err
 			}
@@ -191,7 +196,6 @@ func validateNativeParts(wire ID, v json.RawMessage, nested bool) error {
 type validationPart struct {
 	Type     string
 	Content  json.RawMessage
-	File     json.RawMessage
 	FileID   string          `json:"file_id"`
 	ImageURL json.RawMessage `json:"image_url"`
 	Source   struct {
@@ -205,18 +209,6 @@ type validationPart struct {
 
 func (p validationPart) validateFileReference(wire ID) error {
 	switch {
-	case wire == OpenAIChat && p.Type == "file" && !isNull(p.File):
-		var file struct {
-			ID string `json:"file_id"`
-		}
-
-		if err := json.Unmarshal(p.File, &file); err != nil {
-			return err
-		}
-
-		if file.ID != "" {
-			return &UnsupportedError{"file.file_id"}
-		}
 	case wire == OpenAIResponses && (p.Type == "input_file" || p.Type == inputImage) && p.FileID != "":
 		return &UnsupportedError{"file_id"}
 	case wire == AnthropicMessages && (p.Type == "document" || p.Type == blockImage):
@@ -244,16 +236,6 @@ func (p validationPart) validateImage(wire ID) error {
 		default:
 			return validateImageLink("")
 		}
-	case OpenAIChat:
-		var image struct {
-			URL string `json:"url"`
-		}
-
-		if err := json.Unmarshal(p.ImageURL, &image); err != nil {
-			return err
-		}
-
-		return validateImageLink(image.URL)
 	case OpenAIResponses:
 		var link string
 		if err := json.Unmarshal(p.ImageURL, &link); err != nil {
