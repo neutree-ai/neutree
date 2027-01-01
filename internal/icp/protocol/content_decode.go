@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -32,61 +33,32 @@ const (
 type contentPart struct {
 	Type, Text, Thinking, Signature, Data, Refusal, ID, Name, Detail string
 	Input, Content                                                   json.RawMessage
-	UseID                                                            string `json:"tool_use_id"`
-	IsError                                                          bool   `json:"is_error"`
-	FileID                                                           string `json:"file_id"`
-	File                                                             json.RawMessage
+	UseID                                                            string          `json:"tool_use_id"`
+	IsError                                                          bool            `json:"is_error"`
 	ImageURL                                                         json.RawMessage `json:"image_url"`
 	Source                                                           struct {
 		Type, URL, Data string
-		FileID          string `json:"file_id"`
 		MediaType       string `json:"media_type"`
 	}
 }
 
-func (p contentPart) validateFileReference(wire ID) error {
-	return validateFileReference(wire, fileReference{
-		Type:         p.Type,
-		File:         p.File,
-		FileID:       p.FileID,
-		SourceType:   p.Source.Type,
-		SourceFileID: p.Source.FileID,
-	})
-}
+type invalidImageError struct{}
 
-type fileReference struct {
-	Type, FileID             string
-	File                     json.RawMessage
-	SourceType, SourceFileID string
-}
-
-func validateFileReference(wire ID, p fileReference) error {
-	switch {
-	case wire == OpenAIChat && p.Type == "file" && !isNull(p.File):
-		var file struct {
-			ID string `json:"file_id"`
-		}
-
-		if err := json.Unmarshal(p.File, &file); err != nil {
-			return err
-		}
-
-		if file.ID != "" {
-			return &UnsupportedError{"file.file_id"}
-		}
-	case wire == OpenAIResponses && (p.Type == "input_file" || p.Type == inputImage) && p.FileID != "":
-		return &UnsupportedError{"file_id"}
-	case wire == AnthropicMessages && (p.Type == "document" || p.Type == blockImage):
-		if p.SourceFileID != "" || p.SourceType == "file" {
-			return &UnsupportedError{"source.file_id"}
-		}
-	}
-
-	return nil
+func (*invalidImageError) Error() string {
+	return "image must use http(s) or a base64 image data URL"
 }
 
 func imageBlock(wire ID, p contentPart) (Block, error) {
 	var image Image
+
+	if p.Type == "image_url" {
+		// Some Anthropic clients send the Chat image part.
+		wire = OpenAIChat
+	}
+
+	if wire != AnthropicMessages && isNull(p.ImageURL) {
+		return Block{}, &invalidImageError{}
+	}
 
 	switch wire {
 	case AnthropicMessages:
@@ -116,7 +88,7 @@ func imageBlock(wire ID, p contentPart) (Block, error) {
 
 	if image.Data != "" {
 		if !strings.HasPrefix(image.MediaType, "image/") || strings.Contains(image.MediaType, ",") {
-			return Block{}, errors.New("image must use http(s) or a base64 image data URL")
+			return Block{}, &invalidImageError{}
 		}
 	} else if err := validateImageLink(image.URL); err != nil {
 		return Block{}, err
@@ -140,7 +112,7 @@ func validateImageLink(link string) error {
 
 	u, err := url.Parse(link)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return errors.New("image must use http(s) or a base64 image data URL")
+		return &invalidImageError{}
 	}
 
 	return nil
@@ -154,7 +126,77 @@ func toolArguments(raw json.RawMessage) json.RawMessage {
 	return raw
 }
 
-func decodeParts(wire ID, raw json.RawMessage, nested bool) ([]Block, error) {
+// contentDecoder omits content the IR cannot carry. The decision for an item depends only on
+// that item and earlier ones, so a longer conversation keeps the prefix of a shorter one.
+type contentDecoder struct {
+	wire         ID
+	dropped      *Dropped
+	droppedCalls map[string]bool
+}
+
+func (d *contentDecoder) dropCall(feature, id string) {
+	d.dropped.add(feature)
+
+	if id != "" {
+		if d.droppedCalls == nil {
+			d.droppedCalls = make(map[string]bool)
+		}
+
+		d.droppedCalls[id] = true
+	}
+}
+
+var (
+	knownParts = []string{
+		blockText, "input_text", "output_text", blockImage, "image_url", inputImage,
+		blockRefusal, blockThink, blockRedacted, blockCall, blockResult,
+	}
+	knownItems = []string{"", itemMessage, itemCall, itemOutput, itemReason}
+)
+
+func decodeContentParts(raw json.RawMessage) ([]contentPart, error) {
+	var parts []contentPart
+
+	err := json.Unmarshal(raw, &parts)
+	if err == nil {
+		return parts, nil
+	}
+
+	// A block that will be dropped can reuse a field name with another type.
+	var raws []json.RawMessage
+	if json.Unmarshal(raw, &raws) != nil {
+		return nil, err
+	}
+
+	parts = make([]contentPart, len(raws))
+
+	for i, part := range raws {
+		if err := decodeKnown(part, &parts[i], knownParts); err != nil {
+			return nil, err
+		}
+	}
+
+	return parts, nil
+}
+
+// decodeKnown ignores a field type mismatch when the object is not of a known type.
+func decodeKnown(raw json.RawMessage, out any, known []string) error {
+	err := json.Unmarshal(raw, out)
+	if err == nil {
+		return nil
+	}
+
+	var head struct{ Type string }
+	if json.Unmarshal(raw, &head) != nil || slices.Contains(known, head.Type) {
+		return err
+	}
+
+	return nil
+}
+
+func (d *contentDecoder) parts(raw json.RawMessage, nested bool) ([]Block, error) {
+	wire := d.wire
+
 	if isNull(raw) {
 		return nil, nil
 	}
@@ -168,17 +210,13 @@ func decodeParts(wire ID, raw json.RawMessage, nested bool) ([]Block, error) {
 		return []Block{{Kind: blockText, Text: text}}, nil
 	}
 
-	var parts []contentPart
-	if err := json.Unmarshal(raw, &parts); err != nil {
+	parts, err := decodeContentParts(raw)
+	if err != nil {
 		return nil, err
 	}
 	var blocks []Block
 
 	for _, p := range parts {
-		if err := p.validateFileReference(wire); err != nil {
-			return nil, err
-		}
-
 		b := Block{Kind: p.Type, Opaque: Opaque{Wire: wire}}
 
 		switch p.Type {
@@ -187,7 +225,14 @@ func decodeParts(wire ID, raw json.RawMessage, nested bool) ([]Block, error) {
 		case blockImage, "image_url", inputImage:
 			im, err := imageBlock(wire, p)
 			if err != nil {
-				return nil, err
+				var invalid *invalidImageError
+				if !errors.As(err, &invalid) {
+					return nil, err
+				}
+
+				d.dropped.add("content." + p.Type)
+
+				continue
 			}
 
 			b = im
@@ -201,17 +246,24 @@ func decodeParts(wire ID, raw json.RawMessage, nested bool) ([]Block, error) {
 			b.ID, b.Name, b.Data = p.ID, p.Name, toolArguments(p.Input)
 		case blockResult:
 			if nested {
-				return nil, errors.New("nested tool_result")
+				d.dropped.add("content.tool_result." + p.Type)
+				continue
 			}
 
-			inside, err := decodeParts(wire, p.Content, true)
+			inside, err := d.parts(p.Content, true)
 			if err != nil {
 				return nil, err
 			}
 
 			b.ID, b.IsError, b.Content = p.UseID, p.IsError, inside
 		default:
-			return nil, &UnsupportedError{p.Type}
+			if p.Type == "item_reference" {
+				return nil, &UnsupportedError{p.Type}
+			}
+
+			d.dropped.add("content." + p.Type)
+
+			continue
 		}
 
 		blocks = append(blocks, b)
@@ -234,9 +286,12 @@ type messageItem struct {
 	} `json:"tool_calls"`
 }
 
-func decodeMessage(wire ID, raw json.RawMessage) (Message, error) {
+// message returns a zero Message for an item the IR cannot carry.
+func (d *contentDecoder) message(raw json.RawMessage) (Message, error) {
+	wire := d.wire
+
 	var it messageItem
-	if err := json.Unmarshal(raw, &it); err != nil {
+	if err := decodeKnown(raw, &it, knownItems); err != nil {
 		return Message{}, err
 	}
 
@@ -245,7 +300,12 @@ func decodeMessage(wire ID, raw json.RawMessage) (Message, error) {
 		case itemCall:
 			return Message{roleAssistant, []Block{{Kind: blockCall, ID: it.CallID, Name: it.Name, Data: toolArguments(json.RawMessage(it.Arguments))}}}, nil
 		case itemOutput:
-			content, err := decodeParts(wire, it.Output, true)
+			if it.CallID == "" || d.droppedCalls[it.CallID] {
+				d.dropped.add("input." + it.Type)
+				return Message{}, nil
+			}
+
+			content, err := d.parts(it.Output, true)
 			return Message{roleUser, []Block{{Kind: blockResult, ID: it.CallID, Content: content}}}, err
 		case itemReason:
 			summary := make([]string, 0, len(it.Summary))
@@ -254,12 +314,20 @@ func decodeMessage(wire ID, raw json.RawMessage) (Message, error) {
 			}
 
 			return Message{roleAssistant, []Block{{Kind: blockThink, Text: strings.Join(summary, "\n"), Opaque: Opaque{Wire: wire, Data: it.Encrypted}}}}, nil
-		default:
+		case "item_reference":
 			return Message{}, &UnsupportedError{it.Type}
+		default:
+			d.dropCall("input."+it.Type, it.CallID)
+			return Message{}, nil
 		}
 	}
 
-	parts, err := decodeParts(wire, it.Content, false)
+	if it.Role == roleTool && d.droppedCalls[it.ToolID] {
+		d.dropped.add("messages." + roleTool)
+		return Message{}, nil
+	}
+
+	parts, err := d.parts(it.Content, false)
 	if err != nil {
 		return Message{}, err
 	}
@@ -285,6 +353,8 @@ func decodeMessage(wire ID, raw json.RawMessage) (Message, error) {
 		return Message{roleUser, []Block{{Kind: blockResult, ID: it.ToolID, Content: parts}}}, nil
 	case "developer":
 		it.Role = roleSystem
+	case "ctx", "msg": // aliases that some Anthropic clients send
+		it.Role = roleUser
 	case roleUser, roleAssistant, roleSystem:
 	default:
 		return Message{}, fmt.Errorf("invalid message role %q", it.Role)
@@ -302,7 +372,8 @@ func decodeMessage(wire ID, raw json.RawMessage) (Message, error) {
 
 	for _, call := range it.Calls {
 		if call.Type != "" && call.Type != typeFunction {
-			return Message{}, &UnsupportedError{"tool call type " + call.Type}
+			d.dropCall("tool_calls."+call.Type, call.ID)
+			continue
 		}
 
 		parts = append(parts, Block{Kind: blockCall, ID: call.ID, Name: call.Function.Name, Data: toolArguments(json.RawMessage(call.Function.Arguments))})
@@ -311,7 +382,7 @@ func decodeMessage(wire ID, raw json.RawMessage) (Message, error) {
 	return Message{it.Role, parts}, nil
 }
 
-func decodeMessages(wire ID, items json.RawMessage) ([]Message, error) {
+func (d *contentDecoder) messages(items json.RawMessage) ([]Message, error) {
 	var raws []json.RawMessage
 	if err := json.Unmarshal(items, &raws); err != nil {
 		return nil, err
@@ -319,12 +390,16 @@ func decodeMessages(wire ID, items json.RawMessage) ([]Message, error) {
 	var msgs []Message
 
 	for _, raw := range raws {
-		msg, err := decodeMessage(wire, raw)
+		msg, err := d.message(raw)
 		if err != nil {
 			return nil, err
 		}
+
+		if msg.Role == "" {
+			continue
+		}
 		// Responses splits a single assistant turn into separate reasoning, message and call items.
-		if wire == OpenAIResponses && msg.Role == roleAssistant && len(msgs) > 0 && msgs[len(msgs)-1].Role == roleAssistant {
+		if d.wire == OpenAIResponses && msg.Role == roleAssistant && len(msgs) > 0 && msgs[len(msgs)-1].Role == roleAssistant {
 			msgs[len(msgs)-1].Blocks = append(msgs[len(msgs)-1].Blocks, msg.Blocks...)
 		} else {
 			msgs = append(msgs, msg)

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -105,6 +106,10 @@ func (s *Server) encodeRequest(x *exchange, wire protocol.ID, route state.Route)
 	body, err := x.upstreamCodec.EncodeRequest(ir, protocol.EncodeOpts{Model: x.Model, Defaults: defaults, IncludeUsage: x.Envelope.Stream})
 	if err != nil {
 		return nil, bad(err)
+	}
+
+	if len(*ir.Dropped) > 0 {
+		slog.Info("request features dropped in protocol conversion", "request_id", x.ID, "from", x.Wire, "to", wire, "features", *ir.Dropped)
 	}
 
 	return body, nil

@@ -33,8 +33,10 @@ type Reasoning struct {
 	Summary string `json:"summary,omitempty"`
 }
 
+var effortLevels = []string{optionNone, "minimal", "low", "medium", "high", "xhigh", "max"}
+
 func effortValue(raw json.RawMessage, path string) (string, error) {
-	return enumOption(raw, path, optionNone, "minimal", "low", "medium", "high", "xhigh", "max")
+	return enumOption(raw, path, effortLevels...)
 }
 
 func anthropicManualDefault(raw json.RawMessage) (bool, error) {
@@ -58,68 +60,62 @@ func (req *Request) readOutputOptions(wire ID, fields map[string]json.RawMessage
 
 	switch wire {
 	case OpenAIChat:
-		req.Reasoning.Effort, err = effortValue(fields[effortKey], effortKey)
-		if err != nil {
+		if req.Reasoning.Effort, err = hintOption(fields[effortKey], effortKey, req.Dropped, effortLevels...); err != nil {
 			return err
 		}
 
-		return req.OutputFormat.decode(wire, responseFormat, fields[responseFormat])
+		return req.OutputFormat.decode(wire, responseFormat, fields[responseFormat], req.Dropped)
 	case OpenAIResponses:
-		options, err := optionObject(fields[blockText], blockText, "format", "verbosity")
+		options, err := hintObject(fields[blockText], blockText, req.Dropped, "format")
 		if err != nil {
 			return err
 		}
 
-		if _, err := enumOption(options["verbosity"], "text.verbosity", "medium"); err != nil {
-			return err
-		}
-
-		reasoning, err := optionObject(fields[itemReason], itemReason, "effort", "summary")
+		reasoning, err := hintObject(fields[itemReason], itemReason, req.Dropped, "effort", "summary")
 		if err != nil {
 			return err
 		}
 
-		req.Reasoning.Effort, err = effortValue(reasoning["effort"], "reasoning.effort")
-		if err != nil {
+		if req.Reasoning.Effort, err = hintOption(reasoning["effort"], "reasoning.effort", req.Dropped, effortLevels...); err != nil {
 			return err
 		}
 
-		if req.Reasoning.Summary, err = enumOption(reasoning["summary"], "reasoning.summary", optionAuto, "concise", "detailed"); err != nil {
+		if req.Reasoning.Summary, err = hintOption(reasoning["summary"], "reasoning.summary", req.Dropped, optionAuto, "concise", "detailed"); err != nil {
 			return err
 		}
 
-		return req.OutputFormat.decode(wire, "text.format", options["format"])
+		return req.OutputFormat.decode(wire, "text.format", options["format"], req.Dropped)
 	case AnthropicMessages:
-		options, err := optionObject(fields[outputConfig], outputConfig, "effort", "format")
+		options, err := hintObject(fields[outputConfig], outputConfig, req.Dropped, "effort", "format")
 		if err != nil {
 			return err
 		}
 
-		if req.Reasoning, err = readAnthropicReasoning(fields, options["effort"]); err != nil {
+		if req.Reasoning, err = readAnthropicReasoning(fields, options["effort"], req.Dropped); err != nil {
 			return err
 		}
 
-		return req.OutputFormat.decode(wire, "output_config.format", options["format"])
+		return req.OutputFormat.decode(wire, "output_config.format", options["format"], req.Dropped)
 	}
 
 	return nil
 }
 
-func readAnthropicReasoning(fields map[string]json.RawMessage, effort json.RawMessage) (Reasoning, error) {
+func readAnthropicReasoning(fields map[string]json.RawMessage, effort json.RawMessage, dropped *Dropped) (Reasoning, error) {
 	var r Reasoning
 	var err error
 
-	r.Effort, err = enumOption(effort, "output_config.effort", "low", "medium", "high", "xhigh", "max")
+	r.Effort, err = hintOption(effort, "output_config.effort", dropped, "low", "medium", "high", "xhigh", "max")
 	if err != nil || isNull(fields[blockThink]) {
 		return r, err
 	}
 
-	t, err := optionObject(fields[blockThink], blockThink, "type", "budget_tokens", "display")
+	t, err := hintObject(fields[blockThink], blockThink, dropped, "type", "budget_tokens", "display")
 	if err != nil {
 		return r, err
 	}
 
-	display, err := enumOption(t["display"], "thinking.display", "summarized", "omitted")
+	display, err := hintOption(t["display"], "thinking.display", dropped, "summarized", "omitted")
 	if err != nil {
 		return r, err
 	}
@@ -128,19 +124,19 @@ func readAnthropicReasoning(fields map[string]json.RawMessage, effort json.RawMe
 		r.Summary = optionAuto
 	}
 
-	mode, err := enumOption(t["type"], "thinking.type", enabled, disabled, adaptive)
+	mode, err := hintOption(t["type"], "thinking.type", dropped, enabled, disabled, adaptive)
 	if err != nil {
 		return r, err
 	}
 
 	if mode != enabled && !isNull(t["budget_tokens"]) {
-		return r, &UnsupportedError{"thinking.budget_tokens"}
+		dropped.add("thinking.budget_tokens")
 	}
 
 	switch mode {
 	case disabled:
 		if r.Effort != "" {
-			return r, &UnsupportedError{"output_config.effort"}
+			dropped.add("output_config.effort")
 		}
 
 		r.Effort = optionNone
@@ -149,16 +145,18 @@ func readAnthropicReasoning(fields map[string]json.RawMessage, effort json.RawMe
 			r.Effort = "high"
 		}
 	case enabled:
-		budget, err := parseReasoningBudget(t["budget_tokens"])
-		if err != nil {
-			return r, err
+		if isNull(t["budget_tokens"]) {
+			break
+		}
+
+		var budget int
+		if err := json.Unmarshal(t["budget_tokens"], &budget); err != nil {
+			return r, errors.New("thinking.budget_tokens must be an integer")
 		}
 
 		if r.Effort == "" {
 			r.Effort = effortForReasoningBudget(budget)
 		}
-	default:
-		return r, errors.New("thinking.type is required")
 	}
 
 	return r, nil
@@ -286,12 +284,17 @@ func applyNativeBudget(fields, thinking map[string]json.RawMessage) error {
 		return err
 	}
 
+	if b == nil {
+		return nil
+	}
+
 	thinking["budget_tokens"] = b
 	fields[blockThink], _ = json.Marshal(thinking)
 
 	return nil
 }
 
+// manualBudget returns nil when max_tokens leaves no room for the smallest thinking budget.
 func manualBudget(fields map[string]json.RawMessage, budget int) (json.RawMessage, error) {
 	if raw := fields[maxTokens]; !isNull(raw) {
 		var limit int
@@ -300,7 +303,7 @@ func manualBudget(fields map[string]json.RawMessage, budget int) (json.RawMessag
 		}
 
 		if limit <= minimumReasoningBudget {
-			return nil, &UnsupportedError{maxTokens}
+			return nil, nil
 		}
 
 		budget = min(budget, max(minimumReasoningBudget, limit-minimumReasoningBudget))
@@ -327,6 +330,10 @@ func (r Reasoning) writeAnthropic(fields map[string]json.RawMessage, manual bool
 		b, err := manualBudget(fields, budget)
 		if err != nil {
 			return err
+		}
+
+		if b == nil {
+			return nil
 		}
 
 		thinking["type"], thinking["budget_tokens"] = enabled, b

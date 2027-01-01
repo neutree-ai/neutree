@@ -3,7 +3,6 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 )
@@ -112,10 +111,7 @@ func anthropicHistoryBlock(b Block, history bool) (wireObject, error) {
 		if len(data) == 0 && !history {
 			input = wireObject{}
 		} else if !json.Valid(data) || data[0] != '{' {
-			if history {
-				return nil, errors.New("tool_use input must be a JSON object")
-			}
-
+			// A model can emit malformed arguments, and the client replays them in every later turn.
 			input = wireObject{"raw": string(b.Data)}
 		}
 

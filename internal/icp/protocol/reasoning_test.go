@@ -3,7 +3,6 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -47,7 +46,8 @@ func TestRequestOptionsOnTargetWire(t *testing.T) {
 		{"disable overrides manual", OpenAIResponses, AnthropicMessages, `"reasoning":{"effort":"none","summary":"auto"}`, manual, `{"thinking":{"type":"disabled"},"max_tokens":4096}`},
 		{"manual capped", OpenAIChat, AnthropicMessages, `"reasoning_effort":"high","max_completion_tokens":4096`, manual, `{"thinking":{"type":"enabled","budget_tokens":3072},"max_tokens":4096}`},
 		{"manual minimum", OpenAIChat, AnthropicMessages, `"reasoning_effort":"high","max_tokens":1025`, manual, `{"thinking":{"type":"enabled","budget_tokens":1024},"max_tokens":1025}`},
-		{"manual too small", OpenAIChat, AnthropicMessages, `"reasoning_effort":"low","max_tokens":1024`, manual, ""},
+		{"manual too small", OpenAIChat, AnthropicMessages, `"reasoning_effort":"low","max_tokens":1024`, manual, `{"max_tokens":1024}`},
+		{"native manual too small", AnthropicMessages, AnthropicMessages, `"max_tokens":512`, manual, `{"max_tokens":512}`},
 		{"manual implicit cap", OpenAIChat, AnthropicMessages, `"reasoning_effort":"medium"`, manual, `{"thinking":{"type":"enabled","budget_tokens":8192},"max_tokens":12288}`},
 		{"summarized to responses", AnthropicMessages, OpenAIResponses, `"thinking":{"type":"adaptive","display":"summarized"},"output_config":{"effort":"max"}`, "", `{"reasoning":{"effort":"max","summary":"auto"}}`},
 		{"omitted to responses", AnthropicMessages, OpenAIResponses, `"thinking":{"type":"enabled","budget_tokens":2048,"display":"omitted"}`, "", `{"reasoning":{"effort":"low"}}`},
@@ -80,13 +80,6 @@ func TestRequestOptionsOnTargetWire(t *testing.T) {
 					t.Fatal(decodeErr)
 				}
 				body, err = wireCodec(tc.to).EncodeRequest(r, EncodeOpts{Defaults: defaults})
-			}
-			if tc.want == "" {
-				var unsupported *UnsupportedError
-				if !errors.As(err, &unsupported) || unsupported.Feature != maxTokens {
-					t.Fatalf("body=%s err=%v", body, err)
-				}
-				return
 			}
 			if err != nil {
 				t.Fatal(err)

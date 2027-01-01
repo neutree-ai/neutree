@@ -1,6 +1,9 @@
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"slices"
+)
 
 type Block struct {
 	Kind, Text, ID, Name string
@@ -51,7 +54,24 @@ type OutputFormat struct {
 	Strict      *bool           `json:"strict,omitempty"`
 }
 
+// Dropped lists the names of client features a conversion left out. It never holds their values.
+type Dropped []string
+
+const (
+	maxDropped     = 32
+	maxDroppedName = 64
+)
+
+func (d *Dropped) add(feature string) {
+	// Names of unknown fields come from the client, so bound what reaches the log.
+	feature = feature[:min(len(feature), maxDroppedName)]
+	if d != nil && len(*d) < maxDropped && !slices.Contains(*d, feature) {
+		*d = append(*d, feature)
+	}
+}
+
 type Request struct {
+	Dropped      *Dropped
 	OutputFormat OutputFormat
 	Reasoning    Reasoning
 	Model        string

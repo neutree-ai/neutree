@@ -141,20 +141,22 @@ func (c wireCodec) DecodeResponse(raw []byte) (Response, error) {
 		return r, upErr
 	}
 
+	content := contentDecoder{wire: wire}
+
 	switch wire {
 	case OpenAIChat:
 		if len(v.Choices) != 1 {
 			return r, errors.New("expected one Chat response choice")
 		}
 		var m Message
-		m, err = decodeMessage(wire, v.Choices[0].Message)
+		m, err = content.message(v.Choices[0].Message)
 		r.Blocks = m.Blocks
 		r.FinishReason = decodeFinish(v.Choices[0].Reason)
 	case AnthropicMessages:
-		r.Blocks, err = decodeParts(wire, v.Content, false)
+		r.Blocks, err = content.parts(v.Content, false)
 	case OpenAIResponses:
 		var msgs []Message
-		msgs, err = decodeMessages(wire, v.Output)
+		msgs, err = content.messages(v.Output)
 
 		for _, m := range msgs {
 			r.Blocks = append(r.Blocks, m.Blocks...)

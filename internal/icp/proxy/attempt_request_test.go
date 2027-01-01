@@ -1,9 +1,11 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -67,6 +69,26 @@ func TestNativeRouteProtocol(t *testing.T) {
 				t.Fatal(rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestConversionLogsDroppedFeatureNames(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer kong.Close()
+
+	rec := httptest.NewRecorder()
+	appFor(t, kong.URL).ServeHTTP(rec, post("/workspace/ws/endpoint/ep/anthropic/v1/messages",
+		`{"model":"m","max_tokens":8,"container":"private-id","messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"document","title":"private-title"}]}]}`))
+	if rec.Code != http.StatusOK || !strings.Contains(logs.String(), "container content.document") || strings.Contains(logs.String(), "private") {
+		t.Fatal(rec.Code, rec.Body.String(), logs.String())
 	}
 }
 

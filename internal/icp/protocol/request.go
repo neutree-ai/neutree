@@ -2,8 +2,10 @@ package protocol
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -60,7 +62,7 @@ func validateStateless(e Envelope) error {
 	return nil
 }
 
-func parseTools(wire ID, raw json.RawMessage) ([]Tool, error) {
+func parseTools(wire ID, raw json.RawMessage, dropped *Dropped) ([]Tool, error) {
 	if isNull(raw) {
 		return nil, nil
 	}
@@ -84,10 +86,11 @@ func parseTools(wire ID, raw json.RawMessage) ([]Tool, error) {
 		case wire == AnthropicMessages && (d.Type == "" || d.Type == "custom"):
 			t.Parameters = d.InputSchema
 		case wire == OpenAIResponses && d.Type == typeFunction:
-		case wire == OpenAIChat && d.Type == typeFunction && d.Function != nil:
+		case wire == OpenAIChat && (d.Type == "" || d.Type == typeFunction) && d.Function != nil:
 			t = *d.Function
 		default:
-			return nil, &UnsupportedError{"tool type " + d.Type}
+			dropped.add("tools." + d.Type)
+			continue
 		}
 
 		if t.Name == "" {
@@ -201,13 +204,28 @@ type validationPart struct {
 }
 
 func (p validationPart) validateFileReference(wire ID) error {
-	return validateFileReference(wire, fileReference{
-		Type:         p.Type,
-		File:         p.File,
-		FileID:       p.FileID,
-		SourceType:   p.Source.Type,
-		SourceFileID: p.Source.FileID,
-	})
+	switch {
+	case wire == OpenAIChat && p.Type == "file" && !isNull(p.File):
+		var file struct {
+			ID string `json:"file_id"`
+		}
+
+		if err := json.Unmarshal(p.File, &file); err != nil {
+			return err
+		}
+
+		if file.ID != "" {
+			return &UnsupportedError{"file.file_id"}
+		}
+	case wire == OpenAIResponses && (p.Type == "input_file" || p.Type == inputImage) && p.FileID != "":
+		return &UnsupportedError{"file_id"}
+	case wire == AnthropicMessages && (p.Type == "document" || p.Type == blockImage):
+		if p.Source.FileID != "" || p.Source.Type == "file" {
+			return &UnsupportedError{"source.file_id"}
+		}
+	}
+
+	return nil
 }
 
 func (p validationPart) validateImage(wire ID) error {
@@ -251,12 +269,14 @@ func (p validationPart) validateImage(wire ID) error {
 func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 	wire := ID(w)
 
-	r := Request{Model: e.Model, Stream: e.Stream, Params: make(map[string]json.RawMessage)}
-	if err := validateStateless(e); err != nil {
-		return r, err
+	r := Request{Dropped: new(Dropped), Model: e.Model, Stream: e.Stream, Params: make(map[string]json.RawMessage)}
+	if wire == OpenAIResponses {
+		if err := validateStateless(e); err != nil {
+			return r, err
+		}
 	}
 
-	if err := validateCrossOptions(e.Fields); err != nil {
+	if err := checkCrossOptions(wire, e.Fields, r.Dropped); err != nil {
 		return r, err
 	}
 
@@ -264,7 +284,7 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 		return r, err
 	}
 
-	tools, err := parseTools(wire, e.Fields["tools"])
+	tools, err := parseTools(wire, e.Fields["tools"], r.Dropped)
 	if err != nil {
 		return r, err
 	}
@@ -276,7 +296,7 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 
 	for _, key := range []string{"temperature", "top_p", maxTokens, completionMaxTokens, responsesMaxTokens, paramStop, stopSequences} {
 		v := e.Fields[key]
-		if isNull(v) {
+		if isNull(v) || string(v) == "[]" {
 			continue
 		}
 
@@ -288,13 +308,14 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 		r.Params[canonical] = v
 	}
 
+	decoder := contentDecoder{wire: wire, dropped: r.Dropped}
 	system, items := e.Fields["system"], e.Fields["messages"]
 	if wire == OpenAIResponses {
 		system, items = e.Fields["instructions"], e.Fields["input"]
 	}
 
 	if !isNull(system) {
-		parts, err := decodeParts(wire, system, false)
+		parts, err := decoder.parts(system, false)
 		if err != nil {
 			return r, err
 		}
@@ -303,13 +324,13 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 	}
 
 	if len(items) > 0 && items[0] == '"' && wire == OpenAIResponses {
-		parts, err := decodeParts(wire, items, false)
+		parts, err := decoder.parts(items, false)
 		r.Messages = append(r.Messages, Message{roleUser, parts})
 
 		return r, err
 	}
 
-	msgs, err := decodeMessages(wire, items)
+	msgs, err := decoder.messages(items)
 	r.Messages = append(r.Messages, msgs...)
 
 	return r, err
@@ -320,6 +341,12 @@ func (r *Request) readChoice(fields map[string]json.RawMessage) error {
 		if err := json.Unmarshal(raw, &r.Parallel); err != nil {
 			return err
 		}
+	}
+
+	if len(r.Tools) == 0 {
+		// Upstreams reject tool options when the request declares no tools.
+		r.Parallel = nil
+		return nil
 	}
 
 	raw := fields["tool_choice"]
@@ -333,9 +360,10 @@ func (r *Request) readChoice(fields map[string]json.RawMessage) error {
 		}
 	} else {
 		var c struct {
-			Type, Name string
-			Function   struct{ Name string }
-			Disable    *bool `json:"disable_parallel_tool_use"`
+			Type, Name, Mode string
+			Function         struct{ Name string }
+			Allowed          struct{ Mode string } `json:"allowed_tools"`
+			Disable          *bool                 `json:"disable_parallel_tool_use"`
 		}
 
 		if err := json.Unmarshal(raw, &c); err != nil {
@@ -345,6 +373,11 @@ func (r *Request) readChoice(fields map[string]json.RawMessage) error {
 		r.ToolChoice, r.ToolName = c.Type, c.Name
 		if c.Type == typeFunction && c.Function.Name != "" {
 			r.ToolName = c.Function.Name
+		}
+
+		if c.Type == "allowed_tools" {
+			r.Dropped.add("tool_choice.allowed_tools")
+			r.ToolChoice = cmp.Or(c.Mode, c.Allowed.Mode)
 		}
 
 		if c.Disable != nil {
@@ -361,12 +394,21 @@ func (r *Request) readChoice(fields map[string]json.RawMessage) error {
 		if r.ToolName == "" {
 			return errors.New("tool_choice requires a name")
 		}
+
+		if !slices.ContainsFunc(r.Tools, func(t Tool) bool { return t.Name == r.ToolName }) {
+			r.dropChoice()
+		}
 	case optionAuto, optionNone, choiceRequired:
 	default:
-		return &UnsupportedError{"tool_choice " + r.ToolChoice}
+		r.dropChoice()
 	}
 
 	return nil
+}
+
+func (r *Request) dropChoice() {
+	r.Dropped.add("tool_choice")
+	r.ToolChoice, r.ToolName = "", ""
 }
 
 func (r Request) writeTools(wire ID, out wireObject) {
@@ -474,7 +516,8 @@ func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 			if m.Role == roleSystem {
 				for _, b := range m.Blocks {
 					if b.Kind != blockText {
-						return nil, &UnsupportedError{"non-text system message"}
+						r.Dropped.add("system." + b.Kind)
+						continue
 					}
 
 					instruction = append(instruction, b.Text)
@@ -531,7 +574,7 @@ func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 		return nil, err
 	}
 
-	skipDefaultFormat, skipDefaultReasoning, err := encodeRequestOptions(wire, fields, opts.Defaults, r.Reasoning, r.OutputFormat)
+	skipDefaultFormat, skipDefaultReasoning, err := r.encodeOptions(wire, fields, opts.Defaults)
 	if err != nil {
 		return nil, err
 	}
@@ -549,7 +592,8 @@ func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 	return json.Marshal(out)
 }
 
-func encodeRequestOptions(wire ID, fields, defaults map[string]json.RawMessage, reasoning Reasoning, format OutputFormat) (bool, bool, error) {
+func (r Request) encodeOptions(wire ID, fields, defaults map[string]json.RawMessage) (bool, bool, error) {
+	reasoning, format := r.Reasoning, r.OutputFormat
 	skipDefaultFormat := false
 	skipDefaultReasoning := false
 
@@ -606,6 +650,10 @@ func encodeRequestOptions(wire ID, fields, defaults map[string]json.RawMessage, 
 
 			if err := reasoning.writeAnthropic(fields, manual, output); err != nil {
 				return false, false, err
+			}
+
+			if isNull(fields[blockThink]) {
+				r.Dropped.add(blockThink)
 			}
 
 			if len(output) > 0 && isNull(fields[outputConfig]) {

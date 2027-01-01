@@ -2,18 +2,30 @@ package protocol
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"slices"
 )
 
-// Cross-wire conversion can drop sampling hints, but must reject an output or
-// execution contract the target request cannot express.
-func validateCrossOptions(fields map[string]json.RawMessage) error {
-	for key, raw := range fields {
+// checkCrossOptions records client fields the conversion leaves out. It rejects only fields
+// that change the output the client expects.
+func checkCrossOptions(wire ID, fields map[string]json.RawMessage, dropped *Dropped) error {
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		raw := fields[key]
 		if isNull(raw) {
 			continue
 		}
 
-		if err := checkCrossOption(key, raw); err != nil {
+		if wire == AnthropicMessages {
+			// The Messages API has no field of this kind.
+			if !slices.Contains(convertedFields, key) {
+				dropped.add(key)
+			}
+
+			continue
+		}
+
+		if err := checkCrossOption(key, raw, dropped); err != nil {
 			return err
 		}
 	}
@@ -21,25 +33,20 @@ func validateCrossOptions(fields map[string]json.RawMessage) error {
 	return nil
 }
 
-func checkCrossOption(key string, raw json.RawMessage) error {
+var convertedFields = []string{
+	"model", "stream", "stream_options", "messages", "input", "system", "instructions", "tools", "tool_choice", "parallel_tool_calls",
+	"temperature", "top_p", maxTokens, completionMaxTokens, responsesMaxTokens, paramStop, stopSequences,
+	effortKey, responseFormat, itemReason, blockText, blockThink, outputConfig,
+}
+
+func checkCrossOption(key string, raw json.RawMessage, dropped *Dropped) error {
 	switch key {
-	case "audio", "functions", itemCall, "web_search_options", "prediction", "prompt", "max_tool_calls":
+	case "audio", "functions", itemCall, "web_search_options", "prompt":
 		return &UnsupportedError{key}
-	case "truncation":
-		_, err := enumOption(raw, key, disabled)
-		return err
-	case "service_tier":
-		_, err := enumOption(raw, key, optionAuto, "default")
-		return err
-	case "verbosity":
-		_, err := enumOption(raw, key, "medium")
-		return err
 	case "include":
-		return checkIncludeOption(raw)
+		return checkIncludeOption(raw, dropped)
 	case "modalities":
 		return checkModalitiesOption(raw)
-	case "context_management", "container", "mcp_servers":
-		return requireEmptyOption(key, raw)
 	case "n":
 		return checkIntOption(key, raw, 1)
 	case "top_logprobs":
@@ -55,6 +62,10 @@ func checkCrossOption(key string, raw json.RawMessage) error {
 		}
 	case "logit_bias":
 		return checkZeroMap(key, raw)
+	default:
+		if !slices.Contains(convertedFields, key) && string(raw) != "false" {
+			dropped.add(key)
+		}
 	}
 
 	return nil
@@ -73,15 +84,19 @@ func checkModalitiesOption(raw json.RawMessage) error {
 	return nil
 }
 
-func checkIncludeOption(raw json.RawMessage) error {
+func checkIncludeOption(raw json.RawMessage, dropped *Dropped) error {
 	var names []string
 	if err := json.Unmarshal(raw, &names); err != nil {
 		return err
 	}
 
 	for _, name := range names {
-		if name != "reasoning.encrypted_content" {
+		switch name {
+		case "reasoning.encrypted_content":
+		case "message.output_text.logprobs":
 			return &UnsupportedError{"include"}
+		default:
+			dropped.add("include." + name)
 		}
 	}
 
@@ -114,30 +129,6 @@ func checkZeroMap(key string, raw json.RawMessage) error {
 	}
 
 	return nil
-}
-
-func requireEmptyOption(key string, raw json.RawMessage) error {
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return err
-	}
-
-	switch v := value.(type) {
-	case []any:
-		if len(v) == 0 {
-			return nil
-		}
-	case map[string]any:
-		if len(v) == 0 {
-			return nil
-		}
-	case string:
-		if v == "" {
-			return nil
-		}
-	}
-
-	return &UnsupportedError{key}
 }
 
 func optionObject(raw json.RawMessage, path string, allowed ...string) (map[string]json.RawMessage, error) {
@@ -178,4 +169,51 @@ func enumOption(raw json.RawMessage, path string, allowed ...string) (string, er
 	}
 
 	return value, nil
+}
+
+// hintObject keeps the keys a conversion understands.
+func hintObject(raw json.RawMessage, path string, dropped *Dropped, known ...string) (map[string]json.RawMessage, error) {
+	if isNull(raw) {
+		return nil, nil
+	}
+
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, err
+	}
+
+	for _, k := range slices.Sorted(maps.Keys(obj)) {
+		if !isNull(obj[k]) && !slices.Contains(known, k) {
+			dropped.add(path + "." + k)
+		}
+	}
+
+	return obj, nil
+}
+
+// hintOption returns "" for a value outside allowed. Clients add effort levels, including
+// numeric ones, faster than every upstream accepts them.
+func hintOption(raw json.RawMessage, path string, dropped *Dropped, allowed ...string) (string, error) {
+	if isNull(raw) {
+		return "", nil
+	}
+
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", err
+	}
+
+	switch v := value.(type) {
+	case string:
+		if slices.Contains(allowed, v) {
+			return v, nil
+		}
+	case float64:
+	default:
+		return "", fmt.Errorf("%s must be a string", path)
+	}
+
+	dropped.add(path)
+
+	return "", nil
 }

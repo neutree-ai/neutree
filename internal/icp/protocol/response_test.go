@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -97,9 +98,9 @@ func TestResponseConversions(t *testing.T) {
 			t.Fatal(string(wire), err)
 		}
 		if tc.args != "" {
-			_, err := wireCodec(AnthropicMessages).EncodeRequest(Request{Messages: []Message{{roleAssistant, r.Blocks}}}, EncodeOpts{})
-			if err == nil {
-				t.Fatal("accepted malformed tool history", tc.args)
+			body, err := wireCodec(AnthropicMessages).EncodeRequest(Request{Messages: []Message{{roleAssistant, r.Blocks}}}, EncodeOpts{})
+			if err != nil || !strings.Contains(string(body), tc.want) {
+				t.Fatal("malformed tool history", string(body), err)
 			}
 		}
 	}
