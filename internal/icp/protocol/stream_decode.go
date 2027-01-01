@@ -307,7 +307,7 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 }
 
 func (d *streamDecoder) failed(e wireError) Event {
-	code := e.overflowCode()
+	code := e.kind()
 	if e.Message == "" {
 		e.Message = "upstream stream failed"
 	}

@@ -108,7 +108,12 @@ func (e *streamEncoder) Push(ev Event, emit func(Frame) error) error {
 	}
 
 	if ev.Kind == evError {
-		return emit(Frame{Raw: ErrorFrameWithCode(e.wire, e.seq, cmp.Or(ev.ErrCode, upstreamError), ev.Err)})
+		code := cmp.Or(ev.ErrCode, upstreamError)
+		if code == overloadedError && e.wire != AnthropicMessages {
+			code = upstreamError // only Messages defines this type
+		}
+
+		return emit(Frame{Raw: ErrorFrameWithCode(e.wire, e.seq, code, ev.Err)})
 	}
 
 	w := frameWriter{streamEncoder: e, emit: emit}

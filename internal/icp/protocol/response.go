@@ -68,7 +68,7 @@ func responsesIncompleteReason(reason string) string {
 }
 
 // UpstreamError reports an explicit error object returned in an upstream JSON payload.
-// Code is ContextOverflow or empty.
+// Code is a wireError kind.
 type UpstreamError struct {
 	Code, Message string
 }
@@ -99,7 +99,7 @@ func (h *responseHeader) metadata(wire ID) (Response, error) {
 	r := Response{ID: h.ID, Model: h.Model, FinishReason: decodeFinish(reason), Usage: u}
 
 	if h.Error != nil {
-		return r, &UpstreamError{Code: h.Error.overflowCode(), Message: h.Error.Message}
+		return r, &UpstreamError{Code: h.Error.kind(), Message: h.Error.Message}
 	}
 
 	return r, err

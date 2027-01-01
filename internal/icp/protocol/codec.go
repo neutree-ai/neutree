@@ -106,7 +106,7 @@ type Event struct {
 	Index                   int
 	Delta                   Delta
 	Err                     string
-	ErrCode                 string // ContextOverflow, or empty for any other error
+	ErrCode                 string // a wireError kind
 	Usage                   *Usage
 	Raw                     []byte // Complete native SSE frame when no codec is selected.
 	GeneratedBytes          int
@@ -166,8 +166,12 @@ func ErrorFrameWithCode(id ID, sequence int, code, message string) []byte {
 	case AnthropicMessages:
 		name = "event: error\n"
 		kind := "api_error"
-		if code == ContextOverflow {
+
+		switch code {
+		case ContextOverflow:
 			kind, message = invalidRequest, anthropicOverflowMessage(message)
+		case overloadedError:
+			kind = overloadedError
 		}
 
 		body = map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}}

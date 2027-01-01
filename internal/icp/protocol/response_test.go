@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -399,9 +400,96 @@ func TestContextOverflowIsRecognizableInEveryDirection(t *testing.T) {
 	}
 }
 
-func TestOtherUpstreamErrorsAreNotContextOverflow(t *testing.T) {
-	// A smaller prompt does not fix an output limit that is larger than the context.
-	const raw = `{"error":{"message":"max_tokens=9999999 cannot be greater than max_model_len=262144.","type":"BadRequestError","param":"max_tokens","code":400}}`
-	assert.NotContains(t, string(UpstreamErrorEnvelope(OpenAIResponses, 400, []byte(raw), false)), ContextOverflow)
-	assert.NotContains(t, string(UpstreamErrorEnvelope(AnthropicMessages, 400, []byte(raw), false)), "prompt is too long")
+func streamedError(t *testing.T, src, dst ID, data string) (kind, code, message string) {
+	t.Helper()
+	enc := wireCodec(dst).NewStreamEncoder(EncodeOpts{})
+	err := wireCodec(src).NewStreamDecoder().Push(Frame{Data: []byte(data), HasData: true}, func(ev Event) error {
+		return enc.Push(ev, func(f Frame) error {
+			frame, err := ParseFrame(f.Raw)
+			require.NoError(t, err)
+			var got struct {
+				Code, Message string
+				Error         struct{ Type, Code, Message string }
+			}
+			require.NoError(t, json.Unmarshal(frame.Data, &got))
+			kind, code, message = got.Error.Type, cmp.Or(got.Error.Code, got.Code), cmp.Or(got.Error.Message, got.Message)
+
+			return nil
+		})
+	})
+	require.NoError(t, err)
+
+	return kind, code, message
+}
+
+func TestContextOverflowMessages(t *testing.T) {
+	const prefixed = "prompt is too long: "
+
+	for _, tc := range []struct {
+		name, message string
+		overflow      bool
+		forMessages   string // text added for Messages clients
+	}{
+		{"anthropic", "prompt is too long: 213462 tokens > 200000 maximum", true, ""},
+		{"anthropic with output", "input length and `max_tokens` exceed context limit: 187254 + 20000 > 204798, decrease input length or `max_tokens` and try again", true, ""},
+		{"vllm", "This model's maximum context length is 32768 tokens. However, your request has 40000 input tokens.", true, ""},
+		{"vllm decoder", "The decoder prompt (length 40000) is longer than the maximum model length of 32768. Make sure that `max_model_len` is no smaller than the number of text tokens.", true, prefixed},
+		{"vllm decoder without output", "The decoder prompt (length 32768) plus the number of requested output tokens (at least 1) is longer than the maximum model length of 32768. Make sure", true, prefixed},
+		{"vllm encoder", "The encoder prompt (length 40000) is longer than the maximum model length of 32768. Make sure", false, ""},
+		// A smaller prompt does not fix an output limit that is larger than the context.
+		{"vllm output limit", "max_tokens=9999999 cannot be greater than max_model_len=262144.", false, ""},
+		{"old vllm output limit", "'max_tokens' or 'max_completion_tokens' is too large: 9999. This model's maximum context length is 4096 tokens and your request has 12 input tokens (9999 > 4096 - 12).", false, ""},
+		{"echoed phrase", "1 validation error: {'type': 'string_type', 'input': 'why do I see prompt is too long or maximum context length?'}", false, ""},
+		{"echoed sentence", "Invalid value: \"This model's maximum context length is 4096 tokens.\" or \"prompt is too long: 2 tokens > 1 maximum\"", false, ""},
+		{"incomplete sentence", "prompt is too long or maximum context length", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{"error": map[string]any{"message": tc.message, "type": "BadRequestError", "code": 400}})
+			require.NoError(t, err)
+
+			for _, status := range []int{400, 413, 422, 500} {
+				overflow := tc.overflow && (status == 400 || status == 413)
+				assert.Equal(t, overflow, strings.Contains(string(UpstreamErrorEnvelope(OpenAIResponses, status, raw, false)), `"code":"context_length_exceeded"`), status)
+
+				var got struct{ Error struct{ Message string } }
+				require.NoError(t, json.Unmarshal(UpstreamErrorEnvelope(AnthropicMessages, status, raw, false), &got))
+				want := tc.message
+				if overflow {
+					want = tc.forMessages + want
+				}
+				assert.Equal(t, want, got.Error.Message, status)
+			}
+
+			_, code, _ := streamedError(t, OpenAIChat, OpenAIResponses, string(raw))
+			assert.Equal(t, tc.overflow, code == ContextOverflow)
+		})
+	}
+
+	for _, raw := range []string{
+		"prompt is too long: 2 tokens > 1 maximum",
+		`{"detail":[{"msg":"bad","input":"prompt is too long: 2 tokens > 1 maximum"}]}`,
+	} {
+		assert.NotContains(t, string(UpstreamErrorEnvelope(OpenAIResponses, 400, []byte(raw), false)), ContextOverflow)
+	}
+}
+
+func TestStreamedOverloadKeepsItsType(t *testing.T) {
+	const event = `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
+	for src, data := range map[ID]string{
+		OpenAIChat:        `{"error":{"type":"overloaded_error","message":"Overloaded"}}`,
+		OpenAIResponses:   `{"type":"response.failed","response":{"error":{"type":"overloaded_error","message":"Overloaded"}}}`,
+		AnthropicMessages: event, // A response policy re-encodes the stream.
+	} {
+		kind, _, message := streamedError(t, src, AnthropicMessages, data)
+		assert.Equal(t, "overloaded_error", kind, src)
+		assert.Equal(t, "Overloaded", message, src)
+	}
+
+	for _, dst := range []ID{OpenAIChat, OpenAIResponses} {
+		_, code, _ := streamedError(t, AnthropicMessages, dst, event)
+		assert.Equal(t, upstreamError, code, dst)
+	}
+
+	kind, _, _ := streamedError(t, OpenAIChat, AnthropicMessages, `{"error":{"type":"server_error","message":"overloaded_error"}}`)
+	assert.Equal(t, "api_error", kind)
 }

@@ -3,12 +3,14 @@ package protocol
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 )
 
 const (
 	permissionError = "permission_error"
 	invalidRequest  = "invalid_request_error"
+	overloadedError = "overloaded_error"
 )
 
 const statusOverloaded = 529 // Anthropic's status, which net/http does not name
@@ -16,34 +18,53 @@ const statusOverloaded = 529 // Anthropic's status, which net/http does not name
 // ContextOverflow is the OpenAI error code that lets an agent compact its history and retry.
 const ContextOverflow = "context_length_exceeded"
 
-const promptTooLong = "prompt is too long"
+// Claude Code recognizes an overflow by these texts.
+const (
+	promptTooLong    = "prompt is too long"
+	outputOverLimit  = "input length and `max_tokens` exceed context limit"
+	maxContextLength = "maximum context length"
+)
+
+// overflowMessage matches the start of the overflow errors of Anthropic and vLLM, which have no code for them.
+// A validation error can repeat the client's input, so the text is not searched for anywhere else.
+var overflowMessage = regexp.MustCompile("^(?:" + strings.Join([]string{
+	promptTooLong + `: \d+ tokens? > \d+`,
+	outputOverLimit + `: \d+ \+ \d+ > \d+`,
+	`This model's ` + maxContextLength + ` is \d+ tokens\.`,
+	`The decoder prompt \(length \d+\) (?:plus the number of requested output tokens \(at least 1\) )?is longer than the maximum model length of \d+`,
+}, "|") + ")")
 
 type wireError struct {
+	Type    string
 	Code    json.RawMessage
 	Message string
 }
 
-// overflowCode returns ContextOverflow or "". Anthropic and vLLM identify an overflow only in the message.
-func (e wireError) overflowCode() string {
+func (e wireError) overflow() bool {
 	var code string
 	_ = json.Unmarshal(e.Code, &code)
 
-	if code == ContextOverflow || hasOverflowMessage(e.Message) {
-		return ContextOverflow
-	}
-
-	return ""
+	return code == ContextOverflow || overflowMessage.MatchString(e.Message)
 }
 
-func hasOverflowMessage(message string) bool {
-	message = strings.ToLower(message)
-	return strings.Contains(message, promptTooLong) || strings.Contains(message, "maximum context length")
+// kind returns ContextOverflow, overloadedError, or "" for an error that clients do not handle in a special way.
+func (e wireError) kind() string {
+	switch {
+	case e.overflow():
+		return ContextOverflow
+	case e.Type == overloadedError:
+		return overloadedError
+	default:
+		return ""
+	}
 }
 
 // anthropicOverflowMessage adds the text that Messages clients match, because their errors have no code.
 func anthropicOverflowMessage(message string) string {
-	if hasOverflowMessage(message) {
-		return message
+	for _, known := range []string{promptTooLong, outputOverLimit, maxContextLength} {
+		if strings.Contains(message, known) {
+			return message
+		}
 	}
 
 	return promptTooLong + ": " + message
@@ -64,7 +85,7 @@ func httpErrorType(status int, fallback string) string {
 	case http.StatusTooManyRequests:
 		return "rate_limit_error"
 	case statusOverloaded:
-		return "overloaded_error"
+		return overloadedError
 	default:
 		if status >= http.StatusInternalServerError {
 			return "api_error"
@@ -102,6 +123,9 @@ func UpstreamErrorEnvelope(client ID, status int, raw []byte, sameWire bool) []b
 		message = upstream.Message
 	}
 
+	overflow := (status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge) &&
+		wireError{Code: upstream.Error.Code, Message: message}.overflow()
+
 	if message == "" {
 		message = strings.TrimSpace(string(raw))
 	}
@@ -115,8 +139,7 @@ func UpstreamErrorEnvelope(client ID, status int, raw []byte, sameWire bool) []b
 		kind = httpErrorType(status, "api_error")
 	}
 
-	overflow := wireError{Code: upstream.Error.Code, Message: message}.overflowCode()
-	if overflow != "" && client == AnthropicMessages {
+	if overflow && client == AnthropicMessages {
 		message = anthropicOverflowMessage(message)
 	}
 
@@ -125,8 +148,8 @@ func UpstreamErrorEnvelope(client ID, status int, raw []byte, sameWire bool) []b
 	body := map[string]any{"error": detail}
 	if client == AnthropicMessages {
 		body["type"] = "error"
-	} else if overflow != "" {
-		detail["code"] = overflow
+	} else if overflow {
+		detail["code"] = ContextOverflow
 	} else if !isNull(upstream.Error.Code) {
 		var code string
 		if json.Unmarshal(upstream.Error.Code, &code) == nil {
