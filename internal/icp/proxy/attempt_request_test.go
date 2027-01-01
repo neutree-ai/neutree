@@ -92,6 +92,31 @@ func TestConversionLogsDroppedFeatureNames(t *testing.T) {
 	}
 }
 
+type noDroppedCodec struct{ protocol.Codec }
+
+func (c noDroppedCodec) DecodeRequest(e protocol.Envelope) (protocol.Request, error) {
+	r, err := c.Codec.DecodeRequest(e)
+	r.Dropped = nil
+
+	return r, err
+}
+
+func TestConversionAcceptsCodecWithoutDropped(t *testing.T) {
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer kong.Close()
+	app := appFor(t, kong.URL)
+	app.Codecs[protocol.AnthropicMessages] = noDroppedCodec{app.Codecs[protocol.AnthropicMessages]}
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post("/workspace/ws/endpoint/ep/anthropic/v1/messages", `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`))
+	if rec.Code != http.StatusOK {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+}
+
 func TestChatPassthroughKeepsUpstreamFields(t *testing.T) {
 	var got string
 	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

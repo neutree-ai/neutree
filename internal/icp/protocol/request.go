@@ -381,27 +381,38 @@ func (r *Request) readChoice(wire ID, fields map[string]json.RawMessage) error {
 		}
 	} else {
 		var c struct {
-			Type, Name, Namespace, Mode string
-			Function, Custom            struct{ Name string }
-			Allowed                     struct{ Mode string } `json:"allowed_tools"`
-			Disable                     *bool                 `json:"disable_parallel_tool_use"`
+			namedTool
+			allowedTools
+			Allowed allowedTools `json:"allowed_tools"`
+			Disable *bool        `json:"disable_parallel_tool_use"`
 		}
 
 		if err := json.Unmarshal(raw, &c); err != nil {
 			return err
 		}
 
-		r.ToolChoice, r.ToolName = c.Type, requestToolName(wire, c.Type, c.Namespace, c.Name)
+		r.ToolChoice, r.ToolName = c.Type, c.upstreamName(wire)
 
 		switch c.Type {
-		case typeFunction:
-			r.ToolName = cmp.Or(c.Function.Name, r.ToolName)
-		case toolCustom:
-			r.ToolChoice, r.ToolName = typeFunction, cmp.Or(c.Custom.Name, r.ToolName)
-		case toolSearch:
-			r.ToolChoice, r.ToolName = typeFunction, toolSearch
+		case toolCustom, toolSearch:
+			r.ToolChoice = typeFunction
 		case "allowed_tools":
-			r.Dropped.add("tool_choice.allowed_tools")
+			allowed := c.allowedTools
+			if !isNull(c.Allowed.Tools) {
+				allowed = c.Allowed
+			}
+
+			if err := r.keepTools(wire, allowed.Tools); err != nil {
+				return err
+			}
+
+			if len(r.Tools) == 0 {
+				r.Parallel = nil
+				r.dropChoice()
+
+				return nil
+			}
+
 			r.ToolChoice = cmp.Or(c.Mode, c.Allowed.Mode)
 		}
 
@@ -427,6 +438,56 @@ func (r *Request) readChoice(wire ID, fields map[string]json.RawMessage) error {
 	default:
 		r.dropChoice()
 	}
+
+	return nil
+}
+
+// namedTool is a reference to a tool in tool_choice.
+type namedTool struct {
+	Type, Name, Namespace string
+	Function, Custom      struct{ Name string }
+}
+
+func (n namedTool) upstreamName(wire ID) string {
+	name := n.Name
+
+	switch n.Type {
+	case typeFunction:
+		name = cmp.Or(n.Function.Name, name)
+	case toolCustom:
+		name = cmp.Or(n.Custom.Name, name)
+	case toolSearch:
+		return toolSearch
+	}
+
+	return requestToolName(wire, n.Type, n.Namespace, name)
+}
+
+type allowedTools struct {
+	Mode  string
+	Tools json.RawMessage
+}
+
+// keepTools removes the tools that an allowlist does not name.
+func (r *Request) keepTools(wire ID, allowlist json.RawMessage) error {
+	allowed := make(map[string]bool)
+
+	if !isNull(allowlist) {
+		entries, err := decodeList[namedTool](allowlist, knownTools)
+		if err != nil {
+			return err
+		}
+
+		for _, entry := range entries {
+			// A hosted tool can have the name of a function.
+			switch entry.Type {
+			case typeFunction, toolCustom, toolSearch:
+				allowed[entry.upstreamName(wire)] = true
+			}
+		}
+	}
+
+	r.Tools = slices.DeleteFunc(r.Tools, func(t Tool) bool { return !allowed[t.Name] })
 
 	return nil
 }

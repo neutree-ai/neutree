@@ -117,7 +117,7 @@ func (s *Server) encodeRequest(x *exchange, wire protocol.ID, route state.Route)
 		return nil, bad(err)
 	}
 
-	if len(*ir.Dropped) > 0 {
+	if ir.Dropped != nil && len(*ir.Dropped) > 0 {
 		slog.Info("request features dropped in protocol conversion", "request_id", x.ID, "from", x.Wire, "to", wire, "features", *ir.Dropped)
 	}
 

@@ -73,6 +73,59 @@ func TestCodexRequestToFunctionTools(t *testing.T) {
 	assert.JSONEq(t, `{"query":"x"}`, string(anthropic.Messages[5].Content[0].Input))
 }
 
+func TestAllowedTools(t *testing.T) {
+	const chatTools = `"messages":[{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"b","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c","content":"r"}],
+		"tools":[{"type":"function","function":{"name":"a"}},{"type":"function","function":{"name":"b"}},{"type":"custom","custom":{"name":"sql"}}]`
+	const responsesTools = `"tools":` + codexTools + `,"input":[` + codexHistory + `]`
+	hosted := []string{"tools.tool_search", "tools.web_search", "input.tool_search_call", "input.tool_search_output"}
+
+	for _, tc := range []struct {
+		name         string
+		from         ID
+		body, choice string
+		want         []string
+		mode         string
+		dropped      []string
+	}{
+		{"chat", OpenAIChat, chatTools, `{"type":"allowed_tools","allowed_tools":{"mode":"required","tools":[{"type":"function","function":{"name":"a"}},{"type":"custom","custom":{"name":"sql"}}]}}`,
+			[]string{"a", "sql"}, choiceRequired, nil},
+		{"responses", OpenAIResponses, responsesTools, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"custom","name":"apply_patch"},{"type":"function","name":"lookup","namespace":"mcp__demo"},
+			{"type":"tool_search"},{"type":"web_search"},{"type":"mcp","server_label":"s","name":"exec_command"},{"type":"future","name":{}}]}`,
+			[]string{"apply_patch", "mcp__demo__lookup", "tool_search"}, optionAuto, hosted},
+		{"tools that input items add", OpenAIResponses, responsesTools, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"run","namespace":"late"},{"type":"function","name":"extra"}]}`,
+			[]string{"late__run", "extra"}, choiceRequired, hosted},
+		{"only hosted tools", OpenAIResponses, responsesTools, `{"type":"allowed_tools","mode":"required","tools":[{"type":"web_search"}]}`,
+			nil, "", append([]string{"tool_choice"}, hosted...)},
+		{"unknown name", OpenAIChat, chatTools, `{"type":"allowed_tools","allowed_tools":{"mode":"required","tools":[{"type":"function","function":{"name":"x"}}]}}`,
+			nil, "", []string{"tool_choice"}},
+		{"no list", OpenAIChat, chatTools, `{"type":"allowed_tools","allowed_tools":{"mode":"auto"}}`, nil, "", []string{"tool_choice"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"model":"m","parallel_tool_calls":false,"tool_choice":` + tc.choice + `,` + tc.body + `}`
+			env, err := Inspect([]byte(raw))
+			require.NoError(t, err)
+			req, err := wireCodec(tc.from).DecodeRequest(env)
+			require.NoError(t, err)
+			var names []string
+			for _, tool := range req.Tools {
+				names = append(names, tool.Name)
+			}
+			assert.Equal(t, tc.want, names)
+
+			body, dropped := convertRequest(t, tc.from, AnthropicMessages, raw)
+			assert.ElementsMatch(t, tc.dropped, dropped)
+			assert.Contains(t, field(t, body, "messages"), `"tool_use"`, "history calls stay")
+			if tc.want == nil {
+				assert.Empty(t, field(t, body, "tools"))
+				assert.Empty(t, field(t, body, "tool_choice"))
+
+				return
+			}
+			assert.JSONEq(t, fmt.Sprintf(`{"type":%q,"disable_parallel_tool_use":true}`, map[string]string{optionAuto: "auto", choiceRequired: "any"}[tc.mode]), field(t, body, "tool_choice"))
+		})
+	}
+}
+
 func TestFlatToolName(t *testing.T) {
 	assert.Equal(t, "run", flatToolName("", "run"))
 	assert.Equal(t, "run", flatToolName("functions", "run"))

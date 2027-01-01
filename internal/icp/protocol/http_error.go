@@ -139,6 +139,10 @@ func UpstreamErrorEnvelope(client ID, status int, raw []byte, sameWire bool) []b
 		kind = httpErrorType(status, "api_error")
 	}
 
+	if client == AnthropicMessages && status >= http.StatusInternalServerError && upstream.Error.Type == overloadedError {
+		kind = overloadedError
+	}
+
 	if overflow && client == AnthropicMessages {
 		message = anthropicOverflowMessage(message)
 	}

@@ -74,7 +74,13 @@ func imageBlock(wire ID, p contentPart) (Block, error) {
 		}
 	case OpenAIChat:
 		var im struct{ URL, Detail string }
-		if err := json.Unmarshal(p.ImageURL, &im); err != nil {
+
+		out := any(&im)
+		if p.ImageURL[0] == '"' {
+			out = &im.URL
+		}
+
+		if err := json.Unmarshal(p.ImageURL, out); err != nil {
 			return Block{}, err
 		}
 

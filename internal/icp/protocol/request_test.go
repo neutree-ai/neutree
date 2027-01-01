@@ -278,6 +278,35 @@ func TestImageSources(t *testing.T) {
 	}
 }
 
+func TestChatImageURLForms(t *testing.T) {
+	for _, tc := range []struct{ image, want string }{
+		{`"https://x.example/a.png"`, "https://x.example/a.png"},
+		{`{"url":"https://x.example/a.png"}`, "https://x.example/a.png"},
+		{`"data:image/png;base64,YWJj"`, "data:image/png;base64,YWJj"},
+		{`"file:///etc/passwd"`, ""},
+		{`""`, ""},
+	} {
+		env, err := Inspect([]byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":` + tc.image + `}]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := wireCodec(OpenAIChat).DecodeRequest(env)
+		if err != nil {
+			t.Fatal(tc.image, err)
+		}
+		blocks := req.Messages[0].Blocks
+		if tc.want == "" {
+			if len(blocks) != 1 || !slices.Contains(*req.Dropped, "content.image_url") {
+				t.Fatal(tc.image, blocks, *req.Dropped)
+			}
+			continue
+		}
+		if len(blocks) != 2 || blocks[1].Image.DataURL() != tc.want || len(*req.Dropped) != 0 {
+			t.Fatal(tc.image, blocks, *req.Dropped)
+		}
+	}
+}
+
 func TestSamplingAcrossProtocols(t *testing.T) {
 	e, err := Inspect([]byte(`{"model":"m","messages":[],"max_completion_tokens":32,"stop":"end","tools":[{"type":"function","function":{"name":"f","strict":true}}]}`))
 	if err != nil {

@@ -307,6 +307,26 @@ func TestAnthropicErrorStatusMapping(t *testing.T) {
 	}
 }
 
+func TestConvertedOverloadKeepsItsType(t *testing.T) {
+	const overloaded = `{"error":{"type":"overloaded_error","message":"Overloaded"}}`
+	for _, tc := range []struct {
+		status    int
+		raw, want string
+	}{
+		{503, overloaded, overloadedError},
+		{500, overloaded, overloadedError},
+		{503, `{"error":{"type":"server_error","message":"overloaded_error"}}`, "api_error"},
+		{429, overloaded, "rate_limit_error"},
+		{400, overloaded, invalidRequest},
+	} {
+		var got struct {
+			Error struct{ Type string }
+		}
+		require.NoError(t, json.Unmarshal(UpstreamErrorEnvelope(AnthropicMessages, tc.status, []byte(tc.raw), false), &got))
+		assert.Equal(t, tc.want, got.Error.Type, "%d %s", tc.status, tc.raw)
+	}
+}
+
 func TestStrictDecodeRejectsImage(t *testing.T) {
 	raw := []byte(`{"id":"u","content":[{"type":"image","source":{"type":"url","url":"https://i.example/a.png"}}]}`)
 	for _, strict := range []bool{true, false} {
