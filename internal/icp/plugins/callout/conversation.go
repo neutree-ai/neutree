@@ -172,7 +172,19 @@ func (p *conversationProjector) addSearchResult(parts *[]MessagePart, part map[s
 		}
 	}
 
-	p.addNested(parts, part, index, root, append(slices.Clone(path), "content")...)
+	path = append(slices.Clone(path), "content")
+
+	switch content := part["content"].(type) {
+	case string:
+		p.leaf(parts, content, root, path...)
+	case []any:
+		for j, raw := range content {
+			// The Messages API allows only text here. Any other block could nest without a limit.
+			if text, _ := raw.(map[string]any); text["type"] == blockText {
+				p.addPart(parts, text, index, root, append(slices.Clone(path), j)...)
+			}
+		}
+	}
 }
 
 func (p *conversationProjector) addNested(parts *[]MessagePart, part map[string]any, index int, root string, path ...any) {

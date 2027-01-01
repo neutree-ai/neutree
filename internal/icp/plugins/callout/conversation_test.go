@@ -166,6 +166,63 @@ func TestConversationEditPreservesLeafPathsAndRawSiblings(t *testing.T) {
 	}
 }
 
+func TestNestedSearchResultsStayCheap(t *testing.T) {
+	const depth = 4900
+	nested := strings.Repeat(`{"type":"search_result","source":"s","title":"t","content":[`, depth) + strings.Repeat("]}", depth)
+
+	for name, content := range map[string]string{
+		"message":     nested,
+		"tool result": `{"type":"tool_result","tool_use_id":"c","content":[` + nested + `]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			view := projectForEdit(t, protocol.AnthropicMessages, `{"messages":[{"role":"user","content":[`+content+`]}]}`)
+			elements := 0
+			for _, leaf := range view.leaves {
+				elements += len(leaf.path)
+			}
+			if len(view.leaves) != 2 || elements > 20 {
+				t.Fatalf("leaves=%d path elements=%d", len(view.leaves), elements)
+			}
+		})
+	}
+}
+
+func TestSearchResultTextCanBeEdited(t *testing.T) {
+	const result = `{"type":"search_result","source":"s","title":"t","content":[{"type":"text","text":"one"},{"type":"text","text":"two"}]}`
+	view := projectForEdit(t, protocol.AnthropicMessages, `{"messages":[{"role":"user","content":[`+result+`,
+		{"type":"tool_result","tool_use_id":"c","content":[{"type":"text","text":"before"},`+result+`,{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YWJj"}}]}]}]}`)
+
+	var texts []string
+	for _, part := range view.messages[0].Parts {
+		texts = append(texts, part.Text)
+	}
+	if got := strings.Join(texts, "|"); got != "t|s|one|two|before|t|s|one|two" || len(view.media) != 1 {
+		t.Fatalf("texts=%s media=%+v", got, view.media)
+	}
+
+	fields := map[string]json.RawMessage{}
+	if err := view.edit(fields, protocol.AnthropicMessages, map[string]json.RawMessage{
+		"messages": json.RawMessage(`[{"id":3,"text":"TWO"},{"id":7,"text":"ONE"}]`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var messages []struct {
+		Content []struct {
+			Content []struct {
+				Text    string
+				Content []struct{ Text string }
+			}
+		}
+	}
+	if err := json.Unmarshal(fields["messages"], &messages); err != nil {
+		t.Fatal(err)
+	}
+	direct, inTool := messages[0].Content[0].Content, messages[0].Content[1].Content[1].Content
+	if direct[0].Text != "one" || direct[1].Text != "TWO" || inTool[0].Text != "ONE" || inTool[1].Text != "two" {
+		t.Fatal(string(fields["messages"]))
+	}
+}
+
 func largeConversationFixture(t testing.TB, messages, textBytes int) (json.RawMessage, *conversationView) {
 	t.Helper()
 	var raw strings.Builder
