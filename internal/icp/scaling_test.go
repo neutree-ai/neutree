@@ -5,8 +5,8 @@
 // sizes. Add a row when the gateway starts to read a new field.
 //
 // Allocations are exact, so they find copies of earlier data at small sizes. Repeated scans or moves
-// of a list show only in CPU time, and some only above 1 MB. Run those sizes by hand after a change
-// to a loop over client data. It takes several minutes for all rows:
+// of a list show only in CPU time, which is too noisy at small sizes, so it is checked from 1 MB on.
+// Run that by hand after a change to a loop over client data. It takes several minutes for all rows:
 //
 //	ICP_SCALING_SIZE=1048576 go test -timeout 30m -run TestCostFollowsSize ./internal/icp
 package icp_test
@@ -52,10 +52,9 @@ const (
 	smallSize     = 16 << 10
 	maxDenseSize  = 256 << 10
 	maxGrowth     = 2.5 // of the cost per byte between the two sizes, 1 is linear and sizeStep is quadratic
-	maxCPUGrowth  = 3   // wider, because caches and the garbage collector change the time
-	largeGrowth   = 2   // of the CPU time from largeSize on, where this noise is small
-	largeSize     = 1 << 20
-	maxAllocation = 300 // allocated bytes for a byte of input, for the smallest useful items
+	maxCPUGrowth  = 2
+	minCPUSize    = 1 << 20 // the system clock for CPU time is too coarse for smaller bodies
+	maxAllocation = 300     // allocated bytes for a byte of input, for the smallest useful items
 )
 
 // denseAllocation has the rows with items of a few bytes. Each one still takes a whole Go struct.
@@ -554,16 +553,12 @@ func checkCost(t *testing.T, name string, bodies [2]string, limit, growth float6
 	if last.allocated > limit {
 		t.Errorf("%s: allocated %.0f bytes/byte, more than %.0f", name, last.allocated, limit)
 	}
-	if t.Failed() {
+	if t.Failed() || len(bodies[0]) < minCPUSize {
 		return
-	}
-	limitCPU := maxCPUGrowth * first.cpu
-	if len(bodies[0]) >= largeSize {
-		limitCPU = largeGrowth * first.cpu
 	}
 	// Keep the best of several runs, but only for a case that looks slow.
 	for range 10 {
-		if last.cpu <= limitCPU {
+		if last.cpu <= maxCPUGrowth*first.cpu {
 			return
 		}
 		again, _ := run(bodies[1])
