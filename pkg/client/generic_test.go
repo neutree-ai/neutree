@@ -245,3 +245,37 @@ func TestGenericServiceWorkspaceFilterSkippedForGlobalKinds(t *testing.T) {
 		})
 	}
 }
+
+func TestGenericServiceUpdateReportsUnmatchedRows(t *testing.T) {
+	tests := []struct {
+		name         string
+		contentRange string
+		wantErr      bool
+	}{
+		{name: "one row updated", contentRange: "0-0/*"},
+		{name: "one row updated with count", contentRange: "0-0/1"},
+		{name: "no row updated", contentRange: "*/*", wantErr: true},
+		{name: "no row updated with count", contentRange: "*/0", wantErr: true},
+		{name: "server does not say"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tt.contentRange != "" {
+					w.Header().Set("Content-Range", tt.contentRange)
+				}
+
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer server.Close()
+
+			err := NewClient(server.URL).Generic.Update("ModelCatalog", "1", map[string]any{})
+			if tt.wantErr {
+				assert.ErrorContains(t, err, "was not updated")
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}

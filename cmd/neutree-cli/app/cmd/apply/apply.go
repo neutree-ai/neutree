@@ -68,7 +68,7 @@ func runApply(opts *applyOptions) error {
 		return fmt.Errorf("failed to read file %s: %w", opts.file, err)
 	}
 
-	resources, err := resource.ParseMultiDocYAML(data, decoder)
+	resources, nullSpecs, err := resource.ParseManifests(data, decoder)
 	if err != nil {
 		return err
 	}
@@ -102,6 +102,14 @@ func runApply(opts *applyOptions) error {
 
 		if result.Exists {
 			if opts.forceUpdate {
+				if nullSpecs.Has(res) {
+					fmt.Printf("%-50s failed (spec is null: provide a spec, or omit it to leave it unchanged)\n", label)
+
+					hasError = true
+
+					continue
+				}
+
 				if err := c.Generic.Update(kind, result.ID, res); err != nil {
 					fmt.Printf("%-50s failed (%v)\n", label, err)
 

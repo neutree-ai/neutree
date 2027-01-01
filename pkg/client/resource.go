@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // resourceService provides common CRUD operations for API resources
@@ -168,7 +169,18 @@ func (s *resourceService) update(id string, data interface{}) error {
 		return err
 	}
 
+	if matchedNoRows(resp) {
+		return fmt.Errorf("%s %s was not updated: no such resource, it may have been deleted", s.resourceName, id)
+	}
+
 	return nil
+}
+
+// matchedNoRows reports whether a successful PATCH changed nothing. PostgREST
+// answers 2xx even when no row matches the filter; only the range before the
+// slash in Content-Range ("*/*" instead of "0-0/*") tells.
+func matchedNoRows(resp *http.Response) bool {
+	return strings.HasPrefix(resp.Header.Get("Content-Range"), "*/")
 }
 
 // delete removes a resource by ID
