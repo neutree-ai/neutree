@@ -243,7 +243,8 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 		return nil, err
 	}
 
-	out := []Event{m}
+	// The usual chunk carries its metadata and one delta.
+	out := append(make([]Event, 0, 2), m)
 
 	for _, choice := range chunk.Choices {
 		if choice.Index != 0 {

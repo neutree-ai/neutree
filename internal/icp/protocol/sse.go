@@ -8,7 +8,11 @@ import (
 	"io"
 )
 
-const MaxFrame = 4 << 20
+const (
+	MaxFrame = 4 << 20
+	// Most frames carry a few characters of text and fit.
+	usualFrame = 256
+)
 
 type Frame struct {
 	Raw      []byte
@@ -52,7 +56,7 @@ func ParseFrame(raw []byte) (Frame, error) {
 
 // Next returns an owned frame, safe to retain across reads and hook callbacks.
 func (r *FrameReader) Next() (Frame, error) {
-	f := Frame{ID: r.id}
+	f := Frame{ID: r.id, Raw: make([]byte, 0, usualFrame)}
 	start := 0
 
 	for {
