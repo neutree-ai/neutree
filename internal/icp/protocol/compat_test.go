@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -125,6 +126,34 @@ func TestResponsesConversionRemovesServerTools(t *testing.T) {
 		assert.NotContains(t, body, "web_search")
 		assert.Subset(t, dropped, []string{"text.verbosity", "truncation", "tools.web_search", "input.web_search_call",
 			"input.local_shell_call", "input.function_call_output", "content.input_file", "content.input_image"})
+	}
+}
+
+func TestSharedOpenAIFields(t *testing.T) {
+	const fields = `"prompt_cache_key":"k","safety_identifier":"s","user":"u","metadata":{"a":"b"}`
+	chat := `{"model":"m","messages":[],` + fields + `}`
+	responses := `{"model":"m","input":[],` + fields + `}`
+	anthropic := `{"model":"m","max_tokens":8,"messages":[],` + fields + `}`
+
+	for _, tc := range []struct {
+		from, to ID
+		raw      string
+		dropped  []string
+	}{
+		{OpenAIChat, OpenAIResponses, chat, nil},
+		{OpenAIResponses, OpenAIChat, responses, []string{"metadata"}},
+		{OpenAIChat, AnthropicMessages, chat, openAIFields},
+		{OpenAIResponses, AnthropicMessages, responses, openAIFields},
+		{AnthropicMessages, OpenAIChat, anthropic, openAIFields},
+		{AnthropicMessages, OpenAIResponses, anthropic, openAIFields},
+	} {
+		t.Run(string(tc.from)+" to "+string(tc.to), func(t *testing.T) {
+			body, dropped := convertRequest(t, tc.from, tc.to, tc.raw)
+			assert.ElementsMatch(t, tc.dropped, dropped)
+			for _, key := range openAIFields {
+				assert.Equal(t, !slices.Contains(tc.dropped, key), field(t, body, key) != "", key)
+			}
+		})
 	}
 }
 

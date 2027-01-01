@@ -39,6 +39,20 @@ var convertedFields = []string{
 	effortKey, responseFormat, itemReason, blockText, blockThink, outputConfig,
 }
 
+// openAIFields have the same meaning in Chat and Responses.
+var openAIFields = []string{"prompt_cache_key", "safety_identifier", "user", fieldMetadata}
+
+const fieldMetadata = "metadata"
+
+func acceptsField(wire ID, key string) bool {
+	if !slices.Contains(openAIFields, key) {
+		return true
+	}
+
+	// OpenAI rejects metadata on a Chat request that does not set store.
+	return wire == OpenAIResponses || wire == OpenAIChat && key != fieldMetadata
+}
+
 func checkCrossOption(key string, raw json.RawMessage, dropped *Dropped) error {
 	switch key {
 	case "audio", "functions", itemCall, "web_search_options", "prompt":
@@ -63,7 +77,7 @@ func checkCrossOption(key string, raw json.RawMessage, dropped *Dropped) error {
 	case "logit_bias":
 		return checkZeroMap(key, raw)
 	default:
-		if !slices.Contains(convertedFields, key) && string(raw) != "false" {
+		if !slices.Contains(convertedFields, key) && !slices.Contains(openAIFields, key) && string(raw) != "false" {
 			dropped.add(key)
 		}
 	}

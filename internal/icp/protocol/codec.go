@@ -81,7 +81,7 @@ type Request struct {
 	ToolChoice   string
 	ToolName     string
 	Parallel     *bool
-	Params       map[string]json.RawMessage // canonical keys: temperature, top_p, max_tokens, stop
+	Params       map[string]json.RawMessage // canonical keys: temperature, top_p, max_tokens, stop and openAIFields
 }
 
 type Tool struct {

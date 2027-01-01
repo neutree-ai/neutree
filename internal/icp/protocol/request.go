@@ -311,6 +311,12 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 		r.Params[canonical] = v
 	}
 
+	if wire != AnthropicMessages {
+		for _, key := range openAIFields {
+			r.Params[key] = e.Fields[key]
+		}
+	}
+
 	decoder := contentDecoder{wire: wire, dropped: r.Dropped}
 	system, items := e.Fields["system"], e.Fields["messages"]
 	if wire == OpenAIResponses {
@@ -606,6 +612,11 @@ func (w wireCodec) EncodeRequest(r Request, opts EncodeOpts) ([]byte, error) {
 
 	for k, v := range r.Params {
 		if isNull(v) {
+			continue
+		}
+
+		if !acceptsField(wire, k) {
+			r.Dropped.add(k)
 			continue
 		}
 
