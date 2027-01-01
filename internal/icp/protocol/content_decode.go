@@ -137,9 +137,11 @@ type contentDecoder struct {
 
 // call keeps the client identity of a tool in a response. History reaches the upstream as functions.
 func (d *contentDecoder) call(id, kind, namespace, name string, arguments json.RawMessage) Block {
-	b := Block{Kind: blockCall, ID: id, Name: flatToolName(namespace, name), Data: arguments}
+	b := Block{Kind: blockCall, ID: id, Data: arguments}
 	if d.tools == nil {
-		b.Tool = namespacedRef(kind, namespace, name)
+		b.Name, b.Tool = flatToolName(namespace, name), namespacedRef(kind, namespace, name)
+	} else {
+		b.Name = requestToolName(d.wire, kind, namespace, name)
 	}
 
 	return b

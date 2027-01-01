@@ -358,10 +358,10 @@ func (w wireCodec) DecodeRequest(e Envelope) (Request, error) {
 	// Input items can declare tools too.
 	r.Tools = tools.tools
 
-	return r, r.readChoice(e.Fields)
+	return r, r.readChoice(wire, e.Fields)
 }
 
-func (r *Request) readChoice(fields map[string]json.RawMessage) error {
+func (r *Request) readChoice(wire ID, fields map[string]json.RawMessage) error {
 	if raw := fields["parallel_tool_calls"]; !isNull(raw) {
 		if err := json.Unmarshal(raw, &r.Parallel); err != nil {
 			return err
@@ -395,7 +395,7 @@ func (r *Request) readChoice(fields map[string]json.RawMessage) error {
 			return err
 		}
 
-		r.ToolChoice, r.ToolName = c.Type, flatToolName(c.Namespace, c.Name)
+		r.ToolChoice, r.ToolName = c.Type, requestToolName(wire, c.Type, c.Namespace, c.Name)
 
 		switch c.Type {
 		case typeFunction:

@@ -340,3 +340,78 @@ func TestChatCustomTools(t *testing.T) {
 	}
 	assert.Equal(t, "a\n", input(streamThrough(t, OpenAIChat, OpenAIChat, EncodeOpts{ID: "r"}, append(frames, chatDone)...)))
 }
+
+func TestUpstreamToolNamesAreDistinct(t *testing.T) {
+	const first = `{"type":"namespace","name":"a","tools":[{"type":"function","name":"b__c","description":"first"}]}`
+	const second = `{"type":"namespace","name":"a__b","tools":[{"type":"function","name":"c","description":"second"}]}`
+	const own = `{"type":"function","name":"tool_search","description":"own"}`
+	const search = `{"type":"tool_search","execution":"client","description":"search"}`
+	const history = `{"type":"function_call","call_id":"1","namespace":"a","name":"b__c","arguments":"{}"},{"type":"function_call_output","call_id":"1","output":"r"},
+		{"type":"function_call","call_id":"2","namespace":"a__b","name":"c","arguments":"{}"},{"type":"function_call_output","call_id":"2","output":"r"},
+		{"type":"function_call","call_id":"3","name":"tool_search","arguments":"{}"},{"type":"function_call_output","call_id":"3","output":"r"},
+		{"type":"tool_search_call","call_id":"4","execution":"client","arguments":{}},{"type":"tool_search_output","call_id":"4","execution":"client","tools":[]}`
+
+	var messages string
+	// The same history must convert the same way whatever tools this turn declares.
+	for _, declared := range [][]string{{first, second, own, search}, {search, own, second, first}, {first}, {own}} {
+		env, err := Inspect([]byte(`{"model":"m","tools":[` + strings.Join(declared, ",") + `],"tool_choice":{"type":"function","name":"tool_search"},"input":[` + history + `]}`))
+		require.NoError(t, err)
+		req, err := wireCodec(OpenAIResponses).DecodeRequest(env)
+		require.NoError(t, err)
+		require.Len(t, req.Tools, len(declared))
+		body, err := wireCodec(OpenAIChat).EncodeRequest(req, EncodeOpts{})
+		require.NoError(t, err)
+		if messages == "" {
+			messages = field(t, string(body), "messages")
+		}
+		assert.Equal(t, messages, field(t, string(body), "messages"))
+
+		descriptions := map[string]string{}
+		for _, tool := range req.Tools {
+			descriptions[tool.Name] = tool.Description
+		}
+		assert.Len(t, descriptions, len(declared))
+
+		var chat []struct {
+			Calls []struct{ Function struct{ Name string } } `json:"tool_calls"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(messages), &chat))
+		for i, want := range []string{"first", "second", "own", "search"} {
+			name := chat[2*i].Calls[0].Function.Name
+			if got, ok := descriptions[name]; ok {
+				assert.Equal(t, want, got, name)
+			}
+			if want == "own" && descriptions[name] != "" {
+				assert.Equal(t, name, req.ToolName)
+			}
+		}
+
+		for _, tool := range req.Tools {
+			response := Response{FinishReason: finishTools, Blocks: []Block{{Kind: blockCall, ID: "c", Name: tool.Name, Data: json.RawMessage(`{}`)}}}
+			raw, err := wireCodec(OpenAIResponses).EncodeResponse(response, EncodeOpts{Tools: req.Tools})
+			require.NoError(t, err)
+			var out []struct{ Type, Namespace, Name string }
+			require.NoError(t, json.Unmarshal([]byte(field(t, string(raw), "output")), &out))
+			want := map[string]struct{ Type, Namespace, Name string }{
+				"first": {itemCall, "a", "b__c"}, "second": {itemCall, "a__b", "c"},
+				"own": {itemCall, "", "tool_search"}, "search": {itemSearchCall, "", ""},
+			}[tool.Description]
+			assert.Equal(t, want, out[0])
+		}
+	}
+
+	// Chat and Messages have no tool_search type, so a function may use the name.
+	body, _ := convertRequest(t, OpenAIChat, OpenAIResponses, `{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"tool_search"}}]}`)
+	assert.Contains(t, field(t, body, "tools"), `"name":"tool_search"`)
+}
+
+func TestToolNameConflictIsReported(t *testing.T) {
+	const raw = `{"model":"m","input":[],"tools":[{"type":"custom","name":"p","description":"kept"},{"type":"custom","name":"p"},%s]}`
+
+	body, dropped := convertRequest(t, OpenAIResponses, OpenAIChat, fmt.Sprintf(raw, `{"type":"function","name":"p"}`))
+	assert.Equal(t, []string{"tools.name_conflict"}, dropped)
+	assert.Equal(t, 1, strings.Count(field(t, body, "tools"), `"name":"p"`))
+
+	_, dropped = convertRequest(t, OpenAIResponses, OpenAIChat, fmt.Sprintf(raw, `{"type":"function","name":"q"}`))
+	assert.Empty(t, dropped)
+}

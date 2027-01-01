@@ -41,23 +41,41 @@ func toolRef(tools []Tool, own ToolRef, name string) ToolRef {
 
 var invalidToolName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 
-// flatToolName joins a namespace and a name into a function name that upstreams accept.
+// flatToolName joins a namespace and a name into a function name that upstreams accept. It adds a
+// hash when other names could give the same result. It never looks at the other tools of a request,
+// because a name that changes between turns breaks the cached prefix.
 func flatToolName(namespace, name string) string {
 	if namespace == "" || namespace == "functions" {
 		return name
 	}
 
-	full := strings.TrimSuffix(namespace, "__") + "__" + name
+	prefix := strings.TrimSuffix(namespace, "__")
+	full := prefix + "__" + name
 	flat := invalidToolName.ReplaceAllString(full, "_")
 
-	if flat == full && len(flat) <= maxToolName {
+	if flat == full && len(flat) <= maxToolName && strings.LastIndex(full, "__") == len(prefix) {
 		return flat
 	}
 
-	sum := sha256.Sum256([]byte(full))
+	return hashedToolName(flat, namespace, name)
+}
+
+func hashedToolName(flat, namespace, name string) string {
+	sum := sha256.Sum256([]byte(namespace + "\x00" + name))
 	suffix := "_" + hex.EncodeToString(sum[:4])
 
 	return flat[:min(len(flat), maxToolName-len(suffix))] + suffix
+}
+
+// requestToolName is the upstream name of a tool that a request declares or refers to.
+func requestToolName(wire ID, kind, namespace, name string) string {
+	flat := flatToolName(namespace, name)
+	// Only Responses has a tool_search type, which takes this name.
+	if wire == OpenAIResponses && flat == toolSearch && kind != toolSearch {
+		return hashedToolName(flat, namespace, name)
+	}
+
+	return flat
 }
 
 func namespacedRef(kind, namespace, name string) ToolRef {
@@ -92,7 +110,7 @@ type toolSet struct {
 	wire    ID
 	dropped *Dropped
 	tools   []Tool
-	names   map[string]bool
+	names   map[string]ToolRef
 }
 
 var knownTools = []string{"", typeFunction, toolCustom, toolNamespace, toolSearch}
@@ -141,20 +159,28 @@ func (s *toolSet) add(raw json.RawMessage, namespace string) ([]string, error) {
 			return nil, errors.New("tool name is required")
 		}
 
-		t.Client = namespacedRef(t.Client.Type, namespace, t.Name)
-		t.Name = flatToolName(namespace, t.Name)
+		name := requestToolName(s.wire, t.Client.Type, namespace, t.Name)
+		if t.Client.Type != "" || name != t.Name {
+			t.Client.Namespace, t.Client.Name = namespace, t.Name
+		}
+
+		t.Name = name
 		names = append(names, t.Name)
 
 		// A conversation can load the same tool again, and upstreams reject duplicate names.
-		if s.names[t.Name] {
+		if declared, ok := s.names[t.Name]; ok {
+			if declared != t.Client {
+				s.dropped.add("tools.name_conflict")
+			}
+
 			continue
 		}
 
 		if s.names == nil {
-			s.names = make(map[string]bool)
+			s.names = make(map[string]ToolRef)
 		}
 
-		s.names[t.Name] = true
+		s.names[t.Name] = t.Client
 		s.tools = append(s.tools, t)
 	}
 
