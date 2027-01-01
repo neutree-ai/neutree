@@ -379,6 +379,7 @@
 /docs/architecture.md @Levi080513 @Yuyz0112
 /scripts/check-boundaries.sh @Levi080513 @Yuyz0112
 /scripts/codeowner/ @Levi080513 @Yuyz0112
+/internal/errorcodes/ @Levi080513 @Yuyz0112
 /internal/util/.mockery.yaml @Levi080513 @Yuyz0112
 /internal/util/deep_copy*.go @Levi080513 @Yuyz0112
 /internal/util/hash*.go @Levi080513 @Yuyz0112
@@ -406,3 +407,4 @@
 /db/migrations/**
 /.github/ownership.toml
 /.github/CODEOWNERS
+/internal/errorcodes/registry.txt

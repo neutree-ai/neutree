@@ -1055,7 +1055,7 @@ func acceleratorVirtualizationValidationError(err error) *validationError {
 	case clustervalidation.AcceleratorVirtualizationUnsupportedClusterReason,
 		clustervalidation.AcceleratorVirtualizationUnsupportedVersionReason:
 		return &validationError{
-			Code:    "10208",
+			Code:    "10393",
 			Message: virtualizationErr.Message,
 			Hint:    virtualizationErr.Hint,
 		}

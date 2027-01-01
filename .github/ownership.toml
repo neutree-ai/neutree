@@ -24,6 +24,8 @@ ignore = [
   # Most PRs that add files edit these two; CI checks them.
   ".github/ownership.toml",
   ".github/CODEOWNERS",
+  # Every PR that adds an API error code edits it; a test checks it.
+  "internal/errorcodes/registry.txt",
 ]
 
 # Git author name -> GitHub handle, for owner candidate stats only.
@@ -220,6 +222,7 @@ paths = [
   "docs/architecture.md",
   "scripts/check-boundaries.sh",
   "scripts/codeowner/",
+  "internal/errorcodes/",
   "internal/util/.mockery.yaml",
   "internal/util/deep_copy*.go",
   "internal/util/hash*.go",

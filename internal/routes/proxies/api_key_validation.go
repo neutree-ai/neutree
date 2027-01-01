@@ -69,7 +69,7 @@ func rejectAPIKeyForceDelete() gin.HandlerFunc {
 }
 
 const (
-	apiKeyInvalidPayloadCode      = "10225"
+	apiKeyInvalidPayloadCode      = "10390"
 	apiKeyForceDeleteRejectedCode = "10226"
 )
 

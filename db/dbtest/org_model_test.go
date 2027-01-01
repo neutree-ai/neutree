@@ -314,7 +314,7 @@ func TestOrgUnit_ParentChecks(t *testing.T) {
 
 	t.Run("a node with children cannot be deleted", func(t *testing.T) {
 		_, err := GetTestDB(t).Exec(`DELETE FROM api.org_units WHERE id = $1`, b.ID)
-		assertErrCode(t, "deleting b", err, "10275")
+		assertErrCode(t, "deleting b", err, "10394")
 	})
 }
 

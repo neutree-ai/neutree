@@ -11,7 +11,7 @@ make install-hooks
 make prepare-build-cli
 ```
 
-`make install-hooks` enables the pre-commit gate (`gofmt` / `go vet` / architecture boundaries / migration-pair check / full lint / short tests on affected packages / code ownership).
+`make install-hooks` enables the pre-commit gate (`gofmt` / `go vet` / architecture boundaries / migration-pair check / full lint / short tests on affected packages / code ownership / API error codes).
 
 `make prepare-build-cli` packs `deploy/docker/` into `cmd/neutree-cli/app/cmd/launch/manifests/neutree-core.tar` and `obs-stack.tar`. Those archives are `//go:embed`-ed by the launch manifests but are git-ignored build artifacts, so a fresh clone does not have them. Until you generate them, **any** build of the module fails:
 

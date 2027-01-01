@@ -663,8 +663,8 @@ func TestIdentitySourceSync_BaseDNRequired(t *testing.T) {
 		t.Run("create with "+tc.name, func(t *testing.T) {
 			code, raw := postgrestAs(t, token, http.MethodPost, "/identity_sources",
 				syncSourceJSON(newIdentitySourceName("needdn-new"), enabled, tc.ldapSync))
-			if code != http.StatusBadRequest || !strings.Contains(raw, `"code":"10330"`) {
-				t.Errorf("POST = HTTP %d, want 400 with code 10330: %s", code, raw)
+			if code != http.StatusBadRequest || !strings.Contains(raw, `"code":"10369"`) {
+				t.Errorf("POST = HTTP %d, want 400 with code 10369: %s", code, raw)
 			}
 		})
 	}
@@ -682,8 +682,8 @@ func TestIdentitySourceSync_BaseDNRequired(t *testing.T) {
 	t.Run("clearing both DNs of an enabled sync", func(t *testing.T) {
 		code, raw := postgrestAs(t, token, http.MethodPatch, path,
 			syncSourceJSON(name, enabled, map[string]any{"org_unit_base_dn": "", "group_base_dn": ""}))
-		if code != http.StatusBadRequest || !strings.Contains(raw, `"code":"10330"`) {
-			t.Errorf("PATCH = HTTP %d, want 400 with code 10330: %s", code, raw)
+		if code != http.StatusBadRequest || !strings.Contains(raw, `"code":"10369"`) {
+			t.Errorf("PATCH = HTTP %d, want 400 with code 10369: %s", code, raw)
 		}
 	})
 
@@ -696,8 +696,8 @@ func TestIdentitySourceSync_BaseDNRequired(t *testing.T) {
 
 	t.Run("enabling it again without a DN", func(t *testing.T) {
 		code, raw := postgrestAs(t, token, http.MethodPatch, path, syncSourceJSON(name, enabled, map[string]any{"page_size": 10}))
-		if code != http.StatusBadRequest || !strings.Contains(raw, `"code":"10330"`) {
-			t.Errorf("PATCH = HTTP %d, want 400 with code 10330: %s", code, raw)
+		if code != http.StatusBadRequest || !strings.Contains(raw, `"code":"10369"`) {
+			t.Errorf("PATCH = HTTP %d, want 400 with code 10369: %s", code, raw)
 		}
 	})
 }
