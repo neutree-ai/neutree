@@ -38,13 +38,7 @@ See the [Lint Error Cheatsheet](#lint-error-cheatsheet) below for fix directions
 
 A numeric error code (`10xxx`) has one meaning. Clients translate an error by its code, so two errors that share a code show the wrong message. Go handlers and SQL functions draw from the same numbers.
 
-`internal/errorcodes/registry.txt` lists every code with its meaning and its owners. To add an error:
-
-1. Take the last code in the registry + 1. Do not search the source for a free number: codes on other branches and retired codes are not visible there.
-2. Add the line at the end of the registry.
-3. Run `go test ./internal/errorcodes`. The pre-commit hook and CI run it too.
-
-If a rebase conflicts in the registry, another branch took your code: renumber yours. Add a second owner to an existing line only when it reports the same error.
+`internal/errorcodes/registry.txt` lists every code with its meaning and its owners; its header says how to add and remove one. Do not search the source for a free number: codes on other branches and retired codes are not visible there. `go test ./internal/errorcodes` checks the registry against the source, also in the pre-commit hook and in CI.
 
 The check compares owners, not messages. It does not see two different errors with one code inside the same function.
 

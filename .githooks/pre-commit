@@ -125,7 +125,7 @@ fi
 # ── Gate 9: API error codes ──
 # Always runs: gate 7 misses it, since codes are added in other packages and in SQL.
 echo "[9/9] API error codes..."
-if ! go test -count=1 ./internal/errorcodes; then
+if ! go test ./internal/errorcodes; then
   echo "   📖 See: contributing/coding-standards.md#api-error-codes"
   exit 1
 fi

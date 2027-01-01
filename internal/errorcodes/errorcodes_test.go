@@ -29,7 +29,6 @@ var (
 	sqlCodeRE    = regexp.MustCompile(`['"](10\d{3})['"]`)
 	sqlCommentRE = regexp.MustCompile(`(?m)--.*$`)
 	sqlFuncRE    = regexp.MustCompile(`(?i)\b(CREATE(?:\s+OR\s+REPLACE)?|DROP)\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([\w.]+)`)
-	dollarTagRE  = regexp.MustCompile(`\$\w*\$`)
 )
 
 // owners maps a code to the sorted functions, constants and SQL functions that
@@ -122,7 +121,6 @@ func parseRegistry(raw string) (map[string]entry, []string) {
 		e := entry{meaning: fields[1]}
 		if fields[2] != "retired" {
 			e.owners = strings.Split(fields[2], ", ")
-			sort.Strings(e.owners)
 		}
 
 		registry[fields[0]] = e
@@ -212,43 +210,28 @@ func addGoCodes(used owners, pkg, src string) error {
 	return nil
 }
 
-// addSQLCodes records the codes in the function bodies that are left after all
-// migrations ran; a later definition or a DROP replaces an earlier one.
+// addSQLCodes records the codes in the functions that are left after all
+// migrations ran; a later definition or a DROP replaces an earlier one. A body
+// runs to the next CREATE or DROP FUNCTION, so no code after it goes unseen.
 func addSQLCodes(used owners, migrations []string) {
 	bodies := map[string]string{}
 
 	for _, src := range migrations {
 		src = sqlCommentRE.ReplaceAllString(src, "")
+		matches := sqlFuncRE.FindAllStringSubmatchIndex(src, -1)
 
-		for pos := 0; ; {
-			m := sqlFuncRE.FindStringSubmatchIndex(src[pos:])
-			if m == nil {
-				break
+		for i, m := range matches {
+			end := len(src)
+			if i+1 < len(matches) {
+				end = matches[i+1][0]
 			}
 
-			verb, name := src[pos+m[2]:pos+m[3]], src[pos+m[4]:pos+m[5]]
-			pos += m[1]
-
+			verb, name := src[m[2]:m[3]], src[m[4]:m[5]]
 			if strings.EqualFold(verb, "DROP") {
 				delete(bodies, name)
-				continue
+			} else {
+				bodies[name] = src[m[1]:end]
 			}
-
-			open := dollarTagRE.FindStringIndex(src[pos:])
-			if open == nil {
-				continue
-			}
-
-			tag := src[pos+open[0] : pos+open[1]]
-			start := pos + open[1]
-
-			length := strings.Index(src[start:], tag)
-			if length < 0 {
-				continue
-			}
-
-			bodies[name] = src[start : start+length]
-			pos = start + length + len(tag)
 		}
 	}
 

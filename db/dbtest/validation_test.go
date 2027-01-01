@@ -477,9 +477,7 @@ func TestKubernetesClusterConfigValidation(t *testing.T) {
 				ROW('test-cluster-no-ssh-config', NULL, 'test-workspace-no-ssh-config', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '{}'::json, '{}'::json)::api.metadata
 			)
 		`)
-		if err == nil || !strings.Contains(err.Error(), `"code": "10389"`) {
-			t.Fatalf("expected error code 10389, got: %v", err)
-		}
+		assertErrCode(t, "inserting an ssh cluster without ssh_config", err, "10389")
 	})
 
 	t.Run("cluster modelcaches.name cannot be modified - error code 10206", func(t *testing.T) {
