@@ -56,21 +56,25 @@ type frameWriter struct {
 }
 
 func (w *frameWriter) send(name string, body wireObject) {
-	w.sendDelta(name, body, 0)
-}
-
-func (w *frameWriter) sendDelta(name string, body wireObject, generated int) {
-	if w.err != nil {
-		return
-	}
-
 	if name != "" {
 		body["type"] = name
 	}
 
 	if w.wire == OpenAIResponses {
-		body["sequence_number"] = w.seq
-		w.seq++
+		body["sequence_number"] = w.nextSequence()
+	}
+
+	w.write(name, body, 0)
+}
+
+func (e *streamEncoder) nextSequence() int {
+	e.seq++
+	return e.seq - 1
+}
+
+func (w *frameWriter) write(name string, body any, generated int) {
+	if w.err != nil {
+		return
 	}
 
 	data, err := json.Marshal(body)
@@ -79,9 +83,11 @@ func (w *frameWriter) sendDelta(name string, body wireObject, generated int) {
 		return
 	}
 
-	var raw []byte
+	raw := make([]byte, 0, len("event: \ndata: \n\n")+len(name)+len(data))
 	if name != "" {
-		raw = []byte("event: " + name + "\n")
+		raw = append(raw, "event: "...)
+		raw = append(raw, name...)
+		raw = append(raw, '\n')
 	}
 
 	raw = append(raw, "data: "...)
@@ -117,7 +123,7 @@ func (e *streamEncoder) Push(ev Event, emit func(Frame) error) error {
 		e.started = true
 		switch e.wire {
 		case OpenAIChat:
-			w.chat(wireObject{"role": roleAssistant}, nil, 0)
+			w.chat(chatChunkDelta{Role: roleAssistant}, nil, 0)
 		case AnthropicMessages:
 			msg := wireObject{"type": itemMessage, "role": roleAssistant, "id": e.id, "model": e.model,
 				"content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": e.anthUsage()}
@@ -149,9 +155,9 @@ func (e *streamEncoder) anthUsage() wireObject {
 	return renderUsage(AnthropicMessages, e.usage)
 }
 
-func (w *frameWriter) chat(delta wireObject, finish any, generated int) {
-	w.sendDelta("", wireObject{"object": "chat.completion.chunk", "id": w.id, "created": w.created, "model": w.model,
-		"choices": []any{wireObject{"index": 0, "delta": delta, "finish_reason": finish}}}, generated)
+func (w *frameWriter) chat(delta chatChunkDelta, finish *string, generated int) {
+	w.write("", &chatChunk{Object: "chat.completion.chunk", ID: w.id, Created: w.created, Model: w.model,
+		Choices: [1]chatChoice{{Delta: delta, Finish: finish}}}, generated)
 }
 
 func (w *frameWriter) chunk(ev Event) {
@@ -232,32 +238,33 @@ func (w *frameWriter) chunk(ev Event) {
 func (w *frameWriter) chatDelta(b *streamBlock, first bool, delta string, generated int) {
 	switch b.kind {
 	case blockCall:
-		kind, fn := typeFunction, wireObject{"arguments": delta}
+		text := &chatCallText{Arguments: &delta}
+		call := chatToolCall{Index: b.toolIndex, Function: text}
+		kind := typeFunction
 
 		if b.tool.Type == toolCustom {
 			if !first && delta == "" {
 				return
 			}
 
-			kind, fn = toolCustom, wireObject{"input": delta}
+			text.Arguments, text.Input = nil, &delta
+			call.Function, call.Custom = nil, text
+			kind = toolCustom
 		}
 
-		call := wireObject{"index": b.toolIndex, kind: fn}
 		if first {
-			call["type"] = kind
-			call["id"] = b.callID
-			fn["name"] = b.name
+			call.Type, call.ID, text.Name = kind, &b.callID, &b.name
 		}
 
-		w.chat(wireObject{finishTools: []any{call}}, nil, generated)
+		w.chat(chatChunkDelta{Calls: []chatToolCall{call}}, nil, generated)
 	case blockThink:
 		if delta != "" {
-			w.chat(wireObject{"reasoning_content": delta}, nil, generated)
+			w.chat(chatChunkDelta{Reasoning: delta}, nil, generated)
 		}
 	case blockRefusal:
-		w.chat(wireObject{blockRefusal: delta}, nil, generated)
+		w.chat(chatChunkDelta{Refusal: &delta}, nil, generated)
 	case blockText:
-		w.chat(wireObject{"content": delta}, nil, generated)
+		w.chat(chatChunkDelta{Content: &delta}, nil, generated)
 	}
 }
 
@@ -278,20 +285,25 @@ func (w *frameWriter) anthOpen(b *streamBlock) {
 	w.send("content_block_start", wireObject{"index": b.position, "content_block": cb})
 }
 func (w *frameWriter) anthDelta(b *streamBlock, delta, signature string) {
+	const name = "content_block_delta"
+
 	if delta != "" {
-		kind, key := "text_delta", blockText
+		frame := anthropicDelta{Index: b.position, Type: name}
+
 		switch b.kind {
 		case blockThink:
-			kind, key = "thinking_delta", blockThink
+			frame.Delta.Type, frame.Delta.Thinking = "thinking_delta", delta
 		case blockCall:
-			kind, key = "input_json_delta", "partial_json"
+			frame.Delta.Type, frame.Delta.PartialJSON = "input_json_delta", delta
+		default:
+			frame.Delta.Type, frame.Delta.Text = "text_delta", delta
 		}
 
-		w.sendDelta("content_block_delta", wireObject{"index": b.position, "delta": wireObject{"type": kind, key: delta}}, len(delta))
+		w.write(name, &frame, len(delta))
 	}
 
 	if b.kind == blockThink && signature != "" {
-		w.send("content_block_delta", wireObject{"index": b.position, "delta": wireObject{"type": "signature_delta", "signature": signature}})
+		w.send(name, wireObject{"index": b.position, "delta": wireObject{"type": "signature_delta", "signature": signature}})
 	}
 }
 
@@ -384,7 +396,7 @@ func (w *frameWriter) finishStream() {
 	case OpenAIResponses:
 		w.send("response."+reason, wireObject{"response": w.response(reason)})
 	case OpenAIChat:
-		w.chat(wireObject{}, reason, 0)
+		w.chat(chatChunkDelta{}, &reason, 0)
 
 		if w.opts.IncludeUsage && w.usage != nil {
 			w.send("", wireObject{"object": "chat.completion.chunk", "id": w.id, "created": w.created, "model": w.model,

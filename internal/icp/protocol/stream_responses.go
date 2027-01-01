@@ -119,9 +119,17 @@ func (w *frameWriter) responseText(b *streamBlock, delta string, generated int) 
 		return
 	}
 
-	args := w.coords(b)
-	args["delta"] = delta
-	w.sendDelta(responseDeltaName(b.itemKind())+".delta", args, generated)
+	name := responseDeltaName(b.itemKind()) + ".delta"
+	frame := responsesDelta{Type: name, Sequence: w.nextSequence(), Delta: delta, OutputIndex: b.position, ItemID: itemID(b.itemKind(), w.id, b.position)}
+
+	switch b.kind {
+	case blockThink:
+		frame.SummaryIndex = new(int)
+	case blockText, blockRefusal:
+		frame.ContentIndex = new(int)
+	}
+
+	w.write(name, &frame, generated)
 }
 
 func (w *frameWriter) responseClose(b *streamBlock) {
