@@ -308,13 +308,12 @@ func renderResponseItems(m Message, history bool) []wireObject {
 
 func renderAnthropic(msgs []Message, history bool) ([]wireObject, error) {
 	out := []wireObject{}
-	var content []wireObject
+	var thinking, content []wireObject // unsigned thinking goes before the other content of a turn
 	var prevRole string
-	var leading int // unsigned thinking blocks at the start of content
 	flush := func() {
-		if len(content) > 0 {
-			out = append(out, wireObject{"role": prevRole, "content": content})
-			content, leading = nil, 0
+		if len(thinking)+len(content) > 0 {
+			out = append(out, wireObject{"role": prevRole, "content": append(thinking, content...)})
+			thinking, content = nil, nil
 		}
 	}
 
@@ -353,8 +352,8 @@ func renderAnthropic(msgs []Message, history bool) ([]wireObject, error) {
 			prevRole = m.Role
 		}
 
-		content = append(slices.Insert(content, leading, unsigned...), parts...)
-		leading += len(unsigned)
+		thinking = append(thinking, unsigned...)
+		content = append(content, parts...)
 	}
 
 	flush()

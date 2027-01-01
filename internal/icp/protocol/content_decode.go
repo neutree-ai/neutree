@@ -248,7 +248,8 @@ func decodeList[T any](raw json.RawMessage, known []string) ([]T, error) {
 		return nil, err
 	}
 
-	list = make([]T, len(raws))
+	list = slices.Grow(list[:0], len(raws))[:len(raws)]
+	clear(list)
 
 	for i, item := range raws {
 		if err := decodeKnown(item, &list[i], known); err != nil {

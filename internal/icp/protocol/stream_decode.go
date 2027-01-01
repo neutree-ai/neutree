@@ -30,7 +30,7 @@ type streamDecoder struct {
 	items           map[int]*decodedItem
 	next, chatIndex int
 	chatKind        string
-	customCalls     []int        // open Chat custom calls, whose JSON arguments still need an end
+	customCalls     map[int]bool // open Chat custom calls, whose JSON arguments still need an end
 	skipped         map[int]bool // Anthropic blocks the IR cannot carry
 	strict          bool         // fail on content the IR cannot carry
 }
@@ -284,8 +284,12 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 				b.Name, b.Tool = call.Custom.Name, ToolRef{Type: toolCustom, Name: call.Custom.Name}
 				b.Arguments = escapeString(call.Custom.Input)
 
-				if !slices.Contains(d.customCalls, index) {
-					d.customCalls = append(d.customCalls, index)
+				if !d.customCalls[index] {
+					if d.customCalls == nil {
+						d.customCalls = make(map[int]bool)
+					}
+
+					d.customCalls[index] = true
 					b.Arguments = customOpen + b.Arguments
 				}
 			}
@@ -294,7 +298,7 @@ func (d *streamDecoder) chat(f Frame) ([]Event, error) {
 		}
 
 		if choice.Finish != "" {
-			for _, index := range d.customCalls {
+			for _, index := range slices.Sorted(maps.Keys(d.customCalls)) {
 				out = append(out, d.block(index, Delta{Kind: blockCall, Arguments: customClose}))
 			}
 

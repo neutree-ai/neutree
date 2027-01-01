@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"strings"
 )
 
@@ -39,7 +38,14 @@ func (r Request) ToolRefs() map[string]ToolRef {
 	return refs
 }
 
-var invalidToolName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+// toolNameRune runs for every tool in a namespace, where a regular expression is too slow.
+func toolNameRune(r rune) rune {
+	if 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '_' || r == '-' {
+		return r
+	}
+
+	return '_'
+}
 
 // flatToolName joins a namespace and a name into a function name that upstreams accept. It adds a
 // hash when other names could give the same result. It never looks at the other tools of a request,
@@ -51,7 +57,7 @@ func flatToolName(namespace, name string) string {
 
 	prefix := strings.TrimSuffix(namespace, "__")
 	full := prefix + "__" + name
-	flat := invalidToolName.ReplaceAllString(full, "_")
+	flat := strings.Map(toolNameRune, full)
 
 	if flat == full && len(flat) <= maxToolName && strings.LastIndex(full, "__") == len(prefix) {
 		return flat
