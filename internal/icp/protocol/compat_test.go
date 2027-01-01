@@ -166,3 +166,65 @@ func TestDroppedNamesAreBounded(t *testing.T) {
 	assert.Len(t, d, maxDropped)
 	assert.Len(t, d[0], maxDroppedName)
 }
+
+func TestConvertedMessagesStayComplete(t *testing.T) {
+	const omitted = "[Unsupported content omitted]"
+	const document = `{"type":"document","source":{"type":"text","media_type":"text/plain","data":"x"}}`
+	const search = `{"type":"server_tool_use","id":"s","name":"web_search","input":{}},{"type":"web_search_tool_result","tool_use_id":"s","content":[]}`
+	const badCall = `{"type":"function_call","call_id":"c","name":"f","arguments":"{\"a\":"},{"type":"function_call_output","call_id":"c","output":"r"}`
+
+	for _, tc := range []struct {
+		name     string
+		from, to ID
+		items    string
+		want     string
+	}{
+		{"user to chat", AnthropicMessages, OpenAIChat, `{"role":"user","content":[` + document + `]}`, `[{"role":"user","content":"` + omitted + `"}]`},
+		{"user with empty text", AnthropicMessages, OpenAIChat, `{"role":"user","content":[{"type":"text","text":""},` + document + `]}`, `[{"role":"user","content":"` + omitted + `"}]`},
+		{"user to responses", OpenAIChat, OpenAIResponses, `{"role":"user","content":[{"type":"file","file":{"file_id":"f"}}]}`,
+			`[{"type":"message","role":"user","content":[{"type":"input_text","text":"` + omitted + `"}]}]`},
+		{"user to messages", OpenAIResponses, AnthropicMessages, `{"role":"user","content":[{"type":"input_file","file_id":"f"}]}`,
+			`[{"role":"user","content":[{"type":"text","text":"` + omitted + `"}]}]`},
+		{"user keeps other content", AnthropicMessages, OpenAIChat, `{"role":"user","content":[` + document + `,{"type":"text","text":"hi"}]}`, `[{"role":"user","content":"hi"}]`},
+		{"assistant to chat", AnthropicMessages, OpenAIChat, `{"role":"assistant","content":[` + search + `]}`, `[{"role":"assistant","content":""}]`},
+		{"assistant with only thinking", AnthropicMessages, OpenAIChat, `{"role":"assistant","content":[{"type":"thinking","thinking":"T","signature":"s"},` + search + `]}`,
+			`[{"role":"assistant","content":"","reasoning_content":"T"}]`},
+		{"assistant with only redacted thinking", AnthropicMessages, OpenAIChat, `{"role":"assistant","content":[{"type":"redacted_thinking","data":"x"}]}`, `[{"role":"assistant","content":""}]`},
+		{"reasoning item", OpenAIResponses, OpenAIChat, `{"type":"reasoning","summary":[{"type":"summary_text","text":"T"}]},{"type":"web_search_call","id":"w"}`,
+			`[{"role":"assistant","content":"","reasoning_content":"T"}]`},
+		{"assistant to messages", OpenAIChat, AnthropicMessages, `{"role":"user","content":"a"},{"role":"assistant","content":[{"type":"audio"}]},{"role":"user","content":"b"}`,
+			`[{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}]`},
+		{"empty text with a tool call", OpenAIChat, AnthropicMessages, `{"role":"assistant","content":"","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}`,
+			`[{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f","input":{}}]}]`},
+		{"blank text with a tool call", OpenAIChat, AnthropicMessages, `{"role":"assistant","content":"\n\n","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}`,
+			`[{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f","input":{}}]}]`},
+		{"empty thinking", AnthropicMessages, OpenAIResponses, `{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"s"},{"type":"text","text":"a"}]}`,
+			`[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"a","annotations":[]}]}]`},
+		{"malformed arguments to chat", OpenAIResponses, OpenAIChat, badCall,
+			`[{"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"raw\":\"{\\\"a\\\":\"}"}}]},{"role":"tool","tool_call_id":"c","content":"r"}]`},
+		{"malformed arguments to messages", OpenAIResponses, AnthropicMessages, badCall,
+			`[{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f","input":{"raw":"{\"a\":"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":"r"}]}]`},
+		{"malformed arguments to responses", OpenAIChat, OpenAIResponses, `{"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"a\":"}}]}`,
+			`[{"type":"function_call","call_id":"c","name":"f","arguments":"{\"raw\":\"{\\\"a\\\":\"}"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key, target := "messages", "messages"
+			if tc.from == OpenAIResponses {
+				key = "input"
+			}
+			if tc.to == OpenAIResponses {
+				target = "input"
+			}
+			body, _ := convertRequest(t, tc.from, tc.to, `{"model":"m","max_tokens":8,"`+key+`":[`+tc.items+`]}`)
+			assert.JSONEq(t, tc.want, field(t, body, target))
+		})
+	}
+
+	// A response keeps the arguments of the model and an empty reasoning item.
+	response, err := wireCodec(OpenAIResponses).DecodeResponse([]byte(`{"id":"u","status":"completed","output":[{"type":"reasoning","summary":[]},{"type":"function_call","call_id":"c","name":"f","arguments":"{"}]}`))
+	require.NoError(t, err)
+	body, err := wireCodec(OpenAIResponses).EncodeResponse(response, EncodeOpts{})
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"type":"reasoning"`)
+	assert.Contains(t, string(body), `"arguments":"{"`)
+}

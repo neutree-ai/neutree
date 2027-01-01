@@ -129,7 +129,7 @@ func anthropicHistoryBlock(b Block, history bool) (wireObject, error) {
 	}
 }
 
-func renderChatMessage(m Message, toolImages *[]wireObject) []wireObject {
+func renderChatMessage(m Message, history bool, toolImages *[]wireObject) []wireObject {
 	var out, parts, calls []wireObject
 	var thinking, refusal strings.Builder
 	flush := func() {
@@ -189,7 +189,7 @@ func renderChatMessage(m Message, toolImages *[]wireObject) []wireObject {
 			if b.Tool.Type == toolCustom {
 				calls = append(calls, wireObject{"type": toolCustom, "id": b.ID, toolCustom: wireObject{"name": b.Tool.Name, "input": customText(string(b.Data))}})
 			} else {
-				calls = append(calls, wireObject{"type": typeFunction, "id": b.ID, "function": wireObject{"name": b.Name, "arguments": string(b.Data)}})
+				calls = append(calls, wireObject{"type": typeFunction, "id": b.ID, "function": wireObject{"name": b.Name, "arguments": callArguments(b.Data, history)}})
 			}
 		case blockThink:
 			thinking.WriteString(b.Text)
@@ -199,6 +199,11 @@ func renderChatMessage(m Message, toolImages *[]wireObject) []wireObject {
 		default:
 			parts = append(parts, mediaPart(OpenAIChat, b, m.Role))
 		}
+	}
+
+	// Chat requires content in an assistant message that has no tool calls.
+	if history && m.Role == roleAssistant && len(m.Blocks) > 0 && len(parts)+len(calls) == 0 {
+		parts = append(parts, wireObject{"type": blockText, "text": ""})
 	}
 
 	flush()
@@ -232,6 +237,21 @@ func responsesCallItem(ref ToolRef, name, callID, text string) wireObject {
 	return item
 }
 
+func callArguments(raw json.RawMessage, history bool) string {
+	if !history {
+		return string(raw)
+	}
+
+	arguments := objectArguments(raw)
+	if _, ok := arguments.(json.RawMessage); ok {
+		return string(raw)
+	}
+
+	b, _ := MarshalNoEscape(arguments)
+
+	return string(b)
+}
+
 // objectArguments wraps malformed arguments. The client replays them in every later turn.
 func objectArguments(raw json.RawMessage) any {
 	trimmed := bytes.TrimSpace(raw)
@@ -246,7 +266,7 @@ func objectArguments(raw json.RawMessage) any {
 	return raw
 }
 
-func renderResponseItems(m Message) []wireObject {
+func renderResponseItems(m Message, history bool) []wireObject {
 	var out, parts []wireObject
 	flush := func() {
 		if len(parts) > 0 {
@@ -260,7 +280,7 @@ func renderResponseItems(m Message) []wireObject {
 
 		switch b.Kind {
 		case blockCall:
-			text := string(b.Data)
+			text := callArguments(b.Data, history)
 			if b.Tool.Type == toolCustom {
 				text = customText(text)
 			}
@@ -269,13 +289,18 @@ func renderResponseItems(m Message) []wireObject {
 		case blockResult:
 			item = wireObject{"type": itemOutput, "call_id": b.ID, "output": toolOutput(OpenAIResponses, b)}
 		case blockThink:
+			encrypted, ok := b.Opaque.For(OpenAIResponses)
+			if history && b.Text == "" && !ok {
+				continue
+			}
+
 			summary := []wireObject{}
 			if b.Text != "" {
 				summary = append(summary, wireObject{"type": "summary_text", "text": b.Text})
 			}
 
 			item = wireObject{"type": itemReason, "summary": summary}
-			if encrypted, ok := b.Opaque.For(OpenAIResponses); ok {
+			if ok {
 				item["encrypted_content"] = encrypted
 			}
 		case blockRedacted:
@@ -312,6 +337,11 @@ func renderAnthropic(msgs []Message, history bool) ([]wireObject, error) {
 
 		for _, b := range m.Blocks {
 			if history && b.Kind == blockThink && m.Role != roleAssistant {
+				continue
+			}
+
+			// Anthropic rejects blank text, which a model can produce next to a tool call.
+			if history && m.Role == roleAssistant && b.Kind == blockText && strings.TrimSpace(b.Text) == "" {
 				continue
 			}
 
@@ -361,9 +391,9 @@ func renderMessages(wire ID, msgs []Message, history bool) ([]wireObject, error)
 	for _, m := range msgs {
 		switch wire {
 		case OpenAIChat:
-			out = append(out, renderChatMessage(m, &toolImages)...)
+			out = append(out, renderChatMessage(m, history, &toolImages)...)
 		case OpenAIResponses:
-			out = append(out, renderResponseItems(m)...)
+			out = append(out, renderResponseItems(m, history)...)
 		}
 	}
 

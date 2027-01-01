@@ -28,6 +28,8 @@ const (
 	itemReason    = "reasoning"
 	itemMessage   = "message"
 	typeFunction  = "function"
+
+	omittedContent = "[Unsupported content omitted]"
 )
 
 type contentPart struct {
@@ -131,6 +133,7 @@ func toolArguments(raw json.RawMessage) json.RawMessage {
 type contentDecoder struct {
 	wire         ID
 	dropped      *Dropped
+	omitted      int // number of dropped parts
 	droppedCalls map[string]bool
 	tools        *toolSet // nil when decoding a response, where a tool result has no meaning
 }
@@ -190,8 +193,13 @@ func (d *contentDecoder) loadTools(it messageItem) (Message, error) {
 	return Message{roleUser, []Block{{Kind: blockResult, ID: it.CallID, Content: []Block{{Kind: blockText, Text: text}}}}}, nil
 }
 
-func (d *contentDecoder) dropCall(feature, id string) {
+func (d *contentDecoder) drop(feature string) {
 	d.dropped.add(feature)
+	d.omitted++
+}
+
+func (d *contentDecoder) dropCall(feature, id string) {
+	d.drop(feature)
 
 	if id != "" {
 		if d.droppedCalls == nil {
@@ -289,7 +297,7 @@ func (d *contentDecoder) parts(raw json.RawMessage, nested bool) ([]Block, error
 					return nil, err
 				}
 
-				d.dropped.add("content." + p.Type)
+				d.drop("content." + p.Type)
 
 				continue
 			}
@@ -305,7 +313,7 @@ func (d *contentDecoder) parts(raw json.RawMessage, nested bool) ([]Block, error
 			b.ID, b.Name, b.Data = p.ID, p.Name, toolArguments(p.Input)
 		case blockResult:
 			if nested || d.tools == nil {
-				d.dropped.add("content.tool_result." + p.Type)
+				d.drop("content.tool_result." + p.Type)
 				continue
 			}
 
@@ -320,7 +328,7 @@ func (d *contentDecoder) parts(raw json.RawMessage, nested bool) ([]Block, error
 				return nil, &UnsupportedError{p.Type}
 			}
 
-			d.dropped.add("content." + p.Type)
+			d.drop("content." + p.Type)
 
 			continue
 		}
@@ -408,6 +416,8 @@ func (d *contentDecoder) message(raw json.RawMessage) (Message, error) {
 		return Message{}, nil
 	}
 
+	omitted := d.omitted
+
 	parts, err := d.parts(it.Content, false)
 	if err != nil {
 		return Message{}, err
@@ -459,6 +469,16 @@ func (d *contentDecoder) message(raw json.RawMessage) (Message, error) {
 			parts = append(parts, d.call(call.ID, toolCustom, "", call.Custom.Name, json.RawMessage(customArguments(call.Custom.Input))))
 		default:
 			d.dropCall("tool_calls."+call.Type, call.ID)
+		}
+	}
+
+	if d.tools != nil && d.omitted > omitted && !slices.ContainsFunc(parts, func(b Block) bool { return b.Kind != blockText || b.Text != "" }) {
+		// Without this message the upstream gets an empty conversation or one that ends with the assistant.
+		switch it.Role {
+		case roleUser:
+			parts = []Block{{Kind: blockText, Text: omittedContent}}
+		case roleAssistant:
+			parts = []Block{{Kind: blockText}}
 		}
 	}
 

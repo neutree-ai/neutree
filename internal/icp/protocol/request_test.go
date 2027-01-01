@@ -255,7 +255,7 @@ func TestImageSources(t *testing.T) {
 		}
 		req, err := wireCodec(OpenAIChat).DecodeRequest(e)
 		if strings.HasPrefix(url, "file:") {
-			if err != nil || len(req.Messages[0].Blocks) != 0 || !slices.Contains(*req.Dropped, "content.image_url") {
+			if err != nil || len(req.Messages[0].Blocks) != 1 || req.Messages[0].Blocks[0].Text != omittedContent || !slices.Contains(*req.Dropped, "content.image_url") {
 				t.Fatal("unsafe image URL", req, err)
 			}
 			continue
