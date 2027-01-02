@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,8 +69,9 @@ func responsesIncompleteReason(reason string) string {
 }
 
 // UpstreamError reports an explicit error object returned in an upstream JSON payload.
+// Code is a wireError kind.
 type UpstreamError struct {
-	Message string
+	Code, Message string
 }
 
 func (e *UpstreamError) Error() string {
@@ -81,7 +83,7 @@ type responseHeader struct {
 	StopReason        string                  `json:"stop_reason"`
 	Incomplete        struct{ Reason string } `json:"incomplete_details"`
 	Usage             json.RawMessage
-	Error             *struct{ Message string }
+	Error             *wireError
 }
 
 func (h *responseHeader) metadata(wire ID) (Response, error) {
@@ -98,7 +100,7 @@ func (h *responseHeader) metadata(wire ID) (Response, error) {
 	r := Response{ID: h.ID, Model: h.Model, FinishReason: decodeFinish(reason), Usage: u}
 
 	if h.Error != nil {
-		return r, &UpstreamError{Message: h.Error.Message}
+		return r, &UpstreamError{Code: h.Error.kind(), Message: h.Error.Message}
 	}
 
 	return r, err
@@ -116,6 +118,10 @@ func (c wireCodec) ObserveResponse(raw []byte) (Response, error) {
 }
 
 func (c wireCodec) DecodeResponse(raw []byte) (Response, error) {
+	return c.decodeResponse(raw, nil)
+}
+
+func (c wireCodec) decodeResponse(raw []byte, dropped *Dropped) (Response, error) {
 	var v struct {
 		responseHeader
 		Choices []struct {
@@ -141,20 +147,22 @@ func (c wireCodec) DecodeResponse(raw []byte) (Response, error) {
 		return r, upErr
 	}
 
+	content := contentDecoder{wire: wire, dropped: dropped}
+
 	switch wire {
 	case OpenAIChat:
 		if len(v.Choices) != 1 {
 			return r, errors.New("expected one Chat response choice")
 		}
 		var m Message
-		m, err = decodeMessage(wire, v.Choices[0].Message)
+		m, err = content.message(v.Choices[0].Message)
 		r.Blocks = m.Blocks
 		r.FinishReason = decodeFinish(v.Choices[0].Reason)
 	case AnthropicMessages:
-		r.Blocks, err = decodeParts(wire, v.Content, false)
+		r.Blocks, err = content.parts(v.Content, false)
 	case OpenAIResponses:
 		var msgs []Message
-		msgs, err = decodeMessages(wire, v.Output)
+		msgs, err = content.messages(v.Output)
 
 		for _, m := range msgs {
 			r.Blocks = append(r.Blocks, m.Blocks...)
@@ -185,6 +193,10 @@ func itemID(kind, id string, index int) string {
 		prefix = "fc"
 	case itemReason, blockThink:
 		prefix = "rs"
+	case itemCustomCall:
+		prefix = "ctc"
+	case itemSearchCall:
+		prefix = "tsc"
 	}
 
 	return fmt.Sprintf("%s_%s_%d", prefix, id, index)
@@ -201,7 +213,14 @@ func (c wireCodec) EncodeResponse(r Response, opts EncodeOpts) ([]byte, error) {
 		r.Model = opts.Model
 	}
 
-	msgs, err := renderMessages(wire, []Message{{Role: roleAssistant, Blocks: r.Blocks}}, false)
+	blocks := slices.Clone(r.Blocks)
+	for i, b := range blocks {
+		if b.Kind == blockCall {
+			blocks[i].Tool = cmp.Or(b.Tool, opts.ToolRefs[b.Name])
+		}
+	}
+
+	msgs, err := renderMessages(wire, []Message{{Role: roleAssistant, Blocks: blocks}}, false)
 	if err != nil {
 		return nil, err
 	}

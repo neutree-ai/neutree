@@ -2,9 +2,14 @@ package protocol
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestResponseConversions(t *testing.T) {
@@ -97,9 +102,9 @@ func TestResponseConversions(t *testing.T) {
 			t.Fatal(string(wire), err)
 		}
 		if tc.args != "" {
-			_, err := wireCodec(AnthropicMessages).EncodeRequest(Request{Messages: []Message{{roleAssistant, r.Blocks}}}, EncodeOpts{})
-			if err == nil {
-				t.Fatal("accepted malformed tool history", tc.args)
+			body, err := wireCodec(AnthropicMessages).EncodeRequest(Request{Messages: []Message{{roleAssistant, r.Blocks}}}, EncodeOpts{})
+			if err != nil || !strings.Contains(string(body), tc.want) {
+				t.Fatal("malformed tool history", string(body), err)
 			}
 		}
 	}
@@ -284,6 +289,7 @@ func TestAnthropicErrorStatusMapping(t *testing.T) {
 		{404, "not_found_error"},
 		{413, "request_too_large"},
 		{429, "rate_limit_error"},
+		{529, "overloaded_error"},
 		{502, "api_error"},
 	} {
 		for name, raw := range map[string][]byte{
@@ -299,4 +305,211 @@ func TestAnthropicErrorStatusMapping(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestConvertedOverloadKeepsItsType(t *testing.T) {
+	const overloaded = `{"error":{"type":"overloaded_error","message":"Overloaded"}}`
+	for _, tc := range []struct {
+		status    int
+		raw, want string
+	}{
+		{503, overloaded, overloadedError},
+		{500, overloaded, overloadedError},
+		{503, `{"error":{"type":"server_error","message":"overloaded_error"}}`, "api_error"},
+		{429, overloaded, "rate_limit_error"},
+		{400, overloaded, invalidRequest},
+	} {
+		var got struct {
+			Error struct{ Type string }
+		}
+		require.NoError(t, json.Unmarshal(UpstreamErrorEnvelope(AnthropicMessages, tc.status, []byte(tc.raw), false), &got))
+		assert.Equal(t, tc.want, got.Error.Type, "%d %s", tc.status, tc.raw)
+	}
+}
+
+func TestStrictDecodeRejectsImage(t *testing.T) {
+	raw := []byte(`{"id":"u","content":[{"type":"image","source":{"type":"url","url":"https://i.example/a.png"}}]}`)
+	for _, strict := range []bool{true, false} {
+		codec := Codec(wireCodec(AnthropicMessages))
+		if strict {
+			codec = Strict(codec)
+		}
+		if _, err := codec.DecodeResponse(raw); (err != nil) != strict {
+			t.Fatalf("strict=%t: %v", strict, err)
+		}
+	}
+}
+
+func TestContextOverflowIsRecognizableInEveryDirection(t *testing.T) {
+	const openAI = "Your input exceeds the context window of this model."
+	const anthropic = "prompt is too long: 213462 tokens > 200000 maximum"
+	const vLLM = "This model's maximum context length is 262144 tokens. However, your prompt contains at least 262145 input tokens."
+
+	for _, tc := range []struct {
+		name, message    string
+		src              ID
+		http, body, data string
+	}{
+		{"chat", openAI, OpenAIChat, `{"error":{"message":"` + openAI + `","type":"invalid_request_error","code":"context_length_exceeded"}}`, "", ""},
+		{"vllm", vLLM, OpenAIChat, `{"error":{"message":"` + vLLM + `","type":"BadRequestError","param":"input_tokens","code":400}}`, "", ""},
+		{"messages", anthropic, AnthropicMessages, `{"type":"error","error":{"type":"invalid_request_error","message":"` + anthropic + `"}}`, "", ""},
+		{"responses", openAI, OpenAIResponses, `{"error":{"message":"` + openAI + `","type":"invalid_request_error","code":"context_length_exceeded"}}`,
+			`{"status":"failed","error":{"code":"context_length_exceeded","message":"` + openAI + `"}}`,
+			`{"type":"response.failed","response":{"error":{"code":"context_length_exceeded","message":"` + openAI + `"}}}`},
+		{"responses error event", openAI, OpenAIResponses, "", "", `{"type":"error","code":"context_length_exceeded","message":"` + openAI + `"}`},
+	} {
+		for dst := range streamFixtures {
+			if dst == tc.src {
+				continue
+			}
+
+			t.Run(tc.name+" to "+string(dst), func(t *testing.T) {
+				check := func(raw []byte) {
+					t.Helper()
+					var got struct {
+						Error struct{ Type, Code, Message string }
+					}
+					require.NoError(t, json.Unmarshal(raw, &got), string(raw))
+					want := tc.message
+					if dst == AnthropicMessages {
+						if want == openAI {
+							want = "prompt is too long: " + want
+						}
+						assert.Equal(t, "invalid_request_error", got.Error.Type)
+						assert.Empty(t, got.Error.Code)
+					} else {
+						assert.Equal(t, "context_length_exceeded", got.Error.Code)
+					}
+					assert.Equal(t, want, got.Error.Message)
+				}
+
+				if tc.http != "" {
+					check(UpstreamErrorEnvelope(dst, 400, []byte(tc.http), false))
+				}
+
+				body, data := tc.body, tc.data
+				if body == "" {
+					body = tc.http
+				}
+				if body != "" {
+					_, err := wireCodec(tc.src).DecodeResponse([]byte(body))
+					var upErr *UpstreamError
+					require.ErrorAs(t, err, &upErr)
+					assert.Equal(t, ContextOverflow, upErr.Code)
+					check(ErrorEnvelope(dst, 400, upErr.Code, upErr.Message))
+				}
+
+				if data == "" {
+					data = tc.http
+				}
+				enc := wireCodec(dst).NewStreamEncoder(EncodeOpts{})
+				err := wireCodec(tc.src).NewStreamDecoder().Push(Frame{Data: []byte(data), HasData: true}, func(ev Event) error {
+					return enc.Push(ev, func(f Frame) error {
+						frame, err := ParseFrame(f.Raw)
+						require.NoError(t, err)
+						check(frame.Data)
+						if dst == OpenAIResponses {
+							assert.JSONEq(t, `"context_length_exceeded"`, field(t, string(frame.Data), "code"))
+						}
+						return nil
+					})
+				})
+				require.NoError(t, err)
+			})
+		}
+	}
+}
+
+func streamedError(t *testing.T, src, dst ID, data string) (kind, code, message string) {
+	t.Helper()
+	enc := wireCodec(dst).NewStreamEncoder(EncodeOpts{})
+	err := wireCodec(src).NewStreamDecoder().Push(Frame{Data: []byte(data), HasData: true}, func(ev Event) error {
+		return enc.Push(ev, func(f Frame) error {
+			frame, err := ParseFrame(f.Raw)
+			require.NoError(t, err)
+			var got struct {
+				Code, Message string
+				Error         struct{ Type, Code, Message string }
+			}
+			require.NoError(t, json.Unmarshal(frame.Data, &got))
+			kind, code, message = got.Error.Type, cmp.Or(got.Error.Code, got.Code), cmp.Or(got.Error.Message, got.Message)
+
+			return nil
+		})
+	})
+	require.NoError(t, err)
+
+	return kind, code, message
+}
+
+func TestContextOverflowMessages(t *testing.T) {
+	const prefixed = "prompt is too long: "
+
+	for _, tc := range []struct {
+		name, message string
+		overflow      bool
+		forMessages   string // text added for Messages clients
+	}{
+		{"anthropic", "prompt is too long: 213462 tokens > 200000 maximum", true, ""},
+		{"anthropic with output", "input length and `max_tokens` exceed context limit: 187254 + 20000 > 204798, decrease input length or `max_tokens` and try again", true, ""},
+		{"vllm", "This model's maximum context length is 32768 tokens. However, your request has 40000 input tokens.", true, ""},
+		{"vllm decoder", "The decoder prompt (length 40000) is longer than the maximum model length of 32768. Make sure that `max_model_len` is no smaller than the number of text tokens.", true, prefixed},
+		{"vllm decoder without output", "The decoder prompt (length 32768) plus the number of requested output tokens (at least 1) is longer than the maximum model length of 32768. Make sure", true, prefixed},
+		{"vllm encoder", "The encoder prompt (length 40000) is longer than the maximum model length of 32768. Make sure", false, ""},
+		// A smaller prompt does not fix an output limit that is larger than the context.
+		{"vllm output limit", "max_tokens=9999999 cannot be greater than max_model_len=262144.", false, ""},
+		{"old vllm output limit", "'max_tokens' or 'max_completion_tokens' is too large: 9999. This model's maximum context length is 4096 tokens and your request has 12 input tokens (9999 > 4096 - 12).", false, ""},
+		{"echoed phrase", "1 validation error: {'type': 'string_type', 'input': 'why do I see prompt is too long or maximum context length?'}", false, ""},
+		{"echoed sentence", "Invalid value: \"This model's maximum context length is 4096 tokens.\" or \"prompt is too long: 2 tokens > 1 maximum\"", false, ""},
+		{"incomplete sentence", "prompt is too long or maximum context length", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{"error": map[string]any{"message": tc.message, "type": "BadRequestError", "code": 400}})
+			require.NoError(t, err)
+
+			for _, status := range []int{400, 413, 422, 500} {
+				overflow := tc.overflow && (status == 400 || status == 413)
+				assert.Equal(t, overflow, strings.Contains(string(UpstreamErrorEnvelope(OpenAIResponses, status, raw, false)), `"code":"context_length_exceeded"`), status)
+
+				var got struct{ Error struct{ Message string } }
+				require.NoError(t, json.Unmarshal(UpstreamErrorEnvelope(AnthropicMessages, status, raw, false), &got))
+				want := tc.message
+				if overflow {
+					want = tc.forMessages + want
+				}
+				assert.Equal(t, want, got.Error.Message, status)
+			}
+
+			_, code, _ := streamedError(t, OpenAIChat, OpenAIResponses, string(raw))
+			assert.Equal(t, tc.overflow, code == ContextOverflow)
+		})
+	}
+
+	for _, raw := range []string{
+		"prompt is too long: 2 tokens > 1 maximum",
+		`{"detail":[{"msg":"bad","input":"prompt is too long: 2 tokens > 1 maximum"}]}`,
+	} {
+		assert.NotContains(t, string(UpstreamErrorEnvelope(OpenAIResponses, 400, []byte(raw), false)), ContextOverflow)
+	}
+}
+
+func TestStreamedOverloadKeepsItsType(t *testing.T) {
+	const event = `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
+	for src, data := range map[ID]string{
+		OpenAIChat:        `{"error":{"type":"overloaded_error","message":"Overloaded"}}`,
+		OpenAIResponses:   `{"type":"response.failed","response":{"error":{"type":"overloaded_error","message":"Overloaded"}}}`,
+		AnthropicMessages: event, // A response policy re-encodes the stream.
+	} {
+		kind, _, message := streamedError(t, src, AnthropicMessages, data)
+		assert.Equal(t, "overloaded_error", kind, src)
+		assert.Equal(t, "Overloaded", message, src)
+	}
+
+	for _, dst := range []ID{OpenAIChat, OpenAIResponses} {
+		_, code, _ := streamedError(t, AnthropicMessages, dst, event)
+		assert.Equal(t, upstreamError, code, dst)
+	}
+
+	kind, _, _ := streamedError(t, OpenAIChat, AnthropicMessages, `{"error":{"type":"server_error","message":"overloaded_error"}}`)
+	assert.Equal(t, "api_error", kind)
 }

@@ -48,6 +48,8 @@ type RequestContext struct {
 	IngressContext
 	Model    string
 	Envelope protocol.Envelope
+	// PromptInspected is set when a request policy reads the conversation.
+	PromptInspected bool
 
 	rewrite func(map[string]json.RawMessage) error
 }
@@ -126,6 +128,7 @@ type exchange struct {
 	outputBytes                  int64
 	usageFinal, streaming        bool
 	clientCodec, upstreamCodec   protocol.Codec
+	toolRefs                     map[string]protocol.ToolRef
 	hooks                        []any
 	observer                     protocol.Observer
 	managed, committed, terminal bool

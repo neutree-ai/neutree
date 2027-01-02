@@ -35,6 +35,8 @@ func run(args []string) error {
 		return nil
 	}
 
+	slog.SetLogLoggerLevel(opts.LogLevel)
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 

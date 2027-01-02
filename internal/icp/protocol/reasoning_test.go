@@ -3,7 +3,6 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -40,14 +39,25 @@ func TestRequestOptionsOnTargetWire(t *testing.T) {
 		{"native responses keeps verbosity and extensions", OpenAIResponses, OpenAIResponses, `"text":{"verbosity":"high","extra":1}`, nativeDefaults, `{"text":{"format":{"type":"json_object"},"verbosity":"high","extra":1}}`},
 		{"native responses keeps format", OpenAIResponses, OpenAIResponses, `"text":{"format":{"type":"text"}}`, nativeDefaults, `{"text":{"format":{"type":"text"},"verbosity":"low"}}`},
 		{"chat to responses", OpenAIChat, OpenAIResponses, `"reasoning_effort":"xhigh"`, mixed, `{"reasoning":{"effort":"xhigh"}}`},
-		{"responses to chat", OpenAIResponses, OpenAIChat, `"reasoning":{"effort":"max","summary":"detailed"},"max_output_tokens":4096`, mixed, `{"reasoning_effort":"max","max_completion_tokens":4096}`},
+		{"responses to chat", OpenAIResponses, OpenAIChat, `"reasoning":{"effort":"max","summary":"detailed"},"max_output_tokens":4096`, mixed, `{"reasoning_effort":"max","max_tokens":4096}`},
+		{"messages to chat keeps max_tokens", AnthropicMessages, OpenAIChat, `"max_tokens":40,"output_config":{"effort":"high"}`, "", `{"max_tokens":40}`},
+		{"model effort replaces client effort", AnthropicMessages, OpenAIChat, `"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}`, `{"reasoning_effort":"low"}`, `{"reasoning_effort":"low"}`},
+		{"model effort replaces adaptive", AnthropicMessages, OpenAIChat, `"thinking":{"type":"adaptive","display":"summarized"}`, `{"reasoning_effort":"low"}`, `{"reasoning_effort":"low"}`},
+		{"model effort replaces budget", AnthropicMessages, OpenAIChat, `"thinking":{"type":"enabled","budget_tokens":16384}`, `{"reasoning_effort":"low"}`, `{"reasoning_effort":"low"}`},
+		{"model effort with summary only", AnthropicMessages, OpenAIChat, `"thinking":{"type":"enabled","display":"summarized"}`, `{"reasoning_effort":"low"}`, `{"reasoning_effort":"low"}`},
+		{"disabled overrides model effort", AnthropicMessages, OpenAIChat, `"thinking":{"type":"disabled"}`, `{"reasoning_effort":"low"}`, `{"reasoning_effort":"none"}`},
+		{"default effort keeps max_tokens", AnthropicMessages, OpenAIChat, `"max_tokens":40`, `{"reasoning_effort":"low"}`, `{"reasoning_effort":"low","max_tokens":40}`},
+		{"native chat keeps max_tokens", OpenAIChat, OpenAIChat, `"reasoning_effort":"high","max_tokens":40`, `{"temperature":0.5}`, `{"reasoning_effort":"high","max_tokens":40,"temperature":0.5}`},
+		{"native chat keeps max_completion_tokens", OpenAIChat, OpenAIChat, `"max_completion_tokens":40`, `{"reasoning_effort":"low","max_tokens":9}`, `{"reasoning_effort":"low","max_completion_tokens":40}`},
+		{"native chat keeps both limits", OpenAIChat, OpenAIChat, `"reasoning_effort":"high","max_tokens":40,"max_completion_tokens":50`, `{"temperature":0.5}`, `{"reasoning_effort":"high","max_tokens":40,"max_completion_tokens":50,"temperature":0.5}`},
 		{"summary only to chat", OpenAIResponses, OpenAIChat, `"reasoning":{"summary":"concise"}`, mixed, `{}`},
 		{"minimal adaptive", OpenAIResponses, AnthropicMessages, `"reasoning":{"effort":"minimal","summary":"concise"}`, mixed, `{"thinking":{"type":"adaptive","display":"summarized"},"output_config":{"effort":"low"},"max_tokens":4096}`},
 		{"summary only to anthropic", OpenAIResponses, AnthropicMessages, `"reasoning":{"summary":"detailed"}`, "", `{"thinking":{"type":"adaptive","display":"summarized"},"max_tokens":4096}`},
 		{"disable overrides manual", OpenAIResponses, AnthropicMessages, `"reasoning":{"effort":"none","summary":"auto"}`, manual, `{"thinking":{"type":"disabled"},"max_tokens":4096}`},
 		{"manual capped", OpenAIChat, AnthropicMessages, `"reasoning_effort":"high","max_completion_tokens":4096`, manual, `{"thinking":{"type":"enabled","budget_tokens":3072},"max_tokens":4096}`},
 		{"manual minimum", OpenAIChat, AnthropicMessages, `"reasoning_effort":"high","max_tokens":1025`, manual, `{"thinking":{"type":"enabled","budget_tokens":1024},"max_tokens":1025}`},
-		{"manual too small", OpenAIChat, AnthropicMessages, `"reasoning_effort":"low","max_tokens":1024`, manual, ""},
+		{"manual too small", OpenAIChat, AnthropicMessages, `"reasoning_effort":"low","max_tokens":1024`, manual, `{"max_tokens":1024}`},
+		{"native manual too small", AnthropicMessages, AnthropicMessages, `"max_tokens":512`, manual, `{"max_tokens":512}`},
 		{"manual implicit cap", OpenAIChat, AnthropicMessages, `"reasoning_effort":"medium"`, manual, `{"thinking":{"type":"enabled","budget_tokens":8192},"max_tokens":12288}`},
 		{"summarized to responses", AnthropicMessages, OpenAIResponses, `"thinking":{"type":"adaptive","display":"summarized"},"output_config":{"effort":"max"}`, "", `{"reasoning":{"effort":"max","summary":"auto"}}`},
 		{"omitted to responses", AnthropicMessages, OpenAIResponses, `"thinking":{"type":"enabled","budget_tokens":2048,"display":"omitted"}`, "", `{"reasoning":{"effort":"low"}}`},
@@ -80,13 +90,6 @@ func TestRequestOptionsOnTargetWire(t *testing.T) {
 					t.Fatal(decodeErr)
 				}
 				body, err = wireCodec(tc.to).EncodeRequest(r, EncodeOpts{Defaults: defaults})
-			}
-			if tc.want == "" {
-				var unsupported *UnsupportedError
-				if !errors.As(err, &unsupported) || unsupported.Feature != maxTokens {
-					t.Fatalf("body=%s err=%v", body, err)
-				}
-				return
 			}
 			if err != nil {
 				t.Fatal(err)

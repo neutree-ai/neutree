@@ -1233,3 +1233,265 @@ func TestMetricsExposeCalloutConfigRejections(t *testing.T) {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
 }
+
+func TestCalloutInspectsConvertedClientTools(t *testing.T) {
+	const (
+		prefix    = "/workspace/ws/external-endpoint/ep"
+		codex     = `{"model":"m","stream":%t,"text":{"verbosity":"low"},"instructions":"base","tools":[{"type":"custom","name":"apply_patch"},{"type":"web_search"}],"input":[{"role":"user","content":"u"},{"type":"custom_tool_call","call_id":"c0","name":"apply_patch","input":"old"},{"type":"custom_tool_call_output","call_id":"c0","output":"secret"}]}`
+		claude    = `{"model":"m","max_tokens":8,"stream":%t,"context_management":{"edits":[]},"tools":[{"name":"apply_patch","input_schema":{"type":"object"}},{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"u"},{"role":"assistant","content":[{"type":"tool_use","id":"c0","name":"apply_patch","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"c0","content":"secret"}]}]}`
+		arguments = `{"input":"new\n"}`
+	)
+	for _, tc := range []struct {
+		name, path, body, want string
+		stream                 bool
+	}{
+		{"responses", "/v1/responses", codex, `"input":"new\n"`, false},
+		{"responses stream", "/v1/responses", codex, "event: response.custom_tool_call_input.delta", true},
+		{"messages", "/anthropic/v1/messages", claude, `"input":{"input":"new\n"}`, false},
+		{"messages stream", "/anthropic/v1/messages", claude, `"partial_json":"{\"input\"`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var inspected atomic.Int32
+			policy := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				if bytes.Contains(raw, []byte(`"stage":"request"`)) {
+					var req struct {
+						Messages []struct {
+							Parts []struct {
+								ID   int
+								Text string
+							}
+						}
+					}
+					if err := json.Unmarshal(raw, &req); err != nil {
+						t.Error(err)
+					}
+					last := req.Messages[len(req.Messages)-1].Parts[0]
+					if last.Text != "secret" {
+						t.Errorf("tool output was not inspected: %s", raw)
+					}
+					fmt.Fprintf(w, `{"decision":"allow","mutations":{"messages":[{"id":%d,"text":"masked"}]}}`, last.ID)
+					return
+				}
+				if bytes.Contains(raw, []byte(`apply_patch`)) && bytes.Contains(raw, []byte(`new\\n`)) {
+					inspected.Add(1)
+				}
+				io.WriteString(w, `{"decision":"allow"}`)
+			})
+			var upstreamBody string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				upstreamBody = string(raw)
+				if tc.stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"apply_patch\",\"arguments\":%q}}]}}]}\n\n", arguments)
+					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"apply_patch","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, arguments)
+			}))
+			defer upstream.Close()
+			item := state.PolicyItem{ID: "p", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}}
+			guard := state.PolicyItem{ID: "g", URL: policy.URL, InspectBlocks: []string{blockToolUse}, WindowBytes: 1024}
+			app := calloutApp(t, upstream.URL, policy, state.PolicyChain{Request: []state.PolicyItem{item}, Response: []state.PolicyItem{guard}, ResponseStream: []state.PolicyItem{guard}})
+			if err := app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(protocol.OpenAIChat)}})); err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			app.ServeHTTP(rec, post(prefix+tc.path, fmt.Sprintf(tc.body, tc.stream)))
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) || inspected.Load() != 1 {
+				t.Fatalf("status=%d inspected=%d body=%s", rec.Code, inspected.Load(), rec.Body)
+			}
+			if !strings.Contains(upstreamBody, "masked") || strings.Contains(upstreamBody, "secret") || strings.Contains(upstreamBody, "web_search") {
+				t.Fatal(upstreamBody)
+			}
+		})
+	}
+}
+
+func TestResponsePolicyNeverSkipsUnknownContent(t *testing.T) {
+	const prefix = "/workspace/ws/external-endpoint/ep"
+	type wireCase struct{ path, body, text string }
+	wires := map[protocol.ID]wireCase{
+		protocol.OpenAIResponses: {
+			"/v1/responses", `{"model":"m","stream":%t,"input":"u"}`,
+			`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}`,
+		},
+		protocol.AnthropicMessages: {
+			"/anthropic/v1/messages", `{"model":"m","max_tokens":8,"stream":%t,"messages":[{"role":"user","content":"u"}]}`,
+			`{"type":"text","text":"hello"}`,
+		},
+	}
+	reply := func(wire protocol.ID, stream bool, item string) string {
+		text := wires[wire].text
+		if wire == protocol.OpenAIResponses {
+			if !stream {
+				return fmt.Sprintf(`{"id":"u","status":"completed","output":[%s,%s]}`, item, text)
+			}
+			return strings.Join([]string{"",
+				`{"type":"response.created","response":{"id":"u"}}`,
+				`{"type":"response.output_item.added","output_index":0,"item":` + item + `}`,
+				`{"type":"response.output_item.done","output_index":0,"item":` + item + `}`,
+				`{"type":"response.output_item.added","output_index":1,"item":{"type":"message","role":"assistant","content":[]}}`,
+				`{"type":"response.output_text.delta","output_index":1,"delta":"hello"}`,
+				`{"type":"response.output_item.done","output_index":1,"item":` + text + `}`,
+				`{"type":"response.completed","response":{"id":"u"}}`, ""}, "\n\ndata: ")
+		}
+		if !stream {
+			return fmt.Sprintf(`{"id":"u","type":"message","role":"assistant","stop_reason":"end_turn","content":[%s,%s]}`, item, text)
+		}
+		return strings.Join([]string{"",
+			`{"type":"message_start","message":{"id":"u"}}`,
+			`{"type":"content_block_start","index":0,"content_block":` + item + `}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"hello"}}`,
+			`{"type":"content_block_stop","index":1}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+			`{"type":"message_stop"}`, ""}, "\n\ndata: ")
+	}
+
+	for _, tc := range []struct {
+		wire protocol.ID
+		item string
+	}{
+		{protocol.OpenAIResponses, `{"type":"mcp_call","name":"q","arguments":"{}","output":"SECRET"}`},
+		{protocol.OpenAIResponses, `{"type":"custom_tool_call_output","call_id":"c","output":"SECRET"}`},
+		{protocol.OpenAIResponses, `{"type":"function_call_output","call_id":"c","output":"SECRET"}`},
+		{protocol.OpenAIResponses, `{"type":"tool_search_call","execution":"server","arguments":{"q":"SECRET"}}`},
+		{protocol.OpenAIResponses, `{"type":"tool_search_output","call_id":"c","tools":[{"type":"function","name":"SECRET"}]}`},
+		{protocol.AnthropicMessages, `{"type":"web_search_tool_result","tool_use_id":"s","content":"SECRET"}`},
+		{protocol.AnthropicMessages, `{"type":"server_tool_use","id":"s","name":"SECRET","input":{}}`},
+		{protocol.AnthropicMessages, `{"type":"tool_result","tool_use_id":"s","content":"SECRET"}`},
+	} {
+		for _, stream := range []bool{false, true} {
+			for _, mode := range []string{"allow", "mutate", "convert", "no policy"} {
+				var head struct{ Type string }
+				_ = json.Unmarshal([]byte(tc.item), &head)
+				t.Run(fmt.Sprintf("%s/stream=%t/%s", head.Type, stream, mode), func(t *testing.T) {
+					policy := policyServer(t, func(w http.ResponseWriter, _ *http.Request) {
+						switch {
+						case mode != "mutate":
+							io.WriteString(w, `{"decision":"allow"}`)
+						case stream:
+							io.WriteString(w, `{"decision":"allow","mutations":{"text":"masked"}}`)
+						default:
+							io.WriteString(w, `{"decision":"allow","mutations":{"text":[{"id":0,"text":"masked"}]}}`)
+						}
+					})
+					upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						if stream {
+							w.Header().Set("Content-Type", "text/event-stream")
+						}
+						io.WriteString(w, strings.TrimSuffix(strings.TrimPrefix(reply(tc.wire, stream, tc.item), "\n\n"), "data: "))
+					}))
+					defer upstream.Close()
+					item := state.PolicyItem{ID: "g", URL: policy.URL, AllowMutations: []string{"text"}}
+					chain := state.PolicyChain{Response: []state.PolicyItem{item}, ResponseStream: []state.PolicyItem{item}}
+					if mode == "no policy" {
+						chain = state.PolicyChain{}
+					}
+					app := calloutApp(t, upstream.URL, policy, chain)
+					if err := app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(tc.wire)}})); err != nil {
+						t.Fatal(err)
+					}
+					client := wires[tc.wire]
+					if mode == "convert" {
+						client = wireCase{path: "/v1/chat/completions", body: `{"model":"m","stream":%t,"messages":[{"role":"user","content":"u"}]}`}
+					}
+					rec := httptest.NewRecorder()
+					app.ServeHTTP(rec, post(prefix+client.path, fmt.Sprintf(client.body, stream)))
+
+					body := rec.Body.String()
+					secret, hello := strings.Contains(body, "SECRET"), strings.Contains(body, "hello")
+					failed := rec.Code == http.StatusBadGateway || stream && strings.Contains(body, `"type":"error"`)
+					switch mode {
+					case "no policy":
+						if !secret || !hello || failed {
+							t.Fatal(rec.Code, body)
+						}
+					case "convert": // The dropped item reaches neither the policy nor the client.
+						if secret || !hello || failed {
+							t.Fatal(rec.Code, body)
+						}
+					default:
+						if secret || hello || !failed {
+							t.Fatal(rec.Code, body)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestRequestPolicyNeverSkipsNativeContent(t *testing.T) {
+	const prefix = "/workspace/ws/external-endpoint/ep"
+	for _, tc := range []struct {
+		name, path, body, text string
+		wire                   protocol.ID
+	}{
+		{"previous response", "/v1/chat/completions", `{"model":"m","previous_response_id":"r","messages":[]}`, "", protocol.OpenAIChat},
+		{"conversation", "/v1/chat/completions", `{"model":"m","conversation":"c","messages":[]}`, "", protocol.OpenAIChat},
+		{"file id", "/v1/chat/completions", `{"model":"m","messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"f"}}]}]}`, "", protocol.OpenAIChat},
+		{"search result", "/anthropic/v1/messages", `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"search_result","source":"https://s.example","title":"T1","content":[{"type":"text","text":"found"}]}]}]}`,
+			"T1|https://s.example|found", protocol.AnthropicMessages},
+		{"nested search result", "/anthropic/v1/messages", `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"search_result","source":"s","title":"T1","content":[{"type":"text","text":"found"}]}]}]}]}`,
+			"T1|s|found", protocol.AnthropicMessages},
+	} {
+		for _, inspect := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/inspect=%t", tc.name, inspect), func(t *testing.T) {
+				var seen []string
+				policy := policyServer(t, func(w http.ResponseWriter, r *http.Request) {
+					var req Request
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Error(err)
+					}
+					for _, m := range req.Messages {
+						for _, p := range m.Parts {
+							seen = append(seen, p.Text)
+						}
+					}
+					if len(seen) > 0 {
+						io.WriteString(w, `{"decision":"allow","mutations":{"messages":[{"id":2,"text":"masked"}]}}`)
+						return
+					}
+					io.WriteString(w, `{"decision":"allow"}`)
+				})
+				var got string
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					raw, _ := io.ReadAll(r.Body)
+					got = string(raw)
+					io.WriteString(w, `{}`)
+				}))
+				defer upstream.Close()
+				var chain state.PolicyChain
+				if inspect {
+					chain.Request = []state.PolicyItem{{ID: "p", URL: policy.URL, Input: state.InputConversation, AllowMutations: []string{"messages"}}}
+				}
+				app := calloutApp(t, upstream.URL, policy, chain)
+				if err := app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(tc.wire)}})); err != nil {
+					t.Fatal(err)
+				}
+				rec := httptest.NewRecorder()
+				app.ServeHTTP(rec, post(prefix+tc.path, tc.body))
+				switch {
+				case !inspect:
+					if rec.Code != http.StatusOK || got != tc.body {
+						t.Fatal(rec.Code, got)
+					}
+				case tc.text == "":
+					if rec.Code != http.StatusBadRequest || got != "" {
+						t.Fatal(rec.Code, got)
+					}
+				default:
+					if rec.Code != http.StatusOK || strings.Join(seen, "|") != tc.text || !strings.Contains(got, "masked") || strings.Contains(got, "found") {
+						t.Fatal(rec.Code, seen, got)
+					}
+				}
+			})
+		}
+	}
+}

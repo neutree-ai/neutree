@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,7 +39,7 @@ func (x *exchange) responseCodecs(transform bool, native protocol.Codec) (protoc
 	}
 
 	if transform {
-		return native, native
+		return protocol.Strict(native), native
 	}
 
 	return nil, nil
@@ -61,12 +62,16 @@ func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode p
 				return raw, false, nil
 			}
 
-			msg := "upstream request failed"
-			if errors.As(err, &upErr) && upErr.Message != "" {
-				msg = upErr.Message
+			failure := &HTTPError{Status: http.StatusBadGateway, Code: "upstream_error", Message: "upstream request failed"}
+			if errors.As(err, &upErr) {
+				failure.Message = cmp.Or(upErr.Message, failure.Message)
+
+				if upErr.Code == protocol.ContextOverflow {
+					failure.Status, failure.Code = http.StatusBadRequest, upErr.Code
+				}
 			}
 
-			return nil, false, &HTTPError{Status: http.StatusBadGateway, Code: "upstream_error", Message: msg}
+			return nil, false, failure
 		}
 	} else {
 		r, err = x.observer.ObserveResponse(raw)
@@ -91,7 +96,7 @@ func (x *exchange) jsonResponse(body io.Reader, maxBytes int64, decode, encode p
 			return raw, false, nil
 		}
 
-		encoded, err := encode.EncodeResponse(r, protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model})
+		encoded, err := encode.EncodeResponse(r, protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model, ToolRefs: x.toolRefs})
 
 		return encoded, true, err
 	}
@@ -170,7 +175,7 @@ func (x *exchange) streamResponse(w http.ResponseWriter, reader *protocol.FrameR
 
 	if decode != nil {
 		decoder = decode.NewStreamDecoder()
-		encoder = encode.NewStreamEncoder(protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model, IncludeUsage: x.Envelope.ClientUsage})
+		encoder = encode.NewStreamEncoder(protocol.EncodeOpts{ID: x.ID, Created: x.started.Unix(), Model: x.Model, IncludeUsage: x.Envelope.ClientUsage, ToolRefs: x.toolRefs})
 		finish = decoder.Finish
 	} else {
 		observer = x.observer.NewStreamObserver(protocol.StreamOptions{IncludeUsage: x.Envelope.ClientUsage})

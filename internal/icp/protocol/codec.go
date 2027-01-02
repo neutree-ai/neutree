@@ -1,6 +1,9 @@
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"slices"
+)
 
 type Block struct {
 	Kind, Text, ID, Name string
@@ -9,11 +12,13 @@ type Block struct {
 	Opaque               Opaque
 	Content              []Block // tool result content, including images
 	IsError              bool
+	Tool                 ToolRef
 }
 
 type Delta struct {
 	Kind, Text, ID, Name string
 	Arguments            string
+	Tool                 ToolRef
 	Opaque               Opaque
 }
 
@@ -51,7 +56,24 @@ type OutputFormat struct {
 	Strict      *bool           `json:"strict,omitempty"`
 }
 
+// Dropped lists the names of client features a conversion left out. It never holds their values.
+type Dropped []string
+
+const (
+	maxDropped     = 32
+	maxDroppedName = 64
+)
+
+func (d *Dropped) add(feature string) {
+	// Names of unknown fields come from the client, so bound what reaches the log.
+	feature = feature[:min(len(feature), maxDroppedName)]
+	if d != nil && len(*d) < maxDropped && !slices.Contains(*d, feature) {
+		*d = append(*d, feature)
+	}
+}
+
 type Request struct {
+	Dropped      *Dropped
 	OutputFormat OutputFormat
 	Reasoning    Reasoning
 	Model        string
@@ -61,7 +83,7 @@ type Request struct {
 	ToolChoice   string
 	ToolName     string
 	Parallel     *bool
-	Params       map[string]json.RawMessage // canonical keys: temperature, top_p, max_tokens, stop
+	Params       map[string]json.RawMessage // canonical keys: temperature, top_p, max_tokens, stop and openAIFields
 }
 
 type Tool struct {
@@ -69,6 +91,7 @@ type Tool struct {
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 	Strict      *bool           `json:"strict,omitempty"`
+	Client      ToolRef         `json:"-"`
 }
 
 type Response struct {
@@ -83,6 +106,7 @@ type Event struct {
 	Index                   int
 	Delta                   Delta
 	Err                     string
+	ErrCode                 string // a wireError kind
 	Usage                   *Usage
 	Raw                     []byte // Complete native SSE frame when no codec is selected.
 	GeneratedBytes          int
@@ -94,6 +118,7 @@ type EncodeOpts struct {
 	ID, Model    string
 	IncludeUsage bool
 	Defaults     map[string]json.RawMessage
+	ToolRefs     map[string]ToolRef // from the converted request, to restore client tool calls
 }
 
 type wireCodec ID
@@ -126,11 +151,17 @@ type Usage struct {
 	Cost       *float64 `json:"cost,omitempty"`
 }
 
+const upstreamError = "upstream_error"
+
 func ErrorFrame(id ID, sequence int, message string) []byte {
-	return ErrorFrameWithCode(id, sequence, "upstream_error", message)
+	return ErrorFrameWithCode(id, sequence, upstreamError, message)
 }
 
 func ErrorFrameWithCode(id ID, sequence int, code, message string) []byte {
+	if code == overloadedError && id != AnthropicMessages {
+		code = upstreamError // only Messages defines this type
+	}
+
 	var body any
 
 	name := ""
@@ -138,12 +169,33 @@ func ErrorFrameWithCode(id ID, sequence int, code, message string) []byte {
 	switch id {
 	case AnthropicMessages:
 		name = "event: error\n"
-		body = map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": message}}
+		kind := "api_error"
+
+		switch code {
+		case ContextOverflow:
+			kind, message = invalidRequest, anthropicOverflowMessage(message)
+		case overloadedError:
+			kind = overloadedError
+		}
+
+		body = map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}}
 	case OpenAIResponses:
 		name = "event: error\n"
-		body = map[string]any{"type": "error", "code": code, "message": message, "param": nil, "sequence_number": sequence}
+		event := map[string]any{"type": "error", "code": code, "message": message, "param": nil, "sequence_number": sequence}
+
+		if code == ContextOverflow {
+			// Codex ignores the documented top-level code and reads only a nested error object.
+			event["error"] = map[string]string{"type": invalidRequest, "code": code, "message": message}
+		}
+
+		body = event
 	default:
-		body = map[string]any{"error": map[string]string{"type": "server_error", "code": code, "message": message}}
+		kind := "server_error"
+		if code == ContextOverflow {
+			kind = invalidRequest
+		}
+
+		body = map[string]any{"error": map[string]string{"type": kind, "code": code, "message": message}}
 	}
 
 	b, _ := json.Marshal(body)
@@ -153,13 +205,17 @@ func ErrorFrameWithCode(id ID, sequence int, code, message string) []byte {
 
 // ErrorEnvelope renders a local rejection in the client's protocol.
 func ErrorEnvelope(wire ID, status int, code, message string) []byte {
+	if wire == AnthropicMessages && code == ContextOverflow {
+		message = anthropicOverflowMessage(message)
+	}
+
 	detail := map[string]string{"code": code, "type": code, "message": message}
 	body := map[string]any{"error": detail}
 
 	if wire == AnthropicMessages {
 		body["type"] = evError
 
-		detail["type"] = httpErrorType(status, "invalid_request_error")
+		detail["type"] = httpErrorType(status, invalidRequest)
 		if code != "unsupported_feature" {
 			delete(detail, "code")
 		}

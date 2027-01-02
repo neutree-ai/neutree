@@ -2,7 +2,9 @@ package protocol
 
 import (
 	"errors"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestPromptBytesCountsTextFields(t *testing.T) {
@@ -85,16 +87,14 @@ func TestValidateRequestImageAndFileReferences(t *testing.T) {
 			body: `{"messages":[{"content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}}]}]}`,
 		},
 		{
-			name:    "chat file image rejected",
-			wire:    OpenAIChat,
-			body:    `{"messages":[{"content":[{"type":"image_url","image_url":{"url":"file:///tmp/image.png"}}]}]}`,
-			feature: "image",
+			name: "chat image source is left to the upstream",
+			wire: OpenAIChat,
+			body: `{"messages":[{"content":[{"type":"image_url","image_url":{"url":"asset-id"}}]}]}`,
 		},
 		{
-			name:    "chat file reference rejected",
-			wire:    OpenAIChat,
-			body:    `{"messages":[{"content":[{"type":"file","file":{"file_id":"f"}}]}]}`,
-			feature: "file.file_id",
+			name: "chat file reference is left to the upstream",
+			wire: OpenAIChat,
+			body: `{"messages":[{"content":[{"type":"file","file":{"file_id":"f"}}]}]}`,
 		},
 		{
 			name:    "responses file reference rejected",
@@ -130,15 +130,32 @@ func TestValidateRequestImageAndFileReferences(t *testing.T) {
 			}
 
 			var unsupported *UnsupportedError
-			if tc.feature == "image" {
-				if err == nil {
-					t.Fatal("ValidateRequest accepted file image URL")
-				}
-				return
-			}
 			if !errors.As(err, &unsupported) || unsupported.Feature != tc.feature {
 				t.Fatalf("ValidateRequest() error = %v, want feature %q", err, tc.feature)
 			}
 		})
+	}
+}
+
+func TestPromptBytesOfNestedContent(t *testing.T) {
+	const depth = 9000
+
+	text := strings.Repeat("a", 20)
+	body := `{"messages":[{"role":"user","content":` + strings.Repeat(`[{"content":`, depth/2) + `"` + text + `"` + strings.Repeat(`}]`, depth/2) +
+		`},{"content":"` + strings.Repeat("b", 200<<10) + `"}]}`
+
+	e, err := Inspect([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+
+	if got, want := e.PromptBytes(), int64(len(text)+(200<<10)); got != want {
+		t.Fatalf("PromptBytes() = %d, want %d", got, want)
+	}
+	// One pass takes milliseconds. A scan for each level takes many seconds.
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("PromptBytes() took %s", took)
 	}
 }

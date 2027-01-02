@@ -14,7 +14,7 @@ const (
 	defaultOutputFormatName = "output"
 )
 
-func (f *OutputFormat) decode(wire ID, path string, raw json.RawMessage) error {
+func (f *OutputFormat) decode(wire ID, path string, raw json.RawMessage, dropped *Dropped) error {
 	if isNull(raw) {
 		return nil
 	}
@@ -32,12 +32,16 @@ func (f *OutputFormat) decode(wire ID, path string, raw json.RawMessage) error {
 		return err
 	}
 
+	if wire == AnthropicMessages && f.Type != jsonSchema {
+		f.Type = ""
+
+		dropped.add(path + ".type")
+
+		return nil
+	}
+
 	switch f.Type {
 	case blockText, jsonObject:
-		if wire == AnthropicMessages {
-			return &UnsupportedError{path + ".type"}
-		}
-
 		return checkOptionKeys(spec, path, "type")
 	case jsonSchema:
 	default:
@@ -57,7 +61,7 @@ func (f *OutputFormat) decode(wire ID, path string, raw json.RawMessage) error {
 	case OpenAIResponses:
 		err = checkOptionKeys(spec, path, "type", "schema", "name", "description", "strict")
 	case AnthropicMessages:
-		err = checkOptionKeys(spec, path, "type", "schema")
+		hintKeys(spec, path, dropped, "type", "schema")
 	}
 
 	if err != nil {
@@ -132,12 +136,7 @@ func (f OutputFormat) anthropicSchema() (json.RawMessage, error) {
 		return nil, err
 	}
 
-	if raw, ok := root["description"]; ok {
-		var description string
-		if err := json.Unmarshal(raw, &description); err != nil || description != f.Description {
-			return nil, &UnsupportedError{"output format description conflicts with schema.description"}
-		}
-
+	if _, ok := root["description"]; ok {
 		return f.Schema, nil
 	}
 

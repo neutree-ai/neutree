@@ -217,6 +217,37 @@ func TestNativeResponsesInterrupted(t *testing.T) {
 	}
 }
 
+func TestContextOverflowInSuccessfulResponse(t *testing.T) {
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"r1","status":"failed","error":{"code":"context_length_exceeded","message":"too many tokens"},"output":[]}`)
+	}))
+	defer kong.Close()
+	app := appFor(t, kong.URL)
+	const prefix = "/workspace/ws/endpoint/ep"
+	require.NoError(t, app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(protocol.OpenAIResponses)}})))
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(prefix+"/anthropic/v1/messages", `{"model":"m","messages":[{"role":"user","content":"hi"}]}`))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.JSONEq(t, `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: too many tokens"}}`, rec.Body.String())
+}
+
+func TestOverloadedStreamWithResponsePolicy(t *testing.T) {
+	kong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n")
+	}))
+	defer kong.Close()
+	app := appFor(t, kong.URL)
+	app.Plugins = []Plugin{func(*IngressContext) any { return &textWindow{} }}
+	const prefix = "/workspace/ws/endpoint/ep"
+	require.NoError(t, app.Store.Apply(state.RouteUpsertEvent(prefix, state.Route{SupportedProtocols: []string{string(protocol.AnthropicMessages)}})))
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, post(prefix+protocol.AnthropicMessages.Path(), `{"model":"m","stream":true,"max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`))
+	require.Contains(t, rec.Body.String(), `"type":"overloaded_error"`)
+	require.NotContains(t, rec.Body.String(), "api_error")
+}
+
 type textWindow struct{ pending *protocol.Event }
 
 func (h *textWindow) OnCanonicalResponse(_ *RequestContext, r *protocol.Response) error {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -51,7 +52,7 @@ func TestRequestConversions(t *testing.T) {
 					t.Fatalf("empty arguments: %s", wire)
 				}
 				if to == AnthropicMessages {
-					if strings.Contains(wire, "thinking") || !strings.Contains(wire, `"disable_parallel_tool_use":true`) || !strings.Contains(wire, `"max_tokens":4096`) {
+					if !strings.Contains(wire, `{"thinking":"thought","type":"thinking"}`) || strings.Contains(wire, "cipher") || !strings.Contains(wire, `"disable_parallel_tool_use":true`) || !strings.Contains(wire, `"max_tokens":4096`) {
 						t.Fatal(wire)
 					}
 				} else if !strings.Contains(wire, "thought") || !strings.Contains(wire, `"parallel_tool_calls":false`) {
@@ -119,12 +120,11 @@ func TestSignedThinkingHistory(t *testing.T) {
 		{Role: "user", Blocks: []Block{{Kind: "text", Text: "first"}}},
 		{Role: "assistant", Blocks: []Block{{Kind: "thinking", Opaque: Opaque{Wire: OpenAIResponses, Data: "foreign"}}}},
 		{Role: "user", Blocks: []Block{{Kind: "text", Text: "second"}}},
-		{Role: "assistant", Blocks: []Block{{Kind: "thinking", Opaque: Opaque{Wire: AnthropicMessages}, Text: "unsigned"},
-			{Kind: "thinking", Opaque: Opaque{Wire: AnthropicMessages, Data: "signature"}, Text: "trusted"},
+		{Role: "assistant", Blocks: []Block{{Kind: "thinking", Opaque: Opaque{Wire: AnthropicMessages, Data: "signature"}, Text: "trusted"},
 			{Kind: "redacted_thinking", Opaque: Opaque{Wire: AnthropicMessages, Data: "encrypted"}}, {Kind: "text", Text: "answer"}}},
 	}}
 	b, err := wireCodec(AnthropicMessages).EncodeRequest(req, EncodeOpts{})
-	if err != nil || bytes.Contains(b, []byte("foreign")) || bytes.Contains(b, []byte("unsigned")) || !bytes.Contains(b, []byte("trusted")) || !bytes.Contains(b, []byte("encrypted")) || !bytes.Contains(b, []byte("answer")) {
+	if err != nil || bytes.Contains(b, []byte("foreign")) || !bytes.Contains(b, []byte("trusted")) || !bytes.Contains(b, []byte("encrypted")) || !bytes.Contains(b, []byte("answer")) {
 		t.Fatal(string(b), err)
 	}
 	var got struct {
@@ -153,7 +153,7 @@ func TestUnsupportedRequestFeatures(t *testing.T) {
 	}{
 		{OpenAIResponses, `"previous_response_id":""`}, {OpenAIResponses, `"conversation":""`},
 		{OpenAIResponses, `"previous_response_id":"resp"`}, {OpenAIResponses, `"input":[{"type":"item_reference","id":"item"}]`},
-		{OpenAIChat, `"store":true`}, {AnthropicMessages, `"background":true`}, {OpenAIResponses, `"conversation":"id"`},
+		{OpenAIResponses, `"store":true`}, {OpenAIResponses, `"background":true`}, {OpenAIResponses, `"conversation":"id"`},
 	} {
 		e, err := Inspect([]byte("{" + tc.feature + "}"))
 		if err != nil {
@@ -172,10 +172,10 @@ func TestUnsupportedRequestFeatures(t *testing.T) {
 		{OpenAIChat, "response_format", `{"type":"json_object"}`, ""},
 		{OpenAIChat, "response_format", `{"type":"text"}`, ""},
 		{OpenAIResponses, "text", `{"format":{"type":"json_schema"}}`, invalid},
-		{OpenAIResponses, "text", `{"format":{"type":"text"},"verbosity":"high"}`, "text.verbosity"},
+		{OpenAIResponses, "text", `{"format":{"type":"text"},"verbosity":"high"}`, ""},
 		{OpenAIResponses, "text", `{"format":{"type":"text"},"verbosity":null}`, ""},
 		{AnthropicMessages, "output_config", `{"format":{"type":"json_schema"}}`, invalid},
-		{AnthropicMessages, "output_config", `{"future_option":true}`, "output_config.future_option"},
+		{AnthropicMessages, "output_config", `{"future_option":true}`, ""},
 		{OpenAIChat, "response_format", `{}`, invalid},
 		{OpenAIChat, "response_format", `{"type":null}`, invalid},
 		{OpenAIChat, "response_format", `{"type":1}`, invalid},
@@ -184,22 +184,33 @@ func TestUnsupportedRequestFeatures(t *testing.T) {
 		{OpenAIChat, "response_format", `{"type":"json_schema","json_schema":{"name":"n","schema":null}}`, invalid},
 		{OpenAIResponses, "text", `{"format":{"type":"json_schema","name":"n","schema":[]}}`, invalid},
 		{OpenAIResponses, "text", `{"format":{"type":"json_schema","schema":{}}}`, invalid},
-		{OpenAIResponses, "text", `{"verbosity":""}`, "text.verbosity"},
-		{AnthropicMessages, "output_config", `{"format":{"type":"text"}}`, "output_config.format.type"},
-		{OpenAIResponses, "reasoning", `{"summary":"verbose"}`, "reasoning.summary"},
-		{OpenAIResponses, "include", `["reasoning.encrypted_content","file_search_call.results"]`, "include"},
-		{OpenAIResponses, "truncation", `"auto"`, "truncation"},
-		{OpenAIResponses, "max_tool_calls", "1", "max_tool_calls"},
+		{OpenAIResponses, "text", `{"verbosity":""}`, ""},
+		{AnthropicMessages, "output_config", `{"format":{"type":"text"}}`, ""},
+		{OpenAIResponses, "reasoning", `{"summary":"verbose"}`, ""},
+		{OpenAIResponses, "reasoning", `{"effort":7}`, ""},
+		{OpenAIResponses, "reasoning", `{"effort":{}}`, invalid},
+		{OpenAIResponses, "text", `"low"`, invalid},
+		{AnthropicMessages, "thinking", `{"type":"enabled","budget_tokens":"many"}`, invalid},
+		{OpenAIResponses, "include", `["reasoning.encrypted_content","file_search_call.results"]`, ""},
+		{OpenAIResponses, "include", `["message.output_text.logprobs"]`, "include"},
+		{OpenAIResponses, "truncation", `"auto"`, ""},
+		{OpenAIResponses, "max_tool_calls", "1", ""},
 		{OpenAIResponses, "prompt", `{"id":"p"}`, "prompt"},
 		{OpenAIChat, "modalities", `["audio","text"]`, "modalities"},
 		{OpenAIChat, "function_call", `"auto"`, "function_call"},
 		{OpenAIChat, "logprobs", "true", "logprobs"},
 		{OpenAIChat, "top_logprobs", "1", "top_logprobs"},
 		{OpenAIChat, "logit_bias", `{"42":-1}`, "logit_bias"},
-		{OpenAIChat, "service_tier", `"priority"`, "service_tier"},
-		{AnthropicMessages, "context_management", `{"edits":[{}]}`, "context_management"},
-		{AnthropicMessages, "container", `"container-id"`, "container"},
-		{AnthropicMessages, "mcp_servers", `[{"name":"search"}]`, "mcp_servers"},
+		{OpenAIChat, "service_tier", `"priority"`, ""},
+		{OpenAIChat, "verbosity", `"low"`, ""},
+		{OpenAIChat, "prediction", `{"type":"content","content":"x"}`, ""},
+		{OpenAIChat, "store", "true", ""},
+		{OpenAIChat, "audio", `{"voice":"v"}`, "audio"},
+		{OpenAIChat, "functions", `[]`, "functions"},
+		{OpenAIChat, "web_search_options", `{}`, "web_search_options"},
+		{AnthropicMessages, "context_management", `{"edits":[{}]}`, ""},
+		{AnthropicMessages, "container", `"container-id"`, ""},
+		{AnthropicMessages, "mcp_servers", `[{"name":"search"}]`, ""},
 	} {
 		env, err := Inspect([]byte(`{"messages":[],"input":[],"` + tc.field + `":` + tc.value + `}`))
 		if err != nil {
@@ -244,8 +255,8 @@ func TestImageSources(t *testing.T) {
 		}
 		req, err := wireCodec(OpenAIChat).DecodeRequest(e)
 		if strings.HasPrefix(url, "file:") {
-			if err == nil || ValidateRequest(OpenAIChat, e) == nil {
-				t.Fatal("unsafe image URL")
+			if err != nil || len(req.Messages[0].Blocks) != 1 || req.Messages[0].Blocks[0].Text != omittedContent || !slices.Contains(*req.Dropped, "content.image_url") {
+				t.Fatal("unsafe image URL", req, err)
 			}
 			continue
 		}
@@ -263,6 +274,35 @@ func TestImageSources(t *testing.T) {
 		req, err = wireCodec(AnthropicMessages).DecodeRequest(a)
 		if err != nil || req.Messages[0].Blocks[0].Image.DataURL() != url {
 			t.Fatal(string(b), err)
+		}
+	}
+}
+
+func TestChatImageURLForms(t *testing.T) {
+	for _, tc := range []struct{ image, want string }{
+		{`"https://x.example/a.png"`, "https://x.example/a.png"},
+		{`{"url":"https://x.example/a.png"}`, "https://x.example/a.png"},
+		{`"data:image/png;base64,YWJj"`, "data:image/png;base64,YWJj"},
+		{`"file:///etc/passwd"`, ""},
+		{`""`, ""},
+	} {
+		env, err := Inspect([]byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":` + tc.image + `}]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := wireCodec(OpenAIChat).DecodeRequest(env)
+		if err != nil {
+			t.Fatal(tc.image, err)
+		}
+		blocks := req.Messages[0].Blocks
+		if tc.want == "" {
+			if len(blocks) != 1 || !slices.Contains(*req.Dropped, "content.image_url") {
+				t.Fatal(tc.image, blocks, *req.Dropped)
+			}
+			continue
+		}
+		if len(blocks) != 2 || blocks[1].Image.DataURL() != tc.want || len(*req.Dropped) != 0 {
+			t.Fatal(tc.image, blocks, *req.Dropped)
 		}
 	}
 }
@@ -375,7 +415,7 @@ func TestProviderTools(t *testing.T) {
 		{AnthropicMessages, `[{"type":"bash_20250124","name":"bash"}]`, "bash_20250124"},
 	} {
 		t.Run(string(tc.wire), func(t *testing.T) {
-			env, err := Inspect([]byte(`{"tools":` + tc.tools + `}`))
+			env, err := Inspect([]byte(`{"messages":[],"input":[],"tools":` + tc.tools + `}`))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -399,10 +439,9 @@ func TestProviderTools(t *testing.T) {
 			if tc.wire == OpenAIResponses && (got.Tools[0].Strict == nil || *got.Tools[0].Strict) {
 				t.Fatal(string(body))
 			}
-			_, err = wireCodec(tc.wire).DecodeRequest(env)
-			var unsupported *UnsupportedError
-			if !errors.As(err, &unsupported) || !strings.Contains(unsupported.Feature, tc.builtin) {
-				t.Fatal(err)
+			req, err := wireCodec(tc.wire).DecodeRequest(env)
+			if err != nil || len(req.Tools) != len(got.Tools)-1 || !slices.Contains(*req.Dropped, "tools."+tc.builtin) {
+				t.Fatal(req, err)
 			}
 		})
 	}
@@ -413,13 +452,15 @@ func TestNativeFileReferences(t *testing.T) {
 		wire                 ID
 		field, item, feature string
 	}{
-		{OpenAIChat, "messages", `{"content":[{"type":"file","file":{"file_id":"f"}}]}`, "file.file_id"},
+		{OpenAIChat, "messages", `{"content":[{"type":"file","file":{"file_id":"f"}}]}`, ""},
 		{OpenAIResponses, "input", `{"content":[{"type":"input_image","file_id":"f"}]}`, "file_id"},
 		{OpenAIResponses, "input", `{"type":"function_call_output","output":[{"type":"input_file","file_id":"f"}]}`, "file_id"},
 		{AnthropicMessages, "messages", `{"content":[{"type":"tool_result","content":[{"type":"document","source":{"type":"file","file_id":"f"}}]}]}`, "source.file_id"},
 		{AnthropicMessages, "messages", `{"content":[{"type":"image","source":{"type":"file"}}]}`, "source.file_id"},
 		{OpenAIChat, "messages", `{"content":[{"type":"file","file":{"file_data":"data:application/pdf;base64,YQ=="}}]}`, ""},
 		{OpenAIResponses, "input", `{"content":[{"type":"input_file","file_url":"https://example.org/x.pdf"}]}`, ""},
+		{AnthropicMessages, "messages", `{"content":[{"type":"search_result","source":"https://x.example","title":"t","content":[]}]}`, ""},
+		{AnthropicMessages, "messages", `{"content":[{"type":"tool_result","content":[{"type":"search_result","source":"s","title":"t","content":[]}]}]}`, ""},
 		{AnthropicMessages, "messages", `{"content":[{"type":"tool_use","input":{"file_id":"business-id"}}]}`, ""},
 	} {
 		env, err := Inspect([]byte(`{"` + tc.field + `":[` + tc.item + `]}`))
@@ -468,12 +509,12 @@ func TestCrossRequestClientDefaults(t *testing.T) {
 	}
 }
 
-func TestUnsupportedAnthropicOutputFormat(t *testing.T) {
-	for _, format := range []string{
-		`{"type":"json_object"}`,
-		`{"type":"json_schema","name":"bill","description":"in cents","schema":{"description":"in dollars"}}`,
+func TestAnthropicOutputFormatLimits(t *testing.T) {
+	for _, tc := range []struct{ format, want string }{
+		{`{"type":"json_object"}`, ""},
+		{`{"type":"json_schema","name":"bill","description":"in cents","schema":{"description":"in dollars"}}`, `"schema":{"description":"in dollars"}`},
 	} {
-		env, err := Inspect([]byte(`{"input":"total","text":{"format":` + format + `}}`))
+		env, err := Inspect([]byte(`{"input":"total","text":{"format":` + tc.format + `}}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -481,10 +522,10 @@ func TestUnsupportedAnthropicOutputFormat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = wireCodec(AnthropicMessages).EncodeRequest(req, EncodeOpts{})
+		body, err := wireCodec(AnthropicMessages).EncodeRequest(req, EncodeOpts{})
 		var unsupported *UnsupportedError
-		if !errors.As(err, &unsupported) {
-			t.Fatalf("format %s: expected unsupported_feature, got %v", format, err)
+		if tc.want == "" && !errors.As(err, &unsupported) || tc.want != "" && (err != nil || !strings.Contains(string(body), tc.want)) {
+			t.Fatalf("format %s: %s %v", tc.format, body, err)
 		}
 	}
 }
@@ -505,15 +546,14 @@ func TestRequestEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("unsupported chat history tool call type", func(t *testing.T) {
-		env, err := Inspect([]byte(`{"messages":[{"role":"assistant","tool_calls":[{"id":"c1","type":"custom","custom":{"name":"sql","input":"select 1"}}]}]}`))
+	t.Run("unknown chat tool call drops its result", func(t *testing.T) {
+		env, err := Inspect([]byte(`{"messages":[{"role":"assistant","content":"a","tool_calls":[{"id":"c1","type":"future"}]},{"role":"tool","tool_call_id":"c1","content":"x"}]}`))
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = wireCodec(OpenAIChat).DecodeRequest(env)
-		var unsupported *UnsupportedError
-		if !errors.As(err, &unsupported) || unsupported.Feature != "tool call type custom" {
-			t.Fatalf("expected unsupported_feature for custom tool call, got %v", err)
+		req, err := wireCodec(OpenAIChat).DecodeRequest(env)
+		if err != nil || len(req.Messages) != 1 || len(req.Messages[0].Blocks) != 1 {
+			t.Fatalf("messages=%+v err=%v", req.Messages, err)
 		}
 	})
 

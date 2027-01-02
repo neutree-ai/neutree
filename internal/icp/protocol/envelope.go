@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -89,34 +88,68 @@ func MarshalNoEscape(v any) ([]byte, error) {
 	return bytes.TrimSuffix(b.Bytes(), []byte{'\n'}), nil
 }
 
-// The decoder owns the bytes passed to UnmarshalJSON. Keep only the length
-// so we can locate the validated value in the original request.
-type valueLength int64
+// valueEnd returns the offset of the comma or bracket that follows the value at i. The text around
+// it must be valid JSON.
+func valueEnd(raw []byte, i int) int {
+	for depth := 0; ; i++ {
+		switch raw[i] {
+		case '"':
+			i = stringEnd(raw, i)
+		case '{', '[':
+			depth++
+		case '}', ']', ',':
+			if depth == 0 {
+				return i
+			}
 
-func (n *valueLength) UnmarshalJSON(data []byte) error {
-	*n = valueLength(len(data))
-
-	return nil
+			if raw[i] != ',' {
+				depth--
+			}
+		}
+	}
 }
 
+// stringEnd returns the offset of the quote that closes the string that starts at i.
+func stringEnd(raw []byte, i int) int {
+	for {
+		i += 1 + bytes.IndexByte(raw[i+1:], '"')
+
+		first := i
+		for raw[first-1] == '\\' {
+			first--
+		}
+
+		if (i-first)%2 == 0 {
+			return i
+		}
+	}
+}
+
+// Inspect validates the whole body and then only locates its fields, because a json.Decoder
+// allocates more than twice the size of the body.
 func Inspect(raw []byte) (Envelope, error) {
 	e := Envelope{Raw: raw, Fields: map[string]json.RawMessage{}}
-	d := json.NewDecoder(bytes.NewReader(raw))
 
-	tok, err := d.Token()
-	if err != nil || tok != json.Delim('{') {
+	if start := bytes.TrimLeft(raw, " \t\r\n"); len(start) == 0 || start[0] != '{' {
 		return e, errors.New("expected JSON object")
 	}
 
-	for d.More() {
-		token, err := d.Token()
-		if err != nil {
-			return e, err
+	if !json.Valid(raw) {
+		return e, json.Unmarshal(raw, new(json.RawMessage))
+	}
+
+	for next := bytes.IndexByte(raw, '{'); ; {
+		quote := bytes.IndexByte(raw[next:], '"')
+		if quote < 0 {
+			break
 		}
 
-		k, ok := token.(string)
-		if !ok {
-			return e, errors.New("expected JSON field name")
+		quote += next
+		colon := stringEnd(raw, quote) + 1
+
+		var k string
+		if err := json.Unmarshal(raw[quote:colon], &k); err != nil {
+			return e, err
 		}
 
 		if _, exists := e.Fields[k]; exists {
@@ -127,21 +160,9 @@ func Inspect(raw []byte) (Envelope, error) {
 			return e, fmt.Errorf("invalid field spelling %q", k)
 		}
 
-		var size valueLength
-		if err = d.Decode(&size); err != nil {
-			return e, err
-		}
-
-		end := d.InputOffset()
-		e.Fields[k] = raw[end-int64(size) : end : end]
-	}
-
-	if _, err = d.Token(); err != nil {
-		return e, err
-	}
-
-	if _, err := d.Token(); err != io.EOF {
-		return e, errors.New("unexpected trailing input")
+		colon += bytes.IndexByte(raw[colon:], ':')
+		next = valueEnd(raw, colon+1)
+		e.Fields[k] = slices.Clip(bytes.TrimSpace(raw[colon+1 : next]))
 	}
 
 	if val := e.Fields["model"]; !isNull(val) {
@@ -243,7 +264,7 @@ func RewriteSame(wire ID, e Envelope, defaults map[string]json.RawMessage) ([]by
 		return nil, err
 	}
 
-	if wire.Path() != "" {
+	if wire == AnthropicMessages || wire == OpenAIResponses {
 		if err := ValidateRequest(wire, e); err != nil {
 			return nil, err
 		}
@@ -304,68 +325,39 @@ func ValidateOpenAIChatN(e Envelope, defaults map[string]json.RawMessage) error 
 
 // PromptBytes estimates input only from text-bearing fields of the client request.
 func (e Envelope) PromptBytes() int64 {
-	var n textBytes
+	var n int
 
-	for _, key := range []string{"system", "instructions", "messages", "input", "prompt"} {
-		var value textBytes
-		if json.Unmarshal(e.Fields[key], &value) == nil {
-			n += value
+	for _, key := range []string{"system", "instructions", fieldMessages, fieldInput, "prompt"} {
+		d := json.NewDecoder(bytes.NewReader(e.Fields[key]))
+		d.UseNumber() // a number can be out of range for float64
+
+		// Decoding once keeps the cost linear for deeply nested content.
+		var value any
+		if d.Decode(&value) == nil {
+			n += textBytes(value)
 		}
 	}
 
 	return int64(n)
 }
 
-type textBytes int64
+func textBytes(value any) int {
+	n := 0
 
-func (n *textBytes) UnmarshalJSON(b []byte) error {
-	b = bytes.TrimSpace(b)
-	if len(b) == 0 {
-		return errors.New("empty JSON value")
+	switch v := value.(type) {
+	case string:
+		return len(v)
+	case []any:
+		for _, item := range v {
+			n += textBytes(item)
+		}
+	case map[string]any:
+		for _, key := range []string{"content", "text", "thinking", "output", "arguments", "tool_calls", "function"} {
+			n += textBytes(v[key])
+		}
 	}
 
-	switch b[0] {
-	case '"':
-		var s string
-		if err := json.Unmarshal(b, &s); err != nil {
-			return err
-		}
-
-		*n = textBytes(len(s))
-	case '[':
-		var values []textBytes
-
-		if err := json.Unmarshal(b, &values); err != nil {
-			return err
-		}
-
-		var total textBytes
-		for _, value := range values {
-			total += value
-		}
-
-		*n = total
-	case '{':
-		var value struct {
-			Content   textBytes `json:"content"`
-			Text      textBytes `json:"text"`
-			Thinking  textBytes `json:"thinking"`
-			Output    textBytes `json:"output"`
-			Arguments textBytes `json:"arguments"`
-			ToolCalls textBytes `json:"tool_calls"`
-			Function  textBytes `json:"function"`
-		}
-
-		if err := json.Unmarshal(b, &value); err != nil {
-			return err
-		}
-
-		*n = value.Content + value.Text + value.Thinking + value.Output + value.Arguments + value.ToolCalls + value.Function
-	default:
-		*n = 0
-	}
-
-	return nil
+	return n
 }
 
 // Responses enables storage and strict function schemas when those flags are omitted.

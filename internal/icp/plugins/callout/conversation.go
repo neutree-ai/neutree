@@ -14,8 +14,10 @@ import (
 
 const (
 	blockInputText    = "input_text"
+	blockSearchResult = "search_result"
 	fieldSystem       = "system"
 	fieldInstructions = "instructions"
+	fieldInput        = "input"
 )
 
 type leafTarget struct {
@@ -164,6 +166,28 @@ func (p *conversationProjector) recordMedia(part map[string]any, index int) {
 	p.view.media = append(p.view.media, media)
 }
 
+func (p *conversationProjector) addSearchResult(parts *[]MessagePart, part map[string]any, index int, root string, path ...any) {
+	for _, key := range []string{"title", "source"} {
+		if text, ok := part[key].(string); ok {
+			p.leaf(parts, text, root, append(slices.Clone(path), key)...)
+		}
+	}
+
+	path = append(slices.Clone(path), "content")
+
+	switch content := part["content"].(type) {
+	case string:
+		p.leaf(parts, content, root, path...)
+	case []any:
+		for j, raw := range content {
+			// The Messages API allows only text here. Any other block could nest without a limit.
+			if text, _ := raw.(map[string]any); text["type"] == blockText {
+				p.addPart(parts, text, index, root, append(slices.Clone(path), j)...)
+			}
+		}
+	}
+}
+
 func (p *conversationProjector) addNested(parts *[]MessagePart, part map[string]any, index int, root string, path ...any) {
 	switch nested := part["content"].(type) {
 	case string:
@@ -171,17 +195,21 @@ func (p *conversationProjector) addNested(parts *[]MessagePart, part map[string]
 	case []any:
 		for j, rawNested := range nested {
 			nestedPart, _ := rawNested.(map[string]any)
-			nestedType, _ := nestedPart["type"].(string)
-
-			switch nestedType {
-			case blockText, blockInputText, "output_text":
-				if text, ok := nestedPart[blockText].(string); ok {
-					p.leaf(parts, text, root, append(slices.Clone(path), j, blockText)...)
-				}
-			case "image", "image_url", "input_image", "input_audio", "input_file", "document":
-				p.recordMedia(nestedPart, index)
-			}
+			p.addPart(parts, nestedPart, index, root, append(slices.Clone(path), j)...)
 		}
+	}
+}
+
+func (p *conversationProjector) addPart(parts *[]MessagePart, part map[string]any, index int, root string, path ...any) {
+	switch part["type"] {
+	case blockText, blockInputText, "output_text":
+		if text, ok := part[blockText].(string); ok {
+			p.leaf(parts, text, root, append(slices.Clone(path), blockText)...)
+		}
+	case blockSearchResult:
+		p.addSearchResult(parts, part, index, root, path...)
+	case "image", "image_url", "input_image", "input_audio", "input_file", "document":
+		p.recordMedia(part, index)
 	}
 }
 
@@ -194,18 +222,12 @@ func (p *conversationProjector) add(role string, content any, root string, path 
 	case []any:
 		for i, raw := range value {
 			part, _ := raw.(map[string]any)
-			typ, _ := part["type"].(string)
-
-			switch typ {
-			case blockText, blockInputText, "output_text":
-				if text, ok := part[blockText].(string); ok {
-					p.leaf(&parts, text, root, append(slices.Clone(path), i, blockText)...)
-				}
-			case "tool_result":
+			if part["type"] == "tool_result" {
 				p.addNested(&parts, part, i, root, append(slices.Clone(path), i, "content")...)
-			case "image", "image_url", "input_image", "input_audio", "input_file", "document":
-				p.recordMedia(part, i)
+				continue
 			}
+
+			p.addPart(&parts, part, i, root, append(slices.Clone(path), i)...)
 		}
 	}
 
@@ -223,9 +245,9 @@ func (p *conversationProjector) addItems(key string, root any) {
 			continue
 		}
 
-		if key == "input" {
+		if key == fieldInput {
 			typ, _ := msg["type"].(string)
-			if typ == "function_call_output" {
+			if typ == "function_call_output" || typ == "custom_tool_call_output" {
 				p.add("tool", msg["output"], key, i, "output")
 			}
 		}
@@ -238,7 +260,7 @@ func (p *conversationProjector) addRoot(key string, root any) {
 		return
 	}
 
-	if key == "input" {
+	if key == fieldInput {
 		if _, ok := root.(string); ok {
 			p.add("user", root, key)
 			return
@@ -278,7 +300,7 @@ func projectConversation(env protocol.Envelope, wire protocol.ID, policy state.P
 
 	keys := []string{fieldSystem, "messages"}
 	if wire == protocol.OpenAIResponses {
-		keys = []string{fieldInstructions, "input"}
+		keys = []string{fieldInstructions, fieldInput}
 	}
 
 	for _, key := range keys {
