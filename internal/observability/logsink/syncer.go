@@ -83,23 +83,23 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
 
 // KubernetesSyncer keeps the config in a Secret that the Vector pod mounts.
 type KubernetesSyncer struct {
-	client          kubernetes.Interface
-	namespace       string
-	secretName      string
-	legacyConfigMap string
+	client     kubernetes.Interface
+	namespace  string
+	configMap  string
+	secretName string
 }
 
-// NewKubernetesSyncer also takes the ConfigMap older releases keep the config in, to remove it.
-func NewKubernetesSyncer(client kubernetes.Interface, namespace, secretName, legacyConfigMap string) *KubernetesSyncer {
-	return &KubernetesSyncer{client: client, namespace: namespace, secretName: secretName, legacyConfigMap: legacyConfigMap}
+// NewKubernetesSyncer takes configMap, where older releases keep the config, only to remove it.
+func NewKubernetesSyncer(client kubernetes.Interface, namespace, configMap, secretName string) *KubernetesSyncer {
+	return &KubernetesSyncer{client: client, namespace: namespace, configMap: configMap, secretName: secretName}
 }
 
 func (s *KubernetesSyncer) Sync(ctx context.Context, r *Rendered) (bool, error) {
 	// A leftover would make Vector fail to start after a rollback: the
 	// credentials it references are gone from the Secret.
-	err := s.client.CoreV1().ConfigMaps(s.namespace).Delete(ctx, s.legacyConfigMap, metav1.DeleteOptions{})
+	err := s.client.CoreV1().ConfigMaps(s.namespace).Delete(ctx, s.configMap, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
-		return false, errors.Wrapf(err, "failed to delete configmap %s of an older release", s.legacyConfigMap)
+		return false, errors.Wrapf(err, "failed to delete configmap %s of an older release", s.configMap)
 	}
 
 	data := map[string][]byte{ConfigFileName: r.Content}

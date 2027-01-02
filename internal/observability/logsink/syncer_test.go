@@ -80,7 +80,7 @@ func TestKubernetesSyncer(t *testing.T) {
 	for name, objects := range map[string][]runtime.Object{"fresh install": nil, "older release": older} {
 		t.Run(name, func(t *testing.T) {
 			client := fake.NewSimpleClientset(objects...)
-			s := NewKubernetesSyncer(client, "ns", "sec", "cm")
+			s := NewKubernetesSyncer(client, "ns", "cm", "sec")
 
 			for _, content := range []string{"c1", "c2"} {
 				written, err := s.Sync(ctx, &Rendered{Content: []byte(content)})
@@ -108,7 +108,7 @@ func TestSyncers_RetryMarker(t *testing.T) {
 
 	file := NewFileSyncer(t.TempDir())
 	client := fake.NewSimpleClientset()
-	syncers := map[string]Syncer{"file": file, "kubernetes": NewKubernetesSyncer(client, "ns", "sec", "cm")}
+	syncers := map[string]Syncer{"file": file, "kubernetes": NewKubernetesSyncer(client, "ns", "cm", "sec")}
 
 	for name, s := range syncers {
 		t.Run(name, func(t *testing.T) {

@@ -8,8 +8,8 @@ import (
 // Vector is observed. Defaults match the Docker Compose deployment.
 type LogSinkOptions struct {
 	VectorConfigDir      string
+	ConfigMap            string
 	Secret               string
-	LegacyConfigMap      string
 	MetricsURL           string
 	TracePipelineEnabled bool
 }
@@ -17,8 +17,8 @@ type LogSinkOptions struct {
 func NewLogSinkOptions() *LogSinkOptions {
 	return &LogSinkOptions{
 		VectorConfigDir:      "/etc/neutree/vector",
+		ConfigMap:            "neutree-vector-logsinks",
 		Secret:               "neutree-vector-logsink-secrets",
-		LegacyConfigMap:      "neutree-vector-logsinks",
 		MetricsURL:           "http://vector:9598/metrics",
 		TracePipelineEnabled: true,
 	}
@@ -27,7 +27,7 @@ func NewLogSinkOptions() *LogSinkOptions {
 func (o *LogSinkOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.VectorConfigDir, "vector-config-dir", o.VectorConfigDir,
 		"Vector config dir to write log sink config into (outside Kubernetes)")
-	fs.StringVar(&o.LegacyConfigMap, "vector-logsinks-configmap", o.LegacyConfigMap,
+	fs.StringVar(&o.ConfigMap, "vector-logsinks-configmap", o.ConfigMap,
 		"ConfigMap that older releases keep the log sink config in, removed on sync (in Kubernetes)")
 	fs.StringVar(&o.Secret, "vector-logsink-secret", o.Secret,
 		"Secret holding the log sink config mounted into Vector (in Kubernetes)")
