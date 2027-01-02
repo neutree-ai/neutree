@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse, StreamingResponse
 
 from serve._utils import serve_response
@@ -310,6 +311,86 @@ def test_stream_cancellation_unwinds(wrapper):
     wrapper.backend._ensure_chat.return_value.handle_request.return_value = StreamingResponse(chunks())
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(collect(call(wrapper, "chat_completion_stream", {"stream": True})))
+
+
+def native_stream(chunks, aborted):
+    async def abort():
+        aborted.append(True)
+    return StreamingResponse(chunks, background=BackgroundTask(abort))
+
+
+@pytest.mark.parametrize("method,handler", [("chat_completion_stream", "chat"), ("completion_stream", "completion")])
+@pytest.mark.parametrize("how", ["cancelled", "closed", "finished"])
+def test_unfinished_stream_runs_the_engine_abort(wrapper, method, handler, how):
+    aborted = []
+    async def chunks():
+        yield 'data: {"choices":[]}\n\n'
+        if how == "cancelled":
+            await asyncio.Event().wait()
+    getattr(wrapper.backend, "_ensure_" + handler).return_value.handle_request.return_value = native_stream(chunks(), aborted)
+
+    async def scenario():
+        stream = call(wrapper, method, {"stream": True})
+        if how == "finished":
+            await collect(stream)
+        else:
+            await stream.__anext__()
+            if how == "cancelled":
+                read = asyncio.create_task(stream.__anext__())
+                await asyncio.sleep(0)
+                read.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await read
+            await stream.aclose()
+        await asyncio.sleep(0.01)
+    asyncio.run(scenario())
+    assert aborted == ([] if how == "finished" else [True])
+
+
+@pytest.mark.parametrize("method,handler", [
+    ("chat_completion", "chat"), ("completion", "completion"), ("embedding", "embedding"),
+    ("chat_completion_stream", "chat"), ("completion_stream", "completion"),
+])
+def test_cancelled_request_is_reported_as_disconnected(wrapper, method, handler):
+    # SGLang aborts queued and non-streaming requests itself, by polling the request.
+    aborted = []
+    async def handle_request(request, raw_request):
+        while not await raw_request.is_disconnected():
+            await asyncio.sleep(0.001)
+        aborted.append(True)
+    getattr(wrapper.backend, "_ensure_" + handler).return_value.handle_request = handle_request
+
+    async def scenario():
+        result = getattr(wrapper.backend, method)(PAYLOADS[method.removesuffix("_stream")])
+        pending = asyncio.ensure_future(result.__anext__() if method.endswith("_stream") else result)
+        await asyncio.sleep(0.01)
+        assert aborted == []
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        await asyncio.sleep(0.02)
+    asyncio.run(scenario())
+    assert aborted == [True]
+
+
+def test_stream_that_starts_after_the_caller_left_is_aborted(wrapper):
+    aborted = []
+    async def chunks():
+        yield "unreachable"
+    async def handle_request(request, raw_request):
+        await asyncio.sleep(0.01)
+        return native_stream(chunks(), aborted)
+    wrapper.backend._ensure_chat.return_value.handle_request = handle_request
+
+    async def scenario():
+        read = asyncio.create_task(call(wrapper, "chat_completion_stream", {"stream": True}).__anext__())
+        await asyncio.sleep(0)
+        read.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await read
+        await asyncio.sleep(0.03)
+    asyncio.run(scenario())
+    assert aborted == [True]
 
 
 def test_response_http_status_is_authoritative():

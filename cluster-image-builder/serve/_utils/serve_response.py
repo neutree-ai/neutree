@@ -289,6 +289,27 @@ async def backend_response(start, where: str) -> JSONResponse:
     return wire_http_response(result)
 
 
+class _BackendStreamResponse(StreamingResponse):
+    """A stream that cancels its Backend call when the client leaves early.
+
+    Ray cancels the Backend call only when the Controller's own request is
+    cancelled. Starlette may notice the disconnect first and return normally;
+    the Backend would then generate the rest of the answer for nobody.
+    """
+
+    def __init__(self, chunks: Any, frames: AsyncGenerator[Any, None]):
+        super().__init__(content=frames, media_type="text/event-stream")
+        self._chunks = chunks
+        self.finished = False
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if not self.finished:
+                self._chunks.cancel()
+
+
 async def open_stream(
     start: Callable[[], Any],
     *,
@@ -328,8 +349,10 @@ async def open_stream(
         except Exception as exc:
             async for frame in error_stream(backend_error(exc, "backend stream")):
                 yield frame
+        response.finished = True
 
-    return StreamingResponse(content=replay(), media_type="text/event-stream")
+    response = _BackendStreamResponse(chunks, replay())
+    return response
 
 
 async def error_stream(error: Any) -> AsyncGenerator[str, None]:

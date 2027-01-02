@@ -45,7 +45,7 @@ from serve._utils.serve_response import (
     read_json_object,
     to_wire_response,
 )
-from serve.sglang.v0_5_10.wire import _handle_request
+from serve.sglang.v0_5_10.wire import _handle_request, abort_stream
 
 logger = logging.getLogger("ray.serve")
 
@@ -103,14 +103,18 @@ async def _iter_response_body(result) -> AsyncGenerator[str, None]:
     A non-streaming error result becomes one error frame followed by ``[DONE]``.
     """
     if isinstance(result, StreamingResponse):
-        async for chunk in result.body_iterator:
-            if isinstance(chunk, bytes):
-                chunk = chunk.decode("utf-8")
-            if not isinstance(chunk, str):
-                if hasattr(chunk, "model_dump"):
-                    chunk = chunk.model_dump(mode="json")
-                chunk = f"data: {json.dumps(json_safe(chunk), allow_nan=False)}\n\n"
-            yield chunk
+        try:
+            async for chunk in result.body_iterator:
+                if isinstance(chunk, bytes):
+                    chunk = chunk.decode("utf-8")
+                if not isinstance(chunk, str):
+                    if hasattr(chunk, "model_dump"):
+                        chunk = chunk.model_dump(mode="json")
+                    chunk = f"data: {json.dumps(json_safe(chunk), allow_nan=False)}\n\n"
+                yield chunk
+        except BaseException:  # cancellation and aclose() included
+            abort_stream(result)
+            raise
         return
     content = to_wire_response(result)["content"]
     if isinstance(content, dict) and content.get("object") == "error":
