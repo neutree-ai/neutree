@@ -77,7 +77,7 @@ def wrapper(monkeypatch):
     backend = object.__new__(namespace["Backend"])
     for name in ("chat", "completion", "embedding"):
         setattr(backend, "_ensure_" + name, Mock(return_value=SimpleNamespace(handle_request=AsyncMock(return_value=Result()))))
-    backend.engine = SimpleNamespace(tokenizer_manager=SimpleNamespace(model_config=SimpleNamespace(context_len=512)))
+    backend.engine = SimpleNamespace(tokenizer_manager=SimpleNamespace(is_generation=True, model_config=SimpleNamespace(context_len=512)))
     backend.model_path, backend.served_model_name, backend.model_task = "model-path", "model", "text-generation"
     return SimpleNamespace(namespace=namespace, backend=backend)
 
@@ -142,6 +142,33 @@ def test_backend_preserves_returned_http_status(wrapper, method, handler, status
     response = serve_response.wire_http_response(wire)
     assert response.status_code == status
     assert json.loads(response.body) == native
+
+
+@pytest.mark.parametrize("method,handler,path", [
+    ("chat_completion", "chat", "/v1/chat/completions"),
+    ("chat_completion_stream", "chat", "/v1/chat/completions"),
+    ("completion", "completion", "/v1/completions"),
+    ("completion_stream", "completion", "/v1/completions"),
+])
+def test_embedding_model_rejects_generation_before_the_engine(wrapper, method, handler, path):
+    wrapper.backend.engine.tokenizer_manager.is_generation = False
+    result = call(wrapper, method)
+    if method.endswith("_stream"):
+        frames = asyncio.run(collect(result))
+        response = serve_response.stream_error_response(frames[0])
+        assert frames[-1] == "data: [DONE]\n\n"
+    else:
+        response = serve_response.wire_http_response(result)
+    assert response.status_code == 400
+    error = json.loads(response.body)["error"]
+    assert error["type"] == "BadRequestError"
+    assert path in error["message"]
+    getattr(wrapper.backend, "_ensure_" + handler).assert_not_called()
+
+
+def test_embedding_model_still_serves_embeddings(wrapper):
+    wrapper.backend.engine.tokenizer_manager.is_generation = False
+    assert call(wrapper, "embedding")["status_code"] == 200
 
 
 def test_cancellation_unwinds(wrapper):

@@ -309,8 +309,24 @@ class Backend:
     # therefore split into a non-streaming method (returns dict / pydantic
     # dump) and a streaming method (async generator yielding SSE strings).
 
+    def _require_generation(self, path: str) -> None:
+        """Reject a generation request the loaded model cannot serve.
+
+        SGLang validates only the opposite case (embedding request, generation
+        model). A generation request on an embedding model crashes its scheduler,
+        which takes the whole Backend process down.
+        """
+        # The engine's own verdict: unlike model_task, it also covers
+        # `engine_args.is_embedding` and embedding-only architectures.
+        if not self.engine.tokenizer_manager.is_generation:
+            raise RequestInputError(
+                f"Model {self.served_model_name} does not support {path} because it is "
+                "not a text generation model. Use /v1/embeddings instead."
+            )
+
     async def chat_completion(self, payload: Dict[str, Any]) -> Any:
         try:
+            self._require_generation("/v1/chat/completions")
             from sglang.srt.entrypoints.openai.protocol import ChatCompletionRequest
             result = await _handle_request(
                 self._ensure_chat, ChatCompletionRequest, {**payload, "stream": False}
@@ -321,6 +337,7 @@ class Backend:
 
     async def chat_completion_stream(self, payload: Dict[str, Any]) -> AsyncGenerator[str, None]:
         try:
+            self._require_generation("/v1/chat/completions")
             from sglang.srt.entrypoints.openai.protocol import ChatCompletionRequest
             result = await _handle_request(
                 self._ensure_chat, ChatCompletionRequest, {**payload, "stream": True}
@@ -333,6 +350,7 @@ class Backend:
 
     async def completion(self, payload: Dict[str, Any]) -> Any:
         try:
+            self._require_generation("/v1/completions")
             from sglang.srt.entrypoints.openai.protocol import CompletionRequest
             result = await _handle_request(
                 self._ensure_completion, CompletionRequest, {**payload, "stream": False}
@@ -343,6 +361,7 @@ class Backend:
 
     async def completion_stream(self, payload: Dict[str, Any]) -> AsyncGenerator[str, None]:
         try:
+            self._require_generation("/v1/completions")
             from sglang.srt.entrypoints.openai.protocol import CompletionRequest
             result = await _handle_request(
                 self._ensure_completion, CompletionRequest, {**payload, "stream": True}
