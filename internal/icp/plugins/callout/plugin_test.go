@@ -1179,7 +1179,7 @@ func TestStreamCalloutDrainChunksApprovedUTF8Output(t *testing.T) {
 	budget := streamBudget{limit: 4096}
 	s := &streamCallout{policyHook: &policyHook{item: state.PolicyItem{}}, budget: &budget, queue: []*streamEntry{{
 		event:   protocol.Event{Kind: eventBlock, Index: 0, Delta: protocol.Delta{Kind: blockText}},
-		pending: "holdback", output: strings.Repeat("界", 300),
+		pending: "holdback", output: []byte(strings.Repeat("界", 300)),
 	}}}
 	s.charge(s.queue[0].bytes())
 	var chunks []string
@@ -1189,9 +1189,9 @@ func TestStreamCalloutDrainChunksApprovedUTF8Output(t *testing.T) {
 	})
 	output, pending := "<missing>", "<missing>"
 	if len(s.queue) == 1 {
-		output, pending = s.queue[0].output, s.queue[0].pending
+		output, pending = string(s.queue[0].output), s.queue[0].pending
 	}
-	if err != nil || len(chunks) != 2 || strings.Join(chunks, "") != strings.Repeat("界", 300) || len(s.queue) != 1 || s.queue[0].output != "" || s.queue[0].pending != "holdback" || s.retained != len("holdback") || budget.used != len("holdback") {
+	if err != nil || len(chunks) != 2 || strings.Join(chunks, "") != strings.Repeat("界", 300) || len(s.queue) != 1 || len(s.queue[0].output) != 0 || s.queue[0].pending != "holdback" || s.retained != len("holdback") || budget.used != len("holdback") {
 		t.Fatalf("drain chunks=%d bytes=%d queue=%d output=%q pending=%q retained=%d budget=%d err=%v", len(chunks), len(strings.Join(chunks, "")), len(s.queue), output, pending, s.retained, budget.used, err)
 	}
 	for _, chunk := range chunks {
@@ -1202,7 +1202,7 @@ func TestStreamCalloutDrainChunksApprovedUTF8Output(t *testing.T) {
 
 	invalid := &streamCallout{policyHook: &policyHook{item: state.PolicyItem{}}, budget: &streamBudget{limit: 4096}, queue: []*streamEntry{{
 		event: protocol.Event{Kind: eventBlock, Index: 0, Delta: protocol.Delta{Kind: blockText}},
-		ready: true, output: strings.Repeat("\x80", drainChunkBytes+1),
+		ready: true, output: []byte(strings.Repeat("\x80", drainChunkBytes+1)),
 	}}}
 	invalid.charge(invalid.queue[0].bytes())
 	var invalidChunks []string

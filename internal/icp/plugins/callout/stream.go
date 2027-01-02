@@ -24,7 +24,7 @@ type streamEntry struct {
 	argumentParts []string
 	argumentBytes int
 	ready         bool
-	output        string
+	output        []byte
 }
 
 // Logical payload bytes retained by a hook, including events held behind it.
@@ -161,7 +161,7 @@ func (s *streamCallout) dropMeta(ev protocol.Event) bool {
 }
 
 func canCoalesceBlock(last *streamEntry, ev protocol.Event) bool {
-	return last != nil && last.event.Kind == eventBlock && !last.ready && last.output == "" &&
+	return last != nil && last.event.Kind == eventBlock && !last.ready && len(last.output) == 0 &&
 		last.event.Index == ev.Index && last.event.Delta.Kind == ev.Delta.Kind &&
 		ev.Delta.ID == "" && (ev.Delta.Name == "" || ev.Delta.Name == last.event.Delta.Name) &&
 		last.event.Delta.Opaque.Data == "" && ev.Delta.Opaque.Data == ""
@@ -186,7 +186,7 @@ func (s *streamCallout) overflow(rc *proxy.RequestContext, emit func(protocol.Ev
 	s.disabled = true
 	for _, e := range s.queue {
 		if !e.ready && e.event.Delta.Kind != blockToolUse {
-			e.output += e.pending
+			e.output = append(e.output, e.pending...)
 			e.pending = ""
 		}
 
@@ -292,7 +292,7 @@ func (s *streamCallout) dropBlock(index int) {
 func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 	for len(s.queue) > 0 {
 		e := s.queue[0]
-		if !e.ready && e.output == "" {
+		if !e.ready && len(e.output) == 0 {
 			break
 		}
 
@@ -301,14 +301,18 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 			ev.Delta.Arguments = strings.Join(e.argumentParts, "")
 		}
 
-		chunk := e.output
+		var chunk string
+
 		if ev.Kind == eventBlock && s.inspects(ev.Delta.Kind) && ev.Delta.Kind != blockToolUse {
-			chunk = Prefix(chunk, drainChunkBytes)
-			if chunk == "" && e.output != "" {
-				chunk = e.output[:min(len(e.output), drainChunkBytes)]
+			text := prefixBytes(e.output, drainChunkBytes)
+			if len(text) == 0 && len(e.output) != 0 {
+				text = e.output[:min(len(e.output), drainChunkBytes)]
 			}
 
+			chunk = string(text)
 			ev.Delta.Text = chunk
+		} else {
+			chunk = string(e.output)
 		}
 
 		if chunk != "" {
@@ -316,7 +320,7 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 			e.output = e.output[len(chunk):]
 		}
 
-		if e.ready && e.output == "" {
+		if e.ready && len(e.output) == 0 {
 			s.charge(-e.bytes())
 			s.queue[0] = nil
 			s.queue = s.queue[1:]
@@ -329,6 +333,23 @@ func (s *streamCallout) drain(emit func(protocol.Event) error) error {
 
 	return nil
 }
+
+func prefixBytes(b []byte, n int) []byte {
+	if n >= len(b) {
+		return b
+	}
+
+	if n <= 0 {
+		return nil
+	}
+
+	for n > 0 && !utf8.RuneStart(b[n]) {
+		n--
+	}
+
+	return b[:n]
+}
+
 func (s *streamCallout) pendingFor(index int, kind string) string {
 	var buf strings.Builder
 
@@ -495,7 +516,7 @@ func (s *streamCallout) approveEntries(index int, kind string, left int, replace
 			output = Prefix(replacement, take)
 		}
 
-		e.output += output
+		e.output = append(e.output, output...)
 		replacement = replacement[len(output):]
 		e.pending = e.pending[take:]
 		e.ready = e.pending == ""
