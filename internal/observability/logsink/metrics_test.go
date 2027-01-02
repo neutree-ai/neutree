@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Shapes taken from Vector 0.47 prometheus_exporter output (host label trimmed).
+// Shapes taken from Vector prometheus_exporter output (host label trimmed).
 const sampleMetrics = `# TYPE vector_component_sent_events_total counter
 vector_component_sent_events_total{component_id="logsink_ok",component_kind="sink",component_type="http"} 5 1792233729442
 vector_component_sent_events_total{component_id="ai_trace_victorialogs",component_kind="sink",component_type="http"} 9 1792233729442
@@ -26,8 +26,8 @@ vector_http_client_errors_total{component_id="logsink_down",component_kind="sink
 # TYPE vector_http_client_responses_total counter
 vector_http_client_responses_total{component_id="logsink_ok",component_kind="sink",component_type="http",status="200"} 1 1792233729442
 vector_http_client_responses_total{component_id="logsink_deny",component_kind="sink",component_type="http",status="401"} 1 1792233729442
-# TYPE vector_buffer_events gauge
-vector_buffer_events{buffer_type="disk",component_id="logsink_s3",component_kind="sink",component_type="aws_s3",stage="0"} 19 1792487595762
+# TYPE vector_buffer_size_events gauge
+vector_buffer_size_events{buffer_id="logsink_s3",buffer_type="disk",component_id="logsink_s3",component_kind="sink",component_type="aws_s3",stage="0"} 19 1792487595762
 # TYPE vector_utilization gauge
 vector_utilization{component_id="logsink_idle",component_kind="sink",component_type="http"} 0.002 1792233729442
 # TYPE vector_reloaded_total counter

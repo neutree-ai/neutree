@@ -41,7 +41,7 @@ const NeutreeNodeAgentV140 = "v1.4.0-alpha.3"
 const Grafana = "11.5.3"
 
 // Vector image version.
-const Vector = "0.47.0-debian"
+const Vector = "0.64.0-debian"
 
 // Kong image version.
 const Kong = "3.9"

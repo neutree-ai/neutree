@@ -353,8 +353,10 @@ services:
     container_name: vector
     image: timberio/vector:{{ .VectorVersion }}
     command:
+      - --config
+      - /etc/vector/vector.yml
       - --config-dir
-      - /etc/vector/
+      - /etc/vector/logsinks/
       - --watch-config
     volumes:
       - {{ .NeutreeCoreWorkDir }}/vector:/etc/vector

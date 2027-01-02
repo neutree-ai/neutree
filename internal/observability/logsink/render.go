@@ -22,20 +22,17 @@ import (
 )
 
 const (
-	// ConfigFileName must sit at the root of Vector's config dir: files in
-	// subdirectories that are not named after a component kind are ignored.
+	// ConfigFileName is the rendered config, credentials included: a file in
+	// ConfigDirName under Docker Compose, a Secret key in Kubernetes.
 	ConfigFileName = "logsinks.yaml"
-	// SecretsDirName holds one extension-less file per secret, so Vector never
-	// mistakes it for config.
-	SecretsDirName = "logsink-secrets"
-	// VectorSecretsPath is where Vector sees SecretsDirName.
-	VectorSecretsPath = "/etc/vector/" + SecretsDirName
+	ConfigDirName  = "logsinks"
+	// legacySecretsDirName is where older releases keep credentials.
+	legacySecretsDirName = "logsink-secrets"
 
 	// TraceInput is the built-in transform every external sink reads from.
 	TraceInput = "prepare_trace_payload"
 
 	componentPrefix = "logsink_"
-	secretBackend   = "logsink"
 
 	// Vector's disk buffer stops accepting events at max_size minus one data
 	// file (128MiB, fixed), so this is added to make spec.buffer.max_size the
@@ -70,12 +67,6 @@ func ValidComponentID(id string) bool {
 	return componentIDRegexp.MatchString(id)
 }
 
-// secretKey names a secret file. SECRET[backend.key] only matches word
-// characters and '.', so '-' (never '_' in a name) is mapped to '_'.
-func secretKey(kind, name string) string {
-	return kind + "." + strings.ReplaceAll(name, "-", "_")
-}
-
 // Validate rejects a spec that would make Vector refuse the whole config. One
 // invalid sink must not block the others, so it is excluded from rendering.
 func Validate(sink *v1.LogSink) error {
@@ -105,6 +96,17 @@ func ValidateSpec(spec *v1.LogSinkSpec) error {
 
 	if err != nil {
 		return err
+	}
+
+	// Vector looks for secret references in every string and refuses the whole
+	// config when one names an unknown backend.
+	b, err := json.Marshal(spec)
+	if err != nil {
+		return errors.Wrap(err, "spec is invalid")
+	}
+
+	if bytes.Contains(b, []byte("SECRET[")) {
+		return errors.New(`spec must not contain "SECRET["`)
 	}
 
 	if spec.Buffer.GetMaxSize() < v1.LogSinkBufferMinMaxSize {
@@ -252,16 +254,14 @@ func SpecHash(sink *v1.LogSink) string {
 
 // Rendered is what gets delivered to Vector.
 type Rendered struct {
-	// Content is logsinks.yaml.
+	// Content is the Vector config fragment. It holds credentials, so never log it.
 	Content []byte
-	// Secrets maps a file name in SecretsDirName to its content.
-	Secrets map[string][]byte
 }
 
 const retryMarker = "# retry: "
 
 // WithRetry marks the content so that delivering it again is a change Vector
-// (and a ConfigMap) notices, which makes Vector retry a rejected reload.
+// notices, which makes Vector retry a rejected reload.
 // Syncers ignore the marker otherwise, so a restarted controller rendering
 // without it does not rewrite the file.
 func (r *Rendered) WithRetry(marker string) *Rendered {
@@ -272,7 +272,7 @@ func (r *Rendered) WithRetry(marker string) *Rendered {
 	content = append(content, retryMarker+marker+"\n"...)
 	content = append(content, rest...)
 
-	return &Rendered{Content: content, Secrets: r.Secrets}
+	return &Rendered{Content: content}
 }
 
 // UpToDate reports whether current needs no rewrite to become want.
@@ -309,10 +309,9 @@ func stripRetry(content []byte) []byte {
 	return append(append([]byte(nil), header...), rest[end+1:]...)
 }
 
-// Render builds logsinks.yaml for sinks that already passed Validate and carry
+// Render builds the Vector config fragment for sinks that already passed Validate and carry
 // a component ID in status.component_id.
 func Render(sinks []*v1.LogSink) (*Rendered, error) {
-	secrets := map[string][]byte{}
 	vectorSinks := map[string]interface{}{}
 
 	for _, s := range sinks {
@@ -320,21 +319,12 @@ func Render(sinks []*v1.LogSink) (*Rendered, error) {
 			return nil, errors.Errorf("log sink %s has no valid component ID", s.Metadata.Name)
 		}
 
-		vectorSinks[s.Status.ComponentID] = renderSink(s, secrets)
+		vectorSinks[s.Status.ComponentID] = renderSink(s)
 	}
 
 	doc := map[string]interface{}{}
 	if len(vectorSinks) > 0 {
 		doc["sinks"] = vectorSinks
-	}
-
-	if len(secrets) > 0 {
-		doc["secret"] = map[string]interface{}{
-			secretBackend: map[string]interface{}{
-				"type": "directory",
-				"path": VectorSecretsPath,
-			},
-		}
 	}
 
 	var body bytes.Buffer
@@ -352,35 +342,19 @@ func Render(sinks []*v1.LogSink) (*Rendered, error) {
 		}
 	}
 
-	// Secrets live outside this file; hashing them in makes every secret change
-	// visible as a content change, which is what syncers compare.
-	h := sha256.New()
-	h.Write(body.Bytes())
+	content := fmt.Sprintf("# Managed by neutree-core from LogSink resources. Do not edit.\n# content-hash: %x\n%s",
+		sha256.Sum256(body.Bytes()), body.String())
 
-	keys := make([]string, 0, len(secrets))
-	for k := range secrets {
-		keys = append(keys, k)
-	}
-
-	sort.Strings(keys)
-
-	for _, k := range keys {
-		fmt.Fprintf(h, "\x00%s\x00%s", k, secrets[k])
-	}
-
-	content := fmt.Sprintf("# Managed by neutree-core from LogSink resources. Do not edit.\n# content-hash: %s\n%s",
-		hex.EncodeToString(h.Sum(nil)), body.String())
-
-	return &Rendered{Content: []byte(content), Secrets: secrets}, nil
+	return &Rendered{Content: []byte(content)}, nil
 }
 
-func renderSink(s *v1.LogSink, secrets map[string][]byte) map[string]interface{} {
+func renderSink(s *v1.LogSink) map[string]interface{} {
 	var sink map[string]interface{}
 
 	if s.Spec.Type == v1.LogSinkTypeS3 {
-		sink = renderS3(s.Metadata.Name, s.Spec.S3, secrets)
+		sink = renderS3(s.Spec.S3)
 	} else {
-		sink = renderVictoriaLogs(s.Metadata.Name, s.Spec.VictoriaLogs, secrets)
+		sink = renderVictoriaLogs(s.Spec.VictoriaLogs)
 	}
 
 	sink["inputs"] = []string{TraceInput}
@@ -395,36 +369,31 @@ func renderSink(s *v1.LogSink, secrets map[string][]byte) map[string]interface{}
 
 // renderS3 writes NDJSON objects named <key_prefix><unix-seconds>-<uuid>.<ext>,
 // where Vector derives the extension from the compression (log.gz, log.zst, log).
-func renderS3(name string, s3 *v1.S3SinkSpec, secrets map[string][]byte) map[string]interface{} {
-	akKey := secretKey("access_key_id", name)
-	skKey := secretKey("secret_access_key", name)
-	secrets[akKey] = secretValue(s3.Auth.AccessKeyID)
-	secrets[skKey] = secretValue(s3.Auth.SecretAccessKey)
-
+func renderS3(s3 *v1.S3SinkSpec) map[string]interface{} {
 	sink := map[string]interface{}{
 		"type":             "aws_s3",
-		"region":           escapeVars(s3.Region),
-		"bucket":           escapeVars(s3.Bucket),
-		"key_prefix":       escapeVars(s3.GetKeyPrefix()),
+		"region":           s3.Region,
+		"bucket":           s3.Bucket,
+		"key_prefix":       s3.GetKeyPrefix(),
 		"force_path_style": s3.UsePathStyle(),
 		"compression":      s3.GetCompression(),
 		"encoding":         map[string]interface{}{"codec": "json"},
 		"framing":          map[string]interface{}{"method": "newline_delimited"},
 		"batch":            map[string]interface{}{"timeout_secs": s3.GetFlushIntervalSeconds()},
 		"auth": map[string]interface{}{
-			"access_key_id":     secretRef(akKey),
-			"secret_access_key": secretRef(skKey),
+			"access_key_id":     s3.Auth.AccessKeyID,
+			"secret_access_key": s3.Auth.SecretAccessKey,
 		},
 	}
 
 	if s3.Endpoint != "" {
-		sink["endpoint"] = escapeVars(strings.TrimSuffix(s3.Endpoint, "/"))
+		sink["endpoint"] = strings.TrimSuffix(s3.Endpoint, "/")
 	}
 
 	return sink
 }
 
-func renderVictoriaLogs(name string, vl *v1.VictoriaLogsSinkSpec, secrets map[string][]byte) map[string]interface{} {
+func renderVictoriaLogs(vl *v1.VictoriaLogsSinkSpec) map[string]interface{} {
 	uri := strings.TrimSuffix(vl.URL, "/") + "/insert/jsonline?" + victoriaLogsInsertQuery
 
 	if len(vl.ExtraFields) > 0 {
@@ -452,7 +421,7 @@ func renderVictoriaLogs(name string, vl *v1.VictoriaLogsSinkSpec, secrets map[st
 
 	sink := map[string]interface{}{
 		"type":        "http",
-		"uri":         escapeVars(uri),
+		"uri":         literalURI(uri),
 		"method":      "post",
 		"encoding":    map[string]interface{}{"codec": "json"},
 		"framing":     map[string]interface{}{"method": "newline_delimited"},
@@ -464,19 +433,15 @@ func renderVictoriaLogs(name string, vl *v1.VictoriaLogsSinkSpec, secrets map[st
 	if vl.Auth != nil {
 		switch vl.Auth.Type {
 		case v1.LogSinkAuthTypeBasic:
-			key := secretKey("password", name)
-			secrets[key] = secretValue(vl.Auth.Password)
 			sink["auth"] = map[string]interface{}{
 				"strategy": "basic",
-				"user":     escapeVars(vl.Auth.Username),
-				"password": secretRef(key),
+				"user":     vl.Auth.Username,
+				"password": vl.Auth.Password,
 			}
 		case v1.LogSinkAuthTypeBearer:
-			key := secretKey("token", name)
-			secrets[key] = secretValue(vl.Auth.Token)
 			sink["auth"] = map[string]interface{}{
 				"strategy": "bearer",
-				"token":    secretRef(key),
+				"token":    vl.Auth.Token,
 			}
 		}
 	}
@@ -484,9 +449,7 @@ func renderVictoriaLogs(name string, vl *v1.VictoriaLogsSinkSpec, secrets map[st
 	tls := map[string]interface{}{}
 
 	if vl.CACert != "" {
-		key := secretKey("ca", name)
-		secrets[key] = []byte(vl.CACert)
-		tls["ca_file"] = VectorSecretsPath + "/" + key
+		tls["ca_file"] = vl.CACert // Vector also accepts inline PEM here.
 	}
 
 	if vl.InsecureSkipVerify {
@@ -501,19 +464,14 @@ func renderVictoriaLogs(name string, vl *v1.VictoriaLogsSinkSpec, secrets map[st
 	return sink
 }
 
-func secretRef(key string) string {
-	return "SECRET[" + secretBackend + "." + key + "]"
-}
+// literalURI stops Vector from expanding strftime specifiers and {{ field }} in
+// a URI. Vector only unescapes "%%" next to a real specifier, so a constant one
+// (the time zone) goes into the fragment, which is not sent.
+func literalURI(uri string) string {
+	escaped := strings.NewReplacer("%", "%%", "{", "%%7B", "}", "%%7D").Replace(uri)
+	if escaped == uri {
+		return uri
+	}
 
-// secretValue stores a secret as a YAML double-quoted scalar: Vector pastes it
-// into the config text before parsing, so a raw value could break the YAML.
-func secretValue(v string) []byte {
-	b, _ := json.Marshal(v) //nolint:errcheck
-
-	return b
-}
-
-// escapeVars stops Vector from expanding $VAR in user-provided strings.
-func escapeVars(s string) string {
-	return strings.ReplaceAll(s, "$", "$$")
+	return escaped + "#%Z"
 }

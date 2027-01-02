@@ -442,7 +442,7 @@ vector:
   image:
     registry: ""
     repository: timberio/vector
-    tag: 0.47.0-debian
+    tag: 0.64.0-debian
   resources:
     requests:
       cpu: 100m

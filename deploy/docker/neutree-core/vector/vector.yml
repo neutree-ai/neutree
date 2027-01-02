@@ -2,10 +2,9 @@ sources:
   kong_logs:
     type: http_server
     address: 0.0.0.0:30122
-    encode: json
   vector_metrics:
     type: internal_metrics
-  # Vector's disk buffer sometimes misses the wakeup for a record and only
+  # Vector before 0.64 sometimes misses the disk buffer wakeup for a record and only
   # reads it when the next one is written, so the last usage record before an
   # idle period could wait indefinitely. A periodic record bounds that delay.
   buffer_heartbeat:
@@ -246,8 +245,9 @@ sinks:
     auth:
       strategy: bearer
       token: {{ .JwtToken}}
-    headers:
-      Content-Type: application/json
+    request:
+      headers:
+        Content-Type: application/json
     batch:
       max_events: 1
       timeout_secs: 1

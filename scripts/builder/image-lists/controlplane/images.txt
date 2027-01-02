@@ -11,7 +11,7 @@ neutree/neutree-db-scripts:latest
 postgres:17.12
 postgrest/postgrest:v14.0
 supabase/gotrue:v2.197.0
-timberio/vector:0.47.0-debian
+timberio/vector:0.64.0-debian
 victoriametrics/victoria-logs:v1.50.0
 victoriametrics/vmagent:v1.115.0
 victoriametrics/vminsert:v1.115.0-cluster
