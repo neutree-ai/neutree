@@ -3,8 +3,9 @@
 SGLang's serving handlers expect an HTTP request object and classify their own
 failures: ``handle_request`` converts HTTPException, ValueError and any other
 exception into an ORJSONResponse with a status and an error body. The wrapper
-therefore only supplies the request shim and passes the result through; it does
-not re-derive statuses or bodies.
+therefore passes the result through and does not re-derive statuses or bodies.
+It supplies the request shim and turns a cancelled Ray call into the disconnect
+signals SGLang acts on.
 """
 
 import asyncio

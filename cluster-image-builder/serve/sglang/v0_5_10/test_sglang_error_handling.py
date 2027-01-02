@@ -342,7 +342,6 @@ def test_unfinished_stream_runs_the_engine_abort(wrapper, method, handler, how):
                 with pytest.raises(asyncio.CancelledError):
                     await read
             await stream.aclose()
-            del stream
         await asyncio.sleep(0.01)
     asyncio.run(scenario())
     assert aborted == ([] if how == "finished" else [True])

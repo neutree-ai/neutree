@@ -103,7 +103,6 @@ async def _iter_response_body(result) -> AsyncGenerator[str, None]:
     A non-streaming error result becomes one error frame followed by ``[DONE]``.
     """
     if isinstance(result, StreamingResponse):
-        finished = False
         try:
             async for chunk in result.body_iterator:
                 if isinstance(chunk, bytes):
@@ -113,10 +112,9 @@ async def _iter_response_body(result) -> AsyncGenerator[str, None]:
                         chunk = chunk.model_dump(mode="json")
                     chunk = f"data: {json.dumps(json_safe(chunk), allow_nan=False)}\n\n"
                 yield chunk
-            finished = True
-        finally:
-            if not finished:
-                abort_stream(result)
+        except BaseException:  # cancellation and aclose() included
+            abort_stream(result)
+            raise
         return
     content = to_wire_response(result)["content"]
     if isinstance(content, dict) and content.get("object") == "error":

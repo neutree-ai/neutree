@@ -439,7 +439,6 @@ class BackendCall:
 @pytest.mark.parametrize("leaves", ["before the first frame is sent", "midstream", "never"])
 def test_open_stream_cancels_the_backend_when_the_client_leaves(leaves):
     call = BackendCall(["data: 1\n\n", "data: 2\n\n"], hang=leaves != "never")
-    sent = []
 
     async def scenario():
         gone = asyncio.Event()
@@ -449,7 +448,6 @@ def test_open_stream_cancels_the_backend_when_the_client_leaves(leaves):
             return {"type": "http.disconnect"}
 
         async def send(message):
-            sent.append(message)
             if message.get("body") == b"data: 2\n\n" and leaves == "midstream":
                 gone.set()
 
