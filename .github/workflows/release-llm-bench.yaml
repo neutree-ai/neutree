@@ -7,6 +7,14 @@ on:
         description: "the git tag or commit to build; its internal/component/version.go sets the image version"
         required: true
         type: string
+      package_only:
+        description: "only build and upload the offline packages, for a version whose image is already published"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
 
 # Two runs at the same time could both find the version unpublished.
 concurrency: release-llm-bench
@@ -17,6 +25,7 @@ env:
 
 jobs:
   build-image:
+    if: ${{ !inputs.package_only }}
     strategy:
       matrix:
         include:
@@ -58,3 +67,82 @@ jobs:
           password: ${{ secrets.SERVE_IMAGE_PUSH_TOKEN }}
       - name: Push the multi-arch manifest
         run: make docker-push-manifest-llm-bench
+
+  package:
+    runs-on: ["serve-builder", "X64"]
+    name: build and upload the offline packages
+    needs: publish
+    # A skipped publish job would also skip this one.
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || inputs.package_only) }}
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - name: Login docker
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.SERVE_IMAGE_REPO }}
+          username: ${{ secrets.SERVE_IMAGE_PUSH_USERNAME }}
+          password: ${{ secrets.SERVE_IMAGE_PUSH_TOKEN }}
+      - name: Build and upload the packages
+        id: package
+        shell: bash
+        env:
+          ARTIFACT_URL: ${{ secrets.ARTIFACT_URL }}
+          OUTPUT_DIR: ${{ runner.temp }}/llm-bench-package
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^const LLMBench = "\(.*\)"/\1/p' internal/component/version.go)
+          [[ -n "$version" ]] || { echo "cannot read the llm-bench version" >&2; exit 1; }
+          package_url="${ARTIFACT_URL%/}/tool/$version"
+
+          rm -rf "$OUTPUT_DIR"
+          # Both architectures use the same local image tag, so build them one after the other.
+          for arch in amd64 arm64; do
+            make build-tool-package ARCH="$arch" TOOL_PACKAGE_OUTPUT_DIR="$OUTPUT_DIR"
+
+            archive="neutree-llm-bench-$version-$arch.tar.gz"
+            (
+              cd "$OUTPUT_DIR"
+              # The build writes the path on the runner; a download needs the file name only.
+              sed -i "s|  .*/|  |" "$archive.sha256"
+              sha256sum --check "$archive.sha256"
+              for file in "$archive" "$archive.sha256"; do
+                curl --fail --silent --show-error --retry 3 --upload-file "$file" "$package_url/$file"
+              done
+              rm -- "$archive"
+            )
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  register-package:
+    runs-on: ["serve-builder", "X64"]
+    name: register the offline packages
+    needs: package
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
+    container: python:3.11-bookworm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout shared Quick Start implementation
+        uses: actions/checkout@v4
+        with:
+          repository: neutree-ai/bootstrap-shell
+          ref: main
+          token: ${{ secrets.AUTH_TOKEN }}
+          path: .bootstrap-shell
+          persist-credentials: false
+      - name: Register the packages
+        shell: bash
+        env:
+          ARTIFACT_URL: ${{ secrets.ARTIFACT_URL }}
+          VERSION: ${{ needs.package.outputs.version }}
+          PLATFORM_RELEASE_VERSION: v1.4.0
+        run: |
+          set -euo pipefail
+          python3 .bootstrap-shell/scripts/quick-start/package-metadata.py \
+            --kind tool --tool-name llm-bench \
+            --source-version "$VERSION" --release-version "$PLATFORM_RELEASE_VERSION" --arches "amd64 arm64" \
+            --source-url "${ARTIFACT_URL%/}/tool/$VERSION" \
+            --server-url "$ARTIFACT_URL"

@@ -160,8 +160,12 @@ docker build -t llm-bench:dev .
 ```
 
 To release a version, set it in `pyproject.toml` and as `LLMBench` in `internal/component/version.go`, then run the
-`release-llm-bench` workflow. A published version is never overwritten. For an installation without internet access,
-run `make build-tool-package ARCH=<amd64|arm64>` in the repository root and import the result:
+`release-llm-bench` workflow. A published version is never overwritten. The workflow also builds the offline package of
+each architecture and uploads it to the file server. Set `package_only` to do only that for a version whose image is
+already published.
+
+For an installation without internet access, download the package, or run `make build-tool-package ARCH=<amd64|arm64>`
+in the repository root, and import it:
 
 ```sh
 neutree-cli import tool -p neutree-llm-bench-<version>-<arch>.tar.gz --mirror-registry <host> \
