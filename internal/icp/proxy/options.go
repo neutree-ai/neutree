@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"time"
@@ -16,6 +17,7 @@ type OptionBinder interface {
 
 type Options struct {
 	ShowVersion                      bool
+	LogLevel                         slog.Level
 	MaxJSONRequestBytes              int64
 	MaxJSONResponseBytes             int64
 	MultipartPrefixLimit             int64
@@ -40,6 +42,7 @@ func ParseOptions(args []string, extras ...OptionBinder) (Options, error) {
 	f := flag.NewFlagSet("neutree-gateway", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.BoolVar(&o.ShowVersion, "version", false, "print version information and exit")
+	f.TextVar(&o.LogLevel, "log-level", slog.LevelInfo, "lowest level to log: debug, info, warn or error")
 	f.StringVar(&o.Host, "host", "0.0.0.0", "listen host")
 	f.IntVar(&o.Port, "port", 8000, "listen port")
 	f.Float64Var(&connect, "connect-timeout-seconds", 10, "pool and connection acquisition")

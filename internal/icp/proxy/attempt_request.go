@@ -118,7 +118,8 @@ func (s *Server) encodeRequest(x *exchange, wire protocol.ID, route state.Route)
 	}
 
 	if ir.Dropped != nil && len(*ir.Dropped) > 0 {
-		slog.Info("request features dropped in protocol conversion", "request_id", x.ID, "from", x.Wire, "to", wire, "features", *ir.Dropped)
+		// Agents send the same fields with every request.
+		slog.Debug("request features dropped in protocol conversion", "request_id", x.ID, "from", x.Wire, "to", wire, "features", *ir.Dropped)
 	}
 
 	return body, nil
