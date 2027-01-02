@@ -65,6 +65,27 @@ An Endpoint is a deployed inference service. Key configurations:
 - **Variables**: Engine-specific parameters (e.g., `gpu_memory_utilization` for vLLM), validated against engine's schema
 - **Env**: Environment variables injected into the inference container
 
+## Speech-to-text with the vLLM Ray Serve adapter
+
+For vLLM v0.24.0 and v0.32.0, use a model that supports the `transcription`
+task and an engine image with the vLLM audio dependencies installed.
+Send a multipart request to the adapter URL with the served model name
+and a non-empty audio file.
+
+```sh
+curl "$ENDPOINT_URL/v1/audio/transcriptions" \
+  -F "model=$SERVED_MODEL_NAME" \
+  -F "file=@speech.wav" \
+  -F "language=en" \
+  -F "response_format=json"
+```
+
+Use `response_format=text` for plain text or `stream=true` for server-sent
+events. Optional fields such as `prompt`, `temperature` and repeated
+`timestamp_granularities[]` depend on the model and vLLM version.
+The adapter returns HTTP 400 for empty files, files larger than
+`VLLM_MAX_AUDIO_CLIP_FILESIZE_MB`, or models without the transcription task.
+
 ## Load Balancing
 
 When an endpoint has multiple replicas, the routing strategy affects KV cache hit rates. Supported strategies:
