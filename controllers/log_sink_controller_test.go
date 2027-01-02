@@ -368,7 +368,7 @@ func TestLogSinkController_SpecChangeRedeliversAndRetests(t *testing.T) {
 	assert.False(t, h.status(1).LastConnectionTest.OK)
 	assert.Equal(t, logsink.SpecHash(h.db[1]), h.status(1).ObservedHash)
 	// A failed test does not hold back delivery.
-	assert.Contains(t, string(h.syncer.last.Content), "SECRET[logsink.v2.token.a]")
+	assert.Contains(t, string(h.syncer.last.Content), "token: new\n")
 	assert.Equal(t, v1.LogSinkPhasePENDING, h.status(1).Phase)
 }
 

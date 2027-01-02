@@ -9,179 +9,96 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestFileSyncer(t *testing.T) {
 	dir := t.TempDir()
 	s := NewFileSyncer(dir)
 	ctx := context.Background()
+	path := filepath.Join(dir, ConfigDirName, ConfigFileName)
 
-	first := &Rendered{
-		Content: []byte("# content-hash: 1\nsinks: {}\n"),
-		Secrets: map[string][]byte{"token.a": []byte(`"t"`), "ca.a": []byte("pem")},
-	}
-
-	written, err := s.Sync(ctx, first)
-	require.NoError(t, err)
-	assert.True(t, written)
-
-	got, err := os.ReadFile(filepath.Join(dir, ConfigDirName, ConfigFileName))
-	require.NoError(t, err)
-	assert.Equal(t, first.Content, got)
-
-	for name, data := range first.Secrets {
-		path := filepath.Join(dir, SecretsDirName, name)
-		b, err := os.ReadFile(path)
+	for _, content := range []string{"# content-hash: 1\nsinks: {}\n", "# content-hash: 2\nsinks: {}\n"} {
+		written, err := s.Sync(ctx, &Rendered{Content: []byte(content)})
 		require.NoError(t, err)
-		assert.Equal(t, data, b)
+		assert.True(t, written)
 
-		info, err := os.Stat(path)
+		got, err := os.ReadFile(path)
 		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		assert.Equal(t, content, string(got))
+
+		before, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), before.Mode().Perm(), "the config holds credentials")
+
+		// Same content: nothing is touched.
+		written, err = s.Sync(ctx, &Rendered{Content: []byte(content)})
+		require.NoError(t, err)
+		assert.False(t, written)
+
+		after, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, before.ModTime(), after.ModTime())
 	}
 
-	// Same content: nothing is touched.
-	before, err := os.Stat(filepath.Join(dir, ConfigDirName, ConfigFileName))
+	entries, err := os.ReadDir(filepath.Dir(path))
 	require.NoError(t, err)
-
-	written, err = s.Sync(ctx, first)
-	require.NoError(t, err)
-	assert.False(t, written)
-
-	after, err := os.Stat(filepath.Join(dir, ConfigDirName, ConfigFileName))
-	require.NoError(t, err)
-	assert.Equal(t, before.ModTime(), after.ModTime())
-
-	// A stale secret and a leftover temp file are removed.
-	require.NoError(t, os.WriteFile(filepath.Join(dir, SecretsDirName, ".token.b.tmp"), []byte("x"), 0o600))
-
-	second := &Rendered{
-		Content: []byte("# content-hash: 2\nsinks: {}\n"),
-		Secrets: map[string][]byte{"token.a": []byte(`"t2"`)},
-	}
-
-	written, err = s.Sync(ctx, second)
-	require.NoError(t, err)
-	assert.True(t, written)
-
-	entries, err := os.ReadDir(filepath.Join(dir, SecretsDirName))
-	require.NoError(t, err)
-
-	var names []string
-	for _, e := range entries {
-		names = append(names, e.Name())
-	}
-
-	assert.Equal(t, []string{"token.a"}, names)
-
-	b, err := os.ReadFile(filepath.Join(dir, SecretsDirName, "token.a"))
-	require.NoError(t, err)
-	assert.Equal(t, `"t2"`, string(b))
-
-	// No temp file is left next to the config.
-	rootEntries, err := os.ReadDir(filepath.Join(dir, ConfigDirName))
-	require.NoError(t, err)
-
-	for _, e := range rootEntries {
-		assert.NotContains(t, e.Name(), ".tmp")
-	}
+	assert.Len(t, entries, 1, "no temp file is left")
 }
 
-// The config of a release before the Vector upgrade is replaced, so a rollback
-// makes that release write it again together with the secrets it references.
-func TestFileSyncer_RemovesOlderReleaseConfig(t *testing.T) {
+// The files of a release before the Vector upgrade go away even when the config
+// itself is up to date, as after a rollback and a second upgrade.
+func TestFileSyncer_RemovesOlderReleaseFiles(t *testing.T) {
 	dir := t.TempDir()
-	legacy := filepath.Join(dir, ConfigFileName)
-	require.NoError(t, os.WriteFile(legacy, []byte("old"), 0o600))
+	s := NewFileSyncer(dir)
+	config := filepath.Join(dir, ConfigFileName)
+	secrets := filepath.Join(dir, legacySecretsDirName)
 
-	_, err := NewFileSyncer(dir).Sync(context.Background(), &Rendered{Content: []byte("new")})
-	require.NoError(t, err)
-	assert.NoFileExists(t, legacy)
-}
+	for _, wantWritten := range []bool{true, false} {
+		require.NoError(t, os.WriteFile(config, []byte("old"), 0o600))
+		require.NoError(t, os.MkdirAll(secrets, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(secrets, "token.a"), []byte(`"t"`), 0o600))
 
-// The ConfigMap of an older release carries the old format under another key.
-func TestKubernetesSyncer_ReplacesOlderReleaseKey(t *testing.T) {
-	ctx := context.Background()
-	client := fake.NewSimpleClientset(&corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "cm", Namespace: "ns"},
-		Data:       map[string]string{"logsinks.yaml": "old"},
-	})
-
-	_, err := NewKubernetesSyncer(client, "ns", "cm", "sec").Sync(ctx, &Rendered{Content: []byte("new")})
-	require.NoError(t, err)
-
-	cm, err := client.CoreV1().ConfigMaps("ns").Get(ctx, "cm", metav1.GetOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, map[string]string{ConfigMapKey: "new"}, cm.Data)
+		written, err := s.Sync(context.Background(), &Rendered{Content: []byte("new")})
+		require.NoError(t, err)
+		assert.Equal(t, wantWritten, written)
+		assert.NoFileExists(t, config)
+		assert.NoDirExists(t, secrets)
+	}
 }
 
 func TestKubernetesSyncer(t *testing.T) {
-	client := fake.NewSimpleClientset()
-	s := NewKubernetesSyncer(client, "ns", "cm", "sec")
 	ctx := context.Background()
-
-	first := &Rendered{Content: []byte("c1"), Secrets: map[string][]byte{"token.a": []byte(`"t"`)}}
-
-	written, err := s.Sync(ctx, first)
-	require.NoError(t, err)
-	assert.True(t, written)
-
-	sec, err := client.CoreV1().Secrets("ns").Get(ctx, "sec", metav1.GetOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, first.Secrets, sec.Data)
-
-	cm, err := client.CoreV1().ConfigMaps("ns").Get(ctx, "cm", metav1.GetOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, map[string]string{ConfigMapKey: "c1"}, cm.Data)
-
-	client.ClearActions()
-
-	written, err = s.Sync(ctx, first)
-	require.NoError(t, err)
-	assert.False(t, written)
-
-	for _, a := range client.Actions() {
-		assert.Equal(t, "get", a.GetVerb(), "no writes when unchanged")
+	older := []runtime.Object{
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "cm", Namespace: "ns"}, Data: map[string]string{ConfigFileName: "old"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "sec", Namespace: "ns"}, Data: map[string][]byte{"token.a": []byte(`"t"`)}},
 	}
 
-	client.ClearActions()
+	for name, objects := range map[string][]runtime.Object{"fresh install": nil, "older release": older} {
+		t.Run(name, func(t *testing.T) {
+			client := fake.NewSimpleClientset(objects...)
+			s := NewKubernetesSyncer(client, "ns", "sec", "cm")
 
-	second := &Rendered{Content: []byte("c2"), Secrets: map[string][]byte{"token.a": []byte(`"t2"`)}}
+			for _, content := range []string{"c1", "c2"} {
+				written, err := s.Sync(ctx, &Rendered{Content: []byte(content)})
+				require.NoError(t, err)
+				assert.True(t, written)
 
-	written, err = s.Sync(ctx, second)
-	require.NoError(t, err)
-	assert.True(t, written)
+				sec, err := client.CoreV1().Secrets("ns").Get(ctx, "sec", metav1.GetOptions{})
+				require.NoError(t, err)
+				assert.Equal(t, map[string][]byte{ConfigFileName: []byte(content)}, sec.Data)
 
-	var writes []string
+				written, err = s.Sync(ctx, &Rendered{Content: []byte(content)})
+				require.NoError(t, err)
+				assert.False(t, written)
+			}
 
-	for _, a := range client.Actions() {
-		if a.GetVerb() == "update" || a.GetVerb() == "create" {
-			writes = append(writes, a.GetVerb()+" "+a.GetResource().Resource)
-		}
-	}
-
-	assert.Equal(t, []string{"update secrets", "update configmaps"}, writes, "Secret before ConfigMap")
-
-	cm, err = client.CoreV1().ConfigMaps("ns").Get(ctx, "cm", metav1.GetOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, "c2", cm.Data[ConfigMapKey])
-}
-
-func TestKubernetesSyncer_SecretFailureSkipsConfigMap(t *testing.T) {
-	client := fake.NewSimpleClientset()
-	client.PrependReactor("create", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
-		return true, nil, assert.AnError
-	})
-
-	_, err := NewKubernetesSyncer(client, "ns", "cm", "sec").Sync(context.Background(), &Rendered{Content: []byte("c")})
-	require.Error(t, err)
-
-	for _, a := range client.Actions() {
-		assert.NotEqual(t, "configmaps", a.GetResource().Resource)
+			_, err := client.CoreV1().ConfigMaps("ns").Get(ctx, "cm", metav1.GetOptions{})
+			assert.True(t, apierrors.IsNotFound(err))
+		})
 	}
 }
 
@@ -191,7 +108,7 @@ func TestSyncers_RetryMarker(t *testing.T) {
 
 	file := NewFileSyncer(t.TempDir())
 	client := fake.NewSimpleClientset()
-	syncers := map[string]Syncer{"file": file, "kubernetes": NewKubernetesSyncer(client, "ns", "cm", "sec")}
+	syncers := map[string]Syncer{"file": file, "kubernetes": NewKubernetesSyncer(client, "ns", "sec", "cm")}
 
 	for name, s := range syncers {
 		t.Run(name, func(t *testing.T) {

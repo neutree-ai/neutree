@@ -769,7 +769,7 @@ func previousNeutreeCoreReleaseVersion(t *testing.T) string {
 	return fmt.Sprintf("v%d.0.0", currentVersion.Major()-1)
 }
 
-// neutree-core reads LogSink health from this exporter and writes logsinks.yaml
+// neutree-core reads LogSink health from this exporter and writes its config
 // into the mounted Vector config dir.
 func TestPrepareNeutreeCoreDeployConfig_VectorLogSinkWiring(t *testing.T) {
 	tempDir := t.TempDir()

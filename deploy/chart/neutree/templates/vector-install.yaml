@@ -22,7 +22,7 @@ data:
         address: 0.0.0.0:30122
       vector_metrics:
         type: internal_metrics
-      # Vector's disk buffer sometimes misses the wakeup for a record and only
+      # Vector before 0.64 sometimes misses the disk buffer wakeup for a record and only
       # reads it when the next one is written, so the last usage record or trace
       # before an idle period could wait indefinitely. A periodic record through
       # every disk-buffered sink bounds that delay.
@@ -433,9 +433,6 @@ spec:
             - name: config
               mountPath: "/etc/vector/"
               readOnly: true
-            - name: logsink-secrets
-              mountPath: "/etc/vector/logsink-secrets/"
-              readOnly: true
       terminationGracePeriodSeconds: 60
       volumes:
         - name: jwt-secret
@@ -448,20 +445,17 @@ spec:
           persistentVolumeClaim:
             claimName: {{ include "neutree.fullname" . }}-vector-pvc
         {{- end }}
-        - name: logsink-secrets
-          secret:
-            secretName: {{ include "neutree.fullname" . }}-vector-logsink-secrets
-            optional: true
         - name: config
           projected:
             sources:
               - configMap:
                   name: {{ include "neutree.fullname" . }}-vector
-              - configMap:
-                  name: {{ include "neutree.fullname" . }}-vector-logsinks
+              # Older releases keep other keys in this Secret, which Vector must not load.
+              - secret:
+                  name: {{ include "neutree.fullname" . }}-vector-logsink-secrets
                   optional: true
                   items:
-                    - key: logsinks-v2.yaml
+                    - key: logsinks.yaml
                       path: logsinks.yaml
   {{- if and $ha $persistentVolume }}
   volumeClaimTemplates:

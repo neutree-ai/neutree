@@ -307,5 +307,5 @@ func newLogSinkSyncer(o *LogSinkOptions, namespace string) (logsink.Syncer, erro
 		return nil, errors.Wrapf(err, "failed to create kubeclient")
 	}
 
-	return logsink.NewKubernetesSyncer(kubeClient, namespace, o.ConfigMap, o.Secret), nil
+	return logsink.NewKubernetesSyncer(kubeClient, namespace, o.Secret, o.LegacyConfigMap), nil
 }
