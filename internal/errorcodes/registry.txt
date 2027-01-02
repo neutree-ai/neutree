@@ -1,0 +1,247 @@
+# One line per API error code: code | meaning | owners
+#
+# An owner is the Go function or constant, or the SQL function, that holds the
+# code. errorcodes_test.go compares the owners with the source.
+#
+# New error: take the last code + 1 and add its line at the end. Do not fill
+# gaps, they are taken on other branches or were used before. Two branches that
+# take the same code then conflict here; the later one takes the next code.
+#
+# Add a second owner to a line only when it reports the same error.
+#
+# Removed error: write "retired" as the owner and keep the line.
+
+10001 | metadata.name is required for the resource | api.validate_metadata_name
+10002 | metadata.workspace is required for the resource | api.validate_metadata_workspace
+10003 | Invalid metadata.name format | api.validate_metadata_name
+10004 | metadata.name is too long | api.validate_metadata_name
+10005 | Invalid metadata.workspace format | api.validate_metadata_workspace
+10006 | metadata.workspace is too long | api.validate_metadata_workspace
+10007 | spec.model.name is required | retired
+10008 | spec.model.version is required | retired
+10010 | spec.cluster is required | api.validate_endpoint_cluster_name
+10011 | spec.model.registry is required; also spec.url is required | retired
+10012 | spec.url is required | api.validate_image_registry_url
+10013 | spec.repository is required | retired
+10014 | spec.type is required | api.validate_cluster_config
+10015 | spec.image_registry is required | api.validate_cluster_config
+10016 | spec.config is required | api.validate_cluster_config
+10017 | ssh_config.provider is required for SSH clusters | api.validate_cluster_config
+10018 | ssh_config.provider.head_ip is required for SSH clusters | api.validate_cluster_config
+10019 | ssh_config.auth is required for SSH clusters | api.validate_cluster_config
+10020 | ssh_config.auth.ssh_user is required for SSH clusters | api.validate_cluster_config
+10021 | kubernetes_config.kubeconfig is required for Kubernetes clusters | api.validate_cluster_config
+10022 | kubernetes_config.router is required for Kubernetes clusters | api.validate_cluster_config
+10023 | kubernetes_config.router.access_mode is required for Kubernetes clusters | api.validate_cluster_config
+10024 | kubernetes_config.router.replicas is required for Kubernetes clusters | api.validate_cluster_config
+10025 | kubernetes_config.router.resources.cpu is required for Kubernetes clusters | api.validate_cluster_config
+10026 | kubernetes_config.router.resources.memory is required for Kubernetes clusters | api.validate_cluster_config
+10027 | kubernetes_config.router.replicas must be at least 1 | api.validate_cluster_config
+10028 | kubernetes_config.router.replicas must be an integer | api.validate_cluster_config
+10029 | kubernetes_config.router.resources is required for Kubernetes clusters | api.validate_cluster_config
+10030 | kubernetes_config is required for Kubernetes clusters | api.validate_cluster_config
+10031 | worker_group_specs[0].resources.memory is required | retired
+10032 | spec.user_id is required | api.validate_role_assignments
+10033 | spec.role is required | api.validate_role_assignments
+10034 | spec.workspace is required | api.validate_role_assignments
+10035 | spec.url is required | api.validate_model_registry_url
+10041 | Workspace-level role assignments are not supported | api.enforce_global_role_assignment
+10042 | Workspace limit exceeded | api.validate_workspace_limit
+10043 | Cannot delete default workspace | api.prevent_default_workspace_deletion
+10044 | workspace is required to create an API key | api.create_api_key, api.create_service_account_api_key
+10045 | model_catalog spec must declare a model or variants | api.validate_model_catalog_spec
+10105 | Invalid model name format | api.validate_endpoint_model_name
+10106 | spec.replicas.num must be at least 0 | api.validate_endpoint_replica_count
+10108 | invalid spec.resources.accelerator | api.validate_endpoint_accelerator
+10110 | head node accelerator resource is not an integer | retired
+10111 | head node accelerator resource is less than 1 | retired
+10112 | worker group accelerator resource is not an integer | retired
+10113 | worker group accelerator resource is less than 1 | retired
+10114 | kubernetes_config.router.resources.memory must follow Kubernetes format (e.g., 4Gi, 512Mi) | api.validate_cluster_config
+10115 | kubernetes_config.router.resources.cpu must follow Kubernetes format (e.g., 500m, 2) | api.validate_cluster_config
+10116 | spec.url has leading or trailing whitespace | api.validate_image_registry_no_whitespace
+10117 | spec.repository has leading or trailing whitespace | api.validate_image_registry_no_whitespace
+10118 | metadata.name has leading or trailing whitespace | api.validate_image_registry_no_whitespace
+10119 | spec.url has leading or trailing whitespace | api.validate_model_registry_no_whitespace
+10120 | metadata.name has leading or trailing whitespace | api.validate_model_registry_no_whitespace
+10121 | metadata.name has leading or trailing whitespace | api.validate_endpoint_no_whitespace
+10123 | metadata.name has leading or trailing whitespace | api.validate_cluster_no_whitespace
+10124 | metadata.name has leading or trailing whitespace | api.validate_engine_no_whitespace
+10125 | the workspace still has resources | proxies.validateWorkspaceDeletion
+10126 | the cluster still has endpoints | proxies.validateClusterDeletion
+10127 | the image registry is still used by clusters | proxies.validateImageRegistryDeletion
+10128 | the model registry is still used by endpoints | proxies.validateModelRegistryDeletion
+10129 | the role is still assigned | proxies.validateRoleDeletion
+10130 | the user still has role assignments | proxies.validateUserProfileDeletion
+10131 | the model is still used by endpoints | models.modelReferencedByEndpointCode
+10132 | the built-in model registry cannot be changed | proxies.builtinRegistryImmutableCode
+10133 | the cluster still has unfinished jobs | proxies.validateClusterDeletion
+10201 | model_caches must be an array | api.validate_cluster_modelcache_config
+10202 | Only one model_caches configuration is allowed | api.validate_cluster_modelcache_config
+10203 | model_cache.name is required | api.validate_cluster_modelcache_config
+10204 | model_caches.name must not be 'default' | api.validate_cluster_modelcache_config
+10205 | Invalid model_caches.name format | api.validate_cluster_modelcache_config
+10206 | model_caches.name cannot be modified | api.validate_cluster_modelcache_config
+10207 | model_caches.pvc.storageClassName cannot be modified | api.validate_cluster_modelcache_config
+10208 | invalid cluster cache configuration | proxies.validateClusterRequest
+10209 | invalid cluster payload or configuration update | proxies.acceleratorVirtualizationValidationError, proxies.clusterConfigurationUpdateError, proxies.clusterPatchValidationResolutionError, proxies.invalidClusterPayloadError, proxies.validateClusterAcceleratorVirtualizationPatchIdentity, proxies.validateClusterKubeconfig, proxies.validateClusterVersionInput
+10210 | invalid accelerator virtualization configuration | proxies.acceleratorVirtualizationValidationError
+10211 | vGPU endpoints block disabling accelerator virtualization | proxies.validateClusterAcceleratorVirtualizationDisable
+10212 | invalid cluster version | proxies.clusterVersionUpdateError, proxies.clusterVersionValidationError
+10214 | invalid endpoint payload | proxies.invalidEndpointPayloadError
+10216 | invalid endpoint accelerator virtualization resources | proxies.endpointResourceValueError
+10217 | vGPU endpoint requires an accelerator type | retired
+10218 | vGPU endpoint requires an accelerator product | retired
+10219 | virtualization memory_percent is not supported | proxies.validateEndpointVGPUResourceShape
+10220 | vGPU resources exceed cluster availability | retired
+10221 | invalid endpoint patch target | proxies.endpointPatchTargetError
+10222 | cluster accelerator virtualization is not ready | proxies.endpointVGPUNotReadyError
+10223 | model catalog payload cannot be read or parsed | proxies.validateModelCatalogRecipe
+10224 | invalid model catalog spec | proxies.validateModelCatalogRecipe
+10225 | endpoint cluster is immutable | proxies.endpointClusterImmutableError
+10226 | force delete of an API key is rejected | proxies.apiKeyForceDeleteRejectedCode
+10227 | virtualization key is not supported by the cluster mode | proxies.validateEndpointVGPUResourcesSupported
+10228 | vGPU endpoints block switching the virtualization mode | proxies.validateClusterAcceleratorVirtualizationModeSwitch
+10229 | invalid endpoint model source | proxies.endpointModelSourceError
+10230 | invalid endpoint accelerator resources | proxies.endpointAcceleratorResourceError
+10231 | GPU endpoints block enabling accelerator virtualization | proxies.validateClusterAcceleratorVirtualizationEnable
+10232 | invalid endpoint engine | proxies.endpointEngineError
+10233 | endpoint deploy target not found | proxies.endpointDeployTargetNotFoundError
+10234 | invalid Router proxy configuration | proxies.clusterRouterProxyError
+10235 | invalid external endpoint upstream URL | proxies.externalEndpointInvalidURLCode
+10236 | invalid external endpoint timeout | proxies.externalEndpointInvalidTimeoutCode
+10237 | external endpoint references an unknown endpoint | proxies.externalEndpointRefNotFoundCode
+10240 | model source 'self-hosted' is not allowed on an external endpoint | retired
+10241 | model_sources must be an object keyed by exposed model name | api.validate_external_endpoint_model_source
+10242 | model_sources values must be strings | api.validate_external_endpoint_model_source
+10243 | spec.type is invalid | api.validate_log_sink_spec
+10244 | spec.victorialogs.url is required | api.validate_log_sink_spec
+10245 | spec.victorialogs.url must start with http:// or https:// | api.validate_log_sink_spec
+10246 | spec.victorialogs.auth.type is invalid | api.validate_log_sink_spec
+10247 | spec.victorialogs.auth.username is required for basic auth | api.validate_log_sink_spec
+10248 | spec.victorialogs.auth.token is required for bearer auth | api.validate_log_sink_spec
+10249 | spec.buffer.max_size must be at least 268435488 bytes | api.validate_log_sink_spec
+10250 | Invalid metadata.name for an identity source | api.identity_sources_before_write
+10251 | metadata.name or spec.type of an identity source cannot be changed | api.identity_sources_before_write
+10252 | An identity source is global and has no workspace | api.identity_sources_before_write
+10253 | spec.type must be ldap or oidc | api.identity_sources_before_write
+10254 | spec.ldap and spec.oidc must match spec.type | api.identity_sources_before_write
+10255 | a required identity source field is missing | api.identity_sources_before_write, api.identity_sources_require_client_secret
+10256 | invalid identity source URL | api.identity_sources_before_write
+10257 | spec.ldap.user_filter or spec.oidc.scopes lacks a required part | api.identity_sources_before_write
+10258 | invalid identity source TLS or timeout setting | api.identity_sources_before_write
+10259 | identity source secrets cannot be encrypted or decrypted | api.get_identity_source_secrets, api.identity_sources_before_write
+10260 | spec.email of a user from an identity source cannot be changed | api.apply_user_profile_identity_source
+10261 | invalid identity source | proxies.identitySourceInvalidCode
+10262 | invalid identity source sync setting | api.identity_sources_sync_before_write
+10263 | Identity source not found | api.request_identity_source_sync
+10264 | Sync is not enabled for this identity source | api.request_identity_source_sync
+10265 | metadata.name of a user cannot be changed | api.validate_user_profile_name_immutable
+10270 | an org object is global and has no workspace | api.org_object_check_identity, api.teams_before_write
+10271 | spec.identity_source and spec.external_id of a ... are required | api.org_object_check_identity
+10272 | the identity source does not exist | api.org_object_check_identity, api.org_unit_members_before_write
+10273 | the identity of an org object cannot be changed | api.org_object_check_identity, api.org_units_before_write, api.teams_before_write
+10274 | status.phase must be Active or Inactive | api.org_object_status
+10275 | spec.parent of an OrgUnit is invalid | api.org_units_before_write
+10276 | spec.parent would make the OrgUnit tree a cycle | api.org_units_before_write
+10277 | Users cannot be put into an inactive OrgUnit | api.org_unit_members_before_write
+10278 | The OrgUnit of a user from an identity source comes from that source | api.org_unit_members_before_write
+10280 | OrgUnit-scoped role assignments are not supported | retired
+10281 | An OrgUnit-scoped role assignment is neither global nor in a workspace | api.validate_role_assignments
+10282 | spec.org_unit does not name an OrgUnit | api.validate_role_assignments
+10283 | A delegated administrator can only grant or revoke OrgUnit-scoped role assignments | api.check_role_assignment_delegation
+10284 | The user or the OrgUnit of the role assignment is outside your OrgUnit scope | api.check_role_assignment_delegation
+10285 | spec.role does not name a role | api.check_role_assignment_delegation
+10286 | The role grants permissions you do not hold on this OrgUnit scope | api.check_role_assignment_delegation
+10287 | Only a global assigner can change the user of an OrgUnit membership | api.org_unit_members_before_write
+10288 | A Team name ending in a dash and 12 hex digits is reserved for synced Teams | api.teams_before_write
+10289 | A Team synced from an identity source is read-only | api.teams_before_delete, api.teams_before_write
+10290 | Members of a Team synced from an identity source are read-only | api.team_members_before_write
+10291 | A Team created in Neutree is always Active | api.teams_before_write
+10292 | spec.subject_kind must be User, Team or OrgUnit | api.validate_role_assignments
+10293 | the subject fields do not match spec.subject_kind | api.validate_role_assignments
+10294 | spec.subject_name does not name a subject | api.group_policies_before_write, api.validate_role_assignments
+10295 | a Team with role assignments cannot be deleted | api.teams_before_delete
+10296 | Adding the member grants role assignment '...', which you cannot create | api.org_unit_members_check_grants, api.team_members_check_grants
+10297 | A delegated administrator can only grant or revoke role assignments of users and OrgUnits | api.check_role_assignment_delegation
+10298 | A role assignment needs a scope | api.validate_role_assignments
+10299 | A group policy is global and has no workspace | api.group_policies_before_write
+10300 | spec.subject_kind of a group policy must be Team, OrgUnit, User or ServiceAccount | api.group_policies_before_write
+10301 | The subject or scope of a group policy cannot be changed | api.group_policies_before_write
+10302 | spec.... must be a list of {model, workspace} | api.group_policy_normalize_models
+10303 | spec.token_quota must be {limit, period} | api.group_policy_normalize_token_quota
+10304 | The identity source is disabled; its sync is paused | api.request_identity_source_sync
+10305 | invalid spec.s3 | api.validate_log_sink_spec
+10306 | spec.s3.bucket is required | api.validate_log_sink_spec
+10307 | spec.s3.region is required | api.validate_log_sink_spec
+10308 | spec.s3.endpoint must start with http:// or https:// | api.validate_log_sink_spec
+10309 | spec.s3.compression is invalid | api.validate_log_sink_spec
+10310 | spec.s3.flush_interval_seconds must be an integer from 1 to 86400 | api.validate_log_sink_spec
+10311 | spec.s3.auth.access_key_id and spec.s3.auth.secret_access_key are required | api.validate_log_sink_spec
+10312 | A Team-scoped role assignment is neither global, in a workspace nor OrgUnit-scoped | api.validate_role_assignments
+10313 | spec.team does not name a Team | api.validate_role_assignments
+10314 | Only a global administrator can grant or revoke Team-scoped role assignments | api.check_role_assignment_delegation
+10315 | a Team with ServiceAccounts cannot be deleted | api.teams_before_delete
+10316 | An API key of a ServiceAccount has no project | api.api_keys_check_owner
+10317 | the Team or ServiceAccount is not active | api.create_service_account_api_key, api.service_accounts_before_write
+10318 | the owner of a ServiceAccount or API key cannot be changed | api.api_keys_check_owner, api.service_accounts_before_write
+10319 | cannot delete ServiceAccount '...' | api.service_accounts_before_delete
+10320 | A ServiceAccount cannot create ServiceAccounts or API keys | api.refuse_service_account_actor
+10324 | Team application permissions name a role or workspace that does not exist | api.team_application_permissions_before_write
+10325 | Role '...' manages access and cannot be a Team application permission | api.team_application_permissions_before_write
+10326 | A ServiceAccount holds no role assignments | api.validate_role_assignments
+10327 | invalid S3 bucket name | api.validate_log_sink_spec
+10328 | spec.scope_kind does not fit spec.subject_kind | api.group_policies_before_write
+10329 | The subject is not in the scope of the policy | api.group_policies_before_write
+10330 | query form rejected on a resource with masked fields | proxies.sensitiveQueryRejectedCode
+10331 | the target name is ambiguous | proxies.ambiguousTargetCode
+10332 | target lookup failed | proxies.targetLookupFailedCode
+10333 | target not found | proxies.targetNotFoundCode
+10334 | status.sk_value of an API key cannot be updated | api.api_keys_guard_sk_value
+10335 | an API key that is being deleted cannot be rotated | api.rotate_api_key
+10336 | an expired API key cannot be rotated | api.rotate_api_key
+10337 | the model has no token limit on this API key | api.reset_api_key_quota
+10338 | the API key has no token quota to reset | api.reset_api_key_quota
+10339 | spec.type is invalid | api.validate_alert_receiver_spec
+10340 | invalid job payload | proxies.invalidJobPayloadError
+10341 | invalid job spec | proxies.jobSpecError
+10342 | job target cluster not found | proxies.jobClusterNotFoundError
+10343 | job spec is immutable | proxies.validateJobPatch
+10344 | invalid job patch target | proxies.jobPatchTargetError
+10345 | job cancel cannot be revoked | proxies.validateJobPatch
+10346 | id, metadata.name and metadata.workspace of a job cannot be changed | api.protect_job_control_plane_fields
+10347 | labels.alertname is required | api.ingest_alerts
+10348 | label values must be strings | api.ingest_alerts
+10349 | fingerprint must be 16 lowercase hex digits | api.ingest_alerts
+10350 | no permission on billing | api.billing_require_manage, api.billing_require_read
+10351 | billing is not turned on for this target | api.add_price_version
+10352 | the price fields do not match the mode | api.add_price_version
+10353 | prices must be finite and not negative | api.add_price_version
+10354 | currency ... is not an ISO 4217 code | api.add_price_version
+10355 | invalid billing target | api.billing_require_manage, api.set_target_metering
+10356 | a required price version field is missing | api.add_price_version
+10357 | invalid cost query | api.get_cost_usage, billing.codeBadQuery
+10358 | billing cost query failed | billing.codeQueryFailed
+10359 | the effective date is too early | api.add_price_version
+10360 | An alert receiver is global and has no workspace | api.validate_alert_receiver_spec
+10361 | annotations must map names to string values | api.ingest_alerts
+10362 | invalid alert notification result | api.complete_alert_notification
+10363 | spec.webhook.url must not point at a loopback, link-local, unspecified or multicast address | api.validate_alert_receiver_spec
+10364 | webhook secrets cannot be encrypted or decrypted | api.claim_alert_notifications, api.validate_alert_receiver_spec
+10365 | spec.webhook.ca_cert must hold PEM certificates | api.validate_alert_receiver_spec, proxies.alertReceiverCACertInvalidCode
+10366 | spec.webhook.insecure_skip_verify must be true or false | api.validate_alert_receiver_spec
+10367 | the alert receiver locale is not available | proxies.alertReceiverLocaleInvalidCode
+10368 | spec.locale must be a BCP 47 language tag | api.validate_alert_receiver_spec
+10369 | spec.ldap.sync needs org_unit_base_dn or group_base_dn | api.identity_sources_sync_before_write
+10374 | spec.webhook.url is required | api.validate_alert_receiver_spec
+10375 | spec.webhook.url must be an http:// or https:// URL | api.validate_alert_receiver_spec
+10376 | spec.webhook.timeout_seconds must be an integer from 1 to 60 | api.validate_alert_receiver_spec
+10377 | spec.webhook.secret must be whsec_ followed by a base64-encoded key | api.validate_alert_receiver_spec
+10378 | spec.match_labels must map label names to string values | api.validate_alert_receiver_spec
+10379 | invalid endpoint deployment options | proxies.endpointDeploymentOptionsError
+10389 | ssh_config is required for SSH clusters | api.validate_cluster_config
+10390 | invalid API key payload | proxies.apiKeyInvalidPayloadCode
+10391 | invalid external endpoint payload | proxies.externalEndpointInvalidPayloadCode
+10392 | invalid external endpoint name | proxies.externalEndpointInvalidNameCode
+10393 | the cluster type or version does not support accelerator virtualization | proxies.acceleratorVirtualizationValidationError
+10394 | an OrgUnit with children cannot be deleted | api.org_units_before_delete

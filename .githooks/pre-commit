@@ -9,6 +9,7 @@
 #   6. golangci-lint (full)        — CI-equivalent lint for non-test/non-mock files
 #   7. go test -short              — affected packages only
 #   8. code ownership              — every file has one owner, CODEOWNERS up to date (scripts/codeowner/ownership.py)
+#   9. API error codes             — every code has one registered meaning (internal/errorcodes)
 #
 # Skip with `git commit --no-verify` only in emergencies.
 set -e
@@ -17,7 +18,7 @@ ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 
 # ── Gate 1: controlplane images list ──
-echo "[1/8] controlplane images list..."
+echo "[1/9] controlplane images list..."
 IMAGE_SOURCE_PATTERN='^(deploy/chart/neutree/.*|scripts/builder/sync-controlplane-images\.sh|scripts/builder/image-lists/controlplane/images\.txt|Makefile)$'
 IMAGE_SOURCE_CHANGES=$(git diff --cached --name-only --diff-filter=ACMRD | grep -E "$IMAGE_SOURCE_PATTERN" || true)
 if [ -n "$IMAGE_SOURCE_CHANGES" ]; then
@@ -44,7 +45,7 @@ else
 fi
 
 # ── Gate 2: gofmt ──
-echo "[2/8] gofmt..."
+echo "[2/9] gofmt..."
 FMT=$(gofmt -l . 2>/dev/null | grep -vE '^(vendor|bin|out|tmp|.*/mocks)/' || true)
 if [ -n "$FMT" ]; then
   echo "❌ gofmt violations:"
@@ -54,7 +55,7 @@ if [ -n "$FMT" ]; then
 fi
 
 # ── Gate 3: go vet ──
-echo "[3/8] go vet..."
+echo "[3/9] go vet..."
 if ! go vet ./... >/tmp/neutree-vet.log 2>&1; then
   echo "❌ go vet failed:"
   sed 's/^/   /' /tmp/neutree-vet.log
@@ -63,18 +64,18 @@ if ! go vet ./... >/tmp/neutree-vet.log 2>&1; then
 fi
 
 # ── Gate 4: architecture boundaries ──
-echo "[4/8] architecture boundaries..."
+echo "[4/9] architecture boundaries..."
 bash scripts/check-boundaries.sh
 
 # ── Gate 5: migration hygiene ──
-echo "[5/8] migration hygiene..."
+echo "[5/9] migration hygiene..."
 if git diff --cached --name-only -- db/migrations/ | grep -q .; then
   bash scripts/check-migrations.sh --update-latest
 fi
 bash scripts/check-migrations.sh
 
 # ── Gate 6: golangci-lint (full) ──
-echo "[6/8] golangci-lint (full)..."
+echo "[6/9] golangci-lint (full)..."
 CHANGED_GO=$(git diff --cached --name-only --diff-filter=ACMR -- '*.go' || true)
 CHANGED_LINT_GO=$(echo "$CHANGED_GO" | grep -Ev '(^|/)mock_[^/]*\.go$|_test\.go$' | grep -v '/mocks/' || true)
 if [ -n "$CHANGED_LINT_GO" ]; then
@@ -87,7 +88,7 @@ if [ -n "$CHANGED_LINT_GO" ]; then
 fi
 
 # ── Gate 7: go test -short on affected packages ──
-echo "[7/8] go test -short on affected packages..."
+echo "[7/9] go test -short on affected packages..."
 if [ -n "$CHANGED_GO" ]; then
   PKGS=$(echo "$CHANGED_GO" | while IFS= read -r file; do
     [ -z "$file" ] && continue
@@ -114,11 +115,19 @@ if [ -n "$CHANGED_GO" ]; then
 fi
 
 # ── Gate 8: code ownership ──
-echo "[8/8] code ownership..."
+echo "[8/9] code ownership..."
 if python3 -c 'import tomllib' 2>/dev/null; then
   python3 scripts/codeowner/ownership.py check
 else
   echo "   skipped: needs Python 3.11+; CI runs it"
+fi
+
+# ── Gate 9: API error codes ──
+# Always runs: gate 7 misses it, since codes are added in other packages and in SQL.
+echo "[9/9] API error codes..."
+if ! go test ./internal/errorcodes; then
+  echo "   📖 See: contributing/coding-standards.md#api-error-codes"
+  exit 1
 fi
 
 echo "✅ pre-commit OK"

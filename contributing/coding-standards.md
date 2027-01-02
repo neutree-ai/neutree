@@ -34,6 +34,14 @@ See the [Lint Error Cheatsheet](#lint-error-cheatsheet) below for fix directions
 
 `goimports` groups imports as: stdlib → third-party → `github.com/neutree-ai/neutree` (local-prefix). Configured via `linters-settings.goimports.local-prefixes` in `.golangci.yaml`.
 
+## API Error Codes
+
+A numeric error code (`10xxx`) has one meaning. Clients translate an error by its code, so two errors that share a code show the wrong message. Go handlers and SQL functions draw from the same numbers.
+
+`internal/errorcodes/registry.txt` lists every code with its meaning and its owners; its header says how to add and remove one. Do not search the source for a free number: codes on other branches and retired codes are not visible there. `go test ./internal/errorcodes` checks the registry against the source, also in the pre-commit hook and in CI.
+
+The check compares owners, not messages. It does not see two different errors with one code inside the same function.
+
 ## Commit Convention
 
 Conventional commits with squash-merge — **one commit per PR**.

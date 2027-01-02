@@ -465,7 +465,7 @@ func TestValidateClusterRequestMiddleware(t *testing.T) {
 
 		assert.False(t, proxyCalled)
 		assert.Equal(t, http.StatusBadRequest, recorder.Code)
-		assert.Contains(t, recorder.Body.String(), `"code":"10208"`)
+		assert.Contains(t, recorder.Body.String(), `"code":"10393"`)
 		mockStorage.AssertNotCalled(t, "Count", mock.Anything)
 		mockStorage.AssertNotCalled(t, "ListEndpoint", mock.Anything)
 	})
@@ -616,7 +616,7 @@ func TestValidateClusterRequestMiddleware(t *testing.T) {
 
 		assert.False(t, proxyCalled)
 		assert.Equal(t, http.StatusBadRequest, recorder.Code)
-		assert.Contains(t, recorder.Body.String(), `"code":"10208"`)
+		assert.Contains(t, recorder.Body.String(), `"code":"10393"`)
 		mockStorage.AssertExpectations(t)
 		mockStorage.AssertNotCalled(t, "ListEndpoint", mock.Anything)
 	})
@@ -1271,7 +1271,7 @@ func testValidateClusterAcceleratorVirtualizationBody(t *testing.T) {
 		{
 			name:        "rejects Kubernetes cluster below minimum version enabling accelerator virtualization",
 			body:        `{"spec":{"type":"kubernetes","version":"v1.0.9","accelerator_virtualization":{"enabled":true}}}`,
-			wantCode:    "10208",
+			wantCode:    "10393",
 			wantMessage: "requires cluster version >= v1.1.0",
 		},
 		{

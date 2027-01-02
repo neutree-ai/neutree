@@ -459,6 +459,27 @@ func TestKubernetesClusterConfigValidation(t *testing.T) {
 		t.Logf("validation correctly blocked insert with error code 10205: %v", err)
 	})
 
+	t.Run("ssh cluster without ssh_config - error code 10389", func(t *testing.T) {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("failed to begin transaction: %v", err)
+		}
+		defer func() {
+			_ = tx.Rollback()
+		}()
+
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO api.clusters (api_version, kind, spec, metadata)
+			VALUES (
+				'v1',
+				'Cluster',
+				ROW('ssh', '{}'::jsonb, 'test-imageregistry-no-ssh-config', '', NULL::json, NULL::json)::api.cluster_spec,
+				ROW('test-cluster-no-ssh-config', NULL, 'test-workspace-no-ssh-config', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '{}'::json, '{}'::json)::api.metadata
+			)
+		`)
+		assertErrCode(t, "inserting an ssh cluster without ssh_config", err, "10389")
+	})
+
 	t.Run("cluster modelcaches.name cannot be modified - error code 10206", func(t *testing.T) {
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {

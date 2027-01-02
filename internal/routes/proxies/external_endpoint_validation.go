@@ -20,8 +20,8 @@ import (
 const (
 	externalEndpointKind = "external endpoint"
 
-	externalEndpointInvalidPayloadCode = "10231"
-	externalEndpointInvalidNameCode    = "10232"
+	externalEndpointInvalidPayloadCode = "10391"
+	externalEndpointInvalidNameCode    = "10392"
 	externalEndpointInvalidURLCode     = "10235"
 	externalEndpointInvalidTimeoutCode = "10236"
 	externalEndpointRefNotFoundCode    = "10237"
