@@ -69,7 +69,7 @@ func validateStateless(e Envelope) error {
 func ValidateRequest(wire ID, e Envelope) error {
 	// A Chat upstream decides itself which references and image sources it accepts.
 	if wire == OpenAIChat {
-		return nil
+		return validateNoLocalImage(e.Fields[fieldMessages])
 	}
 
 	if err := validateStateless(e); err != nil {
@@ -118,6 +118,58 @@ func ValidateRequest(wire ID, e Envelope) error {
 	}
 
 	return nil
+}
+
+// validateNoLocalImage rejects an image in a file of the upstream host. Some inference servers can open it.
+// It reads exact keys, because a struct also accepts other spellings, which could hide the real field.
+func validateNoLocalImage(raw json.RawMessage) error {
+	// An escaped key also matches, and most requests skip the parsing.
+	if !bytes.Contains(raw, []byte("image_url")) && !bytes.Contains(raw, []byte(`\u00`)) {
+		return nil
+	}
+
+	var messages []map[string]json.RawMessage
+	if json.Unmarshal(raw, &messages) != nil {
+		return nil
+	}
+
+	for _, message := range messages {
+		content := message["content"]
+		if len(content) == 0 || content[0] != '[' {
+			continue
+		}
+
+		var parts []json.RawMessage
+		if json.Unmarshal(content, &parts) != nil {
+			continue
+		}
+
+		for _, part := range parts {
+			var fields, image map[string]json.RawMessage
+			if json.Unmarshal(part, &fields) != nil || isNull(fields["image_url"]) {
+				continue
+			}
+
+			link := fields["image_url"]
+			if json.Unmarshal(link, &image) == nil {
+				link = image["url"]
+			}
+
+			var url string
+			if json.Unmarshal(link, &url) == nil && isFileURL(url) {
+				return &UnsupportedError{"image_url file URL"}
+			}
+		}
+	}
+
+	return nil
+}
+
+func isFileURL(link string) bool {
+	scheme, _, _ := strings.Cut(link, ":")
+
+	// URL parsers ignore spaces and control characters here.
+	return strings.EqualFold(strings.Join(strings.Fields(scheme), ""), "file")
 }
 
 // ValidateChatReferences rejects content that is stored at the upstream, which a request policy cannot read.

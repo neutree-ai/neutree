@@ -89,7 +89,7 @@ func TestValidateRequestImageAndFileReferences(t *testing.T) {
 		{
 			name: "chat image source is left to the upstream",
 			wire: OpenAIChat,
-			body: `{"messages":[{"content":[{"type":"image_url","image_url":{"url":"file:///tmp/image.png"}}]}]}`,
+			body: `{"messages":[{"content":[{"type":"image_url","image_url":{"url":"asset-id"}}]}]}`,
 		},
 		{
 			name: "chat file reference is left to the upstream",

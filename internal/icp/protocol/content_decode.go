@@ -337,7 +337,7 @@ func (d *contentDecoder) parts(raw json.RawMessage, nested bool) ([]Block, error
 				continue
 			}
 
-			inside, err := d.parts(p.Content, true)
+			inside, err := d.result(p.Content, true)
 			if err != nil {
 				return nil, err
 			}
@@ -366,6 +366,22 @@ func (d *contentDecoder) parts(raw json.RawMessage, nested bool) ([]Block, error
 	}
 
 	return blocks, nil
+}
+
+func hasContent(parts []Block) bool {
+	return slices.ContainsFunc(parts, func(b Block) bool { return b.Kind != blockText || b.Text != "" })
+}
+
+// result reads the output of a tool. An empty output would tell the model that the tool found nothing.
+func (d *contentDecoder) result(raw json.RawMessage, nested bool) ([]Block, error) {
+	omitted := d.omitted
+
+	parts, err := d.parts(raw, nested)
+	if err == nil && d.omitted > omitted && !hasContent(parts) {
+		parts = []Block{{Kind: blockText, Text: omittedContent}}
+	}
+
+	return parts, err
 }
 
 type messageItem struct {
@@ -402,8 +418,13 @@ func (d *contentDecoder) message(raw json.RawMessage) (Message, error) {
 	}
 
 	omitted := d.omitted
+	read := d.parts
 
-	parts, err := d.parts(it.Content, false)
+	if it.Role == roleTool {
+		read = d.result
+	}
+
+	parts, err := read(it.Content, false)
 	if err != nil {
 		return Message{}, err
 	}
@@ -457,7 +478,7 @@ func (d *contentDecoder) message(raw json.RawMessage) (Message, error) {
 		}
 	}
 
-	if d.tools != nil && d.omitted > omitted && !slices.ContainsFunc(parts, func(b Block) bool { return b.Kind != blockText || b.Text != "" }) {
+	if d.tools != nil && d.omitted > omitted && !hasContent(parts) {
 		// Without this message the upstream gets an empty conversation or one that ends with the assistant.
 		switch it.Role {
 		case roleUser:
@@ -492,7 +513,7 @@ func (d *contentDecoder) responsesItem(it messageItem) (Message, error) {
 			return Message{}, nil
 		}
 
-		content, err := d.parts(it.Output, true)
+		content, err := d.result(it.Output, true)
 
 		return Message{roleUser, []Block{{Kind: blockResult, ID: it.CallID, Content: content}}}, err
 	case itemReason:

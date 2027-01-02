@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -80,7 +81,7 @@ func TestAnthropicToChatDropsWhatChatCannotExpress(t *testing.T) {
 			dropped:      []string{"content.image"}},
 		{name: "tool result with only dropped content", messages: `{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"f","input":{}}]},
 			{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"document"}]}]}`,
-			wantMessages: `[{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":""}]`,
+			wantMessages: `[{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c1","content":"[Unsupported content omitted]"}]`,
 			dropped:      []string{"content.document"}},
 		{name: "tool references after text", messages: `{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"text","text":"found"},{"type":"tool_reference","tool_name":"g"}]}]}`,
 			wantMessages: `[{"role":"tool","tool_call_id":"c1","content":"found\nTools now available: g"}]`},
@@ -192,6 +193,16 @@ func TestConvertedMessagesStayComplete(t *testing.T) {
 			`[{"type":"message","role":"user","content":[{"type":"input_text","text":"` + omitted + `"}]}]`},
 		{"user to messages", OpenAIResponses, AnthropicMessages, `{"role":"user","content":[{"type":"input_file","file_id":"f"}]}`,
 			`[{"role":"user","content":[{"type":"text","text":"` + omitted + `"}]}]`},
+		{"tool result to chat", AnthropicMessages, OpenAIChat, `{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[` + document + `]}]}`,
+			`[{"role":"tool","tool_call_id":"t","content":"` + omitted + `"}]`},
+		{"tool result keeps text", AnthropicMessages, OpenAIChat, `{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[` + document + `,{"type":"text","text":"hi"}]}]}`,
+			`[{"role":"tool","tool_call_id":"t","content":"hi"}]`},
+		{"empty tool result", AnthropicMessages, OpenAIChat, `{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[]}]}`,
+			`[{"role":"tool","tool_call_id":"t","content":""}]`},
+		{"tool output to chat", OpenAIResponses, OpenAIChat, `{"type":"function_call_output","call_id":"t","output":[{"type":"input_file","file_id":"f"}]}`,
+			`[{"role":"tool","tool_call_id":"t","content":"` + omitted + `"}]`},
+		{"tool message to messages", OpenAIChat, AnthropicMessages, `{"role":"tool","tool_call_id":"t","content":[{"type":"file","file":{"file_id":"f"}}]}`,
+			`[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"` + omitted + `"}]}]`},
 		{"user keeps other content", AnthropicMessages, OpenAIChat, `{"role":"user","content":[` + document + `,{"type":"text","text":"hi"}]}`, `[{"role":"user","content":"hi"}]`},
 		{"assistant to chat", AnthropicMessages, OpenAIChat, `{"role":"assistant","content":[` + search + `]}`, `[{"role":"assistant","content":""}]`},
 		{"assistant with only thinking", AnthropicMessages, OpenAIChat, `{"role":"assistant","content":[{"type":"thinking","thinking":"T","signature":"s"},` + search + `]}`,
@@ -234,4 +245,24 @@ func TestConvertedMessagesStayComplete(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(body), `"type":"reasoning"`)
 	assert.Contains(t, string(body), `"arguments":"{"`)
+}
+
+func TestChatRejectsLocalImages(t *testing.T) {
+	for part, reject := range map[string]bool{
+		`{"type":"image_url","image_url":{"url":"file:///a.png"}}`:                                             true,
+		`{"type":"image_url","image_url":{"url":" FILE:///a.png"}}`:                                            true,
+		`{"type":"image_url","image_url":"file:///a.png"}`:                                                     true,
+		`{"type":"image_url","\u0069mage_url":{"url":"\u0066ile:///a.png"}}`:                                   true,
+		`{"type":"image_url","image_url":{"url":"file:///a.png"},"Image_url":{"url":"https://example.com/a"}}`: true,
+		`{"type":"image_url","image_url":{"url":"https://example.com/file:a.png"}}`:                            false,
+		`{"type":"image_url","image_url":{"url":"data:image/png;base64,eA=="}}`:                                false,
+		`{"type":"image_url","image_url":{"url":"asset-id"}}`:                                                  false,
+		`{"type":"text","text":"open file:///a.png as image_url"}`:                                             false,
+	} {
+		e, err := Inspect([]byte(`{"model":"m","messages":[{"role":"system","content":"s"},{"role":"user","content":[` + part + `]}]}`))
+		require.NoError(t, err)
+
+		var unsupported *UnsupportedError
+		assert.Equal(t, reject, errors.As(ValidateRequest(OpenAIChat, e), &unsupported), part)
+	}
 }
