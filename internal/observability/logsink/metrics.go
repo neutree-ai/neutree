@@ -136,7 +136,7 @@ func ParseMetrics(r io.Reader) (*VectorMetrics, error) {
 				}
 			case "vector_component_discarded_events_total", "vector_buffer_discarded_events_total":
 				c.Dropped += value
-			case "vector_buffer_events":
+			case "vector_buffer_size_events":
 				c.Buffered += value
 			}
 

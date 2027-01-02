@@ -38,7 +38,7 @@ func TestComponentIDAndSecretKey(t *testing.T) {
 		assert.False(t, ValidComponentID(bad), bad)
 	}
 
-	assert.Equal(t, "token.a_b.c", secretKey("token", "a-b.c"))
+	assert.Equal(t, "v2.token.a_b.c", secretKey("token", "a-b.c"))
 	// '.' and '-' map to different characters, so distinct names stay distinct.
 	assert.NotEqual(t, secretKey("token", "a.b"), secretKey("token", "a-b"))
 }
@@ -97,8 +97,8 @@ func TestRender_Sinks(t *testing.T) {
 
 	content := string(r.Content)
 	assert.True(t, strings.HasPrefix(content, "# Managed by neutree-core"))
-	assert.Contains(t, content, "password: SECRET[logsink.password.prod_vl]\n", "secret refs must stay plain scalars")
-	assert.Contains(t, content, "token: SECRET[logsink.token.audit.vl]\n")
+	assert.Contains(t, content, "password: SECRET[logsink.v2.password.prod_vl]\n", "secret refs must stay plain scalars")
+	assert.Contains(t, content, "token: SECRET[logsink.v2.token.audit.vl]\n")
 
 	var doc struct {
 		Secret map[string]map[string]string    `yaml:"secret"`
@@ -115,11 +115,11 @@ func TestRender_Sinks(t *testing.T) {
 	b := generic["sinks"]["logsink_prod-vl"]
 	assert.Equal(t, []interface{}{"prepare_trace_payload"}, b["inputs"])
 	assert.Equal(t, "https://vl.example.com:9428/insert/jsonline?_stream_fields=workspace,endpoint_type,endpoint_name"+
-		"&_time_field=timestamp&extra_fields=cluster%3Da%26b%2Czone%3Deu+1", b["uri"])
+		"&_time_field=timestamp&extra_fields=cluster%%3Da%%26b%%2Czone%%3Deu+1#%Z", b["uri"])
 	assert.Equal(t, map[string]interface{}{
-		"strategy": "basic", "user": "u$$er", "password": "SECRET[logsink.password.prod_vl]",
+		"strategy": "basic", "user": "u$er", "password": "SECRET[logsink.v2.password.prod_vl]",
 	}, b["auth"])
-	assert.Equal(t, map[string]interface{}{"ca_file": "/etc/vector/logsink-secrets/ca.prod_vl"}, b["tls"])
+	assert.Equal(t, map[string]interface{}{"ca_file": "/etc/vector/logsink-secrets/v2.ca.prod_vl"}, b["tls"])
 	assert.Equal(t, map[string]interface{}{
 		"headers": map[string]interface{}{"Content-Type": "application/stream+json"}, "timeout_secs": 15,
 	}, b["request"])
@@ -127,22 +127,24 @@ func TestRender_Sinks(t *testing.T) {
 	assert.Equal(t, map[string]interface{}{"max_events": 100, "timeout_secs": 1}, b["batch"])
 
 	a := generic["sinks"]["logsink_audit_vl"]
-	assert.Equal(t, map[string]interface{}{"strategy": "bearer", "token": "SECRET[logsink.token.audit.vl]"}, a["auth"])
+	assert.Equal(t, map[string]interface{}{"strategy": "bearer", "token": "SECRET[logsink.v2.token.audit.vl]"}, a["auth"])
 	assert.Equal(t, map[string]interface{}{"verify_certificate": false, "verify_hostname": false}, a["tls"])
 	assert.Equal(t, map[string]interface{}{"headers": map[string]interface{}{"Content-Type": "application/stream+json"}}, a["request"])
 	// Vector stops accepting at max_size minus one 128MiB data file, so that file is added on top.
 	assert.Equal(t, 536870912+134217728, a["buffer"].(map[string]interface{})["max_size"])
 
-	// Secrets are YAML double-quoted scalars, since Vector pastes them into the text.
+	// Vector substitutes secrets into parsed values, so they are stored raw.
 	assert.Equal(t, map[string][]byte{
-		"password.prod_vl": []byte(`"p@ss: \"x\" #y"`),
-		"ca.prod_vl":       []byte(basic.Spec.VictoriaLogs.CACert),
-		"token.audit.vl":   []byte(`"tok"`),
+		"v2.password.prod_vl": []byte(`p@ss: "x" #y`),
+		"v2.ca.prod_vl":       []byte(basic.Spec.VictoriaLogs.CACert),
+		"v2.token.audit.vl":   []byte("tok"),
 	}, r.Secrets)
+}
 
-	var decoded string
-	require.NoError(t, yaml.Unmarshal(r.Secrets["password.prod_vl"], &decoded))
-	assert.Equal(t, `p@ss: "x" #y`, decoded)
+// An invalid strftime item or field reference in the URI stops Vector from starting.
+func TestLiteralURI(t *testing.T) {
+	assert.Equal(t, "http://h/a%%20b/%%7B%%7Bx%%7D%%7D?q=1#%Z", literalURI("http://h/a%20b/{{x}}?q=1"))
+	assert.Equal(t, "http://h/a?q=1", literalURI("http://h/a?q=1"))
 }
 
 func TestRender_Deterministic(t *testing.T) {
@@ -281,8 +283,8 @@ func TestRender_S3Golden(t *testing.T) {
 sinks:
   logsink_archive:
     auth:
-      access_key_id: SECRET[logsink.access_key_id.archive]
-      secret_access_key: SECRET[logsink.secret_access_key.archive]
+      access_key_id: SECRET[logsink.v2.access_key_id.archive]
+      secret_access_key: SECRET[logsink.v2.secret_access_key.archive]
     batch:
       timeout_secs: 300
     bucket: neutree-traces
@@ -305,8 +307,8 @@ sinks:
 `, string(body))
 
 	assert.Equal(t, map[string][]byte{
-		"access_key_id.archive":     []byte(`"AKID"`),
-		"secret_access_key.archive": []byte(`"s3cr$t\""`),
+		"v2.access_key_id.archive":     []byte("AKID"),
+		"v2.secret_access_key.archive": []byte(`s3cr$t"`),
 	}, r.Secrets)
 }
 
@@ -329,7 +331,7 @@ func TestRender_S3Options(t *testing.T) {
 
 	got := generic["sinks"]["logsink_archive"]
 	assert.NotContains(t, got, "endpoint", "no endpoint means the AWS endpoint of the region")
-	assert.Equal(t, "traces/$$HOME/%F/", got["key_prefix"])
+	assert.Equal(t, "traces/$HOME/%F/", got["key_prefix"])
 	assert.Equal(t, false, got["force_path_style"])
 	assert.Equal(t, "zstd", got["compression"])
 	assert.Equal(t, map[string]interface{}{"timeout_secs": 10}, got["batch"])

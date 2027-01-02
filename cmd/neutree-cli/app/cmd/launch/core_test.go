@@ -797,6 +797,10 @@ func TestPrepareNeutreeCoreDeployConfig_VectorLogSinkWiring(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(compose), filepath.Join(tempDir, "neutree-core")+"/vector:/etc/neutree/vector")
 	assert.Contains(t, string(compose), "--vector-config-dir=/etc/neutree/vector")
+	assert.Contains(t, string(compose), "- --config\n      - /etc/vector/vector.yml\n      - --config-dir\n      - /etc/vector/logsinks/",
+		"Vector must not load a logsinks.yaml left in the root by an older release")
+	assert.DirExists(t, filepath.Join(tempDir, "neutree-core", "vector", "logsinks"),
+		"Vector only watches config dirs that exist when it starts")
 	assert.Contains(t, string(compose), "--vector-metrics-url=http://vector:9598/metrics")
 	assert.NotContains(t, string(compose), "9598:9598", "Vector metrics stay on the compose network")
 }

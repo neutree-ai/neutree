@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -28,7 +29,7 @@ func TestFileSyncer(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, written)
 
-	got, err := os.ReadFile(filepath.Join(dir, ConfigFileName))
+	got, err := os.ReadFile(filepath.Join(dir, ConfigDirName, ConfigFileName))
 	require.NoError(t, err)
 	assert.Equal(t, first.Content, got)
 
@@ -44,14 +45,14 @@ func TestFileSyncer(t *testing.T) {
 	}
 
 	// Same content: nothing is touched.
-	before, err := os.Stat(filepath.Join(dir, ConfigFileName))
+	before, err := os.Stat(filepath.Join(dir, ConfigDirName, ConfigFileName))
 	require.NoError(t, err)
 
 	written, err = s.Sync(ctx, first)
 	require.NoError(t, err)
 	assert.False(t, written)
 
-	after, err := os.Stat(filepath.Join(dir, ConfigFileName))
+	after, err := os.Stat(filepath.Join(dir, ConfigDirName, ConfigFileName))
 	require.NoError(t, err)
 	assert.Equal(t, before.ModTime(), after.ModTime())
 
@@ -82,12 +83,40 @@ func TestFileSyncer(t *testing.T) {
 	assert.Equal(t, `"t2"`, string(b))
 
 	// No temp file is left next to the config.
-	rootEntries, err := os.ReadDir(dir)
+	rootEntries, err := os.ReadDir(filepath.Join(dir, ConfigDirName))
 	require.NoError(t, err)
 
 	for _, e := range rootEntries {
 		assert.NotContains(t, e.Name(), ".tmp")
 	}
+}
+
+// The config of a release before the Vector upgrade is replaced, so a rollback
+// makes that release write it again together with the secrets it references.
+func TestFileSyncer_RemovesOlderReleaseConfig(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, ConfigFileName)
+	require.NoError(t, os.WriteFile(legacy, []byte("old"), 0o600))
+
+	_, err := NewFileSyncer(dir).Sync(context.Background(), &Rendered{Content: []byte("new")})
+	require.NoError(t, err)
+	assert.NoFileExists(t, legacy)
+}
+
+// The ConfigMap of an older release carries the old format under another key.
+func TestKubernetesSyncer_ReplacesOlderReleaseKey(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewSimpleClientset(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "cm", Namespace: "ns"},
+		Data:       map[string]string{"logsinks.yaml": "old"},
+	})
+
+	_, err := NewKubernetesSyncer(client, "ns", "cm", "sec").Sync(ctx, &Rendered{Content: []byte("new")})
+	require.NoError(t, err)
+
+	cm, err := client.CoreV1().ConfigMaps("ns").Get(ctx, "cm", metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{ConfigMapKey: "new"}, cm.Data)
 }
 
 func TestKubernetesSyncer(t *testing.T) {
@@ -107,7 +136,7 @@ func TestKubernetesSyncer(t *testing.T) {
 
 	cm, err := client.CoreV1().ConfigMaps("ns").Get(ctx, "cm", metav1.GetOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{ConfigFileName: "c1"}, cm.Data)
+	assert.Equal(t, map[string]string{ConfigMapKey: "c1"}, cm.Data)
 
 	client.ClearActions()
 
@@ -139,7 +168,7 @@ func TestKubernetesSyncer(t *testing.T) {
 
 	cm, err = client.CoreV1().ConfigMaps("ns").Get(ctx, "cm", metav1.GetOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, "c2", cm.Data[ConfigFileName])
+	assert.Equal(t, "c2", cm.Data[ConfigMapKey])
 }
 
 func TestKubernetesSyncer_SecretFailureSkipsConfigMap(t *testing.T) {
@@ -188,7 +217,7 @@ func TestSyncers_RetryMarker(t *testing.T) {
 		})
 	}
 
-	got, err := os.ReadFile(filepath.Join(file.dir, ConfigFileName))
+	got, err := os.ReadFile(filepath.Join(file.dir, ConfigDirName, ConfigFileName))
 	require.NoError(t, err)
 	assert.Equal(t, string(base.WithRetry("b").Content), string(got))
 }

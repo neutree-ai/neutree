@@ -22,9 +22,14 @@ import (
 )
 
 const (
-	// ConfigFileName must sit at the root of Vector's config dir: files in
-	// subdirectories that are not named after a component kind are ignored.
+	// ConfigFileName is the rendered config under Docker Compose, in ConfigDirName.
+	// Vector before 0.62 read the same name from the parent dir; that file uses
+	// an incompatible format, so the two must not share a path.
 	ConfigFileName = "logsinks.yaml"
+	ConfigDirName  = "logsinks"
+	// ConfigMapKey is the rendered config in Kubernetes. Older releases used
+	// ConfigFileName as the key, for the same reason as above.
+	ConfigMapKey = "logsinks-v2.yaml"
 	// SecretsDirName holds one extension-less file per secret, so Vector never
 	// mistakes it for config.
 	SecretsDirName = "logsink-secrets"
@@ -71,9 +76,11 @@ func ValidComponentID(id string) bool {
 }
 
 // secretKey names a secret file. SECRET[backend.key] only matches word
-// characters and '.', so '-' (never '_' in a name) is mapped to '_'.
+// characters and '.', so '-' (never '_' in a name) is mapped to '_'. "v2" marks
+// raw values: older releases stored quoted ones, and a lagging Secret mount must
+// fail the reload, which is retried, rather than send a wrong credential.
 func secretKey(kind, name string) string {
-	return kind + "." + strings.ReplaceAll(name, "-", "_")
+	return "v2." + kind + "." + strings.ReplaceAll(name, "-", "_")
 }
 
 // Validate rejects a spec that would make Vector refuse the whole config. One
@@ -398,14 +405,14 @@ func renderSink(s *v1.LogSink, secrets map[string][]byte) map[string]interface{}
 func renderS3(name string, s3 *v1.S3SinkSpec, secrets map[string][]byte) map[string]interface{} {
 	akKey := secretKey("access_key_id", name)
 	skKey := secretKey("secret_access_key", name)
-	secrets[akKey] = secretValue(s3.Auth.AccessKeyID)
-	secrets[skKey] = secretValue(s3.Auth.SecretAccessKey)
+	secrets[akKey] = []byte(s3.Auth.AccessKeyID)
+	secrets[skKey] = []byte(s3.Auth.SecretAccessKey)
 
 	sink := map[string]interface{}{
 		"type":             "aws_s3",
-		"region":           escapeVars(s3.Region),
-		"bucket":           escapeVars(s3.Bucket),
-		"key_prefix":       escapeVars(s3.GetKeyPrefix()),
+		"region":           s3.Region,
+		"bucket":           s3.Bucket,
+		"key_prefix":       s3.GetKeyPrefix(),
 		"force_path_style": s3.UsePathStyle(),
 		"compression":      s3.GetCompression(),
 		"encoding":         map[string]interface{}{"codec": "json"},
@@ -418,7 +425,7 @@ func renderS3(name string, s3 *v1.S3SinkSpec, secrets map[string][]byte) map[str
 	}
 
 	if s3.Endpoint != "" {
-		sink["endpoint"] = escapeVars(strings.TrimSuffix(s3.Endpoint, "/"))
+		sink["endpoint"] = strings.TrimSuffix(s3.Endpoint, "/")
 	}
 
 	return sink
@@ -452,7 +459,7 @@ func renderVictoriaLogs(name string, vl *v1.VictoriaLogsSinkSpec, secrets map[st
 
 	sink := map[string]interface{}{
 		"type":        "http",
-		"uri":         escapeVars(uri),
+		"uri":         literalURI(uri),
 		"method":      "post",
 		"encoding":    map[string]interface{}{"codec": "json"},
 		"framing":     map[string]interface{}{"method": "newline_delimited"},
@@ -465,15 +472,15 @@ func renderVictoriaLogs(name string, vl *v1.VictoriaLogsSinkSpec, secrets map[st
 		switch vl.Auth.Type {
 		case v1.LogSinkAuthTypeBasic:
 			key := secretKey("password", name)
-			secrets[key] = secretValue(vl.Auth.Password)
+			secrets[key] = []byte(vl.Auth.Password)
 			sink["auth"] = map[string]interface{}{
 				"strategy": "basic",
-				"user":     escapeVars(vl.Auth.Username),
+				"user":     vl.Auth.Username,
 				"password": secretRef(key),
 			}
 		case v1.LogSinkAuthTypeBearer:
 			key := secretKey("token", name)
-			secrets[key] = secretValue(vl.Auth.Token)
+			secrets[key] = []byte(vl.Auth.Token)
 			sink["auth"] = map[string]interface{}{
 				"strategy": "bearer",
 				"token":    secretRef(key),
@@ -505,15 +512,15 @@ func secretRef(key string) string {
 	return "SECRET[" + secretBackend + "." + key + "]"
 }
 
-// secretValue stores a secret as a YAML double-quoted scalar: Vector pastes it
-// into the config text before parsing, so a raw value could break the YAML.
-func secretValue(v string) []byte {
-	b, _ := json.Marshal(v) //nolint:errcheck
+// literalURI keeps a URI literal: Vector expands strftime specifiers and
+// {{ field }} references in it, and refuses to start on an invalid one. Vector
+// only unescapes "%%" in a template with a real specifier, so a constant one
+// (the time zone) goes into the fragment, which is not sent.
+func literalURI(uri string) string {
+	escaped := strings.NewReplacer("%", "%%", "{", "%%7B", "}", "%%7D").Replace(uri)
+	if escaped == uri {
+		return uri
+	}
 
-	return b
-}
-
-// escapeVars stops Vector from expanding $VAR in user-provided strings.
-func escapeVars(s string) string {
-	return strings.ReplaceAll(s, "$", "$$")
+	return escaped + "#%Z"
 }

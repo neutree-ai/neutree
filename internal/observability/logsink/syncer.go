@@ -22,7 +22,7 @@ type Syncer interface {
 	Sync(ctx context.Context, r *Rendered) (bool, error)
 }
 
-// FileSyncer writes into a directory that is Vector's config dir (bind mounted).
+// FileSyncer writes into the directory bind mounted as Vector's /etc/vector.
 type FileSyncer struct {
 	dir string
 }
@@ -32,7 +32,13 @@ func NewFileSyncer(dir string) *FileSyncer {
 }
 
 func (s *FileSyncer) Sync(_ context.Context, r *Rendered) (bool, error) {
-	configPath := filepath.Join(s.dir, ConfigFileName)
+	configPath := filepath.Join(s.dir, ConfigDirName, ConfigFileName)
+
+	// An older release rewrites this file, and the secrets it references, only
+	// when it is missing or differs, so a leftover would break a rollback.
+	if err := os.Remove(filepath.Join(s.dir, ConfigFileName)); err != nil && !os.IsNotExist(err) {
+		return false, errors.Wrap(err, "failed to remove the config of an older release")
+	}
 
 	current, err := os.ReadFile(configPath)
 	if err != nil && !os.IsNotExist(err) {
@@ -42,6 +48,10 @@ func (s *FileSyncer) Sync(_ context.Context, r *Rendered) (bool, error) {
 	// The content embeds a hash of the secrets, so equal content means nothing to do.
 	if err == nil && UpToDate(current, r.Content) {
 		return false, nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		return false, errors.Wrapf(err, "failed to create %s", filepath.Dir(configPath))
 	}
 
 	secretsDir := filepath.Join(s.dir, SecretsDirName)
@@ -171,7 +181,7 @@ func (s *KubernetesSyncer) syncSecret(ctx context.Context, data map[string][]byt
 }
 
 func (s *KubernetesSyncer) syncConfigMap(ctx context.Context, content []byte) (bool, error) {
-	data := map[string]string{ConfigFileName: string(content)}
+	data := map[string]string{ConfigMapKey: string(content)}
 	configMaps := s.client.CoreV1().ConfigMaps(s.namespace)
 
 	existing, err := configMaps.Get(ctx, s.configMap, metav1.GetOptions{})
@@ -191,7 +201,7 @@ func (s *KubernetesSyncer) syncConfigMap(ctx context.Context, content []byte) (b
 		return false, errors.Wrapf(err, "failed to get configmap %s", s.configMap)
 	}
 
-	if len(existing.Data) == 1 && UpToDate([]byte(existing.Data[ConfigFileName]), content) {
+	if len(existing.Data) == 1 && UpToDate([]byte(existing.Data[ConfigMapKey]), content) {
 		return false, nil
 	}
 
