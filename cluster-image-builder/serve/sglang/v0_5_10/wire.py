@@ -7,24 +7,57 @@ therefore only supplies the request shim and passes the result through; it does
 not re-derive statuses or bodies.
 """
 
-from typing import Dict
+import asyncio
+from typing import Coroutine, Dict, Set
+
+from starlette.responses import StreamingResponse
 
 
-class _FakeRawRequest:
+class _RawRequest:
     """Minimal stand-in for FastAPI Request used when invoking SGLang's
     OpenAIServingBase from a Ray actor where no live HTTP request exists.
 
-    SGLang serving handlers call ``raw_request.is_disconnected()`` to abort
-    generation when the client disappears; passing ``None`` would raise
-    ``AttributeError``. This shim returns ``False`` so generation always
-    runs to completion (the Controller still owns the real client connection).
+    SGLang polls ``is_disconnected()`` to abort a request that is queued or not
+    streaming, so the flag must follow the Ray call that replaces the client.
     """
 
     headers: Dict[str, str] = {}
 
+    def __init__(self):
+        self.disconnected = False
+
     async def is_disconnected(self) -> bool:
-        """Report a live client; the Controller owns the real connection."""
-        return False
+        """Report whether the caller is gone."""
+        return self.disconnected
+
+
+# The event loop keeps only weak references to tasks.
+_detached_tasks: Set[asyncio.Task] = set()
+
+
+def _detach(coro: Coroutine) -> asyncio.Task:
+    """Run a coroutine that must outlive the cancelled request."""
+    task = asyncio.create_task(coro)
+    _detached_tasks.add(task)
+    task.add_done_callback(_detached_tasks.discard)
+    return task
+
+
+def abort_stream(response: StreamingResponse) -> None:
+    """Abort the engine request behind a stream that nobody reads to the end.
+
+    SGLang attaches the abort to ``response.background``, which Starlette runs
+    after a disconnect. No Starlette response is served here, so run it directly.
+    """
+    if response.background is not None:
+        _detach(response.background())
+
+
+async def _abort_late_stream(task: asyncio.Task) -> None:
+    """Abort a stream that started after its caller was already gone."""
+    result = await task
+    if isinstance(result, StreamingResponse):
+        abort_stream(result)
 
 
 async def _handle_request(get_handler, request_type, payload):
@@ -34,4 +67,13 @@ async def _handle_request(get_handler, request_type, payload):
     and native error classification, so delegating to it keeps statuses and
     bodies native instead of re-deriving them here.
     """
-    return await get_handler().handle_request(request_type(**payload), _FakeRawRequest())
+    raw_request = _RawRequest()
+    task = _detach(get_handler().handle_request(request_type(**payload), raw_request))
+    try:
+        # Cancelling the handler would also stop the code that aborts the engine
+        # request. Let it run on, notice the disconnect and abort.
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        raw_request.disconnected = True
+        _detach(_abort_late_stream(task))
+        raise

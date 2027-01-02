@@ -416,6 +416,53 @@ def test_open_stream_failure_after_first_frame_becomes_in_band_error():
     assert body.endswith("data: [DONE]\n\n")
 
 
+class BackendCall:
+    """Stands in for Ray's DeploymentResponseGenerator."""
+
+    def __init__(self, frames, hang=False):
+        self.frames, self.hang, self.cancelled = list(frames), hang, 0
+
+    async def __anext__(self):
+        if self.frames:
+            return self.frames.pop(0)
+        if self.hang:
+            await asyncio.Event().wait()
+        raise StopAsyncIteration
+
+    def __aiter__(self):
+        return self
+
+    def cancel(self):
+        self.cancelled += 1
+
+
+@pytest.mark.parametrize("leaves", ["before the first frame is sent", "midstream", "never"])
+def test_open_stream_cancels_the_backend_when_the_client_leaves(leaves):
+    call = BackendCall(["data: 1\n\n", "data: 2\n\n"], hang=leaves != "never")
+    sent = []
+
+    async def scenario():
+        gone = asyncio.Event()
+
+        async def receive():
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+            if message.get("body") == b"data: 2\n\n" and leaves == "midstream":
+                gone.set()
+
+        response = await responses.open_stream(lambda: call, where="stream")
+        if leaves == "before the first frame is sent":
+            gone.set()
+        # The disconnect ends the response normally: no CancelledError reaches Ray.
+        await asyncio.wait_for(response({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send), 2)
+
+    run(scenario())
+    assert call.cancelled == (0 if leaves == "never" else 1)
+
+
 def test_open_stream_start_failure_names_the_exception():
     def start():
         raise RuntimeError("private details")
