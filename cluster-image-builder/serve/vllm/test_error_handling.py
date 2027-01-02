@@ -75,7 +75,7 @@ def wrapper(request):
         elif isinstance(node, ast.ClassDef) and node.name in {"Backend", "Controller"}:
             cls = copy.deepcopy(node)
             cls.decorator_list = []
-            names = {"generate", "generate_embeddings", "rerank", "show_available_models"}
+            names = {"generate", "generate_embeddings", "rerank", "show_available_models", "check_health"}
             cls.body = [method for method in cls.body if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
                         and (cls.name == "Controller" or method.name in names)]
             for method in cls.body:
@@ -210,6 +210,22 @@ def test_request_schema_failure_is_a_client_error(wrapper, method, target_name, 
         target = target.create_chat_completion
     target.assert_not_called()
     wrapper.factory.assert_not_called()
+
+
+def test_health_check_reports_a_dead_engine(wrapper):
+    wrapper.backend.engine = SimpleNamespace(check_health=AsyncMock())
+    asyncio.run(wrapper.backend.check_health())
+
+    class EngineDeadError(Exception):
+        pass
+
+    # Ray Serve only replaces the replica when an exception leaves check_health,
+    # and its controller can only read a builtin one.
+    wrapper.backend.engine.check_health.side_effect = EngineDeadError("engine dead")
+    with pytest.raises(RuntimeError, match="engine dead") as caught:
+        asyncio.run(wrapper.backend.check_health())
+    assert type(caught.value) is RuntimeError
+    assert caught.value.__cause__ is None
 
 
 @pytest.mark.parametrize("method,initializer", (

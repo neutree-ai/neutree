@@ -257,6 +257,18 @@ class Backend:
         self.resolved_chat_template = None
         self.supported_tasks = None
 
+    async def check_health(self):
+        """Ray Serve replica health check; raises once the engine process has exited.
+
+        It shares the event loop with requests, so it must only read local state
+        and never wait for the engine.
+        """
+        try:
+            await self.engine.check_health()
+        except Exception as exc:
+            # The Serve controller runs without vLLM and cannot unpickle its exceptions.
+            raise RuntimeError(f"vLLM engine is not healthy: {exc}") from None
+
     def _ensure_model_config(self):
         if self.model_config is None:
             self.model_config = self.engine.model_config
